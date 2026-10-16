@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-inspect = { path = "../flow-inspect" }
+flow-store = { path = "../flow-store" }
 serde_json.workspace = true
 
 [lints]

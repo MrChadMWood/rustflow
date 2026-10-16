@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:localflow:design:records:1",
-  "title": "Design-derived LocalFlow record shapes — NOT runtime qualification",
-  "description": "Structural schema. D03–D20 supply canonicalization, cross-reference, authority, limits and lifecycle predicates. Unknown fields reject. Some control records refer to separately sealed policy records.",
+  "title": "Design-derived LocalFlow record shapes \u2014 NOT runtime qualification",
+  "description": "Structural schema. D03\u2013D20 supply canonicalization, cross-reference, authority, limits and lifecycle predicates. Unknown fields reject. Some control records refer to separately sealed policy records.",
   "oneOf": [
     {
       "type": "object",
@@ -829,12 +829,26 @@
               ]
             },
             "definition_id": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "environment_id": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "result_set": {
               "type": "array",
@@ -877,7 +891,44 @@
             "check_ids",
             "policy_id"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "base_acceptance_event": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "definition_id": {
+                    "type": "null"
+                  },
+                  "environment_id": {
+                    "type": "null"
+                  },
+                  "result_set": {
+                    "maxItems": 0
+                  },
+                  "check_ids": {
+                    "maxItems": 0
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "definition_id": {
+                    "type": "string"
+                  },
+                  "environment_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
         }
       },
       "required": [

@@ -5,6 +5,7 @@ pub mod command;
 pub mod definition;
 pub mod identity;
 pub mod json;
+pub mod profile;
 pub mod value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

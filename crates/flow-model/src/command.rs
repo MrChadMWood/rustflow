@@ -80,13 +80,22 @@ pub fn validate_outcomes(outcomes: &Value) -> Result<(), Error> {
 pub fn category(error: Error) -> (&'static str, u8) {
     match error.0 {
         "EFFECT_UNCERTAIN" | "SHUTDOWN_UNRESOLVED" => ("UNCERTAIN", 6),
-        "READ_FAILED" | "WRITE_FAILED" | "ENCODE_FAILED" | "ENTROPY_FAILED" => ("IO", 10),
+        "READ_FAILED" | "WRITE_FAILED" | "ENCODE_FAILED" | "ENTROPY_FAILED" | "STORAGE_IO" => {
+            ("IO", 10)
+        }
+        "CORRUPT_STORE" | "IDENTITY_COLLISION" => ("CORRUPT", 10),
         "RESOURCE_LIMIT" => ("RESOURCE_LIMIT", 8),
         "CANCELED" | "DEADLINE_EXCEEDED" => ("CANCELED", 9),
-        "STALE_CURSOR" | "STALE_PLAN" | "INTENT_COLLISION" | "WORKSPACE_BUSY" => ("CONFLICT", 7),
-        "PREREQUISITE_BLOCKED" | "APPROVAL_REQUIRED" | "WAIT" => ("BLOCKED", 4),
+        "STALE_CURSOR" | "STALE_PLAN" | "INTENT_COLLISION" | "WORKSPACE_BUSY"
+        | "WORKSPACE_EXISTS" | "PROFILE_CONFLICT" | "STALE_OWNER" => ("CONFLICT", 7),
+        "PREREQUISITE_BLOCKED" | "APPROVAL_REQUIRED" | "WAIT" | "INCOMPLETE_WORKSPACE" => {
+            ("BLOCKED", 4)
+        }
         "EXECUTION_FAILED" | "CHECK_FAILED" => ("FAILED", 5),
-        code if code.starts_with("UNSUPPORTED_") || code == "UNKNOWN_IDENTITY_DOMAIN" => {
+        code if code.starts_with("UNSUPPORTED_")
+            || code == "UNKNOWN_IDENTITY_DOMAIN"
+            || code == "UNVERIFIED_SQLITE_BUILD" =>
+        {
             ("UNSUPPORTED", 3)
         }
         _ => ("INVALID", 2),

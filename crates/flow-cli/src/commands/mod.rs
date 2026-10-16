@@ -1,4 +1,5 @@
 //! Command composition; no scheduling or persistent mutation authority.
+mod init;
 use flow_model::{Error, command, identity, json, value};
 use serde_json::{Value, json as object};
 use std::{ffi::OsString, fs::File, path::PathBuf};
@@ -18,22 +19,28 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("value") => "value",
         Some("identifiers") => "identifiers",
         Some("history") => "history",
+        Some("init") => "init",
         _ => "unknown",
     }
 }
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if operation == "init"
+        || (operation == "inspect" && args.iter().any(|arg| arg == "--workspace"))
+    {
+        return init::execute(operation, &args[1..]);
+    }
     let mut args = args.iter().skip(1);
     let simple = match operation {
         "help" => Some(
-            object!({"text":"Rustflow development build\nflow inspect|history|identity|value|identifiers FILE --profile FILE --candidate-profile [--json]\nhistory requires --limit N; continuation requires --after SEQUENCE --cut DIGEST\nWorkflow execution is unavailable."}),
+            object!({"text":"Rustflow development build\nflow inspect|history|identity|value|identifiers FILE --profile FILE --candidate-profile [--json]\nhistory requires --limit N; continuation requires --after SEQUENCE --cut DIGEST\nflow init --workspace DIR --profile FILE --candidate-profile --intent command:r128:HEX [--json]\nflow inspect --workspace DIR --profile FILE --candidate-profile [--json]\nWorkflow execution is unavailable."}),
         ),
         "version" => {
             Some(object!({"text":"Rustflow development 0.0.0 (identity lf/1; unqualified)"}))
         }
         "capabilities" => Some(
-            object!({"passive_inspection":"IMPLEMENTED_CANDIDATE", "logical_history":"IMPLEMENTED_CANDIDATE",
+            object!({"passive_inspection":"IMPLEMENTED_CANDIDATE", "logical_history":"IMPLEMENTED_CANDIDATE", "metadata_workspace":"IMPLEMENTED_CANDIDATE",
             "workflow_execution":"UNAVAILABLE", "browser_inspection":"UNAVAILABLE", "reusable_workers":"DISABLED",
             "legacy_import":"DISABLED", "public_format_freeze":"PENDING", "approved_profiles":[]}),
         ),

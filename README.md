@@ -1,6 +1,6 @@
 # Rustflow — self-contained implementation project
 
-This workspace contains the finalized implementation design and the beginnings of the native implementation. **Native identity/conformance, passive sealed-definition inspection, versioned command results and paged logical-history inspection are implemented; workflow execution and release qualification remain incomplete.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
+This workspace contains the finalized implementation design and the beginnings of the native implementation. **Native identity, passive inspection, structured command results and private single-owner SQLite workspace initialization are implemented as internal candidates; workflow execution and release qualification remain incomplete.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
 
 ## Start
 
@@ -49,6 +49,9 @@ target/debug/flow history tests/fixtures/history/failed.lfr --profile profiles/c
 
 The read operation succeeds while retaining `execution: FAILED` in its domain
 outcomes. See [command results](docs/formats/command-result.md).
+
+For the real metadata workspace, explicit profiles, idempotent initialization,
+ownership and recovery behavior, see the [storage runbook](docs/runbooks/storage.md).
 
 The native development baseline gate is now implemented:
 

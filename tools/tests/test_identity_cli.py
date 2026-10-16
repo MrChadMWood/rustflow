@@ -102,11 +102,18 @@ class NativeIdentity(unittest.TestCase):
         raw = b'{"domain":"result","payload":' + b'[' * 70 + b'0' + b']' * 70 + b'}'
         self.assertEqual(self.call('identity', raw).returncode, 8)
 
-    def test_imported_contracts_remain_byte_identical(self):
+    def test_imported_contracts_match_source_or_approved_adaptation(self):
         provenance = json.loads((ROOT / 'contracts/provenance.json').read_text())
         for destination, binding in provenance.items():
             raw = (ROOT / destination).read_bytes()
-            self.assertEqual(raw, (ROOT / binding['source']).read_bytes())
+            source = (ROOT / binding['source']).read_bytes()
+            if 'adaptation' in binding:
+                self.assertEqual(destination, 'schemas/records.schema.json')
+                self.assertEqual(binding['adaptation'], 'docs/decisions/genesis-candidate-null-context.md')
+                self.assertEqual(hashlib.sha256(source).hexdigest(), binding['source_sha256'])
+                self.assertTrue((ROOT / binding['adaptation']).is_file())
+            else:
+                self.assertEqual(raw, source)
             self.assertEqual(hashlib.sha256(raw).hexdigest(), binding['sha256'])
 
     def test_nonempty_python_definition_is_passive_and_strict(self):

@@ -1,7 +1,9 @@
 {
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022"
+    "sha256": "6469c33acb36ef1f30ff089bce1382559e4c56076d34ec68626b83e608192118",
+    "source_sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022",
+    "adaptation": "docs/decisions/genesis-candidate-null-context.md"
   },
   "schemas/value.schema.json": {
     "source": "docs/baseline/schemas/value.schema.json",

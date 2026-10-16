@@ -9,25 +9,35 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import tempfile
 
 from dependencies import sha
 
 ROOT = Path(__file__).resolve().parents[1]
-SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py'}
+SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py', 'LF-T005': 'test_store_cli.py'}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('task', choices=SLICE_TESTS)
+    parser.add_argument('--allow-untracked-loop-state', action='store_true',
+                        help='record and exclude only untracked .opencode/opencode-loop/ state, never product changes')
     args = parser.parse_args()
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    dirty = subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)
-    if dirty:
-        raise SystemExit('Commit source first; this recorder requires a clean tree.')
-    out = ROOT / 'qualification/tasks' / args.task / revision[:12] / 'native-read-candidate'
+    entries = subprocess.check_output(['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0')
+    entries = [entry for entry in entries if entry]
+    excluded = [entry for entry in entries if args.allow_untracked_loop_state and entry.startswith('?? .opencode/opencode-loop/')]
+    if len(excluded) != len(entries):
+        raise SystemExit('Commit product source first; unexpected tracked/untracked changes remain.')
+    dirty = '\n'.join(entries)
+    storage = args.task == 'LF-T005'
+    profile_path = 'profiles/candidates/storage-linux.json' if storage else 'profiles/candidates/native-read.json'
+    profile_name = 'linux-x86_64-btrfs-store' if storage else 'native-read-candidate'
+    out = ROOT / 'qualification/tasks' / args.task / revision[:12] / profile_name
     if out.exists():
         raise SystemExit('Refusing to overwrite prior evidence.')
-    env = dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home'))
+    env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': str(ROOT / '.cargo-home'),
+           'CARGO_TARGET_DIR': str(ROOT / 'target'), 'TMPDIR': str(ROOT / 'target')}
     commands = [
         ['cargo', 'fmt', '--all', '--', '--check'],
         ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--offline', '--', '-D', 'warnings'],
@@ -37,11 +47,30 @@ def main():
         [sys.executable, '-B', 'tools/project.py', 'test-baseline'],
         [sys.executable, '-B', 'tools/project.py', 'verify'],
     ]
+    if storage:
+        commands.insert(0, [sys.executable, '-B', 'tools/dependencies.py', 'check',
+            'qualification/candidates/storage-inputs/workspace-inventory.json', '--manifest', 'Cargo.toml',
+            '--policy', 'docs/dependencies/native-policy.json'])
     results = []
-    for command in commands:
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
-        results.append({'argv': command, 'exit_code': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr})
-    ok = all(result['exit_code'] == 0 for result in results)
+    with tempfile.TemporaryDirectory(prefix='slice-observations-', dir=ROOT / 'target') as temporary:
+        for index, command in enumerate(commands):
+            packet = Path(temporary) / f'{index}.json'
+            command_env = dict(env, RUSTFLOW_TEST_EVIDENCE=str(packet))
+            result = subprocess.run(command, cwd=ROOT, env=command_env, capture_output=True, text=True, timeout=180)
+            observation = {'argv': command, 'exit_code': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+            if packet.exists():
+                observation['native_boundaries'] = json.loads(packet.read_text())
+            elif storage and ('test_store_cli.py' in command or command[-1] == 'test-tools'):
+                observation['exit_code'] = 2
+                observation['evidence_error'] = 'Required native boundary observations missing'
+            results.append(observation)
+    final_entries = [entry for entry in subprocess.check_output(
+        ['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0') if entry]
+    source_errors = [entry for entry in final_entries if not (
+        args.allow_untracked_loop_state and entry.startswith('?? .opencode/opencode-loop/'))]
+    if subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != revision:
+        source_errors.append('SOURCE_REVISION_CHANGED_DURING_QUALIFICATION')
+    ok = not source_errors and all(result['exit_code'] == 0 for result in results)
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
     source = {name: sha(ROOT / name) for name in sorted(files) if name and not name.startswith('qualification/tasks/')}
     source_sha = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
@@ -53,25 +82,30 @@ def main():
         return {'path': path.relative_to(ROOT).as_posix(), 'sha256': sha(path), 'size_bytes': path.stat().st_size, 'role': role}
 
     raw = [
-        write('observations.json', {'commands': results}, 'observations'),
+        write('observations.json', {'commands': results, 'source_errors': source_errors}, 'observations'),
         write('build-manifest.json', {'revision': revision, 'dirty_tree': dirty, 'source_sha256': source_sha,
+            'excluded_untracked_loop_state': excluded, 'final_tree_state': final_entries,
+            'tracked_product_source_clean': not source_errors,
+            'build_environment': 'PATH, HOME, repository CARGO_HOME/CARGO_TARGET_DIR/TMPDIR only; no inherited build overrides',
             'source_files': source, 'cargo_lock_sha256': sha(ROOT / 'Cargo.lock'),
             'binary_sha256': sha(ROOT / 'target/debug/flow'), 'cargo_home': '.cargo-home',
-            'rustc': subprocess.check_output(['rustc', '--version', '--verbose'], text=True),
+            'rustc': subprocess.check_output(['rustc', '--version', '--verbose'], cwd=ROOT, env=env, text=True),
             'python': sys.version, 'host': platform.platform()}, 'build_manifest'),
         write('fixture-manifest.json', {'tests': SLICE_TESTS[args.task],
             'golden_sha256': sha(ROOT / 'contracts/identity-vectors.json'),
             'schema_provenance_sha256': sha(ROOT / 'contracts/provenance.json'),
-            'initial_red': ('Before the implementation, Cargo rejected package flow-cli as nonexistent.' if args.task == 'LF-T003'
+            'initial_red': ('See qualification/candidates/storage-inputs/development-failures.json' if storage else
+                            'Before the implementation, Cargo rejected package flow-cli as nonexistent.' if args.task == 'LF-T003'
                             else 'Before implementation, history/capabilities returned UNSUPPORTED_COMMAND; five named boundary tests failed.'),
             'cleanup': 'Native process tests compare source bytes and exact directory contents; temporary directories cleaned.'}, 'fixture_manifest'),
-        write('profile-manifest.json', {'path': 'profiles/candidates/native-read.json',
-            'sha256': sha(ROOT / 'profiles/candidates/native-read.json'), 'scope': 'CANDIDATE_UNQUALIFIED',
+        write('profile-manifest.json', {'path': profile_path,
+            'sha256': sha(ROOT / profile_path), 'scope': 'CANDIDATE_UNQUALIFIED',
+            'fault_model': 'Observed process termination and local filesystem operations only; no power-loss qualification',
             'runtime_platform_qualification': 'NOT_RUN'}, 'profile_manifest'),
     ]
     tasks = json.loads((ROOT / 'docs/baseline/supporting/work_item_contracts.json').read_text())['tasks']
     task = next(t for t in tasks if t['task_id'] == args.task)
-    write('receipt.json', {'task_id': args.task, 'slice_complete': ok, 'evidence_level': 'E1',
+    write('receipt.json', {'task_id': args.task, 'slice_complete': ok, 'evidence_level': 'E2' if storage else 'E1',
         'source_revision': revision, 'source_sha256': source_sha, 'executed_at': datetime.now(timezone.utc).isoformat(),
         'reviewer': 'OpenCode implementation agent; self-review only',
         'review_decision': 'Slice accepted' if ok else 'Slice failed', 'raw_evidence': raw,
@@ -80,6 +114,7 @@ def main():
             'reason': 'Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding.'}
             for case in task['acceptance_ids']},
         'limitations': ['No workflow runtime', 'Candidate profile only; no approved platform or physical resource-enforcement claim',
+                        'Worker takeover, complete hostile-store/VFS path-race qualification and sudden power-loss durability remain outstanding',
                         'No independent release review', 'Public format freeze remains LF-T013']}, 'supplement')
     print(out.relative_to(ROOT).as_posix() + '/receipt.json')
     return 0 if ok else 1

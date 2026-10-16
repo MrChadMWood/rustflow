@@ -77,6 +77,8 @@ unsupported 3, resource exhaustion 8, I/O 10. With `--json`, the implemented
 outcome separation. The standalone transport and profile policy are implementation details
 to review with frontend parity before public freeze.
 
-Imported schemas and identity vectors retain byte parity and provenance in
-`contracts/provenance.json`; rerun `tools/import_contracts.py` only for unchanged
-imports. It refuses to overwrite adapted copies. The baseline is immutable.
+Imported identity vectors retain byte parity. Schema provenance is in
+`contracts/provenance.json`; the records schema additionally records the approved
+[empty-genesis correction](../decisions/genesis-candidate-null-context.md).
+`tools/import_contracts.py` applies that deterministic correction and refuses
+unrelated overwrites. The frozen baseline remains immutable.

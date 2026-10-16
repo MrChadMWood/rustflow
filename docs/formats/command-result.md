@@ -15,7 +15,9 @@ are not reflected. Error source locations/incident storage are not yet exposed.
 The internal Unix candidate creates a 128-bit command ID from `/dev/urandom`.
 Entropy failure returns an I/O error with null command ID, without running the
 operation. This does not qualify another platform's entropy adapter. Read
-operations write no command receipt or managed workspace metadata.
+operations write no command receipt or managed workspace metadata. Mutating
+`init` uses the explicit stable `--intent` as its command ID, rather than creating
+a different transport ID on each retry; see [storage](../runbooks/storage.md).
 
 Pre-dispatch invalid input/unsupported capability exits 2/3. Runtime issue
 precedence is 6 (uncertain/unresolved stop), 10 (I/O), 8 (capacity), 9 (confirmed

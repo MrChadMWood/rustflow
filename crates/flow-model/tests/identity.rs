@@ -34,6 +34,7 @@ fn domains_match_imported_contract() {
         object!(identity::CONTENT_DOMAINS),
         domains["content_domains"]
     );
+    assert_eq!(object!(identity::EVENT_DOMAINS), domains["event_domains"]);
     assert_eq!(
         identity::content_id("unregistered", &Value::Null, LIMITS),
         Err(Error("UNKNOWN_IDENTITY_DOMAIN"))

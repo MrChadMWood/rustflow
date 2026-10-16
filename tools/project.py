@@ -226,7 +226,8 @@ def run_tests(directory: Path) -> int:
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
                 not result.expectedFailures and not result.unexpectedSuccesses)
     print(json.dumps({
-        'scope': 'DEVELOPER_DOCUMENT_REFERENCE_TESTS_ONLY',
+        'scope': ('DEVELOPER_AND_NATIVE_BOUNDARY_TESTS' if directory.name == 'tests' and directory.parent.name == 'tools'
+                  else 'DEVELOPER_DOCUMENT_REFERENCE_TESTS_ONLY'),
         'status': 'PASS' if complete else 'INCOMPLETE_OR_FAILED',
         'tests_run': result.testsRun, 'failures': len(result.failures),
         'errors': len(result.errors), 'skips': len(result.skipped),

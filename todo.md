@@ -4,8 +4,8 @@
 
 **Active milestone:** M01
 **Active task:** LF-T005
-**Next action:** Run `python3 -B tools/project.py task LF-T005 --tests`; write the real two-process owner/init race and linked-SQLite WAL preflight rejection tests before implementing private workspace/genesis transactions.
-**Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t001-bootstrap`.
+**Next action:** Finish LF-T005 whole-suite verification and source-bound E2 slice receipt; retain full-case gaps for worker takeover, hostile-store hard bounds, VFS path races and power-loss durability.
+**Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t005-store`.
 **Last product checkpoint:** `b34f95bfd8f7`: native identity, passive definition inspection, structured command results and cut-bound logical-history pages; LF-T004 receipt below. No workflow execution or release qualification yet.
 **Last packaging evidence:** [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md); this is not product evidence.
 **Design verdict at import:** READY_WITH_SCOPED_BLOCKERS. Current release readiness must follow actual evidence, not this historical label.
@@ -33,7 +33,7 @@ Run `python3 -B tools/project.py check-progress` after edits. Run normal `verify
 | LF-T044 | Approve prospective performance acceptance | M09 | NOT_STARTED | core | LF-T001 | none | — |
 | LF-T003 | Native identity and passive manifest round trip | M01 | DONE | core | LF-T001; LF-T002 | none | qualification/tasks/LF-T003/2bcb3004d9a5/native-read-candidate/receipt.json |
 | LF-T004 | Versioned command outcomes and offline history view | M01 | DONE | core | LF-T003 | none | qualification/tasks/LF-T004/b34f95bfd8f7/native-read-candidate/receipt.json |
-| LF-T005 | Qualify one metadata owner and durable empty workspace | M01 | NOT_STARTED | core | LF-T002; LF-T003; LF-T004 | none | — |
+| LF-T005 | Qualify one metadata owner and durable empty workspace | M01 | IN_PROGRESS | core | LF-T002; LF-T003; LF-T004 | none | — |
 | LF-T040 | Implement minimal source-bound receipts and fail-closed evidence joins | M01 | NOT_STARTED | core | LF-T003; LF-T004 | none | — |
 | LF-T052 | Bounded redb alternate-store decision | M10 | NOT_STARTED | conditional | LF-T002; LF-T003; LF-T004 | none | — |
 | LF-T053 | Measure lazy native startup and bounded operation counters | M01 | NOT_STARTED | core | LF-T003; LF-T004 | none | — |
@@ -109,7 +109,9 @@ Keep detailed meaning and affected IDs in [blocker_scope.json](docs/baseline/sup
 
 **Current scope:** Continue M01 with LF-T005 metadata ownership/private genesis. Ready independent tracks are LF-T040 evidence joins, LF-T053 startup counters and LF-T044 prospective protocol registration; their full contracts still apply. The remaining 56 tasks are not complete. Core runtime, SDK/frontends, scheduler, publication, recovery, browser, packaging and real release qualification remain ahead.
 
-**Commands and evidence:** Each completed row links its clean-source task receipt with commands/stdout/stderr/source/lock/profile bindings. Current checks: `CARGO_HOME="$PWD/.cargo-home" cargo test --workspace --locked --offline` (12 Rust tests); `.venv-dev/bin/python -B tools/project.py test-tools` (61 tests); `.venv-dev/bin/python -B tools/project.py test-baseline` (83 tests, zero skips); fmt/Clippy/native baseline gate/verify pass. Initial skips and candidate build/harness failures are retained in their receipts/candidate records. Review: `docs/PROJECT_REVIEW.md`; inputs: `docs/dependencies/native-review.md`; interfaces: `docs/formats/native-record.md` and `docs/formats/command-result.md`.
+**Active observations:** LF-T005's private init, actual owner/process death, lost-ACK dedup, coherent native cuts, finite WAL admission and real unreviewed-engine rejection tests pass. System SQLite 3.53.3 `...alt1` rejects before workspace creation; bundled 3.53.2 matches the upstream fixed source/digest. The user-approved genesis-only null-context correction is in `docs/decisions/genesis-candidate-null-context.md`; frozen files remain unchanged. Untracked `.opencode/opencode-loop/` is user/harness state, preserved and excluded from product commits. Task receipt/checkpoint is still pending; no worker takeover or power-loss claim is made.
+
+**Commands and evidence:** Each completed row links its source-bound receipt. Current checks: `CARGO_HOME="$PWD/.cargo-home" cargo test --workspace --locked --offline` (14 Rust tests); `.venv-dev/bin/python -B tools/project.py test-tools` (81 tests, including 20 storage process cases); `.venv-dev/bin/python -B tools/project.py test-baseline` (83 tests, zero skips); fmt/Clippy/verify pass. The 38-package graph passes offline archive/extracted-source/feature/license/script checks against `qualification/candidates/storage-inputs/workspace-inventory.json`. Failed candidates/controls are retained in `qualification/candidates/storage-inputs/development-failures.json`. Runbook: `docs/runbooks/storage.md`.
 
 **Unresolved next dependency:** Exact 33-crate candidate inventory reviewed and clean-built offline; linked SQLite 3.53.2 source matches the bundled header, but operational WAL/FULL, ownership and durability qualification remain LF-T005. Product uses the reviewed identity subset. New dependency/features changes need successor inventory. B01 exact prospective protocol, B02 exact target/default/capability approvals and real hosts, B03 source/distribution/name clearance, B05/B06 scoped amendments and independent release review remain open. B04's repository-absence aspect is resolved; no unseen historical implementation/target qualification is claimed. PSC-001's Linux cross-user witness remains required. None of these is used as a blanket stop on ready local code.
 

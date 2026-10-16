@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tomllib
 import urllib.request
 
@@ -60,6 +61,67 @@ def linked_sqlite_errors(record):
         errors.append('LINKED_SOURCE_MISMATCH')
     if not record.get('sqlite_compile_options'):
         errors.append('LINKED_OPTIONS_MISSING')
+    return errors
+
+
+def verify_local_sources(report, policy, manifest):
+    """Bind offline eligibility to current locks/features and actual extracted bytes."""
+    errors = incorporation_errors(report['packages'])
+    if report['lock_sha256'] != sha(manifest.with_name('Cargo.lock')):
+        errors.append('LOCK_CHANGED')
+    env = dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home'))
+    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--offline',
+        '--format-version', '1', '--manifest-path', str(manifest)], cwd=ROOT, env=env))
+    nodes = {node['id']: node['features'] for node in metadata['resolve']['nodes']}
+    packages = {(p['name'], p['version']): p for p in metadata['packages'] if p['source']}
+    if set(packages) != {(p['name'], p['version']) for p in report['packages']}:
+        errors.append('DEPENDENCY_GRAPH_CHANGED')
+    for package in report['packages']:
+        name, version = package['name'], package['version']
+        actual = packages.get((name, version))
+        if not actual:
+            continue
+        if sorted(nodes[actual['id']]) != sorted(package['enabled_features']):
+            errors.append('FEATURES_CHANGED: ' + name)
+        base = Path(actual['manifest_path']).parent
+        # Never traverse a substituted cache directory or source symlink.
+        current = ROOT
+        for part in base.relative_to(ROOT).parts:
+            current /= part
+            if current.is_symlink():
+                raise ValueError('SOURCE_SYMLINK: ' + name)
+        archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
+        if sha(archive) != package['sha256']:
+            errors.append('SOURCE_ARCHIVE_CHANGED: ' + name)
+            continue
+        members = set()
+        with tarfile.open(archive, 'r:gz') as bundle:
+            for member in bundle:
+                if member.isdir():
+                    continue
+                path = Path(member.name)
+                if not member.isfile() or path.is_absolute() or '..' in path.parts or path.parts[0] != f'{name}-{version}':
+                    errors.append('SOURCE_MEMBER_UNSAFE: ' + name)
+                    continue
+                relative = Path(*path.parts[1:])
+                members.add(relative.as_posix())
+                current = base
+                for part in relative.parts:
+                    current /= part
+                    if current.is_symlink():
+                        raise ValueError('SOURCE_SYMLINK: ' + member.name)
+                with bundle.extractfile(member) as stream:
+                    expected = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if not current.is_file() or sha(current) != expected:
+                    errors.append('SOURCE_FILE_CHANGED: ' + member.name)
+        actual_files = {p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file()}
+        if actual_files - members - {'.cargo-ok', '.cargo-checksum.json'}:
+            errors.append('SOURCE_EXTRA_FILES: ' + name)
+        if package['license'] not in policy['licenses']:
+            errors.append('LICENSE_POLICY_CHANGED: ' + name)
+        for path, digest in package['build_scripts'].items():
+            if policy['build_scripts'].get(f'{name}@{version}', {}).get(path) != digest:
+                errors.append('BUILD_SCRIPT_POLICY_CHANGED: ' + name)
     return errors
 
 
@@ -136,6 +198,8 @@ def main():
     collect.add_argument('--out', type=Path, required=True)
     check = sub.add_parser('check')
     check.add_argument('inventory', type=Path)
+    check.add_argument('--manifest', type=Path)
+    check.add_argument('--policy', type=Path)
     args = parser.parse_args()
     if args.command == 'inventory':
         if args.out.exists():
@@ -148,6 +212,10 @@ def main():
         return 1 if report['errors'] else 0
     report = json.loads(args.inventory.read_text())
     errors = incorporation_errors(report['packages'])
+    if args.manifest or args.policy:
+        if not (args.manifest and args.policy):
+            raise SystemExit('--manifest and --policy are required together for source verification')
+        errors = verify_local_sources(report, json.loads(args.policy.read_text()), args.manifest.resolve())
     print(json.dumps({'errors': errors, 'status': 'BLOCKED' if errors else 'ELIGIBLE_FOR_REVIEWED_INTERNAL_BUILD'}, indent=2))
     return 1 if errors else 0
 

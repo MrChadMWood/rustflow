@@ -38,6 +38,31 @@ pub const CONTENT_DOMAINS: &[&str] = &[
     "contract",
 ];
 
+pub const EVENT_DOMAINS: &[&str] = &[
+    "workspace",
+    "incarnation",
+    "run",
+    "attempt",
+    "segment",
+    "command",
+    "acceptance",
+    "effect_intent",
+    "approval",
+    "channel",
+];
+
+pub fn is_event_id(domain: &str, text: &str) -> bool {
+    EVENT_DOMAINS.contains(&domain)
+        && text
+            .strip_prefix(&format!("{domain}:r128:"))
+            .is_some_and(|id| {
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));

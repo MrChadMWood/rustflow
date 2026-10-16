@@ -1,5 +1,6 @@
 //! Bounded logical-fixture read model. Store-backed as-of reads remain LF-T026.
-use crate::{header::read_bounded, profile::ReadProfile};
+use crate::header::read_bounded;
+use flow_model::profile::OperationalProfile;
 use flow_model::{Error, command, identity, json, value::exact_fields};
 use serde_json::{Value, json as object};
 use std::io::Read;
@@ -16,7 +17,7 @@ pub fn counter(value: &str) -> Result<u64, Error> {
 
 pub fn history(
     mut reader: impl Read,
-    profile: &ReadProfile,
+    profile: &OperationalProfile,
     after: u64,
     cut: Option<&str>,
     limit: usize,

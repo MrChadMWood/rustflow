@@ -27,7 +27,20 @@ fn main() -> ExitCode {
     let json_mode = json_flags != 0;
     args.retain(|arg| arg != "--json");
     let operation = commands::operation(&args);
-    let id = if json_mode {
+    let id = if json_mode && operation == "init" {
+        args.iter()
+            .position(|arg| arg == "--intent")
+            .and_then(|index| args.get(index + 1))
+            .and_then(|value| value.to_str())
+            .ok_or(Error("INTENT_REQUIRED"))
+            .and_then(|value| {
+                if identity::is_event_id("command", value) {
+                    Ok(Some(value.to_owned()))
+                } else {
+                    Err(Error("INVALID_INTENT"))
+                }
+            })
+    } else if json_mode {
         command_id().map(Some)
     } else {
         Ok(None)
