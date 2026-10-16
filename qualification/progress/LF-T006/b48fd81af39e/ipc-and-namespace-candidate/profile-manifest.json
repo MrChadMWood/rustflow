@@ -1,0 +1,7 @@
+{
+  "path": "profiles/candidates/ipc-boundary.json",
+  "sha256": "b10e6870a3ccd75ee95b9c76951243d50835157e0e7b36f7d53218b1565254cb",
+  "scope": "CANDIDATE_UNQUALIFIED",
+  "fault_model": "Observed process termination and local filesystem operations only; no power-loss qualification",
+  "runtime_platform_qualification": "NOT_RUN"
+}
