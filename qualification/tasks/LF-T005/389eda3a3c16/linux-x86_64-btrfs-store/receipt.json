@@ -1,0 +1,82 @@
+{
+  "task_id": "LF-T005",
+  "slice_complete": true,
+  "evidence_level": "E2",
+  "source_revision": "389eda3a3c16ec702b1d67a328c9451164137a44",
+  "source_sha256": "5cdf45587211177af9387bd0faafa6fc8d1199a40467a033c1bcfc5af8436832",
+  "executed_at": "2026-10-16T20:03:32.542277+00:00",
+  "reviewer": "OpenCode implementation agent; self-review only",
+  "review_decision": "Slice accepted",
+  "raw_evidence": [
+    {
+      "path": "qualification/tasks/LF-T005/389eda3a3c16/linux-x86_64-btrfs-store/observations.json",
+      "sha256": "6b1894d15e6c6d6d496a42b1de8d83b14c65a733f8e326976056c7491b7ad0b3",
+      "size_bytes": 191920,
+      "role": "observations"
+    },
+    {
+      "path": "qualification/tasks/LF-T005/389eda3a3c16/linux-x86_64-btrfs-store/build-manifest.json",
+      "sha256": "ae2460d9e08d9068fb643f0658eff550544f360dd543d1a41a22f5a9f9d2b849",
+      "size_bytes": 36194,
+      "role": "build_manifest"
+    },
+    {
+      "path": "qualification/tasks/LF-T005/389eda3a3c16/linux-x86_64-btrfs-store/fixture-manifest.json",
+      "sha256": "cc8948b767513b22c3c33076aa07fe779ef82448662a9739cd35764c00d21637",
+      "size_bytes": 429,
+      "role": "fixture_manifest"
+    },
+    {
+      "path": "qualification/tasks/LF-T005/389eda3a3c16/linux-x86_64-btrfs-store/profile-manifest.json",
+      "sha256": "250a25f552f6970bd504a743c04bcd0a259546515efc22f6c0e2f69d192da2e7",
+      "size_bytes": 333,
+      "role": "profile_manifest"
+    }
+  ],
+  "product_qualification": "PARTIAL_COMPONENT_ONLY",
+  "acceptance_dispositions": {
+    "AT-F03": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "AT-X02": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "PB-13": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "Q03": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "VT-IDN-011": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "VT-INT-005": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "VT-LIF-006": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "VT-OPS-004": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    },
+    "VT-SEC-015": {
+      "verdict": "NOT_RUN",
+      "reason": "Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding."
+    }
+  },
+  "limitations": [
+    "No workflow runtime",
+    "Candidate profile only; no approved platform or physical resource-enforcement claim",
+    "Worker takeover, complete hostile-store/VFS path-race qualification and sudden power-loss durability remain outstanding",
+    "No independent release review",
+    "Public format freeze remains LF-T013"
+  ]
+}

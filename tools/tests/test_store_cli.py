@@ -22,12 +22,12 @@ class NativeStore(unittest.TestCase):
             env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')), capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
-        cls.binary = ROOT / 'target/debug/flow'
+        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/flow'
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
             env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')), capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
-        cls.probe = ROOT / 'target/debug/examples/qualification'
+        cls.probe = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/examples/qualification'
 
     @classmethod
     def tearDownClass(cls):
@@ -228,6 +228,10 @@ class NativeStore(unittest.TestCase):
         duplicate = self.probe_call('register', 'command:r128:' + 'd' * 32)
         self.assertEqual(duplicate.returncode, 0, duplicate.stderr)
         self.assertEqual(self.call('inspect')[1]['data']['record_count'], '5')
+        actual = self.probe_call('records')
+        self.assertEqual(actual.returncode, 0, actual.stderr)
+        self.assertEqual(len(json.loads(actual.stdout)), 5)
+        self.assertIn(json.loads(first.stdout)['record_id'], [row['record_id'] for row in json.loads(actual.stdout)])
 
     def test_stale_generation_cannot_append(self):
         self.assertEqual(self.call()[0].returncode, 0)

@@ -19,7 +19,7 @@ class NativeIdentity(unittest.TestCase):
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError('Native inspector must build: ' + result.stderr)
-        cls.binary = ROOT / 'target/debug/flow'
+        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/flow'
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rustflow-identity-')

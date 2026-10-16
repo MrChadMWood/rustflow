@@ -7,14 +7,29 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 
 from dependencies import sha
+from project import local_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py', 'LF-T005': 'test_store_cli.py'}
+
+
+def archive_binary(binary):
+    binary = local_path(ROOT, binary.relative_to(ROOT).as_posix())
+    digest = sha(binary)
+    destination = local_path(ROOT, f'qualification/raw/builds/{digest}/flow')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        shutil.copyfile(binary, destination)
+    if sha(destination) != digest:
+        raise ValueError('Retained binary differs from its content identity')
+    return {'path': destination.relative_to(ROOT).as_posix(), 'sha256': digest,
+            'size_bytes': destination.stat().st_size}
 
 
 def main():
@@ -36,6 +51,10 @@ def main():
     out = ROOT / 'qualification/tasks' / args.task / revision[:12] / profile_name
     if out.exists():
         raise SystemExit('Refusing to overwrite prior evidence.')
+    # Preserve the previous observed local build before future compilation can
+    # replace it; older receipts can locate these bytes by their recorded digest.
+    if (ROOT / 'target/debug/flow').is_file():
+        archive_binary(ROOT / 'target/debug/flow')
     env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': str(ROOT / '.cargo-home'),
            'CARGO_TARGET_DIR': str(ROOT / 'target'), 'TMPDIR': str(ROOT / 'target')}
     commands = [
@@ -53,6 +72,8 @@ def main():
             '--policy', 'docs/dependencies/native-policy.json'])
     results = []
     with tempfile.TemporaryDirectory(prefix='slice-observations-', dir=ROOT / 'target') as temporary:
+        env['CARGO_TARGET_DIR'] = str(Path(temporary) / 'clean-build')
+        env['CARGO_INCREMENTAL'] = '0'
         for index, command in enumerate(commands):
             packet = Path(temporary) / f'{index}.json'
             command_env = dict(env, RUSTFLOW_TEST_EVIDENCE=str(packet))
@@ -64,12 +85,16 @@ def main():
                 observation['exit_code'] = 2
                 observation['evidence_error'] = 'Required native boundary observations missing'
             results.append(observation)
+        binary = Path(env['CARGO_TARGET_DIR']) / 'debug/flow'
+        artifact = archive_binary(binary) if binary.is_file() else None
     final_entries = [entry for entry in subprocess.check_output(
         ['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0') if entry]
     source_errors = [entry for entry in final_entries if not (
         args.allow_untracked_loop_state and entry.startswith('?? .opencode/opencode-loop/'))]
     if subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != revision:
         source_errors.append('SOURCE_REVISION_CHANGED_DURING_QUALIFICATION')
+    if artifact is None:
+        source_errors.append('NATIVE_BINARY_MISSING')
     ok = not source_errors and all(result['exit_code'] == 0 for result in results)
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
     source = {name: sha(ROOT / name) for name in sorted(files) if name and not name.startswith('qualification/tasks/')}
@@ -86,9 +111,10 @@ def main():
         write('build-manifest.json', {'revision': revision, 'dirty_tree': dirty, 'source_sha256': source_sha,
             'excluded_untracked_loop_state': excluded, 'final_tree_state': final_entries,
             'tracked_product_source_clean': not source_errors,
-            'build_environment': 'PATH, HOME, repository CARGO_HOME/CARGO_TARGET_DIR/TMPDIR only; no inherited build overrides',
+            'build_environment': 'PATH, HOME, repository CARGO_HOME/TMPDIR; fresh CARGO_TARGET_DIR with CARGO_INCREMENTAL=0; no inherited overrides',
             'source_files': source, 'cargo_lock_sha256': sha(ROOT / 'Cargo.lock'),
-            'binary_sha256': sha(ROOT / 'target/debug/flow'), 'cargo_home': '.cargo-home',
+            'binary_sha256': artifact['sha256'] if artifact else None, 'binary_artifact': artifact,
+            'cargo_home': '.cargo-home', 'clean_build': True,
             'rustc': subprocess.check_output(['rustc', '--version', '--verbose'], cwd=ROOT, env=env, text=True),
             'python': sys.version, 'host': platform.platform()}, 'build_manifest'),
         write('fixture-manifest.json', {'tests': SLICE_TESTS[args.task],

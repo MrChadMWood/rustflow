@@ -23,7 +23,7 @@ class NativeBaselineGate(unittest.TestCase):
         )
         if result.returncode:
             raise AssertionError('LF-T001 native gate must build: ' + result.stderr)
-        cls.binary = ROOT / 'target/debug/xtask'
+        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/xtask'
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='rustflow-baseline-')
