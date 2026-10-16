@@ -2,9 +2,9 @@
 
 **Write authorization:** The user explicitly authorizes the agent to edit this file continuously to track progress. No approval is needed for ordinary status/handoff updates.
 
-**Active milestone:** M00
-**Active task:** LF-T002
-**Next action:** Resolve and inspect the exact identity/SQLite candidate dependency graph, test fail-closed incorporation decisions, and probe the actually linked SQLite source before native product incorporation.
+**Active milestone:** M01
+**Active task:** LF-T003
+**Next action:** Implement bounded native typed-value identity and passive sealed-record inspection against the independent golden corpus.
 **Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t001-bootstrap`.
 **Last product checkpoint:** No workflow runtime yet. Native developer gate source `2f24efb65b35` has a clean source-bound LF-T001 receipt.
 **Last packaging evidence:** [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md); this is not product evidence.
@@ -29,9 +29,9 @@ Run `python3 -B tools/project.py check-progress` after edits. Run normal `verify
 | Task | Title | Milestone | State | Scope | Dependencies | Decision gates | Exit receipt |
 |---|---|---|---|---|---|---|---|
 | LF-T001 | Import the baseline and establish the actual repository | M00 | DONE | core | none | none | qualification/tasks/LF-T001/2f24efb65b35/local-bootstrap/receipt.json |
-| LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | IN_PROGRESS | core | LF-T001 | none | — |
+| LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | DONE | core | LF-T001 | none | qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/receipt.json |
 | LF-T044 | Approve prospective performance acceptance | M09 | NOT_STARTED | core | LF-T001 | none | — |
-| LF-T003 | Native identity and passive manifest round trip | M01 | NOT_STARTED | core | LF-T001; LF-T002 | none | — |
+| LF-T003 | Native identity and passive manifest round trip | M01 | IN_PROGRESS | core | LF-T001; LF-T002 | none | — |
 | LF-T004 | Versioned command outcomes and offline history view | M01 | NOT_STARTED | core | LF-T003 | none | — |
 | LF-T005 | Qualify one metadata owner and durable empty workspace | M01 | NOT_STARTED | core | LF-T002; LF-T003; LF-T004 | none | — |
 | LF-T040 | Implement minimal source-bound receipts and fail-closed evidence joins | M01 | NOT_STARTED | core | LF-T003; LF-T004 | none | — |
@@ -105,12 +105,12 @@ Keep detailed meaning and affected IDs in [blocker_scope.json](docs/baseline/sup
 
 ## Current handoff — replace, do not append a daily journal
 
-**Implemented in the product:** No workflow runtime yet. LF-T001 completed: real Git binding, native development baseline gate, clean/corrupt-authority/duplicate-requirement process tests and preserved source validators.
+**Implemented in the product:** No workflow runtime yet. LF-T001 baseline/Git gate and LF-T002 internal candidate input slice complete. LF-T003 native identity/passive inspection is executing.
 
 **Current scope:** Bind the actual repository and inspect its existing state. Core implementation may proceed along reviewed prerequisites; optional/gated claims are not enabled by this archive.
 
 **Commands and evidence:** LF-T001 receipt above retains exact commands/stdout/stderr/source hashes. Prepared CPython 3.13.15 environment passes all 83 reference tests (initial system-Python run had 3 skips); developer suite passes 41 tests; fmt/Clippy/native gate/verify pass. Cargo test currently has no Rust unit cases; process-boundary tests live in the developer suite. Review: `docs/PROJECT_REVIEW.md`; dependency preparation: `docs/dependencies/development.md`.
 
-**Unresolved next dependency:** User authorized public dependency acquisition and project-local preparation after source/license/advisory review; see `docs/decisions/dependency-preparation.md`. LF-T002 must still produce actual inventory and qualification. Exact support, performance-protocol approval, source ownership/distribution and independent release review remain scoped gates.
+**Unresolved next dependency:** Exact 33-crate candidate inventory reviewed and clean-built offline; linked SQLite 3.53.2 source matches the bundled header, but operational WAL qualification remains LF-T005. New dependency/features changes need successor inventory. Exact support, performance-protocol approval, source ownership/distribution and independent release review remain scoped gates.
 
 **Next session reading:** AGENTS.md → this file → selected task lookup → exact D-sections and acceptance rows. Read the review report only where the active task needs the correction rationale.

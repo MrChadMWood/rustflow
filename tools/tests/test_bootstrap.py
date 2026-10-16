@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ class NativeBaselineGate(unittest.TestCase):
     def setUpClass(cls):
         result = subprocess.run(
             ['cargo', 'build', '--locked', '--offline', '-p', 'xtask'], cwd=ROOT,
+            env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')),
             capture_output=True, text=True, check=False,
         )
         if result.returncode:

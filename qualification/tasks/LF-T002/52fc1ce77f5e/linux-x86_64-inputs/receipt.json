@@ -1,0 +1,73 @@
+{
+  "task_id": "LF-T002",
+  "slice_complete": true,
+  "evidence_level": "E1",
+  "product_qualification": "NOT_RUN",
+  "source_revision": "52fc1ce77f5e3f5b4cfe666e9633e1c72cb0f795",
+  "executed_at": "2026-10-16T18:04:57.779120+00:00",
+  "raw_evidence": [
+    {
+      "path": "qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/observations.json",
+      "sha256": "6fed7e81f3957579aa405798360c4200316bb3d9f272fbf59382c47b35aaae8d",
+      "size_bytes": 10016,
+      "role": "observations"
+    },
+    {
+      "path": "qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/build-manifest.json",
+      "sha256": "16419cc44e39bad3b6bfd263090c822a408a70a73181f7567ba3a8d73dc8bf33",
+      "size_bytes": 1019,
+      "role": "build_manifest"
+    },
+    {
+      "path": "qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/fixture-manifest.json",
+      "sha256": "56227ece2b0fd9123f8472b8e84a931fe49ac512357a878cafa739cd0708bdc0",
+      "size_bytes": 386,
+      "role": "fixture_manifest"
+    },
+    {
+      "path": "qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/profile-manifest.json",
+      "sha256": "b4e5937aa940c843cd9ba941d9907ae6711eb27e7e906b18e7f2380953934720",
+      "size_bytes": 283,
+      "role": "profile_manifest"
+    }
+  ],
+  "reviewer": "OpenCode implementation agent; self-review only",
+  "review_decision": "Candidate input slice accepted",
+  "incorporation_scope": "Only the exact reviewed source/feature set for internal implementation; changed inputs require requalification.",
+  "acceptance_dispositions": {
+    "Q31": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-ENG-003": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-ENG-004": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-ENG-006": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-INT-007": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-SEC-014": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    },
+    "VT-VER-009": {
+      "verdict": "NOT_RUN",
+      "reason": "Candidate input slice only; full release/integration criterion not executed."
+    }
+  },
+  "limitations": [
+    "No public ownership/distribution/name clearance",
+    "No WAL or platform support qualification",
+    "No full transitive unsafe-code audit; inventory is lexical",
+    "Advisory results are the dated OSV response, not a guarantee of vulnerability absence"
+  ]
+}

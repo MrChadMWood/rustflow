@@ -1,0 +1,138 @@
+"""LF-T003 independent bytes and native passive-process boundary tests."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class NativeIdentity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli'],
+                                cwd=ROOT, env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')),
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError('Native inspector must build: ' + result.stderr)
+        cls.binary = ROOT / 'target/debug/flow'
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='rustflow-identity-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def call(self, operation, raw):
+        source = self.root / 'input'
+        source.write_bytes(raw)
+        before = source.read_bytes()
+        result = subprocess.run([str(self.binary), operation, str(source), '--profile',
+                                 str(ROOT / 'profiles/candidates/native-read.json'), '--candidate-profile'],
+                                cwd=self.root, env={'PATH': '/nonexistent'}, capture_output=True)
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(set(self.root.iterdir()), {source})
+        return result
+
+    def test_independent_golden_bytes(self):
+        vectors = json.loads((ROOT / 'docs/baseline/examples/identity-vectors.json').read_text())['vectors']
+        for vector in vectors:
+            with self.subTest(vector=vector['name']):
+                request = {'domain': vector['domain'], 'payload': vector['input']}
+                result = self.call('identity', json.dumps(request, ensure_ascii=False).encode())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = json.loads(result.stdout)
+                self.assertEqual(actual['record_id'], vector['content_id'])
+                self.assertEqual(actual['canonical_utf8_hex'], vector['canonical_utf8_hex'])
+
+    def test_typed_null_absence_and_numbers_stay_distinct(self):
+        values = [{'tag': 'null'}, {'tag': 'int', 'decimal': '1'},
+                  {'tag': 'f64', 'bits': '3ff0000000000000'},
+                  {'tag': 'f64', 'bits': '0000000000000000'},
+                  {'tag': 'f64', 'bits': '8000000000000000'},
+                  {'tag': 'bytes', 'base64url': ''}, {'tag': 'text', 'value': ''}]
+        ids = []
+        for value in values:
+            result = self.call('value', json.dumps(value).encode())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ids.append(json.loads(result.stdout)['record_id'])
+        self.assertEqual(len(set(ids)), len(values))
+        # Absence is an outer slot state and cannot impersonate a Value.
+        self.assertEqual(self.call('value', b'{"presence":"ABSENT"}').returncode, 2)
+
+    def test_malformed_and_coerced_values_reject(self):
+        for raw in [b'{"tag":"null","tag":"null"}', b'{"tag":"null","extra":1}',
+                    b'{"tag":"int","decimal":"-0"}', b'{"tag":"int","decimal":"01"}',
+                    b'{"tag":"f64","bits":"7ff0000000000000"}',
+                    b'{"tag":"bytes","base64url":"AB"}', b'{"tag":"bytes","base64url":"YQ="}',
+                    b'{"tag":"text","value":"\\ud800"}', b'{"tag":"int","decimal":1}',
+                    b'{"tag":"bool","value":1}', b'{"tag":"text","value":NaN}']:
+            with self.subTest(raw=raw):
+                result = self.call('value', raw)
+                self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_identifiers_normalize_before_uniqueness(self):
+        result = self.call('identifiers', '["é","é"]'.encode())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b'IDENTIFIER_COLLISION', result.stderr)
+
+    def test_sealed_definition_without_python_and_unknown_major(self):
+        payload = {'dag_id': 'empty', 'tasks': [], 'edges': [], 'component_lock_ids': [],
+                   'construction_observation_ids': [], 'parameters': {'tag': 'map', 'entries': {}},
+                   'schedule_id': None, 'partition_policy_ids': [], 'required_outputs': [],
+                   'operational_policy_id': 'policy:sha256:' + '1' * 64}
+        body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+        preimage = b'localflow\0' + struct.pack('>HH', 1, 10) + b'definition' + struct.pack('>Q', len(body)) + body
+        envelope = {'schema_version': 1, 'record_type': 'definition',
+                    'record_id': 'definition:sha256:' + hashlib.sha256(preimage).hexdigest(), 'payload': payload}
+        raw = b'lf/1\n' + json.dumps(envelope).encode()
+        result = self.call('inspect', raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), envelope)
+        self.assertEqual(self.call('inspect', raw.replace(b'empty', b'changed')).returncode, 2)
+        # The unsupported header wins even over an invalid/deep body.
+        future = self.call('inspect', b'lf/2\n' + b'[' * 10000)
+        self.assertEqual(future.returncode, 3)
+        self.assertIn(b'UNSUPPORTED_FORMAT', future.stderr)
+
+    def test_depth_and_node_limits_fail_before_success(self):
+        raw = b'{"domain":"result","payload":' + b'[' * 70 + b'0' + b']' * 70 + b'}'
+        self.assertEqual(self.call('identity', raw).returncode, 8)
+
+    def test_imported_contracts_remain_byte_identical(self):
+        provenance = json.loads((ROOT / 'contracts/provenance.json').read_text())
+        for destination, binding in provenance.items():
+            raw = (ROOT / destination).read_bytes()
+            self.assertEqual(raw, (ROOT / binding['source']).read_bytes())
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), binding['sha256'])
+
+    def test_nonempty_python_definition_is_passive_and_strict(self):
+        ref = lambda domain: domain + ':sha256:' + '1' * 64
+        task = {'path': 'group/task', 'implementation': {'kind': 'python', 'module': 'must_not_import',
+                'qualname': 'must_not_run', 'source_identity': ref('source_snapshot'), 'environment_id': ref('environment')},
+                'bindings': {'x': {'kind': 'literal', 'value': {'tag': 'int', 'decimal': '9'}}},
+                'outputs': [], 'control_rule': 'all_success',
+                'effect_contract': {'kind': 'OPAQUE', 'adapter_id': None, 'scope_id': None, 'dedup_contract_id': None},
+                'dependency_contract': {'mode': 'OPAQUE_NONCACHEABLE', 'code_ids': [], 'environment_id': ref('environment'),
+                                        'context_fields': [], 'scope_observation_ids': []},
+                'configuration': {'tag': 'map', 'entries': {}}, 'execution_policy_id': ref('policy'),
+                'resources': {'workers': '1', 'cpu_units': '1', 'memory_bytes': '1000', 'staging_bytes': '0', 'log_bytes': '0', 'external': {}},
+                'mapping_id': None, 'partition_policy_id': None, 'branch_contract_id': None,
+                'continuation_contract_id': None, 'required_validator_ids': []}
+        payload = {'dag_id': 'passive', 'tasks': [task], 'edges': [], 'component_lock_ids': [],
+                   'construction_observation_ids': [], 'parameters': {'tag': 'null'}, 'schedule_id': None,
+                   'partition_policy_ids': [], 'required_outputs': [], 'operational_policy_id': ref('policy')}
+
+        def sealed():
+            body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+            preimage = b'localflow\0' + struct.pack('>HH', 1, 10) + b'definition' + struct.pack('>Q', len(body)) + body
+            return b'lf/1\n' + json.dumps({'schema_version': 1, 'record_type': 'definition',
+                'record_id': 'definition:sha256:' + hashlib.sha256(preimage).hexdigest(), 'payload': payload}).encode()
+
+        result = self.call('inspect', sealed())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        task['implementation']['surprise_callback'] = 'not allowed'
+        self.assertEqual(self.call('inspect', sealed()).returncode, 2)

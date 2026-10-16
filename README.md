@@ -1,6 +1,6 @@
 # Rustflow — self-contained implementation project
 
-This workspace contains the finalized implementation design, authoritative source materials, complete work contracts, acceptance/traceability catalogs, reference schemas and fixtures, and developer checks. **Implementation is in progress; there is no qualified workflow runtime yet.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
+This workspace contains the finalized implementation design and the beginnings of the native implementation. **Native identity/conformance and passive sealed-definition inspection are implemented; workflow execution and release qualification remain incomplete.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
 
 ## Start
 
@@ -29,6 +29,17 @@ The first command verifies the **unchanged delivery**. Once implementation/progr
 `docs/baseline/` contains all **175 original archive members byte-for-byte**, including all five retained input artifacts, diagrams, schemas, SQL, identity/protocol fixtures, validators, historical review outputs and local source registers. No active source document has been replaced by a summary. Root navigation and task lookup keep that large reference set out of the agent's initial reading burden.
 
 ## Checks
+
+The first native product commands and their candidate format/profile are
+documented in [native records](docs/formats/native-record.md). After explicit
+dependency preparation, these run with the repository-local Cargo cache:
+
+```sh
+CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli
+target/debug/flow help
+target/debug/flow version
+CARGO_HOME="$PWD/.cargo-home" cargo test --workspace --locked --offline
+```
 
 The native development baseline gate is now implemented:
 

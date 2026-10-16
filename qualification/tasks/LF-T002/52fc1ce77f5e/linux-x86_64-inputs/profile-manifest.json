@@ -1,0 +1,9 @@
+{
+  "profile": "linux-x86_64-inputs",
+  "target": "x86_64-unknown-linux-gnu",
+  "scope": "INTERNAL_CANDIDATE_BUILD_ONLY",
+  "review": "docs/dependencies/native-review.md",
+  "approved_product_profile": false,
+  "wal_qualification": "NOT_RUN",
+  "distribution_clearance": "NOT_RUN"
+}
