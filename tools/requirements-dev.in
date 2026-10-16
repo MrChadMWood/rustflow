@@ -1,0 +1,2 @@
+# Development-only schema conformance; never an implicit runtime install.
+jsonschema

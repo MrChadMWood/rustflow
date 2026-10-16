@@ -3,6 +3,8 @@
 /dist/
 /.venv/
 /.venv-*/
+/.cache/
+/.cargo-home/
 __pycache__/
 *.py[cod]
 .pytest_cache/

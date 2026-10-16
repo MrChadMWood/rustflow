@@ -204,8 +204,9 @@ def baseline_errors(root: Path) -> list[str]:
 
 def run_baseline_validator(root: Path, script: str) -> dict:
     base = root / BASELINE
+    validator = Path(__file__).resolve().parents[1] / BASELINE / 'validation' / script
     result = subprocess.run(
-        [sys.executable, '-B', str(base / 'validation' / script), '--root', str(base)],
+        [sys.executable, '-B', str(validator), '--root', str(base)],
         cwd=root, capture_output=True, text=True, timeout=180, check=False,
     )
     try:
@@ -242,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     verify = commands.add_parser('verify', help='check frozen baseline, retained sources and live ledger')
     verify.add_argument('--delivery', action='store_true', help='also enforce the unchanged full delivery file set')
     commands.add_parser('check-progress', help='read-only structural checks on the writable todo.md')
+    commands.add_parser('baseline', help='verify frozen baseline and sources independently of live task state')
     task = commands.add_parser('task', help='show the exact baseline contract for one task')
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
@@ -287,12 +289,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError('A task has missing acceptance-register joins')
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return 0
-        errors = check_progress(root, tasks)
+        errors = [] if args.command == 'baseline' else check_progress(root, tasks)
         report = {'scope': 'DEVELOPER_WORKSPACE_STRUCTURE_ONLY', 'errors': errors,
                   'product_qualification': 'NOT_RUN'}
-        if args.command == 'verify':
+        if args.command in {'verify', 'baseline'}:
             errors.extend(baseline_errors(root))
-            if args.delivery:
+            if args.command == 'verify' and args.delivery:
                 errors.extend(check_manifest(root))
             if not errors:
                 report['baseline'] = run_baseline_validator(root, 'validate_package.py')

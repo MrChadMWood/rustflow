@@ -4,8 +4,8 @@
 
 **Active milestone:** M00
 **Active task:** LF-T001
-**Next action:** Run `python3 -B tools/project.py verify`, then inventory the selected repository and Git state without overwriting existing work.
-**Repository binding:** NOT_BOUND — perform LF-T001 in the actual target environment.
+**Next action:** Implement the LF-T001 native baseline entry point and exercise clean/corrupt-authority/duplicate-requirement fixtures against isolated copies.
+**Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t001-bootstrap`.
 **Last product checkpoint:** NONE_SUPPLIED; no native product build or qualification has been delivered.
 **Last packaging evidence:** [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md); this is not product evidence.
 **Design verdict at import:** READY_WITH_SCOPED_BLOCKERS. Current release readiness must follow actual evidence, not this historical label.
@@ -28,7 +28,7 @@ Run `python3 -B tools/project.py check-progress` after edits. Run normal `verify
 
 | Task | Title | Milestone | State | Scope | Dependencies | Decision gates | Exit receipt |
 |---|---|---|---|---|---|---|---|
-| LF-T001 | Import the baseline and establish the actual repository | M00 | NOT_STARTED | core | none | none | — |
+| LF-T001 | Import the baseline and establish the actual repository | M00 | IN_PROGRESS | core | none | none | — |
 | LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | NOT_STARTED | core | LF-T001 | none | — |
 | LF-T044 | Approve prospective performance acceptance | M09 | NOT_STARTED | core | LF-T001 | none | — |
 | LF-T003 | Native identity and passive manifest round trip | M01 | NOT_STARTED | core | LF-T001; LF-T002 | none | — |
@@ -105,12 +105,12 @@ Keep detailed meaning and affected IDs in [blocker_scope.json](docs/baseline/sup
 
 ## Current handoff — replace, do not append a daily journal
 
-**Implemented in the product:** Nothing yet; the archive adds only developer instructions, navigation and document-checking utilities. No LF-T task has been closed by packaging.
+**Implemented in the product:** No runtime yet. Full-project architecture/task review and byte-preserving Git import completed; LF-T001 bootstrap is executing.
 
 **Current scope:** Bind the actual repository and inspect its existing state. Core implementation may proceed along reviewed prerequisites; optional/gated claims are not enabled by this archive.
 
-**Commands and evidence:** Packaging-only checks are in `PACKAGING_VALIDATION.md`. Replace this paragraph with the latest real task commands, source binding and evidence references after implementation starts; do not overwrite historical baseline evidence.
+**Commands and evidence:** Initial `verify --delivery` PASS; `test-tools` 37/37 PASS; `test-baseline` incomplete (80 passed, 3 skipped: missing development-only jsonschema). Actual installed Rust/Cargo 1.98.1 and CPython 3.14.7 observed. Original Git whitespace findings are in frozen Markdown/CRLF catalogs and are preserved with their source bytes. Review: `docs/PROJECT_REVIEW.md`.
 
-**Unresolved next dependency:** LF-T001 must establish the actual root/Git/source facts. LF-T002 must qualify/authorize actual dependency/toolchain/license inputs before product incorporation. Existing performance/platform/license/name direction is already supplied and is not an unanswered preference.
+**Unresolved next dependency:** User authorized public dependency acquisition and project-local preparation after source/license/advisory review; see `docs/decisions/dependency-preparation.md`. LF-T002 must still produce actual inventory and qualification. Exact support, performance-protocol approval, source ownership/distribution and independent release review remain scoped gates.
 
 **Next session reading:** AGENTS.md → this file → selected task lookup → exact D-sections and acceptance rows. Read the review report only where the active task needs the correction rationale.

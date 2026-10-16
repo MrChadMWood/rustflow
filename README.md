@@ -1,6 +1,6 @@
 # Rustflow — self-contained implementation project
 
-This workspace contains the finalized implementation design, authoritative source materials, complete work contracts, acceptance/traceability catalogs, reference schemas and fixtures, and developer checks needed to begin implementation without the earlier chat. **At delivery, the native product has not been implemented or qualified.** The inherited design verdict remains `READY_WITH_SCOPED_BLOCKERS`.
+This workspace contains the finalized implementation design, authoritative source materials, complete work contracts, acceptance/traceability catalogs, reference schemas and fixtures, and developer checks. **Implementation is in progress; there is no qualified workflow runtime yet.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
 
 ## Start
 
@@ -29,6 +29,23 @@ The first command verifies the **unchanged delivery**. Once implementation/progr
 `docs/baseline/` contains all **175 original archive members byte-for-byte**, including all five retained input artifacts, diagrams, schemas, SQL, identity/protocol fixtures, validators, historical review outputs and local source registers. No active source document has been replaced by a summary. Root navigation and task lookup keep that large reference set out of the agent's initial reading burden.
 
 ## Checks
+
+The native development baseline gate is now implemented:
+
+```sh
+cargo run --locked --offline -p xtask -- baseline
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+```
+
+It preserves the reviewed Python validators and does not issue product
+qualification. The isolated schema-test environment is prepared as documented
+in [development dependencies](docs/dependencies/development.md). Use its explicit
+interpreter for the complete reference suite:
+
+```sh
+.venv-dev/bin/python -B tools/project.py test-baseline
+```
 
 ```sh
 python3 -B tools/project.py check-progress

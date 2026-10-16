@@ -23,6 +23,7 @@ All commands below are invoked from the project root and never install software,
 | `python3 -B tools/project.py verify --delivery` | For a fresh extraction: check the complete delivery file set, frozen baseline seal, original-source preservation, static joins and live ledger structure. Intentional project changes make the delivery seal stale. |
 | `python3 -B tools/project.py verify` | Day-to-day: verify the immutable baseline/source bindings and current ledger structure; allow normal implementation/progress changes outside the baseline. |
 | `python3 -B tools/project.py check-progress` | Check all baseline task IDs, immutable joins, state/header shape, prerequisite completion, and evidence-path existence. It does not approve decisions or qualify results. |
+| `cargo run --locked --offline -p xtask -- baseline` | Implemented native developer entry point for frozen baseline/source checks; uses Python, never launches a workflow. `--root PATH` selects data only; `--python EXECUTABLE` selects the prepared developer interpreter. |
 | `python3 -B tools/project.py task LF-T001 --tests` | Print the exact selected task plus all corresponding acceptance rows. Unknown IDs and missing joins fail. Omit `--tests` for just the task contract. |
 | `python3 -B tools/project.py doctor` | Show the real local root, interpreter and available tool paths. Presence is not a version pin, required runtime dependency, supported target or qualification. |
 | `python3 -B tools/project.py test-tools` | Run the developer-helper tests, including deliberately invalid ledger/seal states and incomplete-suite controls. |
@@ -35,7 +36,7 @@ python3 -B docs/baseline/validation/validate_package.py --root docs/baseline
 python3 -B docs/baseline/validation/verify_sources.py --root docs/baseline
 ```
 
-The helper intentionally adds no product `flow` command. Return code 0 means the named document/developer check completed successfully; 1 indicates failed structure/integrity checks; 2 indicates an invalid command/input/environment or incomplete/failed test suite. Read the specific result rather than assuming any nonzero exit demonstrates the intended negative control.
+The helper intentionally adds no product `flow` command. Return code 0 means the named document/developer check completed successfully; 1 indicates failed structure/integrity checks; 2 indicates an invalid command/input/environment or incomplete/failed test suite. `python3 -B tools/project.py baseline` checks the frozen baseline independently of live progress. The xtask baseline command preserves these outcomes. Read the specific result rather than assuming any nonzero exit demonstrates the intended negative control.
 
 The helper is authored for Python 3.10+ and exercised for this packaging delivery on the interpreter recorded in `PACKAGING_VALIDATION.md`; other interpreters are not thereby qualified product targets. Normal verification uses the standard library only. The inherited schema tests use the development-only `jsonschema` package. It was available in this packaging environment, but is not vendored. If absent in a new environment, use the authorized development dependency-preparation process, record the actual version, and rerun; the helper will not silently install it or count skipped schema tests as passes. `-B` keeps bytecode caches out of the sealed source tree.
 
