@@ -48,6 +48,10 @@ pub fn hex(bytes: &[u8]) -> String {
     text
 }
 
+pub fn blob_digest(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(bytes)))
+}
+
 struct BoundedBytes {
     bytes: Vec<u8>,
     maximum: usize,

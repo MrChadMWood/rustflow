@@ -26,7 +26,7 @@ All commands below are invoked from the project root and never install software,
 | `cargo run --locked --offline -p xtask -- baseline` | Implemented native developer entry point for frozen baseline/source checks; uses Python, never launches a workflow. `--root PATH` selects data only; `--python EXECUTABLE` selects the prepared developer interpreter. |
 | `python3 -B tools/project.py task LF-T001 --tests` | Print the exact selected task plus all corresponding acceptance rows. Unknown IDs and missing joins fail. Omit `--tests` for just the task contract. |
 | `python3 -B tools/project.py doctor` | Show the real local root, interpreter and available tool paths. Presence is not a version pin, required runtime dependency, supported target or qualification. |
-| `python3 -B tools/project.py test-tools` | Run the developer-helper tests, including deliberately invalid ledger/seal states and incomplete-suite controls. |
+| `.venv-dev/bin/python -B tools/project.py test-tools` | Run developer-helper and native boundary/schema tests, including invalid ledger/seal states and incomplete-suite controls. Requires the explicitly prepared dev environment and native toolchain. |
 | `python3 -B tools/project.py test-baseline` | Check baseline integrity, then run the inherited document/schema/reference suite. Failures, errors, skips, expected failures, unexpected successes or an empty suite do not return success. |
 
 Direct inherited checks remain available with correct relocated paths:

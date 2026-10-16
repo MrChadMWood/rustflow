@@ -3,10 +3,10 @@
 **Write authorization:** The user explicitly authorizes the agent to edit this file continuously to track progress. No approval is needed for ordinary status/handoff updates.
 
 **Active milestone:** M01
-**Active task:** LF-T003
-**Next action:** Implement bounded native typed-value identity and passive sealed-record inspection against the independent golden corpus.
+**Active task:** LF-T004
+**Next action:** Implement versioned command-result envelopes and cut-bound paged offline history, preserving failed domain outcomes during successful inspection.
 **Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t001-bootstrap`.
-**Last product checkpoint:** No workflow runtime yet. Native developer gate source `2f24efb65b35` has a clean source-bound LF-T001 receipt.
+**Last product checkpoint:** `2bcb3004d9a5`: native identity and passive sealed-definition inspection; LF-T003 receipt below. No workflow runtime or release qualification yet.
 **Last packaging evidence:** [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md); this is not product evidence.
 **Design verdict at import:** READY_WITH_SCOPED_BLOCKERS. Current release readiness must follow actual evidence, not this historical label.
 
@@ -31,8 +31,8 @@ Run `python3 -B tools/project.py check-progress` after edits. Run normal `verify
 | LF-T001 | Import the baseline and establish the actual repository | M00 | DONE | core | none | none | qualification/tasks/LF-T001/2f24efb65b35/local-bootstrap/receipt.json |
 | LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | DONE | core | LF-T001 | none | qualification/tasks/LF-T002/52fc1ce77f5e/linux-x86_64-inputs/receipt.json |
 | LF-T044 | Approve prospective performance acceptance | M09 | NOT_STARTED | core | LF-T001 | none | — |
-| LF-T003 | Native identity and passive manifest round trip | M01 | IN_PROGRESS | core | LF-T001; LF-T002 | none | — |
-| LF-T004 | Versioned command outcomes and offline history view | M01 | NOT_STARTED | core | LF-T003 | none | — |
+| LF-T003 | Native identity and passive manifest round trip | M01 | DONE | core | LF-T001; LF-T002 | none | qualification/tasks/LF-T003/2bcb3004d9a5/native-read-candidate/receipt.json |
+| LF-T004 | Versioned command outcomes and offline history view | M01 | IN_PROGRESS | core | LF-T003 | none | — |
 | LF-T005 | Qualify one metadata owner and durable empty workspace | M01 | NOT_STARTED | core | LF-T002; LF-T003; LF-T004 | none | — |
 | LF-T040 | Implement minimal source-bound receipts and fail-closed evidence joins | M01 | NOT_STARTED | core | LF-T003; LF-T004 | none | — |
 | LF-T052 | Bounded redb alternate-store decision | M10 | NOT_STARTED | conditional | LF-T002; LF-T003; LF-T004 | none | — |
@@ -105,7 +105,7 @@ Keep detailed meaning and affected IDs in [blocker_scope.json](docs/baseline/sup
 
 ## Current handoff — replace, do not append a daily journal
 
-**Implemented in the product:** No workflow runtime yet. LF-T001 baseline/Git gate and LF-T002 internal candidate input slice complete. LF-T003 native identity/passive inspection is executing.
+**Implemented in the product:** LF-T001–003 slices complete: baseline/Git gate, reviewed native inputs, bounded typed-value identities and passive definition inspection. All 8 golden vectors match; future header rejects after five bytes; no Python/project import. LF-T004 is executing.
 
 **Current scope:** Bind the actual repository and inspect its existing state. Core implementation may proceed along reviewed prerequisites; optional/gated claims are not enabled by this archive.
 

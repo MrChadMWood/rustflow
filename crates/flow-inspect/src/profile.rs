@@ -6,7 +6,14 @@ use flow_model::{Error, Limits, identity, json, value};
 use serde_json::Value;
 use std::io::Read;
 
-pub fn load(reader: impl Read, allow_candidate: bool) -> Result<Limits, Error> {
+#[derive(Debug)]
+pub struct ReadProfile {
+    pub limits: Limits,
+    pub query_rows: usize,
+    pub query_bytes: usize,
+}
+
+pub fn load(reader: impl Read, allow_candidate: bool) -> Result<ReadProfile, Error> {
     // Bootstrap caps bound parsing the limit document itself; they are protocol
     // admission ceilings, not user workload defaults or approved runtime limits.
     let bootstrap = Limits {
@@ -132,11 +139,17 @@ pub fn load(reader: impl Read, allow_candidate: bool) -> Result<Limits, Error> {
     {
         return Err(Error("UNSUPPORTED_PROFILE"));
     }
+    let query_rows = number(&limits["query_rows"], true)?;
+    let query_bytes = number(&limits["query_bytes"], true)?;
     let supplied = object
         .remove("profile_id")
         .ok_or(Error("INVALID_PROFILE"))?;
     if supplied.as_str() != Some(&identity::content_id("profile", &profile, bootstrap)?) {
         return Err(Error("PROFILE_IDENTITY_MISMATCH"));
     }
-    Ok(resolved)
+    Ok(ReadProfile {
+        limits: resolved,
+        query_rows,
+        query_bytes,
+    })
 }

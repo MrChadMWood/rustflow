@@ -23,7 +23,7 @@ fn candidate_profile_is_explicit_and_complete() {
     let raw = include_bytes!("../../../profiles/candidates/native-read.json");
     assert!(profile::load(raw.as_slice(), false).is_err());
     let bounds = profile::load(raw.as_slice(), true).unwrap();
-    assert_eq!(bounds.bytes, 1_048_576);
+    assert_eq!(bounds.limits.bytes, 1_048_576);
     let mut incomplete: serde_json::Value = serde_json::from_slice(raw).unwrap();
     incomplete["limits"]
         .as_object_mut()

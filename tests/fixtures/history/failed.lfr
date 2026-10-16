@@ -1,0 +1,17 @@
+lf/1
+{
+  "schema_version": 1,
+  "run_id": "run:r128:11111111111111111111111111111111",
+  "outcomes": {
+    "execution": "FAILED",
+    "required_outputs": "MISSING",
+    "checks": "NOT_RUN",
+    "publication": "NOT_PUBLISHED",
+    "shutdown": "QUIESCENT"
+  },
+  "events": [
+    {"sequence": "1", "kind": "ATTEMPT_STARTED", "entity_id": "attempt:r128:22222222222222222222222222222222", "message": "Synthetic logical history fixture, not a runtime receipt"},
+    {"sequence": "2", "kind": "ATTEMPT_FAILED", "entity_id": "attempt:r128:22222222222222222222222222222222", "message": "Expected synthetic failure retained for outcome-separation testing"},
+    {"sequence": "3", "kind": "SHUTDOWN_OBSERVED", "entity_id": "run:r128:11111111111111111111111111111111", "message": "Synthetic quiescent observation; no physical process claim"}
+  ]
+}

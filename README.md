@@ -1,6 +1,6 @@
 # Rustflow — self-contained implementation project
 
-This workspace contains the finalized implementation design and the beginnings of the native implementation. **Native identity/conformance and passive sealed-definition inspection are implemented; workflow execution and release qualification remain incomplete.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
+This workspace contains the finalized implementation design and the beginnings of the native implementation. **Native identity/conformance, passive sealed-definition inspection, versioned command results and paged logical-history inspection are implemented; workflow execution and release qualification remain incomplete.** Current status is in [todo.md](todo.md); the initial codebase review is in [docs/PROJECT_REVIEW.md](docs/PROJECT_REVIEW.md).
 
 ## Start
 
@@ -41,6 +41,15 @@ target/debug/flow version
 CARGO_HOME="$PWD/.cargo-home" cargo test --workspace --locked --offline
 ```
 
+Try the explicitly synthetic offline history example:
+
+```sh
+target/debug/flow history tests/fixtures/history/failed.lfr --profile profiles/candidates/native-read.json --candidate-profile --limit 2 --json
+```
+
+The read operation succeeds while retaining `execution: FAILED` in its domain
+outcomes. See [command results](docs/formats/command-result.md).
+
 The native development baseline gate is now implemented:
 
 ```sh
@@ -60,11 +69,11 @@ interpreter for the complete reference suite:
 
 ```sh
 python3 -B tools/project.py check-progress
-python3 -B tools/project.py test-tools
-python3 -B tools/project.py test-baseline
+.venv-dev/bin/python -B tools/project.py test-tools
+.venv-dev/bin/python -B tools/project.py test-baseline
 ```
 
-Verification and task lookup use Python's standard library. The full inherited reference suite additionally needs the development-only `jsonschema` package; absence produces a nonzero incomplete result, not a pass. Nothing installs it automatically. [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md) records the checks actually run for this delivery.
+Verification and task lookup use Python's standard library. The full reference and native command-schema suites additionally need the prepared development-only `jsonschema` package; absence produces a nonzero result. Nothing installs it automatically. [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md) records historical packaging checks; current task receipts are linked from `todo.md`.
 
 **Self-contained scope:** project instructions, design/source context, implementation contracts, fixtures and supplied evidence are local. This is not a prebuilt product or an air-gapped vendor bundle. Product dependencies/toolchains, target hosts and any selected external-system access still have to be acquired/authorized and qualified through the existing tasks. The source package supplied no product repository or resolved product lockfiles; none are fabricated here.
 

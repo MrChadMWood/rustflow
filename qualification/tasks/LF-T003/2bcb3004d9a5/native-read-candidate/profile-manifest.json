@@ -1,0 +1,6 @@
+{
+  "path": "profiles/candidates/native-read.json",
+  "sha256": "59884c0165dcc3e4ced2c315fa7b437a8736e4c8bd32f3edcdba4c0a1f83748a",
+  "scope": "CANDIDATE_UNQUALIFIED",
+  "runtime_platform_qualification": "NOT_RUN"
+}

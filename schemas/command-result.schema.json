@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:localflow:command-result:1",
+  "title": "Candidate native command result; operation and domain outcomes are independent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command_id", "operation", "operation_status", "error", "outcomes", "data"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command_id": {"anyOf": [{"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"}, {"type": "null"}]},
+    "operation": {"enum": ["help", "version", "capabilities", "inspect", "identity", "value", "identifiers", "history", "unknown"]},
+    "operation_status": {"enum": ["OK", "INVALID", "UNSUPPORTED", "BLOCKED", "FAILED", "UNCERTAIN", "CONFLICT", "RESOURCE_LIMIT", "CANCELED", "IO"]},
+    "error": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]},
+    "outcomes": {"$ref": "#/$defs/outcomes"},
+    "data": true
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"operation_status": {"const": "OK"}}},
+      "then": {"properties": {"error": {"type": "null"}, "command_id": {"type": "string"}}},
+      "else": {"properties": {"error": {"$ref": "#/$defs/error"}, "data": {"type": "null"}}}
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "category", "message", "source_spans", "entity_ids", "retry_advice", "cause_codes", "incident_id"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 128},
+        "category": {"enum": ["INVALID", "UNSUPPORTED", "BLOCKED", "FAILED", "UNCERTAIN", "CONFLICT", "RESOURCE_LIMIT", "CANCELED", "IO"]},
+        "message": {"type": "string", "maxLength": 256},
+        "source_spans": {"type": "array", "maxItems": 0},
+        "entity_ids": {"type": "array", "maxItems": 0},
+        "retry_advice": {"const": "NO_AUTOMATIC_RETRY"},
+        "cause_codes": {"type": "array", "maxItems": 0},
+        "incident_id": {"type": "null"}
+      }
+    },
+    "outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "required_outputs", "checks", "publication", "shutdown"],
+      "properties": {
+        "execution": {"enum": ["NOT_APPLICABLE", "NOT_RUN", "RUNNING", "SUCCEEDED", "FAILED", "BLOCKED", "CANCELED", "UNCERTAIN"]},
+        "required_outputs": {"enum": ["NOT_APPLICABLE", "NOT_RUN", "COMPLETE", "MISSING", "UNKNOWN"]},
+        "checks": {"enum": ["NOT_APPLICABLE", "NOT_RUN", "PASS", "FAIL", "ERROR"]},
+        "publication": {"enum": ["NOT_APPLICABLE", "NOT_RUN", "NOT_PUBLISHED", "PUBLISHED", "BLOCKED", "CONFLICT", "UNCERTAIN"]},
+        "shutdown": {"enum": ["NOT_APPLICABLE", "NOT_RUN", "QUIESCENT", "PENDING", "SHUTDOWN_UNRESOLVED"]}
+      }
+    }
+  }
+}

@@ -71,9 +71,10 @@ parsing itself has fixed 64 KiB/16-depth/2048-node admission ceilings. Native
 record parsing supports depth at most 64, rejects zero bounds, and enforces
 encoded bytes, parsed nodes, canonical output size and integer digit limits.
 
-Errors currently print stable codes to stderr: invalid input 2, unsupported 3,
-resource exhaustion 8, I/O 10. Versioned command-result/outcome envelopes are
-LF-T004. The standalone transport and profile policy are implementation details
+Without `--json`, errors print stable codes to stderr: invalid input 2,
+unsupported 3, resource exhaustion 8, I/O 10. With `--json`, the implemented
+[versioned command envelope](command-result.md) preserves operation/domain
+outcome separation. The standalone transport and profile policy are implementation details
 to review with frontend parity before public freeze.
 
 Imported schemas and identity vectors retain byte parity and provenance in

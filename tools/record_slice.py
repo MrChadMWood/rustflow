@@ -13,7 +13,7 @@ import sys
 from dependencies import sha
 
 ROOT = Path(__file__).resolve().parents[1]
-SLICE_TESTS = {'LF-T003': 'test_identity_cli.py'}
+SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py'}
 
 
 def main():
@@ -62,7 +62,8 @@ def main():
         write('fixture-manifest.json', {'tests': SLICE_TESTS[args.task],
             'golden_sha256': sha(ROOT / 'contracts/identity-vectors.json'),
             'schema_provenance_sha256': sha(ROOT / 'contracts/provenance.json'),
-            'initial_red': 'Before the implementation, Cargo rejected package flow-cli as nonexistent.',
+            'initial_red': ('Before the implementation, Cargo rejected package flow-cli as nonexistent.' if args.task == 'LF-T003'
+                            else 'Before implementation, history/capabilities returned UNSUPPORTED_COMMAND; five named boundary tests failed.'),
             'cleanup': 'Native process tests compare source bytes and exact directory contents; temporary directories cleaned.'}, 'fixture_manifest'),
         write('profile-manifest.json', {'path': 'profiles/candidates/native-read.json',
             'sha256': sha(ROOT / 'profiles/candidates/native-read.json'), 'scope': 'CANDIDATE_UNQUALIFIED',

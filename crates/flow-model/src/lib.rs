@@ -1,6 +1,7 @@
 //! Pure, bounded interchange and identity primitives. No execution authority.
 #![forbid(unsafe_code)]
 
+pub mod command;
 pub mod definition;
 pub mod identity;
 pub mod json;
