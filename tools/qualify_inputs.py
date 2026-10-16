@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 from dependencies import incorporation_errors, linked_sqlite_errors, sha
@@ -38,13 +40,25 @@ def main():
             errors.append('SOURCE_MISSING: ' + name)
             continue
         base = matches[0]
-        checksums = json.loads((base / '.cargo-checksum.json').read_text())
         archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
-        if sha(archive) != package['sha256'] or checksums['package'] != package['sha256']:
+        if sha(archive) != package['sha256']:
             errors.append('SOURCE_ARCHIVE_CHANGED: ' + name)
-        for filename, expected in checksums['files'].items():
-            if sha(base / filename) != expected:
-                errors.append('SOURCE_FILE_CHANGED: ' + name + '/' + filename)
+        # Registry extraction is not guaranteed to contain the vendoring-only
+        # .cargo-checksum.json file. Compare to the actual locked crate archive.
+        with tarfile.open(archive, 'r:gz') as bundle:
+            for member in bundle:
+                if member.isdir():
+                    continue
+                relative = Path(member.name)
+                if (not member.isfile() or relative.is_absolute() or '..' in relative.parts
+                        or relative.parts[0] != f'{name}-{version}'):
+                    errors.append('UNSUPPORTED_SOURCE_MEMBER: ' + member.name)
+                    continue
+                file = base.joinpath(*relative.parts[1:])
+                with bundle.extractfile(member) as stream:
+                    expected = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if file.is_symlink() or sha(file) != expected:
+                    errors.append('SOURCE_FILE_CHANGED: ' + member.name)
         if package['license'] not in policy['licenses']:
             errors.append('LICENSE_POLICY_CHANGED: ' + name)
         for filename, digest in package['build_scripts'].items():

@@ -6,5 +6,12 @@
   "observation": "format!(\"{:x}\", Sha256::digest(b\"abc\")) does not compile with sha2 0.11.1: its Array output does not implement LowerHex.",
   "disposition": "Correct probe formatting to encode individual digest bytes; retain selected source versions and features. No candidate switch or loosened hash oracle.",
   "initial_boundary_red": "Five test_dependencies cases errored before tools/dependencies.py existed.",
-  "product_qualification": "NOT_RUN"
+  "product_qualification": "NOT_RUN",
+  "qualification_harness_failure": {
+    "source_revision": "1087091",
+    "command": ".venv-dev/bin/python -B tools/qualify_inputs.py",
+    "exit_code": 1,
+    "observation": "FileNotFoundError: registry extraction has no .cargo-checksum.json. That is a vendored-source convention, not a valid assumption about this Cargo registry cache.",
+    "correction": "Compare every extracted source file directly against the checksum-verified .crate archive without extracting it. No source bytes changed."
+  }
 }
