@@ -1,0 +1,7 @@
+{
+  "tests": "test_history_cli.py",
+  "golden_sha256": "2b6412f8e83f50b77eee59dc59ff182364c8036cf485e583fe74b8b5247df570",
+  "schema_provenance_sha256": "4484ed5bc231b9cfddf8fa0536461fb39c48bbc6180620bfa2b9d298394c1e12",
+  "initial_red": "Before implementation, history/capabilities returned UNSUPPORTED_COMMAND; five named boundary tests failed.",
+  "cleanup": "Native process tests compare source bytes and exact directory contents; temporary directories cleaned."
+}
