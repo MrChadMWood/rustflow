@@ -1,4 +1,12 @@
 {
+  "schemas/message-payload-contracts.json": {
+    "source": "docs/baseline/schemas/message-payload-contracts.json",
+    "sha256": "333460260d0afc97ff0e771d7f3a2cb846e9e4e669d2621efa23567443de09aa"
+  },
+  "schemas/worker-envelope.schema.json": {
+    "source": "docs/baseline/schemas/worker-envelope.schema.json",
+    "sha256": "9adb91675fadf32041eda8d3d7c433d416d08f7548d72355d1b90f2f1c61b8ad"
+  },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
     "sha256": "6469c33acb36ef1f30ff089bce1382559e4c56076d34ec68626b83e608192118",

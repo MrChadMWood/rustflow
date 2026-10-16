@@ -16,13 +16,14 @@ from dependencies import sha
 from project import local_path
 
 ROOT = Path(__file__).resolve().parents[1]
-SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py', 'LF-T005': 'test_store_cli.py'}
+SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py', 'LF-T005': 'test_store_cli.py',
+               'LF-T006': 'crates/flow-runtime/tests/ipc.rs'}
 
 
-def archive_binary(binary):
+def archive_binary(binary, name='flow'):
     binary = local_path(ROOT, binary.relative_to(ROOT).as_posix())
     digest = sha(binary)
-    destination = local_path(ROOT, f'qualification/raw/builds/{digest}/flow')
+    destination = local_path(ROOT, f'qualification/raw/builds/{digest}/{name}')
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
         shutil.copyfile(binary, destination)
@@ -46,9 +47,12 @@ def main():
         raise SystemExit('Commit product source first; unexpected tracked/untracked changes remain.')
     dirty = '\n'.join(entries)
     storage = args.task == 'LF-T005'
+    partial = args.task == 'LF-T006'
     profile_path = 'profiles/candidates/storage-linux.json' if storage else 'profiles/candidates/native-read.json'
     profile_name = 'linux-x86_64-btrfs-store' if storage else 'native-read-candidate'
-    out = ROOT / 'qualification/tasks' / args.task / revision[:12] / profile_name
+    if partial:
+        profile_path, profile_name = 'profiles/candidates/ipc-boundary.json', 'ipc-and-namespace-candidate'
+    out = ROOT / ('qualification/progress' if partial else 'qualification/tasks') / args.task / revision[:12] / profile_name
     if out.exists():
         raise SystemExit('Refusing to overwrite prior evidence.')
     # Preserve the previous observed local build before future compilation can
@@ -61,7 +65,8 @@ def main():
         ['cargo', 'fmt', '--all', '--', '--check'],
         ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--offline', '--', '-D', 'warnings'],
         ['cargo', 'test', '--workspace', '--locked', '--offline'],
-        [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-p', SLICE_TESTS[args.task], '-v'],
+        (['cargo','test','--locked','--offline','-p','flow-runtime','--test','ipc'] if partial else
+         [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-p', SLICE_TESTS[args.task], '-v']),
         [sys.executable, '-B', 'tools/project.py', 'test-tools'],
         [sys.executable, '-B', 'tools/project.py', 'test-baseline'],
         [sys.executable, '-B', 'tools/project.py', 'verify'],
@@ -70,10 +75,17 @@ def main():
         commands.insert(0, [sys.executable, '-B', 'tools/dependencies.py', 'check',
             'qualification/candidates/storage-inputs/workspace-inventory.json', '--manifest', 'Cargo.toml',
             '--policy', 'docs/dependencies/native-policy.json'])
+    if partial:
+        commands.insert(0,[sys.executable,'-B','tools/dependencies.py','check',
+            'qualification/candidates/supervisor/workspace-inventory.json','--manifest','Cargo.toml',
+            '--policy','docs/dependencies/native-policy.json'])
     results = []
+    test_artifacts = []
     with tempfile.TemporaryDirectory(prefix='slice-observations-', dir=ROOT / 'target') as temporary:
         env['CARGO_TARGET_DIR'] = str(Path(temporary) / 'clean-build')
         env['CARGO_INCREMENTAL'] = '0'
+        if partial:
+            commands.append([sys.executable,'-B','tools/probe_containment.py','--out',str(Path(temporary)/'containment.json')])
         for index, command in enumerate(commands):
             packet = Path(temporary) / f'{index}.json'
             command_env = dict(env, RUSTFLOW_TEST_EVIDENCE=str(packet))
@@ -85,8 +97,17 @@ def main():
                 observation['exit_code'] = 2
                 observation['evidence_error'] = 'Required native boundary observations missing'
             results.append(observation)
+        if partial and (Path(temporary)/'containment.json').is_file():
+            results[-1]['containment_candidate'] = json.loads((Path(temporary)/'containment.json').read_text())
         binary = Path(env['CARGO_TARGET_DIR']) / 'debug/flow'
         artifact = archive_binary(binary) if binary.is_file() else None
+        if partial:
+            for stem in ('ipc', 'worker'):
+                matches = [path for path in (Path(env['CARGO_TARGET_DIR'])/'debug/deps').glob(stem+'-*')
+                           if path.is_file() and not path.suffix and os.access(path,os.X_OK)]
+                if len(matches) != 1:
+                    raise ValueError('Expected one executed native test binary: ' + stem)
+                test_artifacts.append(archive_binary(matches[0],stem+'-tests'))
     final_entries = [entry for entry in subprocess.check_output(
         ['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0') if entry]
     source_errors = [entry for entry in final_entries if not (
@@ -114,13 +135,17 @@ def main():
             'build_environment': 'PATH, HOME, repository CARGO_HOME/TMPDIR; fresh CARGO_TARGET_DIR with CARGO_INCREMENTAL=0; no inherited overrides',
             'source_files': source, 'cargo_lock_sha256': sha(ROOT / 'Cargo.lock'),
             'binary_sha256': artifact['sha256'] if artifact else None, 'binary_artifact': artifact,
+            'native_test_artifacts': test_artifacts,
             'cargo_home': '.cargo-home', 'clean_build': True,
             'rustc': subprocess.check_output(['rustc', '--version', '--verbose'], cwd=ROOT, env=env, text=True),
             'python': sys.version, 'host': platform.platform()}, 'build_manifest'),
         write('fixture-manifest.json', {'tests': SLICE_TESTS[args.task],
+            'worker_vectors_sha256': sha(ROOT / 'contracts/worker-vectors.json') if partial else None,
+            'ipc_negative_fixture_overrides': {'deadline_ms':[30,35],'total_bytes':'one encoded frame'} if partial else None,
             'golden_sha256': sha(ROOT / 'contracts/identity-vectors.json'),
             'schema_provenance_sha256': sha(ROOT / 'contracts/provenance.json'),
-            'initial_red': ('See qualification/candidates/storage-inputs/development-failures.json' if storage else
+            'initial_red': ('cargo test -p flow-runtime --test ipc rejected the absent flow-runtime package before implementation.' if partial else
+                            'See qualification/candidates/storage-inputs/development-failures.json' if storage else
                             'Before the implementation, Cargo rejected package flow-cli as nonexistent.' if args.task == 'LF-T003'
                             else 'Before implementation, history/capabilities returned UNSUPPORTED_COMMAND; five named boundary tests failed.'),
             'cleanup': 'Native process tests compare source bytes and exact directory contents; temporary directories cleaned.'}, 'fixture_manifest'),
@@ -131,10 +156,13 @@ def main():
     ]
     tasks = json.loads((ROOT / 'docs/baseline/supporting/work_item_contracts.json').read_text())['tasks']
     task = next(t for t in tasks if t['task_id'] == args.task)
-    write('receipt.json', {'task_id': args.task, 'slice_complete': ok, 'evidence_level': 'E2' if storage else 'E1',
+    write('receipt.json', {'task_id': args.task, 'slice_complete': ok and not partial, 'checks_passed':ok,
+        'scope': 'IPC_FOUNDATION_AND_CONTAINMENT_PROBE_ONLY' if partial else 'TASK_SLICE',
+        'evidence_level': 'E2' if storage else 'E1',
         'source_revision': revision, 'source_sha256': source_sha, 'executed_at': datetime.now(timezone.utc).isoformat(),
         'reviewer': 'OpenCode implementation agent; self-review only',
-        'review_decision': 'Slice accepted' if ok else 'Slice failed', 'raw_evidence': raw,
+        'review_decision': ('Partial progress; LF-T006 launch/lifecycle exit remains unmet' if partial else
+                            'Slice accepted' if ok else 'Slice failed'), 'raw_evidence': raw,
         'product_qualification': 'PARTIAL_COMPONENT_ONLY',
         'acceptance_dispositions': {case: {'verdict': 'NOT_RUN',
             'reason': 'Slice boundary exercised; full frontend/runtime/target procedure and public freeze remain outstanding.'}

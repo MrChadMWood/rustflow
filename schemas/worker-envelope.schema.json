@@ -1,0 +1,1606 @@
+{
+  "type": "object",
+  "properties": {
+    "major": {
+      "const": 1
+    },
+    "minor": {
+      "const": 0
+    },
+    "type": {
+      "enum": [
+        "HELLO",
+        "ACCEPT",
+        "EXECUTE_PERMISSION",
+        "EFFECT_PERMISSION",
+        "OUTPUT_DECLARED",
+        "EFFECT_INTENT_REQUEST",
+        "EFFECT_OBSERVATION",
+        "DEFERRED",
+        "COMPLETION_PROPOSED",
+        "COMMIT_ACK",
+        "CANCEL",
+        "SHUTDOWN"
+      ]
+    },
+    "channel_id": {
+      "type": "string",
+      "pattern": "^channel:r128:[0-9a-f]{32}$"
+    },
+    "incarnation": {
+      "type": "string",
+      "pattern": "^incarnation:r128:[0-9a-f]{32}$"
+    },
+    "owner_generation": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run:r128:[0-9a-f]{32}$"
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^attempt:r128:[0-9a-f]{32}$"
+    },
+    "segment_id": {
+      "type": "string",
+      "pattern": "^segment:r128:[0-9a-f]{32}$"
+    },
+    "task_path": {
+      "type": "string"
+    },
+    "message_id": {
+      "type": "string",
+      "pattern": "^message:[s]ha256:[0-9a-f]{64}$"
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "payload": {
+      "$ref": "#/$defs/Value"
+    }
+  },
+  "required": [
+    "major",
+    "minor",
+    "type",
+    "channel_id",
+    "incarnation",
+    "owner_generation",
+    "run_id",
+    "attempt_id",
+    "segment_id",
+    "task_path",
+    "message_id",
+    "sequence",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:localflow:design:worker:1",
+  "$defs": {
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "null"
+            }
+          },
+          "required": [
+            "tag"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "tag",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "int"
+            },
+            "decimal": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            }
+          },
+          "required": [
+            "tag",
+            "decimal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "f64"
+            },
+            "bits": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            }
+          },
+          "required": [
+            "tag",
+            "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "bytes"
+            },
+            "base64url": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]*$"
+            }
+          },
+          "required": [
+            "tag",
+            "base64url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "list"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Value"
+              }
+            }
+          },
+          "required": [
+            "tag",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "const": "map"
+            },
+            "entries": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/Value"
+              }
+            }
+          },
+          "required": [
+            "tag",
+            "entries"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "description": "Exact envelope/payload shapes and ID domains. D06/D08 still require checked u64, finite budgets, sender endpoint, sequence/digest, capability and legal lifecycle authorization. Schema alone cannot grant a permit.",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "HELLO"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "worker_build_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "sdk_version": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "supported_minor_versions": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "int"
+                            },
+                            "decimal": {
+                              "type": "string",
+                              "pattern": "^(0|[1-9][0-9]{0,19})$"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "decimal"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "capabilities": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "text"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "challenge_response": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "bytes"
+                      },
+                      "base64url": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]*$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "base64url"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "worker_build_id",
+                  "sdk_version",
+                  "supported_minor_versions",
+                  "capabilities",
+                  "challenge_response"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ACCEPT"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "selected_minor": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "int"
+                      },
+                      "decimal": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,19})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "decimal"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "capabilities": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "text"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "profile_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^profile:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "selected_minor",
+                  "capabilities",
+                  "profile_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "EXECUTE_PERMISSION"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "committed_permit_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "plan_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^plan:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "definition_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^definition:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "input_bindings": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "map"
+                      },
+                      "entries": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "$ref": "#/$defs/Value"
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "entries"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "environment_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^environment:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "committed_permit_id",
+                  "plan_id",
+                  "definition_id",
+                  "input_bindings",
+                  "environment_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "OUTPUT_DECLARED"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "output_name": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "staging_capability_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "codec": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "codec_version": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "int"
+                      },
+                      "decimal": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,19})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "decimal"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "proposed_digest": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "proposed_size": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "int"
+                      },
+                      "decimal": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,19})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "decimal"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "output_name",
+                  "staging_capability_id",
+                  "codec",
+                  "codec_version",
+                  "proposed_digest",
+                  "proposed_size"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "EFFECT_INTENT_REQUEST"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "effect_intent_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^effect_intent:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "destination": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scope_observation_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^scope:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "arguments": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "map"
+                      },
+                      "entries": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "$ref": "#/$defs/Value"
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "entries"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "deduplication_key": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "adapter_contract_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^contract:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "approval_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^approval:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "effect_intent_id",
+                  "destination",
+                  "scope_observation_id",
+                  "arguments",
+                  "deduplication_key",
+                  "adapter_contract_id",
+                  "approval_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "EFFECT_PERMISSION"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "effect_intent_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^effect_intent:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "committed_intent_receipt": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "validity_policy_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^policy:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "effect_intent_id",
+                  "committed_intent_receipt",
+                  "validity_policy_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "EFFECT_OBSERVATION"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "effect_intent_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^effect_intent:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "state": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "evidence": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "map"
+                            },
+                            "entries": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "$ref": "#/$defs/Value"
+                              }
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "entries"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "effect_intent_id",
+                  "state",
+                  "evidence"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "DEFERRED"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "continuation_implementation": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "continuation_state": {
+                    "$ref": "#/$defs/Value"
+                  },
+                  "input_result_ids": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "text"
+                            },
+                            "value": {
+                              "type": "string",
+                              "pattern": "^result:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "wake_predicate": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "map"
+                      },
+                      "entries": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "$ref": "#/$defs/Value"
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "entries"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "continuation_implementation",
+                  "continuation_state",
+                  "input_result_ids",
+                  "wake_predicate"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "COMPLETION_PROPOSED"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "outcome": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output_slots": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "map"
+                            },
+                            "entries": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "$ref": "#/$defs/Value"
+                              }
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "entries"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "effect_intent_ids": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "list"
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "const": "text"
+                            },
+                            "value": {
+                              "type": "string",
+                              "pattern": "^effect_intent:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "diagnostic_id": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "const": "null"
+                          }
+                        },
+                        "required": [
+                          "tag"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "const": "text"
+                          },
+                          "value": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                          }
+                        },
+                        "required": [
+                          "tag",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "output_slots",
+                  "effect_intent_ids",
+                  "diagnostic_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "COMMIT_ACK"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "request_message_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^message:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "committed_sequence": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "int"
+                      },
+                      "decimal": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,19})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "decimal"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "receipt_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "request_message_id",
+                  "committed_sequence",
+                  "receipt_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "CANCEL"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "deadline_observation_id": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^observation:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "reason",
+                  "deadline_observation_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "SHUTDOWN"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "const": "map"
+              },
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "object",
+                    "properties": {
+                      "tag": {
+                        "const": "text"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tag",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tag",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}

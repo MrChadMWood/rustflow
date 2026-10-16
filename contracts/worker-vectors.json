@@ -1,0 +1,568 @@
+{
+  "scope": "SYNTHETIC_SHAPE_AND_IDENTITY_ONLY_NOT_PERMISSIONS",
+  "vectors": [
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "worker_build_id": "text",
+        "sdk_version": "text",
+        "supported_minor_versions": "list:uint",
+        "capabilities": "list:text",
+        "challenge_response": "bytes"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "HELLO",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "worker_build_id": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "sdk_version": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "supported_minor_versions": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "int",
+                  "decimal": "0"
+                }
+              ]
+            },
+            "capabilities": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "text",
+                  "value": "synthetic"
+                }
+              ]
+            },
+            "challenge_response": {
+              "tag": "bytes",
+              "base64url": "YQ"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "selected_minor": "uint",
+        "capabilities": "list:text",
+        "profile_id": "id:profile"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "ACCEPT",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "selected_minor": {
+              "tag": "int",
+              "decimal": "0"
+            },
+            "capabilities": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "text",
+                  "value": "synthetic"
+                }
+              ]
+            },
+            "profile_id": {
+              "tag": "text",
+              "value": "profile:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "committed_permit_id": "id",
+        "plan_id": "id:plan",
+        "definition_id": "id:definition",
+        "input_bindings": "map",
+        "environment_id": "id:environment"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "EXECUTE_PERMISSION",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "committed_permit_id": {
+              "tag": "text",
+              "value": "message:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "plan_id": {
+              "tag": "text",
+              "value": "plan:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "definition_id": {
+              "tag": "text",
+              "value": "definition:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "input_bindings": {
+              "tag": "map",
+              "entries": {}
+            },
+            "environment_id": {
+              "tag": "text",
+              "value": "environment:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    },
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "output_name": "text",
+        "staging_capability_id": "text",
+        "codec": "text",
+        "codec_version": "uint",
+        "proposed_digest": "text",
+        "proposed_size": "uint"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "OUTPUT_DECLARED",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "output_name": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "staging_capability_id": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "codec": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "codec_version": {
+              "tag": "int",
+              "decimal": "0"
+            },
+            "proposed_digest": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "proposed_size": {
+              "tag": "int",
+              "decimal": "0"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "effect_intent_id": "id:effect_intent",
+        "destination": "text",
+        "scope_observation_id": "id:scope",
+        "arguments": "map",
+        "deduplication_key": "text",
+        "adapter_contract_id": "id:contract",
+        "approval_id": "id:approval"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "EFFECT_INTENT_REQUEST",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "effect_intent_id": {
+              "tag": "text",
+              "value": "effect_intent:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "destination": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "scope_observation_id": {
+              "tag": "text",
+              "value": "scope:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "arguments": {
+              "tag": "map",
+              "entries": {}
+            },
+            "deduplication_key": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "adapter_contract_id": {
+              "tag": "text",
+              "value": "contract:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "approval_id": {
+              "tag": "text",
+              "value": "approval:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "effect_intent_id": "id:effect_intent",
+        "committed_intent_receipt": "id",
+        "validity_policy_id": "id:policy"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "EFFECT_PERMISSION",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "effect_intent_id": {
+              "tag": "text",
+              "value": "effect_intent:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "committed_intent_receipt": {
+              "tag": "text",
+              "value": "message:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "validity_policy_id": {
+              "tag": "text",
+              "value": "policy:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    },
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "effect_intent_id": "id:effect_intent",
+        "state": "text",
+        "evidence": "list:map"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "EFFECT_OBSERVATION",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "effect_intent_id": {
+              "tag": "text",
+              "value": "effect_intent:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "state": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "evidence": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "map",
+                  "entries": {}
+                }
+              ]
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "continuation_implementation": "text",
+        "continuation_state": "value",
+        "input_result_ids": "list:id:result",
+        "wake_predicate": "map"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "DEFERRED",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "continuation_implementation": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "continuation_state": {
+              "tag": "null"
+            },
+            "input_result_ids": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "text",
+                  "value": "result:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              ]
+            },
+            "wake_predicate": {
+              "tag": "map",
+              "entries": {}
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "WORKER",
+      "field_types": {
+        "outcome": "text",
+        "output_slots": "list:map",
+        "effect_intent_ids": "list:id:effect_intent",
+        "diagnostic_id": "nullable_id"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "COMPLETION_PROPOSED",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:d17e91b830b7c36719f0d9bde28f1e6c418922c060b862533a731af7f78a56d6",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "outcome": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "output_slots": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "map",
+                  "entries": {}
+                }
+              ]
+            },
+            "effect_intent_ids": {
+              "tag": "list",
+              "items": [
+                {
+                  "tag": "text",
+                  "value": "effect_intent:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              ]
+            },
+            "diagnostic_id": {
+              "tag": "null"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22574f524b45525f544f5f504152454e54222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "request_message_id": "id:message",
+        "committed_sequence": "uint",
+        "receipt_id": "id"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "COMMIT_ACK",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "request_message_id": {
+              "tag": "text",
+              "value": "message:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "committed_sequence": {
+              "tag": "int",
+              "decimal": "0"
+            },
+            "receipt_id": {
+              "tag": "text",
+              "value": "message:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "reason": "text",
+        "deadline_observation_id": "id:observation"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "CANCEL",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "reason": {
+              "tag": "text",
+              "value": "synthetic"
+            },
+            "deadline_observation_id": {
+              "tag": "text",
+              "value": "observation:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    },
+    {
+      "sender": "PARENT",
+      "field_types": {
+        "reason": "text"
+      },
+      "envelope": {
+        "major": 1,
+        "minor": 0,
+        "type": "SHUTDOWN",
+        "channel_id": "channel:r128:11111111111111111111111111111111",
+        "incarnation": "incarnation:r128:22222222222222222222222222222222",
+        "owner_generation": "1",
+        "run_id": "run:r128:33333333333333333333333333333333",
+        "attempt_id": "attempt:r128:44444444444444444444444444444444",
+        "segment_id": "segment:r128:55555555555555555555555555555555",
+        "task_path": "group/task",
+        "sequence": "0",
+        "message_id": "message:sha256:356b3ebdca1f6811a10a16e26f3cfe3d5378ead9279a773c403cbe7966d1e2b3",
+        "payload": {
+          "tag": "map",
+          "entries": {
+            "reason": {
+              "tag": "text",
+              "value": "synthetic"
+            }
+          }
+        }
+      },
+      "message_preimage_hex": "6c6f63616c666c6f7700000100076d65737361676500000000000000485b226368616e6e656c3a723132383a3131313131313131313131313131313131313131313131313131313131313131222c22504152454e545f544f5f574f524b4552222c2230225d"
+    }
+  ]
+}

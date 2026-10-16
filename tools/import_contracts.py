@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COPIES = {
+    'schemas/message-payload-contracts.json': 'schemas/message-payload-contracts.json',
+    'schemas/worker-envelope.schema.json': 'schemas/worker-envelope.schema.json',
     'schemas/records.schema.json': 'schemas/records.schema.json',
     'schemas/value.schema.json': 'schemas/value.schema.json',
     'schemas/record-domains.json': 'schemas/record-domains.json',

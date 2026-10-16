@@ -7,6 +7,7 @@ pub mod identity;
 pub mod json;
 pub mod profile;
 pub mod value;
+pub mod worker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);

@@ -1,5 +1,5 @@
 [workspace]
-members = ["xtask", "crates/flow-model", "crates/flow-inspect", "crates/flow-cli", "crates/flow-store"]
+members = ["xtask", "crates/flow-model", "crates/flow-inspect", "crates/flow-cli", "crates/flow-store", "crates/flow-runtime"]
 resolver = "3"
 
 [workspace.package]
