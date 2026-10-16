@@ -1,0 +1,16 @@
+{
+  "scope": "Internal candidate builds only; no distribution or runtime qualification",
+  "authorization": "docs/decisions/dependency-preparation.md",
+  "reviewer": "OpenCode implementation agent; self-review",
+  "licenses": ["MIT", "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT/Apache-2.0", "(MIT OR Apache-2.0) AND Unicode-3.0", "Unlicense OR MIT", "Zlib OR Apache-2.0 OR MIT"],
+  "build_scripts": {
+    "libc@0.2.190": {"build.rs": "feede9bdbbcf70c6409faef8fb2f2c065e942107eb6596677bb36dce6c5075fb"},
+    "libsqlite3-sys@0.38.2": {"build.rs": "269acf1864de5046ac5b77814926d41fe24108b0d027f635812a1db3c965f81f"},
+    "proc-macro2@1.0.107": {"build.rs": "baeb20b52f6b536be8657a566591a507bb2e34a45cf8baa42b135510a0c3c729"},
+    "quote@1.0.47": {"build.rs": "cd6808c02e476b09a520105e2c6f6d325cccb1ecd542cbbcc836a0ae6f6fb0f1"},
+    "serde@1.0.229": {"build.rs": "e2ea6a7a82f5404c3e28cb055883c737ee7903367a10206fbb47b75c009f0eb3"},
+    "serde_core@1.0.229": {"build.rs": "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f"},
+    "serde_json@1.0.154": {"build.rs": "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"},
+    "zmij@1.0.23": {"build.rs": "ad320bc635887879bdbbf1b9322da4a157ec2c5a4243bd7c2cf9b6884a3b2a41"}
+  }
+}

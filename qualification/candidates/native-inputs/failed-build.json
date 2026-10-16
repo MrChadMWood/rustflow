@@ -1,0 +1,10 @@
+{
+  "scope": "LF-T002_CANDIDATE_ONLY",
+  "command": "env -i PATH=\"$PATH\" HOME=\"$HOME\" CARGO_HOME=\"$PWD/.cargo-home\" CARGO_TARGET_DIR=\"$PWD/target/candidates\" cargo run --locked --offline --manifest-path qualification/candidates/native-inputs/Cargo.toml",
+  "exit_code": 101,
+  "error_code": "E0277",
+  "observation": "format!(\"{:x}\", Sha256::digest(b\"abc\")) does not compile with sha2 0.11.1: its Array output does not implement LowerHex.",
+  "disposition": "Correct probe formatting to encode individual digest bytes; retain selected source versions and features. No candidate switch or loosened hash oracle.",
+  "initial_boundary_red": "Five test_dependencies cases errored before tools/dependencies.py existed.",
+  "product_qualification": "NOT_RUN"
+}

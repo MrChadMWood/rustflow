@@ -1,0 +1,16 @@
+{
+  "id": "local-bootstrap",
+  "scope": "E0_DEVELOPMENT_ONLY",
+  "python": "3.13.15 (main, Aug 25 2026, 14:01:07) [Clang 22.1.3 ]",
+  "executable": "/home/developer/Projects/RustFlow/rustflow/.venv-dev/bin/python",
+  "platform": "Linux-6.18.48-gentoo-dist-bin-x86_64-13th_Gen_Intel-R-_Core-TM-_i9-13900K-with-glibc2.43",
+  "dependencies": {
+    "attrs": "26.1.0",
+    "jsonschema": "4.26.0",
+    "jsonschema-specifications": "2025.9.1",
+    "referencing": "0.37.0",
+    "rpds-py": "2026.9.1"
+  },
+  "dependency_lock_sha256": "daf8378eed6b470f397f8f2fdbeb139b59da64a6ce70b98154afc00b44131cd7",
+  "approved_product_profile": false
+}

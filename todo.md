@@ -3,10 +3,10 @@
 **Write authorization:** The user explicitly authorizes the agent to edit this file continuously to track progress. No approval is needed for ordinary status/handoff updates.
 
 **Active milestone:** M00
-**Active task:** LF-T001
-**Next action:** Implement the LF-T001 native baseline entry point and exercise clean/corrupt-authority/duplicate-requirement fixtures against isolated copies.
+**Active task:** LF-T002
+**Next action:** Resolve and inspect the exact identity/SQLite candidate dependency graph, test fail-closed incorporation decisions, and probe the actually linked SQLite source before native product incorporation.
 **Repository binding:** `/home/developer/Projects/RustFlow/rustflow`; single Git root initialized after verifying no enclosing repository; imported source checkpoint `302d912`; branch `implement/lf-t001-bootstrap`.
-**Last product checkpoint:** NONE_SUPPLIED; no native product build or qualification has been delivered.
+**Last product checkpoint:** No workflow runtime yet. Native developer gate source `2f24efb65b35` has a clean source-bound LF-T001 receipt.
 **Last packaging evidence:** [PACKAGING_VALIDATION.md](PACKAGING_VALIDATION.md); this is not product evidence.
 **Design verdict at import:** READY_WITH_SCOPED_BLOCKERS. Current release readiness must follow actual evidence, not this historical label.
 
@@ -28,8 +28,8 @@ Run `python3 -B tools/project.py check-progress` after edits. Run normal `verify
 
 | Task | Title | Milestone | State | Scope | Dependencies | Decision gates | Exit receipt |
 |---|---|---|---|---|---|---|---|
-| LF-T001 | Import the baseline and establish the actual repository | M00 | IN_PROGRESS | core | none | none | — |
-| LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | NOT_STARTED | core | LF-T001 | none | — |
+| LF-T001 | Import the baseline and establish the actual repository | M00 | DONE | core | none | none | qualification/tasks/LF-T001/2f24efb65b35/local-bootstrap/receipt.json |
+| LF-T002 | Resolve candidate builds and obtain incorporation clearance | M00 | IN_PROGRESS | core | LF-T001 | none | — |
 | LF-T044 | Approve prospective performance acceptance | M09 | NOT_STARTED | core | LF-T001 | none | — |
 | LF-T003 | Native identity and passive manifest round trip | M01 | NOT_STARTED | core | LF-T001; LF-T002 | none | — |
 | LF-T004 | Versioned command outcomes and offline history view | M01 | NOT_STARTED | core | LF-T003 | none | — |
@@ -105,11 +105,11 @@ Keep detailed meaning and affected IDs in [blocker_scope.json](docs/baseline/sup
 
 ## Current handoff — replace, do not append a daily journal
 
-**Implemented in the product:** No runtime yet. Full-project architecture/task review and byte-preserving Git import completed; LF-T001 bootstrap is executing.
+**Implemented in the product:** No workflow runtime yet. LF-T001 completed: real Git binding, native development baseline gate, clean/corrupt-authority/duplicate-requirement process tests and preserved source validators.
 
 **Current scope:** Bind the actual repository and inspect its existing state. Core implementation may proceed along reviewed prerequisites; optional/gated claims are not enabled by this archive.
 
-**Commands and evidence:** Initial `verify --delivery` PASS; `test-tools` 37/37 PASS; `test-baseline` incomplete (80 passed, 3 skipped: missing development-only jsonschema). Actual installed Rust/Cargo 1.98.1 and CPython 3.14.7 observed. Original Git whitespace findings are in frozen Markdown/CRLF catalogs and are preserved with their source bytes. Review: `docs/PROJECT_REVIEW.md`.
+**Commands and evidence:** LF-T001 receipt above retains exact commands/stdout/stderr/source hashes. Prepared CPython 3.13.15 environment passes all 83 reference tests (initial system-Python run had 3 skips); developer suite passes 41 tests; fmt/Clippy/native gate/verify pass. Cargo test currently has no Rust unit cases; process-boundary tests live in the developer suite. Review: `docs/PROJECT_REVIEW.md`; dependency preparation: `docs/dependencies/development.md`.
 
 **Unresolved next dependency:** User authorized public dependency acquisition and project-local preparation after source/license/advisory review; see `docs/decisions/dependency-preparation.md`. LF-T002 must still produce actual inventory and qualification. Exact support, performance-protocol approval, source ownership/distribution and independent release review remain scoped gates.
 

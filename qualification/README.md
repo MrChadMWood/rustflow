@@ -1,6 +1,9 @@
 # Implementation evidence location
 
-No product receipts are delivered here. The pre-implementation reference and packaging tests are not native qualification.
+Current task receipts are under `tasks/`; candidate input probes and inventories
+are under `candidates/`. They explicitly identify their slice and remaining
+whole-case gaps. The pre-implementation reference and packaging tests are not
+native runtime qualification.
 
 Follow `docs/baseline/supporting/work_item_contracts.json` and the acceptance register. A task's intended small evidence path is `qualification/tasks/<task>/<build>/<profile>/receipt.json`; replace placeholders with real identities. LF-T040 implements actual source-bound evidence validation/joins. This file does not introduce a competing receipt schema.
 
