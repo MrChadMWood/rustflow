@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "checked_at_utc": "2026-10-14T19:49:27.244182+00:00",
+  "kind": "DOCUMENT_STRUCTURAL_VALIDATION",
+  "product_qualification": false,
+  "manifest_checked": false,
+  "passed_checks": 10,
+  "failed_checks": 0,
+  "error_count": 0,
+  "checks": [
+    {
+      "check": "required_deliverables",
+      "status": "PASS",
+      "detail": "9 named reading/registry files",
+      "errors": []
+    },
+    {
+      "check": "registry_identity_fields_status_and_counts",
+      "status": "PASS",
+      "detail": "{'total': 236, 'active': 228, 'r1': 225, 'conditional': 3, 'proposed': 6, 'retired': 2, 'added': 20}",
+      "errors": []
+    },
+    {
+      "check": "verification_case_reconciliation",
+      "status": "PASS",
+      "detail": "228 records; no product execution evidence",
+      "errors": []
+    },
+    {
+      "check": "exact_prose_registry_reconciliation",
+      "status": "PASS",
+      "detail": "236 exact ID/title/obligation/criterion/metadata records",
+      "errors": []
+    },
+    {
+      "check": "goal_need_source_profile_blocker_and_audit_joins",
+      "status": "PASS",
+      "detail": "10 goals; 14 needs; 12 passes; 28 findings",
+      "errors": []
+    },
+    {
+      "check": "profile_clause_text_and_traceability",
+      "status": "PASS",
+      "detail": "18 profiles; 78 digested units; mappings checked structurally, not a proof of semantic completeness",
+      "errors": []
+    },
+    {
+      "check": "source_freshness_records_and_local_digests",
+      "status": "PASS",
+      "detail": "Point-in-time recorded review; no network re-fetch or upstream package qualification in this checker",
+      "errors": []
+    },
+    {
+      "check": "candidate_history_crc_manifest_and_exact_diff",
+      "status": "PASS",
+      "detail": "216 original IDs; 60 original hash entries; full fieldwise change audit",
+      "errors": []
+    },
+    {
+      "check": "relative_markdown_links_and_anchors",
+      "status": "PASS",
+      "detail": "62 local links checked; preserved historical inputs excluded",
+      "errors": []
+    },
+    {
+      "check": "diagram_artifacts",
+      "status": "PASS",
+      "detail": "7 DOT sources + 7 parseable SVGs + 7 PNG previews; informative only",
+      "errors": []
+    }
+  ],
+  "limitations": [
+    "Not formal proof of no contradictions or complete requirements.",
+    "No product implementation, runtime tests, hardware performance, or dependency qualification executed.",
+    "Source observation records are checked, not re-fetched."
+  ]
+}

@@ -1,0 +1,25 @@
+# Runtime/build/development outputs; never ignore the writable progress ledger.
+/target/
+/dist/
+/.venv/
+/.venv-*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/node_modules/
+/.localflow/
+/qualification/raw/
+/qualification/scratch/
+/coverage/
+*.profraw
+*.profdata
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+# Small sanitized task receipts and approved decisions remain trackable.
+# Do not ignore Cargo.lock for this application after a real lock is resolved.
+# Do not place generated outputs anywhere under docs/baseline/.

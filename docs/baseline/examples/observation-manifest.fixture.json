@@ -1,0 +1,18 @@
+{
+  "profile": "INDEXED_BATCHES/1",
+  "source_id": "fixture-source",
+  "producer_id": "fixture-producer",
+  "generation_id": "generation-1",
+  "publication_sequence": "1",
+  "previous_manifest_digest": null,
+  "segments": [
+    {
+      "locator": "segments/fixture.jsonl",
+      "immutable_version": "fixture-version-1",
+      "byte_count": "3",
+      "frame_count": "1",
+      "source_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "seal": false
+}

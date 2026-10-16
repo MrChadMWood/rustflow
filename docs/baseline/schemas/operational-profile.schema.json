@@ -1,0 +1,461 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+    },
+    "status": {
+      "enum": [
+        "CANDIDATE_UNQUALIFIED",
+        "APPROVED_TO_QUALIFY",
+        "QUALIFIED"
+      ]
+    },
+    "approval_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target_identity": {
+      "type": "string"
+    },
+    "selected_store": {
+      "enum": [
+        "SQLITE_WAL",
+        "SQLITE_ROLLBACK",
+        "REDB_SNAPSHOT"
+      ]
+    },
+    "features": {
+      "type": "object",
+      "properties": {
+        "reusable_workers": {
+          "type": "boolean"
+        },
+        "legacy_blueprint_import": {
+          "type": "boolean"
+        },
+        "uv_adapter": {
+          "type": "boolean"
+        },
+        "production_destinations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "reusable_workers",
+        "legacy_blueprint_import",
+        "uv_adapter",
+        "production_destinations"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "source_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "source_depth": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "source_tokens": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "schema_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "blueprint_depth": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "blueprint_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "graph_nodes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "graph_edges": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "map_keys": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "map_key_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "map_total_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "live_descriptors": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ipc_frame_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ipc_partial_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ipc_queue_messages": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ipc_total_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "inline_value_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "value_depth": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "integer_digits": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "artifact_write_concurrency": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "staging_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "log_memory_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "log_spool_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "redaction_state_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "metadata_document_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "archive_entries": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "archive_entry_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "archive_total_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "parser_cpu_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "parser_memory_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "parser_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "reader_lifetime_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "wal_growth_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "query_rows": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "query_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ui_nodes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ui_rows": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "worker_count": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "cpu_units": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "memory_reservation_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "external_resource_units": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          }
+        },
+        "retry_count": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "deferral_segments": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "task_deadline_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "invocation_deadline_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "handshake_timeout_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "grace_stop_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "force_reap_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "idle_wait_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "retry_backoff_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "transaction_batch_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "transaction_batch_events": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "ui_session_count": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "catchup_occurrences": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_source_count": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_object_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_frame_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_invocation_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_staging_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_pending_receipts": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "observation_sources_per_round": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "remote_inflight_requests": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "remote_inflight_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "remote_retry_attempts": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "remote_total_deadline": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "projection_rebuild_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "maintenance_invocation_work": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "cache_resident_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "hash_cpu_jobs": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "metadata_batch_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        }
+      },
+      "required": [
+        "source_bytes",
+        "source_depth",
+        "source_tokens",
+        "schema_work",
+        "blueprint_depth",
+        "blueprint_work",
+        "graph_nodes",
+        "graph_edges",
+        "map_keys",
+        "map_key_bytes",
+        "map_total_bytes",
+        "live_descriptors",
+        "ipc_frame_bytes",
+        "ipc_partial_bytes",
+        "ipc_queue_messages",
+        "ipc_total_bytes",
+        "inline_value_bytes",
+        "value_depth",
+        "integer_digits",
+        "artifact_write_concurrency",
+        "staging_bytes",
+        "log_memory_bytes",
+        "log_spool_bytes",
+        "redaction_state_bytes",
+        "metadata_document_bytes",
+        "archive_entries",
+        "archive_entry_bytes",
+        "archive_total_bytes",
+        "parser_cpu_ms",
+        "parser_memory_bytes",
+        "parser_work",
+        "reader_lifetime_ms",
+        "wal_growth_bytes",
+        "query_rows",
+        "query_bytes",
+        "ui_nodes",
+        "ui_rows",
+        "worker_count",
+        "cpu_units",
+        "memory_reservation_bytes",
+        "external_resource_units",
+        "retry_count",
+        "deferral_segments",
+        "task_deadline_ms",
+        "invocation_deadline_ms",
+        "handshake_timeout_ms",
+        "grace_stop_ms",
+        "force_reap_ms",
+        "idle_wait_ms",
+        "retry_backoff_ms",
+        "transaction_batch_bytes",
+        "transaction_batch_events",
+        "ui_session_count",
+        "catchup_occurrences",
+        "observation_source_count",
+        "observation_object_bytes",
+        "observation_frame_bytes",
+        "observation_invocation_work",
+        "observation_staging_bytes",
+        "observation_pending_receipts",
+        "observation_sources_per_round",
+        "remote_inflight_requests",
+        "remote_inflight_bytes",
+        "remote_retry_attempts",
+        "remote_total_deadline",
+        "projection_rebuild_work",
+        "maintenance_invocation_work",
+        "cache_resident_bytes",
+        "hash_cpu_jobs",
+        "metadata_batch_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "hard_enforcement": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "QUALIFIED",
+          "UNAVAILABLE",
+          "NOT_RUN"
+        ]
+      }
+    },
+    "qualification_receipt_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile_id",
+    "status",
+    "approval_id",
+    "target_identity",
+    "selected_store",
+    "features",
+    "limits",
+    "hard_enforcement",
+    "qualification_receipt_ids"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:localflow:design:profile:1",
+  "title": "Design-derived operational profile; no approved default values supplied"
+}

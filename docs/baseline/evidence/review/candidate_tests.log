@@ -1,0 +1,62 @@
+test_domain_separation (test_contracts.CodecContracts.test_domain_separation) ... ok
+test_duplicate_json_reject (test_contracts.CodecContracts.test_duplicate_json_reject) ... ok
+test_exact_null_canonical (test_contracts.CodecContracts.test_exact_null_canonical) ... ok
+test_invalid_values_reject (test_contracts.CodecContracts.test_invalid_values_reject) ... ok
+test_lfar_changed_payload_reject (test_contracts.CodecContracts.test_lfar_changed_payload_reject) ... ok
+test_lfar_declared_limit_reject (test_contracts.CodecContracts.test_lfar_declared_limit_reject) ... ok
+test_lfar_roundtrip_and_seal (test_contracts.CodecContracts.test_lfar_roundtrip_and_seal) ... ok
+test_lfar_trailing_and_truncation_reject (test_contracts.CodecContracts.test_lfar_trailing_and_truncation_reject) ... ok
+test_negative_zero_and_typed_number_distinct (test_contracts.CodecContracts.test_negative_zero_and_typed_number_distinct) ... ok
+test_nfc_collision_reject (test_contracts.CodecContracts.test_nfc_collision_reject) ... ok
+test_nonfinite_json_reject (test_contracts.CodecContracts.test_nonfinite_json_reject) ... ok
+test_present_null_not_missing (test_contracts.CodecContracts.test_present_null_not_missing) ... ok
+test_retained_identity_vectors (test_contracts.CodecContracts.test_retained_identity_vectors) ... ok
+test_retained_lfar_framing_fixture (test_contracts.CodecContracts.test_retained_lfar_framing_fixture) ... ok
+test_semantic_null_valid (test_contracts.CodecContracts.test_semantic_null_valid) ... ok
+test_structural_float_reject (test_contracts.CodecContracts.test_structural_float_reject) ... ok
+test_utf16_order_not_codepoint (test_contracts.CodecContracts.test_utf16_order_not_codepoint) ... ok
+test_valid_data_text_not_normalized (test_contracts.CodecContracts.test_valid_data_text_not_normalized) ... ok
+test_candidate_ddl_reject_negative_generation (test_contracts.SchemaContracts.test_candidate_ddl_reject_negative_generation) ... ok
+test_candidate_ddl_syntax_without_wal (test_contracts.SchemaContracts.test_candidate_ddl_syntax_without_wal) ... ok
+test_meta_and_shape_fixtures (test_contracts.SchemaContracts.test_meta_and_shape_fixtures) ... ok
+test_missing_worker_binding_reject (test_contracts.SchemaContracts.test_missing_worker_binding_reject) ... ok
+test_unknown_record_field_reject (test_contracts.SchemaContracts.test_unknown_record_field_reject) ... /opt/pyvenv/lib/python3.13/site-packages/jsonschema/exceptions.py:84: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f69f5ce5210>
+  self.context = list(context)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/opt/pyvenv/lib/python3.13/site-packages/jsonschema/exceptions.py:84: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f69f5ce6110>
+  self.context = list(context)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_worker_message_payload_names (test_contracts.SchemaContracts.test_worker_message_payload_names) ... ok
+test_activated_proposal_rejected (test_package.AdditionalNegativeControls.test_activated_proposal_rejected) ... ok
+test_changed_acceptance_oracle_rejected (test_package.AdditionalNegativeControls.test_changed_acceptance_oracle_rejected) ... ok
+test_changed_requirement_criterion_rejected (test_package.AdditionalNegativeControls.test_changed_requirement_criterion_rejected) ... ok
+test_changed_requirement_text_rejected (test_package.AdditionalNegativeControls.test_changed_requirement_text_rejected) ... ok
+test_changed_source_blocker_rejected (test_package.AdditionalNegativeControls.test_changed_source_blocker_rejected) ... ok
+test_changed_spike_oracle_rejected (test_package.AdditionalNegativeControls.test_changed_spike_oracle_rejected) ... ok
+test_component_without_qualification_rejected (test_package.AdditionalNegativeControls.test_component_without_qualification_rejected) ... ok
+test_dependency_cycle_rejected (test_package.AdditionalNegativeControls.test_dependency_cycle_rejected) ... ok
+test_duplicate_requirement_rejected (test_package.AdditionalNegativeControls.test_duplicate_requirement_rejected) ... ok
+test_extra_component_rejected (test_package.AdditionalNegativeControls.test_extra_component_rejected) ... ok
+test_fabricated_product_pass_rejected (test_package.AdditionalNegativeControls.test_fabricated_product_pass_rejected) ... ok
+test_false_completion_rejected (test_package.AdditionalNegativeControls.test_false_completion_rejected) ... ok
+test_forged_lock_claim_rejected (test_package.AdditionalNegativeControls.test_forged_lock_claim_rejected) ... ok
+test_invented_numeric_default_rejected (test_package.AdditionalNegativeControls.test_invented_numeric_default_rejected) ... ok
+test_missing_acceptance_rejected (test_package.AdditionalNegativeControls.test_missing_acceptance_rejected) ... ok
+test_missing_environment_rejected (test_package.AdditionalNegativeControls.test_missing_environment_rejected) ... ok
+test_missing_ledger_task_rejected (test_package.AdditionalNegativeControls.test_missing_ledger_task_rejected) ... ok
+test_missing_requirement_evidence_rejected (test_package.AdditionalNegativeControls.test_missing_requirement_evidence_rejected) ... ok
+test_orphan_design_rejected (test_package.AdditionalNegativeControls.test_orphan_design_rejected) ... ok
+test_orphan_task_rejected (test_package.AdditionalNegativeControls.test_orphan_task_rejected) ... ok
+test_orphan_test_rejected (test_package.AdditionalNegativeControls.test_orphan_test_rejected) ... ok
+test_removed_profile_clause_rejected (test_package.AdditionalNegativeControls.test_removed_profile_clause_rejected) ... ok
+test_unbounded_limit_rejected (test_package.AdditionalNegativeControls.test_unbounded_limit_rejected) ... ok
+test_unknown_dependency_rejected (test_package.AdditionalNegativeControls.test_unknown_dependency_rejected) ... ok
+test_weakened_profile_clause_rejected (test_package.AdditionalNegativeControls.test_weakened_profile_clause_rejected) ... ok
+test_clean_baseline (test_package.PackageNegativeControls.test_clean_baseline) ... ok
+test_missing_requirement_rejected (test_package.PackageNegativeControls.test_missing_requirement_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 51 tests in 0.920s
+
+OK

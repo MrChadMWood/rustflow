@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "record_type": "result",
+  "record_id": "result:sha256:13773044adef29e3740b1ea2b7e622185010d230c400602a76c4b2f067d56a1b",
+  "payload": {
+    "codec": "lf/value",
+    "codec_version": "1",
+    "schema_id": null,
+    "value": {
+      "tag": "map",
+      "entries": {
+        "number": {
+          "tag": "int",
+          "decimal": "1"
+        },
+        "float": {
+          "tag": "f64",
+          "bits": "3ff0000000000000"
+        },
+        "negative_zero": {
+          "tag": "f64",
+          "bits": "8000000000000000"
+        },
+        "null": {
+          "tag": "null"
+        }
+      }
+    },
+    "blob_digest": null,
+    "byte_count": "188"
+  }
+}

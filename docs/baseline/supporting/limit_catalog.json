@@ -1,0 +1,707 @@
+{
+  "record_type": "DESIGN_DERIVED_LIMIT_PARAMETER_CATALOG",
+  "numeric_defaults": "NONE_APPROVED",
+  "fixture_values_are_not_defaults": true,
+  "parameters": [
+    {
+      "name": "source_bytes",
+      "unit": "bytes",
+      "counter_owner": "C03",
+      "admission_point": "Before decoding and during all source reads",
+      "on_exceed": "RESOURCE_LIMIT; no parse/import",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "source_depth",
+      "unit": "levels",
+      "counter_owner": "C03",
+      "admission_point": "At parser stack push",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "source_tokens",
+      "unit": "count",
+      "counter_owner": "C03",
+      "admission_point": "During tokenization",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "schema_work",
+      "unit": "steps",
+      "counter_owner": "C02",
+      "admission_point": "Before each ref/constraint expansion",
+      "on_exceed": "RESOURCE_LIMIT; no external retrieval",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "blueprint_depth",
+      "unit": "levels",
+      "counter_owner": "C03",
+      "admission_point": "Before nested expansion",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "blueprint_work",
+      "unit": "steps",
+      "counter_owner": "C03",
+      "admission_point": "Every expansion node/ref",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "graph_nodes",
+      "unit": "count",
+      "counter_owner": "C02",
+      "admission_point": "Before node insertion",
+      "on_exceed": "CAPACITY_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "graph_edges",
+      "unit": "count",
+      "counter_owner": "C02",
+      "admission_point": "Before edge insertion",
+      "on_exceed": "CAPACITY_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "map_keys",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before spool/commit; complete validation before children",
+      "on_exceed": "CAPACITY_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "map_key_bytes",
+      "unit": "bytes",
+      "counter_owner": "C05",
+      "admission_point": "Per canonical key",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "map_total_bytes",
+      "unit": "bytes",
+      "counter_owner": "C05",
+      "admission_point": "During aggregate spool",
+      "on_exceed": "CAPACITY_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "live_descriptors",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before opening/allocating frontier items",
+      "on_exceed": "Backpressure or RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ipc_frame_bytes",
+      "unit": "bytes",
+      "counter_owner": "C06",
+      "admission_point": "Before allocation from frame length",
+      "on_exceed": "PROTOCOL_RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ipc_partial_bytes",
+      "unit": "bytes",
+      "counter_owner": "C06",
+      "admission_point": "During partial reads",
+      "on_exceed": "PROTOCOL_RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ipc_queue_messages",
+      "unit": "count",
+      "counter_owner": "C06",
+      "admission_point": "Before enqueue",
+      "on_exceed": "Backpressure then bounded timeout",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ipc_total_bytes",
+      "unit": "bytes",
+      "counter_owner": "C06",
+      "admission_point": "Across all channels before buffer admission",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "inline_value_bytes",
+      "unit": "bytes",
+      "counter_owner": "C09",
+      "admission_point": "Before control/value encode",
+      "on_exceed": "Registered spill or explicit reject",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "value_depth",
+      "unit": "levels",
+      "counter_owner": "C09",
+      "admission_point": "Before recursive decode",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "integer_digits",
+      "unit": "digits",
+      "counter_owner": "C02",
+      "admission_point": "Before integer parsing",
+      "on_exceed": "INVALID_OR_RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "artifact_write_concurrency",
+      "unit": "count",
+      "counter_owner": "C07",
+      "admission_point": "Before stage writer admission",
+      "on_exceed": "Backpressure",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "staging_bytes",
+      "unit": "bytes",
+      "counter_owner": "C07",
+      "admission_point": "Before reservation and while writing",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "log_memory_bytes",
+      "unit": "bytes",
+      "counter_owner": "C09",
+      "admission_point": "All streams before buffering",
+      "on_exceed": "Backpressure/explicit truncation",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "log_spool_bytes",
+      "unit": "bytes",
+      "counter_owner": "C09",
+      "admission_point": "Before disk spool",
+      "on_exceed": "Explicit truncation or stop under policy",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "redaction_state_bytes",
+      "unit": "bytes",
+      "counter_owner": "C09",
+      "admission_point": "Before accepting secret set and during scan",
+      "on_exceed": "Fail setup, never silently disable redaction",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "metadata_document_bytes",
+      "unit": "bytes",
+      "counter_owner": "C10",
+      "admission_point": "Before bounded record parse",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "archive_entries",
+      "unit": "count",
+      "counter_owner": "C10",
+      "admission_point": "Before manifest allocation",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "archive_entry_bytes",
+      "unit": "bytes",
+      "counter_owner": "C10",
+      "admission_point": "Before and during member stream",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "archive_total_bytes",
+      "unit": "bytes",
+      "counter_owner": "C10",
+      "admission_point": "Measured stream including manifest/headers",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "parser_cpu_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C06",
+      "admission_point": "Helper lifetime monitor",
+      "on_exceed": "Terminate/reap; parsing failure",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "parser_memory_bytes",
+      "unit": "bytes",
+      "counter_owner": "C06",
+      "admission_point": "Physical helper enforcement",
+      "on_exceed": "Terminate/reap; profile unsupported if unavailable",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "parser_work",
+      "unit": "steps",
+      "counter_owner": "C10",
+      "admission_point": "Each parse/validation loop",
+      "on_exceed": "RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "reader_lifetime_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C10",
+      "admission_point": "Before read/session grant and during IO",
+      "on_exceed": "Stop accesses before releasing guard; stuck reader blocks GC",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "wal_growth_bytes",
+      "unit": "bytes",
+      "counter_owner": "C04",
+      "admission_point": "Observed checkpoint/read pressure",
+      "on_exceed": "Bound new work/readers; never delete live WAL",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "query_rows",
+      "unit": "count",
+      "counter_owner": "C10",
+      "admission_point": "Query plan/page boundary",
+      "on_exceed": "Page/capacity response",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "query_bytes",
+      "unit": "bytes",
+      "counter_owner": "C10",
+      "admission_point": "Before serialization",
+      "on_exceed": "Page or explicit RESOURCE_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ui_nodes",
+      "unit": "count",
+      "counter_owner": "C11",
+      "admission_point": "Before graph render",
+      "on_exceed": "Window/group/page without discarded history",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ui_rows",
+      "unit": "count",
+      "counter_owner": "C11",
+      "admission_point": "Before table render",
+      "on_exceed": "Page",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "worker_count",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Atomic resource reservation",
+      "on_exceed": "Wait or impossible-request reject",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "cpu_units",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Atomic reservation",
+      "on_exceed": "Wait/reject; hard enforcement separately qualified",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "memory_reservation_bytes",
+      "unit": "bytes",
+      "counter_owner": "C05",
+      "admission_point": "Atomic reservation",
+      "on_exceed": "Wait/reject",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "external_resource_units",
+      "unit": "named-count-map",
+      "counter_owner": "C05",
+      "admission_point": "Atomic scope reservation",
+      "on_exceed": "Wait/reject",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "retry_count",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before new attempt",
+      "on_exceed": "Exhausted definitive failure",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "deferral_segments",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before continuation admission",
+      "on_exceed": "DEFER_LIMIT; preserve history",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "task_deadline_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C06",
+      "admission_point": "Before launch plus independent timer",
+      "on_exceed": "Timeout then stop; unresolved -> U",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "invocation_deadline_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C01",
+      "admission_point": "At invocation admission",
+      "on_exceed": "Stop admission and bounded shutdown",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "handshake_timeout_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C06",
+      "admission_point": "At channel creation",
+      "on_exceed": "Stop/reap worker",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "grace_stop_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C06",
+      "admission_point": "At cancellation request",
+      "on_exceed": "Escalate qualified force",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "force_reap_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C06",
+      "admission_point": "At force request",
+      "on_exceed": "SHUTDOWN_UNRESOLVED if no proof",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "idle_wait_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C01",
+      "admission_point": "Before wait",
+      "on_exceed": "Exit with explicit deferred/blocked state",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "retry_backoff_ms",
+      "unit": "milliseconds",
+      "counter_owner": "C05",
+      "admission_point": "On failed attempt classification",
+      "on_exceed": "Persist eligibility; no early restart",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "transaction_batch_bytes",
+      "unit": "bytes",
+      "counter_owner": "C04",
+      "admission_point": "Before transaction admission",
+      "on_exceed": "Split compatible batch or reject",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "transaction_batch_events",
+      "unit": "count",
+      "counter_owner": "C04",
+      "admission_point": "Before commit group",
+      "on_exceed": "Bounded batches",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "ui_session_count",
+      "unit": "count",
+      "counter_owner": "C11",
+      "admission_point": "Before session/read cut allocation",
+      "on_exceed": "Reject excess sessions",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "catchup_occurrences",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before enumerating tick/backfill",
+      "on_exceed": "CAPACITY_LIMIT",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_source_count",
+      "unit": "count",
+      "counter_owner": "C14",
+      "admission_point": "Before source registration/discovery",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_object_bytes",
+      "unit": "bytes",
+      "counter_owner": "C14",
+      "admission_point": "Before and during source download",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_frame_bytes",
+      "unit": "bytes",
+      "counter_owner": "C02",
+      "admission_point": "Before frame decode/allocation",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_invocation_work",
+      "unit": "steps",
+      "counter_owner": "C05",
+      "admission_point": "At every ingest/project/discovery page",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_staging_bytes",
+      "unit": "bytes",
+      "counter_owner": "C07",
+      "admission_point": "Before provisional object writes",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_pending_receipts",
+      "unit": "count",
+      "counter_owner": "C04",
+      "admission_point": "Before receipt queue admission",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "observation_sources_per_round",
+      "unit": "count",
+      "counter_owner": "C05",
+      "admission_point": "Before replay fairness round",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "remote_inflight_requests",
+      "unit": "count",
+      "counter_owner": "C14",
+      "admission_point": "Before request dispatch",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "remote_inflight_bytes",
+      "unit": "bytes",
+      "counter_owner": "C14",
+      "admission_point": "Before response-buffer reservation",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "remote_retry_attempts",
+      "unit": "count",
+      "counter_owner": "C14",
+      "admission_point": "Before retry of same immutable version",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "remote_total_deadline",
+      "unit": "milliseconds",
+      "counter_owner": "C14",
+      "admission_point": "Before request/retry and body reads",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "projection_rebuild_work",
+      "unit": "steps",
+      "counter_owner": "C04",
+      "admission_point": "Before bounded projector page",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "maintenance_invocation_work",
+      "unit": "steps",
+      "counter_owner": "C05",
+      "admission_point": "Before GC/backup/checkpoint/replay page",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "cache_resident_bytes",
+      "unit": "bytes",
+      "counter_owner": "C05",
+      "admission_point": "Before shared cache admission",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "hash_cpu_jobs",
+      "unit": "count",
+      "counter_owner": "C06",
+      "admission_point": "Before hash job spawn",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    },
+    {
+      "name": "metadata_batch_bytes",
+      "unit": "bytes",
+      "counter_owner": "C04",
+      "admission_point": "Before group-commit queue admission",
+      "on_exceed": "RESOURCE_LIMIT or explicit finite continuation; retain last durable cut; never mark unprocessed work complete.",
+      "default_value": null,
+      "default_status": "B02_NOT_APPROVED",
+      "finite_required": true
+    }
+  ]
+}

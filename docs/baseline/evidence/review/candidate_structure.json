@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "evidence_level": "E0_DOCUMENT_PACKAGE_ONLY",
+  "product_qualification": "NOT_RUN",
+  "root_name": "LocalFlow_TDD_2026-10-15",
+  "counts": {
+    "requirements": 236,
+    "trace": 236,
+    "source_cases": 228,
+    "source_spikes": 36,
+    "source_profiles": 78,
+    "acceptance": 282,
+    "tasks": 52,
+    "profiles": 78,
+    "components": 14,
+    "limits": 54,
+    "sources": 35
+  },
+  "status": "PASS",
+  "failure_count": 0,
+  "failures": [],
+  "manifest_checked": true,
+  "report_required": true
+}

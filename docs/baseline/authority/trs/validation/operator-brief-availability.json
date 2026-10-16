@@ -1,0 +1,12 @@
+{
+  "request_time_utc": "2026-10-14T19:33:14Z",
+  "operator_message": "Operator brief attached. Use as needed.",
+  "status": "MENTIONED_BUT_NOT_EXPOSED_AT_CHECK",
+  "checked_at_utc": "2026-10-14T19:36:58.737084+00:00",
+  "checks": [
+    "Conversation attachment listing showed the candidate ZIP, finalizer Markdown, and generated diagram previews; no new operator-brief attachment.",
+    "Runtime inspection found the two original mounted uploads and generated audit files, not a newly mounted brief.",
+    "Conversation/Library semantic search located candidate documents and the previously supplied design notes, not an identifiable new operator brief."
+  ],
+  "effect": "No assertion that the missing brief was incorporated. Continue unaffected source-grounded work. Detailed approvals remain B01/B02/B03; unavailable-authority and existing-implementation claims remain B04."
+}

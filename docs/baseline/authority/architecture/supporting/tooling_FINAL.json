@@ -1,0 +1,586 @@
+[
+  {
+    "tool_id": "T01",
+    "name": "Rust toolchain",
+    "version_or_revision_checked": "1.99.0 observed on official stable release list; exact project toolchain unselected",
+    "role_and_needed_capability": "Native semantic/runtime/build foundation.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Actual chosen compiler/distribution/transitive notices require B03; no licensing clearance.",
+    "qualification_ids": [
+      "Q31",
+      "Q34"
+    ],
+    "source_ids": [
+      "V001"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Pin toolchain, target, linker, source and flags; clean native/SDK build and cross-target conformance. Do not carry the candidate's unverified prerelease characterization.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T02",
+    "name": "SQLite + rusqlite",
+    "version_or_revision_checked": "SQLite 3.54.0 + rusqlite 0.40.2 observed; actual linked pair UNKNOWN",
+    "role_and_needed_capability": "Relational transactional metadata, short readers, backup and acceptance CAS.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "SQLite core public-domain dedication observed. Exact wrapper/native/extension/build graph and notices still require B03 review.",
+    "qualification_ids": [
+      "Q03",
+      "Q04",
+      "Q05",
+      "Q22",
+      "Q27"
+    ],
+    "source_ids": [
+      "V003",
+      "V004",
+      "V005",
+      "V006",
+      "V010",
+      "V036",
+      "V037"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Q03 SQLITE_WAL attests actual fixed SQLite source, returned WAL/FULL/defensive settings and concurrency; Q04/Q05/Q23/Q26/Q27 prove application contracts. No live-main-file copy or immutable flag on changing DB.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T03",
+    "name": "redb",
+    "version_or_revision_checked": "redb 4.4.0 release observed; retrieved source manifest instead identifies 4.3.0",
+    "role_and_needed_capability": "Transactional native key-value alternative to SQLite.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "4.3 source declares MIT OR Apache-2.0; do not treat it as exact 4.4 source notice attestation. B03 exact-source review required.",
+    "qualification_ids": [
+      "Q04",
+      "Q05",
+      "Q26",
+      "Q27"
+    ],
+    "source_ids": [
+      "V007",
+      "V008",
+      "V009",
+      "V040"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Q03 REDB_SNAPSHOT must prove single owner, transactional indexes, independent sealed readers and online backup. Direct multi-process sharing is an EXPERIMENTAL subvariant in inspected source; no drop-in reader equivalence. Exact selected source/build and behavior remain unqualified.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T04",
+    "name": "Tokio",
+    "version_or_revision_checked": "Tokio 1.53.3 observed",
+    "role_and_needed_capability": "Bounded async IO/process coordination and optional HTTP runtime.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact selected package/transitive notice and feature review pending B03.",
+    "qualification_ids": [
+      "Q02",
+      "Q18",
+      "Q20"
+    ],
+    "source_ids": [
+      "V011",
+      "V012"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Use only required IO/timer/process facilities; bound blocking pools and buffers. Workflow authority stays C02/C04. Started blocking work needs a real termination/isolation mechanism when hard bounds matter.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T05",
+    "name": "yaml-rust2",
+    "version_or_revision_checked": "yaml-rust2 0.13.0 observed",
+    "role_and_needed_capability": "Event parsing and source-preserving YAML-1 frontend.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Selected source and inherited/transitive notices must be inspected before incorporation; not approved.",
+    "qualification_ids": [
+      "Q07",
+      "Q08",
+      "Q09"
+    ],
+    "source_ids": [
+      "V013",
+      "V015"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Consume bounded parser events through explicit YAML-1 policy before constructing large values; test duplicate keys, prohibited alias/tag/merge, depth/work and diagnostics. Do not infer strict safety from Rust or YAML compatibility.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T06",
+    "name": "saphyr-parser",
+    "version_or_revision_checked": "saphyr-parser 0.2.1 observed; candidate 0.1.0 latest claim superseded",
+    "role_and_needed_capability": "Alternative event parser for the same YAML-1 gate.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Package documentation requires a license from each of two inherited notice sets. Preserve both sets as applicable; exact source inventory and B03 approval remain open.",
+    "qualification_ids": [
+      "Q08",
+      "Q09",
+      "Q31"
+    ],
+    "source_ids": [
+      "V014",
+      "V039"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Replacement parser only behind identical Q08/Q09 corpus and budget gate; no relaxed retry parser. Versioned source fetch was blocked; landing/release observation does not establish an exact source checksum.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T07",
+    "name": "YAML language profile",
+    "version_or_revision_checked": "YAML 1.2.2 fixed specification",
+    "role_and_needed_capability": "Portable human authoring, comments and source maps.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "No standard text/code is incorporated by this architecture; any redistribution needs the relevant notice review.",
+    "qualification_ids": [
+      "Q08"
+    ],
+    "source_ids": [
+      "V015"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Normative product support remains narrower YAML-1. Standard conformance alone cannot admit unsupported constructors, tags, aliases or remote work.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T08",
+    "name": "Rust jsonschema",
+    "version_or_revision_checked": "jsonschema 0.58.6 observed",
+    "role_and_needed_capability": "Validate declared restricted JSON Schema 2020-12 subset and ship local editor schema.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact source, selected TLS/resolver/dependency features and notices remain B03-gated; default feature bloat is not accepted.",
+    "qualification_ids": [
+      "Q08",
+      "Q09",
+      "Q31"
+    ],
+    "source_ids": [
+      "V016",
+      "V017",
+      "V018"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Disable external resolver defaults and supply deny-all unauthorized resolution; admit only exact bounded supported vocabulary/local references. Test that no fetch occurs and required custom validator NOT_RUN blocks.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T09",
+    "name": "JSON Schema dialect",
+    "version_or_revision_checked": "JSON Schema Draft 2020-12",
+    "role_and_needed_capability": "Local schema/editor interoperability within exact YAML-1 subset.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "No implied permission to redistribute arbitrary schemas; record actual chosen resources.",
+    "qualification_ids": [
+      "Q08"
+    ],
+    "source_ids": [
+      "V018"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Document and test supported structural subset and rejected keywords/cycles. Annotation defaults are not mutation; unsupported assertions cannot be silently ignored.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T10",
+    "name": "serde_json",
+    "version_or_revision_checked": "serde_json 1.0.154 observed",
+    "role_and_needed_capability": "Typed JSON control/manifest serialization and bounded parse boundary.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact selected crate/features/transitive notices pending.",
+    "qualification_ids": [
+      "Q08",
+      "Q11",
+      "Q20",
+      "Q31"
+    ],
+    "source_ids": [
+      "V019"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Bound decode work and preserve semantic types before generic JSON conversion. A JSON serializer is not by itself a canonical identity encoder.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T11",
+    "name": "serde_jcs",
+    "version_or_revision_checked": "serde_jcs 0.2.0 observed",
+    "role_and_needed_capability": "RFC 8785 canonical serialization of a separately designed typed identity envelope.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact source/notice inventory and B03 approval pending.",
+    "qualification_ids": [
+      "Q11",
+      "Q31"
+    ],
+    "source_ids": [
+      "V020",
+      "V021"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Q11 Python/Rust golden vectors for full typed envelope, Unicode ordering, finite float bits, integer strings, absent/null, domain/version and bounds; never blindly serialize large ints as IEEE-754 numbers.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T12",
+    "name": "Canonicalization standards",
+    "version_or_revision_checked": "RFC 8785 (JCS) and RFC 8949 (CBOR)",
+    "role_and_needed_capability": "Versioned deterministic identity encoding alternatives.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Standard implementation and any redistributed excerpts/code have separate applicable notices; no approval inferred.",
+    "qualification_ids": [
+      "Q11"
+    ],
+    "source_ids": [
+      "V021",
+      "V022"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "JCS is an Informational RFC, not a type system; no Unicode normalization. CBOR alternative needs fixed deterministic tag/map/float policy. Freeze one explicit versioned codec after cross-language vectors.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T13",
+    "name": "Maturin binary packaging",
+    "version_or_revision_checked": "Maturin 1.15.0 observed",
+    "role_and_needed_capability": "Native executable plus thin Python SDK wheel candidate, and native archives.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Build tool and embedded release payload notices/identities require B03.",
+    "qualification_ids": [
+      "Q12",
+      "Q31"
+    ],
+    "source_ids": [
+      "V023",
+      "V024"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Binary bindings are documented; Q31 must prove complete mixed thin-SDK/native install, discovery and capability handshake for exact approved targets. Native inspection cannot become Python-dependent.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T14",
+    "name": "PyO3 extension alternative",
+    "version_or_revision_checked": "PyO3 0.30.1 observed; no selected ABI/interpreter combination",
+    "role_and_needed_capability": "Alternative Python-to-native normalization binding, not runtime process supervision.",
+    "classification": "DEFERRED",
+    "license_and_redistribution": "Exact source/ABI distribution notices require review before activation; no incorporation approved.",
+    "qualification_ids": [
+      "Q07",
+      "Q31"
+    ],
+    "source_ids": [
+      "V025",
+      "V024"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Retained alternative to subprocess authoring, not a runtime prerequisite. Extra ABI/extension packaging, crash and isolation contracts must justify it. No free-threaded or stable-ABI support claim is made.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T15",
+    "name": "sha2",
+    "version_or_revision_checked": "sha2 0.11.1 observed",
+    "role_and_needed_capability": "Streaming SHA-256 digest implementation candidate.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact selected RustCrypto source, dependencies, features and notices remain open.",
+    "qualification_ids": [
+      "Q04",
+      "Q11",
+      "Q31"
+    ],
+    "source_ids": [
+      "V026"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "SHA-256 content/identity candidate; Q11 known vectors and streaming length/domain validation. Digest equality is not authenticity; no shortened IDs without collision policy.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T16",
+    "name": "blake3",
+    "version_or_revision_checked": "BLAKE3 alternative; no fresh exact version claimed",
+    "role_and_needed_capability": "Alternative artifact/identity hash primitive.",
+    "classification": "DEFERRED",
+    "license_and_redistribution": "CURRENT_VERIFICATION_BLOCKED for any exact selected source/notice; deferred option does not block core SHA-256 design.",
+    "qualification_ids": [
+      "Q11",
+      "Q34"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Do not introduce a second digest/format by default. Recheck source, test known vectors and justify migration/size/performance before activation.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T17",
+    "name": "uv external CLI",
+    "version_or_revision_checked": "uv 0.13.1 release observed October 14, 2026",
+    "role_and_needed_capability": "Optional explicit preparation/reconstruction adapter.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact executable/dependencies/index access/notices and B03 incorporation review remain open; no global environment changes.",
+    "qualification_ids": [
+      "Q10",
+      "Q12",
+      "Q31"
+    ],
+    "source_ids": [
+      "V027",
+      "V028"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Optional explicit CLI preparation adapter only. Required prepared offline path works without uv. Run exact interpreter directly; --locked, --frozen and --no-sync do not express interchangeable guarantees. No use of private Rust APIs.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T18",
+    "name": "Salsa",
+    "version_or_revision_checked": "Salsa pure-query alternative; no fresh exact version claimed",
+    "role_and_needed_capability": "Optional pure derived-query incremental engine, not workflow state/effect authority.",
+    "classification": "DEFERRED",
+    "license_and_redistribution": "Exact version, API, maintenance and source notices CURRENT_VERIFICATION_BLOCKED until activated.",
+    "qualification_ids": [
+      "Q13",
+      "Q34"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "No second scheduling/effect/history authority. Try only after a measured pure-planning bottleneck; fixed input/identity and cache-loss correctness tests before adoption.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T19",
+    "name": "Jiff",
+    "version_or_revision_checked": "Jiff 0.2.38 observed; exact timezone dataset identity UNKNOWN",
+    "role_and_needed_capability": "Rust-authoritative calendar arithmetic/timezone candidate.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact bundled/system dataset provenance and all source notices need selection and B03 review.",
+    "qualification_ids": [
+      "Q19",
+      "Q31"
+    ],
+    "source_ids": [
+      "V029",
+      "V030",
+      "V038"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Pin actual timezone data bytes/source/version, not only crate number. Q19 fold/gap, interval, calendar increment, dataset-drift and persisted-boundary tests. Host auto-updated data cannot reinterpret history.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T20",
+    "name": "chrono-tz with chrono",
+    "version_or_revision_checked": "chrono / chrono-tz alternative; exact pair and timezone dataset not reverified",
+    "role_and_needed_capability": "Alternative timezone/calendar backend.",
+    "classification": "CURRENT_VERIFICATION_BLOCKED",
+    "license_and_redistribution": "No current exact license/source/redistribution inventory; branch stays blocked at dependency freeze until reviewed.",
+    "qualification_ids": [
+      "Q19",
+      "Q31"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Credible calendar-library alternative, not a qualified fallback. Verify selected sources/API/dataset first, then identical TIME-1 corpus; never round ambiguous boundaries silently.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T21",
+    "name": "Linux local process/containment APIs",
+    "version_or_revision_checked": "Linux cgroup v2 / process identity capabilities; actual kernel/delegation UNKNOWN",
+    "role_and_needed_capability": "Candidate owner locking, process identity, containment and resource lane.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "OS access is not a license approval for copied source; selected bindings and distributed native code require B03 review.",
+    "qualification_ids": [
+      "Q01",
+      "Q02",
+      "Q15",
+      "Q18"
+    ],
+    "source_ids": [
+      "V031"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "B02 target approval plus Q01/Q02 actual gated launch, fork races, kill and populated/death observation, delegation denial, PID reuse and uninterruptible/escape handling. Kernel API availability is not configured capability.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T22",
+    "name": "Windows Job Objects",
+    "version_or_revision_checked": "Windows Job Objects; exact target/build/configuration unapproved",
+    "role_and_needed_capability": "Alternative platform process containment/termination mechanism.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Platform distribution/bindings and permissions are selected-profile matters; no Windows support declaration.",
+    "qualification_ids": [
+      "Q01",
+      "Q02",
+      "Q18",
+      "Q31"
+    ],
+    "source_ids": [
+      "V032"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Actual job assignment before code release; test nested jobs, breakaway, inherited handles and process-tree observation. Notification absence or owner death is not proof all execution stopped.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T23",
+    "name": "External effect adapter contract",
+    "version_or_revision_checked": "Destination-specific effect/dedup contract; no production service supplied",
+    "role_and_needed_capability": "Typed intent, scoped idempotency, approval and reconciliation interface.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Service terms/API access/current behavior must be reviewed only when an actual adapter is chosen; none are invented.",
+    "qualification_ids": [
+      "Q21",
+      "Q25"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Q25 fake-service core mandatory. Real service claim needs exact target/API/configuration, key scope/expiry/collision/concurrency/reconciliation evidence. Missing production destination does not block core backup or local use.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T24",
+    "name": "Passive archive and codec layer",
+    "version_or_revision_checked": "Passive logical archive; container/codec version not yet frozen",
+    "role_and_needed_capability": "Independent code-free export/inspection/replay metadata.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "Exact parser/compressor/archive libraries and redistributed content notices require B03; no implicit executable codec.",
+    "qualification_ids": [
+      "Q09",
+      "Q15",
+      "Q24",
+      "Q26",
+      "Q32"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Q09/Q24 select plain logical directory or constrained container, enforce actual expanded resource/path limits and passive schema; public interoperability cannot be only a native database backup.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T25",
+    "name": "Axum",
+    "version_or_revision_checked": "Axum 0.8.9 observed",
+    "role_and_needed_capability": "Optional finite loopback read-only browser server.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "MIT manifest observed. Actual transitive/server assets/JavaScript notices and B03 review still required.",
+    "qualification_ids": [
+      "Q23",
+      "Q29",
+      "Q31"
+    ],
+    "source_ids": [
+      "V033"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Optional-server implementation choice for required R1 browser capability. Minimal feature graph, loopback/session/host/origin/read-only/escaping/bounded-read tests in Q29. Small server-rendered implementation remains an alternative.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T26",
+    "name": "proptest / independent test harness",
+    "version_or_revision_checked": "proptest 1.12.0 observed",
+    "role_and_needed_capability": "Dev-only generators/shrinking and independent expected-state fixtures.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "MIT/Apache source notices observed; exact dev dependency graph and source review remain open.",
+    "qualification_ids": [
+      "Q06",
+      "Q09",
+      "Q30"
+    ],
+    "source_ids": [
+      "V034"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Development only. Seeded generated traces support Q06/Q30 but assertions need an independently defined oracle; shrinking/replaying retained counterexamples is not hardware/fault proof.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T27",
+    "name": "Competent comparison baseline and statistical tooling",
+    "version_or_revision_checked": "Performance baselines/statistical analysis implementation not selected",
+    "role_and_needed_capability": "PERF-1 contract-equivalent comparative measurement.",
+    "classification": "CURRENT_VERIFICATION_BLOCKED",
+    "license_and_redistribution": "Baseline/tools/source or service permissions require exact review before running/redistributing them.",
+    "qualification_ids": [
+      "Q33",
+      "Q34"
+    ],
+    "source_ids": [],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "B01/Q34 first choose competent matched runner and exact protocol; verify actual upstream versions/maintenance/advisories/configuration. Direct Python alone cannot support orchestration superiority. No statistical library, benchmark or claimed speedup invented.",
+    "source_observation_status": "EXACT_CURRENT_FACTS_WITHHELD",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T28",
+    "name": "Cargo vendoring and build provenance",
+    "version_or_revision_checked": "Cargo vendor / source and build provenance contract",
+    "role_and_needed_capability": "Prepared offline release source inputs, exact dependency graph and build provenance.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "license_and_redistribution": "B03 exact graph, inherited notices, generated code/native/assets and advisory disposition required.",
+    "qualification_ids": [
+      "Q31",
+      "Q32"
+    ],
+    "source_ids": [
+      "V035",
+      "V001"
+    ],
+    "localflow_qualification": "NOT_QUALIFIED",
+    "capability_and_qualification_contract": "Vendor/lock exact sources where chosen, record build/toolchain/source/native options, then test clean/offline build. Vendor alone does not attest every non-Cargo build dependency or bit-identical output.",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  },
+  {
+    "tool_id": "T29",
+    "name": "CPython runtime and thin SDK compatibility",
+    "version_or_revision_checked": "3.15.0 release observed; Q-LINUX-1 3.12/3.13 families remain proposals, not latest or approved",
+    "role_and_needed_capability": "Execute explicitly authorized construction and fresh task processes; native passive inspection stays independent.",
+    "classification": "CANDIDATE_REQUIRING_SPIKE",
+    "source_ids": [
+      "V002"
+    ],
+    "qualification_ids": [
+      "Q07",
+      "Q10",
+      "Q12",
+      "Q21",
+      "Q31",
+      "Q35"
+    ],
+    "capability_and_qualification_contract": "B02 chooses exact interpreter families/patches/ABI. Record actual interpreter, code/import identities and feature flags; test clean native+pip distribution and subprocess conformance. No latest-version or free-threaded support is inferred.",
+    "license_and_redistribution": "Exact interpreter distribution and bundled/native notices require full B03 review before redistribution.",
+    "localflow_qualification": "NOT_QUALIFIED",
+    "source_observation_status": "PRIMARY_DOCUMENTATION_OBSERVED_NOT_RUNTIME_QUALIFIED",
+    "release_advisory_scan": "NOT_RUN_NO_SELECTED_LOCK_OR_BINARY"
+  }
+]

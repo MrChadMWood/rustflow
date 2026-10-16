@@ -1,0 +1,49 @@
+{
+  "scope": "DEVELOPER_WORKSPACE_STRUCTURE_ONLY",
+  "errors": [],
+  "product_qualification": "NOT_RUN",
+  "baseline": {
+    "schema_version": 1,
+    "evidence_level": "E0_DOCUMENT_PACKAGE_ONLY",
+    "product_qualification": "NOT_RUN",
+    "status": "PASS",
+    "failure_count": 0,
+    "failures": [],
+    "counts": {
+      "requirements": 236,
+      "performance_source": 44,
+      "trace": 280,
+      "source_cases": 228,
+      "source_spikes": 36,
+      "source_profiles": 78,
+      "acceptance": 314,
+      "tasks": 60,
+      "profiles": 78,
+      "components": 14,
+      "limits": 70,
+      "sources": 45,
+      "risks": 55,
+      "benchmarks": 26
+    },
+    "manifest_checked": true,
+    "exit_code": 0
+  },
+  "source_preservation": {
+    "evidence_level": "E0_SOURCE_PACKAGE_INTEGRITY",
+    "status": "PASS",
+    "counts": {
+      "trs_source_manifest_entries": 68,
+      "trs_authority_copies": 69,
+      "architecture_source_manifest_entries": 100,
+      "architecture_authority_copies": 23,
+      "trs_mirror_members": 69,
+      "performance_authority_copies": 8,
+      "candidate_archive_members": 164
+    },
+    "failure_count": 0,
+    "failures": [],
+    "product_qualification": "NOT_RUN",
+    "exit_code": 0
+  },
+  "status": "PASS"
+}

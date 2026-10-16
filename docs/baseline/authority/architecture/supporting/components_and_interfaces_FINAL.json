@@ -1,0 +1,218 @@
+{
+  "components": [
+    {
+      "component_id": "C01",
+      "name": "Native entry and command service",
+      "plane": "Control / administrative",
+      "responsibility": "Finite invocation lifecycle, command intents, status classes and capability discovery; no autonomous resident loop.",
+      "authority_limit": "No independent scheduler in SDK/UI.",
+      "accountable_owner": "Runtime lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C02",
+      "name": "Semantic kernel",
+      "plane": "Control",
+      "responsibility": "Pure graph/config/schema/profile/identity/trigger/partition/plan rules; receives explicit observations.",
+      "authority_limit": "Does not import code, read clocks, query networks or commit effects implicitly.",
+      "accountable_owner": "Semantic-kernel lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C03",
+      "name": "Authoring bridge",
+      "plane": "Execution boundary",
+      "responsibility": "Passive YAML and explicit trusted Python construction produce the same normalized model and source map.",
+      "authority_limit": "Python convenience API never decides authoritative eligibility or reuse.",
+      "accountable_owner": "SDK/frontend lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C04",
+      "name": "Metadata store",
+      "plane": "State authority",
+      "responsibility": "Single-owner transaction lane; immutable facts, current indexes, plans, effects, accepted revisions and retention roots.",
+      "authority_limit": "No worker/UI/project code receives a managed database-write capability.",
+      "accountable_owner": "Storage lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C05",
+      "name": "Invocation scheduler",
+      "plane": "Control",
+      "responsibility": "One durable state-machine evaluator, bounded ready frontier and multidimensional admission.",
+      "authority_limit": "Tokio/OS scheduling is transport machinery, not another workflow decision maker.",
+      "accountable_owner": "Runtime lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C06",
+      "name": "Platform supervisor",
+      "plane": "Control / process boundary",
+      "responsibility": "Launch containment, private channels, monotonic deadlines, termination/reap and takeover reconciliation.",
+      "authority_limit": "Does not infer remote-effect outcomes from local process death.",
+      "accountable_owner": "Platform/supervision lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C07",
+      "name": "Artifact and input store",
+      "plane": "Data",
+      "responsibility": "Immutable captured inputs, staged outputs, streaming integrity, qualified durable install, content references and GC guards.",
+      "authority_limit": "No claim that unmanaged mutable files are stable snapshots.",
+      "accountable_owner": "Storage lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C08",
+      "name": "Validation and publication",
+      "plane": "Control",
+      "responsibility": "Check evidence bound to candidate bytes; expected-parent CAS with idempotent intent and fresh acceptance event.",
+      "authority_limit": "Checks/effect adapters propose observations; this component under the owner commits accepted metadata.",
+      "accountable_owner": "Publication lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C09",
+      "name": "Worker adapters",
+      "plane": "Execution",
+      "responsibility": "Fresh Python process or explicit argv command; scoped environment; typed output/deferral/effect messages.",
+      "authority_limit": "Trusted arbitrary code is not a hostile-code sandbox; no pickle in passive interchange.",
+      "accountable_owner": "Worker-adapter lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C10",
+      "name": "Read models and archive reader",
+      "plane": "Audit",
+      "responsibility": "Code-free history, bounded graph/comparison queries, portable manifests and independent report regeneration.",
+      "authority_limit": "Read-only means no workflow mutation; qualified engine bookkeeping and pin guards are separately documented.",
+      "accountable_owner": "Inspection/security lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C11",
+      "name": "Explicit-start browser server",
+      "plane": "Read-only presentation",
+      "responsibility": "Loopback authenticated session, escaped/paged accessible UI with prebuilt assets.",
+      "authority_limit": "No mutating routes, runtime Node, remote fonts, CDN or default telemetry.",
+      "accountable_owner": "UI/security lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C12",
+      "name": "Operational maintenance",
+      "plane": "Administrative",
+      "responsibility": "Preflight, backup, inert restore, migrations, export, GC and decommission intent via C01/C04 ownership.",
+      "authority_limit": "No separate maintenance writer or automatic format upgrade.",
+      "accountable_owner": "Storage/operations lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    },
+    {
+      "component_id": "C13",
+      "name": "Qualification and release tools",
+      "plane": "Audit / development",
+      "responsibility": "Conformance corpus, fault runs, evidence verification, provenance, protocol registration and independent review.",
+      "authority_limit": "Never converts E0 document validity to product PASS.",
+      "accountable_owner": "Release/qualification lead",
+      "deployment": "DEVELOPMENT_ONLY"
+    },
+    {
+      "component_id": "C14",
+      "name": "Narrow environment/effect interfaces",
+      "plane": "Explicit external boundary",
+      "responsibility": "Optional uv preparation and explicitly approved external effects/read observations with captured capabilities.",
+      "authority_limit": "No plugin marketplace, hosted control service or default network discovery.",
+      "accountable_owner": "Adapter/security lead",
+      "deployment": "LOGICAL_MODULE_NOT_A_SERVICE"
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "I01",
+      "name": "CommandIntent / ResultEnvelope",
+      "direction": "C01 → C02/C04",
+      "contract": "Versioned command category, explicit intent, capabilities, typed non-success; exact flags and numeric exit codes remain TDD contract."
+    },
+    {
+      "interface_id": "I02",
+      "name": "NormalizedDefinition / SourceMap",
+      "direction": "C03 → C02",
+      "contract": "Typed DAG/blueprint/config with origin, presence/null distinctions, builder identity and declared dependencies."
+    },
+    {
+      "interface_id": "I03",
+      "name": "Plan / Observation / DecisionDelta",
+      "direction": "C02 ↔ C04/C05",
+      "contract": "Immutable reviewed plan plus append-only runtime decisions bound to baseline, incarnation, environment, input and approval."
+    },
+    {
+      "interface_id": "I04",
+      "name": "WorkerProtocol",
+      "direction": "C06 ↔ C09",
+      "contract": "Bounded frames over private inherited channels, negotiated versions, supervisor-bound sender authority, no bulk bytes."
+    },
+    {
+      "interface_id": "I05",
+      "name": "ArtifactRef / CapturedInput",
+      "direction": "C07 ↔ C09/C08/C10",
+      "contract": "Versioned codec, size, content identity, stable descriptor/capture location, availability and integrity status."
+    },
+    {
+      "interface_id": "I06",
+      "name": "StoreTransaction",
+      "direction": "C01/C05/C08/C12 → C04",
+      "contract": "One owner incarnation/generation check, legal transition and intent dedup in one authoritative commit."
+    },
+    {
+      "interface_id": "I07",
+      "name": "PublicationIntent / CheckEvidence",
+      "direction": "C08 ↔ C04/C07",
+      "contract": "Candidate set, checks, approval, expected acceptance event, new acceptance event and durable lost-ack lookup."
+    },
+    {
+      "interface_id": "I08",
+      "name": "ReadSnapshot / RetentionGuard",
+      "direction": "C10/C11/C12 ↔ C04/C07",
+      "contract": "Single-revision view and bounded qualified guard; no indefinite database read transaction."
+    },
+    {
+      "interface_id": "I09",
+      "name": "PortableArchive",
+      "direction": "C12 → C10",
+      "contract": "Versioned passive manifest plus selected immutable payloads; capability labels and size/digest/path constraints."
+    },
+    {
+      "interface_id": "I10",
+      "name": "EffectIntent / Reconciliation",
+      "direction": "C09/C14 ↔ C04",
+      "contract": "Destination/scope/nonsecret canonical args, stable retry key, capability evidence, UNCERTAIN outcomes."
+    },
+    {
+      "interface_id": "I11",
+      "name": "QualificationEvidence",
+      "direction": "C13 ↔ source TRS registry",
+      "contract": "Existing per-requirement case/schema joins, raw artifact digests, expected/observed separation and independent reviewer."
+    },
+    {
+      "interface_id": "I12",
+      "name": "BrowserReadAPI",
+      "direction": "C11 → C10",
+      "contract": "Bounded read projections only, session authorization plus exact host/origin policy and escaped data."
+    },
+    {
+      "interface_id": "I13",
+      "name": "EnvironmentManifest",
+      "direction": "C14/C09 → C02/C04",
+      "contract": "Actual interpreter and loaded/relevant dependency identity; declared preparation is separate from task launch."
+    },
+    {
+      "interface_id": "I14",
+      "name": "OperationalProfile",
+      "direction": "C12/C13 → C01/C06/C07",
+      "contract": "Approved finite limits and exact target capabilities, with fail-closed support classification."
+    }
+  ],
+  "physical_topology": "One finite coordinator with logical modules; explicitly authorized finite worker/construction/containment helpers; optional explicit-start read-only browser. No resident requirement.",
+  "selected_store_reader_constraint": "SQLite: qualified short read snapshots plus independent content guard. redb: owner-only database access and sealed snapshots unless exact multiprocess feature separately qualified."
+}

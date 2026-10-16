@@ -1,0 +1,14 @@
+{
+  "project_root": "/mnt/data/project_assembly/delivery/rustflow",
+  "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+  "tools_on_path": {
+    "git": "/usr/bin/git",
+    "cargo": null,
+    "rustc": null,
+    "uv": "/opt/pyvenv/bin/uv",
+    "node": "/opt/nvm/versions/node/v22.16.0/bin/node"
+  },
+  "git_metadata_present": false,
+  "product_cargo_manifest_present": false,
+  "note": "Availability is not a supported target, version pin, or product qualification."
+}

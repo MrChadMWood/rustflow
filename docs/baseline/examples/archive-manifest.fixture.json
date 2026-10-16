@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "format": "LFAR/1",
+  "workspace_id": "workspace:r128:00000000000000000000000000000000",
+  "incarnation": "incarnation:r128:00000000000000000000000000000000",
+  "read_sequence": "0",
+  "accepted_event": "acceptance:r128:00000000000000000000000000000000",
+  "members": [],
+  "required_record_ids": [],
+  "capabilities": {
+    "metadata_inspection": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    },
+    "report_regeneration": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    },
+    "logical_replay": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    },
+    "environment_reconstruction": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    },
+    "numerical_repeatability": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    },
+    "statistical_reproduction": {
+      "status": "UNAVAILABLE",
+      "reasons": [
+        "Synthetic framing fixture; no real workspace or replay evidence."
+      ],
+      "prerequisite_ids": []
+    }
+  },
+  "capture_policy_id": "policy:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}

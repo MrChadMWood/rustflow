@@ -1,0 +1,58 @@
+[
+  {
+    "figure": "F1",
+    "name": "01-complete-system",
+    "source": "01-complete-system.dot",
+    "svg": "01-complete-system.svg",
+    "preview": "01-complete-system.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F2",
+    "name": "02-invocation-lifecycle",
+    "source": "02-invocation-lifecycle.dot",
+    "svg": "02-invocation-lifecycle.svg",
+    "preview": "02-invocation-lifecycle.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F3",
+    "name": "03-task-attempt-states",
+    "source": "03-task-attempt-states.dot",
+    "svg": "03-task-attempt-states.svg",
+    "preview": "03-task-attempt-states.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F4",
+    "name": "04-publication-recovery",
+    "source": "04-publication-recovery.dot",
+    "svg": "04-publication-recovery.svg",
+    "preview": "04-publication-recovery.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F5",
+    "name": "05-provenance-identities",
+    "source": "05-provenance-identities.dot",
+    "svg": "05-provenance-identities.svg",
+    "preview": "05-provenance-identities.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F6",
+    "name": "06-authoring-parity",
+    "source": "06-authoring-parity.dot",
+    "svg": "06-authoring-parity.svg",
+    "preview": "06-authoring-parity.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  },
+  {
+    "figure": "F7",
+    "name": "07-verification-boundary",
+    "source": "07-verification-boundary.dot",
+    "svg": "07-verification-boundary.svg",
+    "preview": "07-verification-boundary.png",
+    "status": "INFORMATIVE_NOT_IMPLEMENTATION"
+  }
+]

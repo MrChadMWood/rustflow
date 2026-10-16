@@ -1,0 +1,34 @@
+{
+  "major": 1,
+  "minor": 0,
+  "type": "COMPLETION_PROPOSED",
+  "channel_id": "channel:r128:00000000000000000000000000000000",
+  "incarnation": "incarnation:r128:00000000000000000000000000000000",
+  "owner_generation": "1",
+  "run_id": "run:r128:00000000000000000000000000000000",
+  "attempt_id": "attempt:r128:00000000000000000000000000000000",
+  "segment_id": "segment:r128:00000000000000000000000000000000",
+  "task_path": "example/read",
+  "message_id": "message:sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "sequence": "1",
+  "payload": {
+    "tag": "map",
+    "entries": {
+      "outcome": {
+        "tag": "text",
+        "value": "SUCCEEDED"
+      },
+      "output_slots": {
+        "tag": "list",
+        "items": []
+      },
+      "effect_intent_ids": {
+        "tag": "list",
+        "items": []
+      },
+      "diagnostic_id": {
+        "tag": "null"
+      }
+    }
+  }
+}

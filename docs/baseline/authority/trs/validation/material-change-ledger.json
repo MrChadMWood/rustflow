@@ -1,0 +1,1852 @@
+[
+  {
+    "change_id": "C001",
+    "finding_id": "F06",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-LIF-006"
+    ],
+    "before": {
+      "normative_text": "The system SHALL permit at most one active execution owner for a local workspace while allowing supported concurrent read-only inspection.",
+      "pass_criterion": "Start two runners: exactly one acquires ownership; the other receives WORKSPACE_BUSY without starting tasks; an inspector still works.",
+      "title": "Single execution owner"
+    },
+    "after": {
+      "normative_text": "The system SHALL serialize authoritative workspace mutations under one current writer/owner generation while permitting qualified concurrent read-only inspection.",
+      "pass_criterion": "Race run, tick, publication, GC and migration entry points: only the current owner may mutate; competitors return WORKSPACE_BUSY or join the documented serialized path without independently launching tasks; a supported inspector remains usable.",
+      "title": "Single authoritative mutation owner"
+    }
+  },
+  {
+    "change_id": "C002",
+    "finding_id": "F06",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-LIF-007"
+    ],
+    "before": {
+      "normative_text": "The system SHALL reject commands and completion messages from obsolete execution-owner generations.",
+      "pass_criterion": "Inject delayed messages from a fenced generation after recovery; no authoritative state or artifact publication changes."
+    },
+    "after": {
+      "normative_text": "The system SHALL reject authoritative state changes and completion acknowledgements from obsolete owner generations without treating message fencing as proof that obsolete processes or external effects have stopped.",
+      "pass_criterion": "Deliver obsolete completion/publication messages after takeover; all reject. Keep an old worker alive and verify reconciliation blocks affected replacement execution rather than relying on message rejection alone."
+    }
+  },
+  {
+    "change_id": "C003",
+    "finding_id": "F07",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-AUT-009"
+    ],
+    "before": {
+      "normative_text": "The system SHALL bind each Python task to a recorded interpreter and dependency environment identity.",
+      "pass_criterion": "Changing interpreter or selected lock/environment identity changes the computation fingerprint and appears in the plan."
+    },
+    "after": {
+      "normative_text": "The system SHALL bind each Python task to the identity of its actual selected interpreter, loaded task implementation and relevant dependency environment, not merely an unchanged lockfile label.",
+      "pass_criterion": "Change the interpreter binary, installed dependency content and an editable task module independently while retaining the same nominal lock; affected execution is requalified/replanned or marked noncacheable, with changed identities recorded; unrelated excluded dependencies do not invalidate eligible work."
+    }
+  },
+  {
+    "change_id": "C004",
+    "finding_id": "F07",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PLN-004"
+    ],
+    "before": {
+      "normative_text": "The system SHALL reject applying a saved plan when bound definitions, approval inputs or baseline revision no longer match, unless an explicitly reviewed successor plan is created.",
+      "pass_criterion": "Mutate each bound input after save; apply rejects before affected work and identifies the mismatch."
+    },
+    "after": {
+      "normative_text": "The system SHALL reject applying a saved plan when its bound definition, observation policy, approvals, relevant input identities, workspace incarnation or accepted revision no longer match, unless an explicitly reviewed successor plan is created.",
+      "pass_criterion": "Mutate each bound item after saving, including a rollback that restores identical bytes under a new accepted revision: apply rejects before affected work and identifies the mismatch; unbound display formatting alone does not invalidate semantic reuse."
+    }
+  },
+  {
+    "change_id": "C005",
+    "finding_id": "F07",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PLN-006"
+    ],
+    "before": {
+      "normative_text": "The system SHALL include relevant code, declared dependencies, nonsecret configuration, input identities, partition identity and execution-environment identity in reuse eligibility.",
+      "pass_criterion": "One-at-a-time mutations of each component invalidate the correct reuse entries and preserve unrelated identities."
+    },
+    "after": {
+      "normative_text": "The system SHALL include relevant code, declared dependency identities, effective nonsecret configuration, consumed input identities, partition meaning and qualified execution-environment identity in reuse eligibility.",
+      "pass_criterion": "Change each dependency one at a time and verify affected reuse invalidates while unrelated work remains eligible; compare identity closure to the actually selected callable, imports, input versions and policies rather than a package-name list."
+    }
+  },
+  {
+    "change_id": "C006",
+    "finding_id": "F09",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PLN-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL recheck the accepted baseline at the publication commit boundary, not only at plan creation.",
+      "pass_criterion": "Two candidate revisions sharing a baseline cannot both overwrite it silently; the losing commit reports CONFLICT."
+    },
+    "after": {
+      "normative_text": "The system SHALL compare the expected accepted revision against the current accepted revision atomically at the managed publication commit boundary.",
+      "pass_criterion": "Two candidates from one baseline cannot both commit over it; the loser reports CONFLICT with its candidate retained. A saved plan cannot commit after intervening publication or rollback, even when the final content bytes are identical."
+    }
+  },
+  {
+    "change_id": "C007",
+    "finding_id": "F15",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-IDN-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL preserve terminal attempt facts and record later reconciliation or correction as linked evidence rather than overwriting history.",
+      "pass_criterion": "Reconcile an uncertain effect and rerun a failure; original attempt facts remain byte-equivalent in their immutable representation."
+    },
+    "after": {
+      "normative_text": "The system SHALL preserve terminal attempt facts as append-only history, with corrections, supersession and authorized payload removal represented by linked records rather than silently rewritten success facts.",
+      "pass_criterion": "Retry/repair/correction preserves prior terminal outcomes. Authorized deletion removes the selected retained payload and adds a nonsecret tombstone identifying lost capabilities; reports never present the erased observation as still available or change a prior failure to success."
+    }
+  },
+  {
+    "change_id": "C008",
+    "finding_id": "F02",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-ART-002"
+    ],
+    "before": {
+      "normative_text": "The system SHALL pass large managed results by bounded references rather than routing entire payloads through coordinator memory.",
+      "pass_criterion": "Transfer 1 MiB and 5 GiB fixtures; coordinator peak RSS delta stays within PERF-1 and output digests match."
+    },
+    "after": {
+      "normative_text": "The system SHALL hand off managed bulk results through bounded artifact references rather than routing complete payloads through coordinator memory.",
+      "pass_criterion": "Inspect and instrument 1 MiB and 5 GiB handoffs: identical payload digests and complete durable publication; no coordinator payload-size allocation or payload stream through the control channel; descriptor/buffer limits hold. A numerical RSS acceptance claim additionally requires B01-approved budgets."
+    }
+  },
+  {
+    "change_id": "C009",
+    "finding_id": "F08",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-ART-006"
+    ],
+    "before": {
+      "normative_text": "The system SHALL protect artifacts referenced by accepted workspace revisions, explicit pins, active plans/runs and active export snapshots from ordinary garbage collection.",
+      "pass_criterion": "Run concurrent GC fixtures; no rooted content is removed and orphan content is eligible after the grace policy."
+    },
+    "after": {
+      "normative_text": "The system SHALL protect current accepted heads, explicitly retained historical revisions, active plans/runs, active reader pins and in-progress export/backup pins as managed-artifact retention roots.",
+      "pass_criterion": "GC retains every artifact reachable from each root class. An unpinned historical record alone does not imply permanent payload retention; when eligible payload is removed, history reports the resulting inspection/replay capability loss."
+    }
+  },
+  {
+    "change_id": "C010",
+    "finding_id": "F08",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-ART-007"
+    ],
+    "before": {
+      "normative_text": "The system SHALL show what audit, replay and rollback capability would be lost before applying destructive retention changes.",
+      "pass_criterion": "GC dry-run lists IDs, bytes and capability changes; applied selection matches the reviewed eligible set."
+    },
+    "after": {
+      "normative_text": "The system SHALL provide a non-destructive garbage-collection preview that identifies eligible content and the retention policy without treating the preview as authority to delete newly reachable content.",
+      "pass_criterion": "Preview changes no retained content; its plan lists candidates and reasons. Add a reader or accepted reference before execution and verify deletion rechecks roots and preserves the newly protected content."
+    }
+  },
+  {
+    "change_id": "C011",
+    "finding_id": "F18",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-ART-011"
+    ],
+    "before": {
+      "normative_text": "The system SHALL prevent managed artifact and archive paths from escaping the selected root through traversal, links or absolute-path entries.",
+      "pass_criterion": "Traversal, symlink, hardlink and absolute-path extraction fixtures reject without modifying files outside the destination."
+    },
+    "after": {
+      "normative_text": "The system SHALL enforce managed-workspace containment for artifact and archive paths during actual creation/opening, rejecting traversal, link/device entries and ambiguous destination-name collisions.",
+      "pass_criterion": "Reject absolute and parent paths, symlink/hardlink/device entries, normalized-name or case collisions under the selected filesystem, and concurrent path replacement attempts; the harness records zero writes or artifact reads outside the authorized root."
+    }
+  },
+  {
+    "change_id": "C012",
+    "finding_id": "F05",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-RUN-010"
+    ],
+    "before": {
+      "normative_text": "The system SHALL acknowledge task cancellation as complete only after supervised local work has stopped or its remaining outcome is explicitly classified unresolved.",
+      "pass_criterion": "Noncooperative task fixture is terminated within its qualified shutdown policy; external detached effects are reported uncertain rather than cancelled.",
+      "title": "Cancellation acknowledgement"
+    },
+    "after": {
+      "normative_text": "The system SHALL report cancellation complete only after the affected supervised processes are confirmed stopped, with unconfirmed stops reported as SHUTDOWN_UNRESOLVED separately from request acknowledgement.",
+      "pass_criterion": "Exercise cooperative exit, forced exit, failed reap observation and an escaped/uninterruptible fixture: only the first two may reach cancellation-complete; unresolved cases block affected new work and never claim successful shutdown.",
+      "title": "Cancellation request versus completion"
+    }
+  },
+  {
+    "change_id": "C013",
+    "finding_id": "F05",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-RUN-011"
+    ],
+    "before": {
+      "normative_text": "The system SHALL terminate and reap ordinary supervised descendant processes on cancellation and graceful exit within LIFE-1 limits.",
+      "pass_criterion": "Child/grandchild fixtures leave zero living supervised processes after successful shutdown; escaped/uninterruptible cases produce explicit unresolved diagnostics."
+    },
+    "after": {
+      "normative_text": "The system SHALL supervise task processes and their ordinary descendants through normal completion, cancellation and timeout so successful invocation shutdown leaves zero live supervised task processes.",
+      "pass_criterion": "Under the qualified process profile, spawn children/grandchildren on success, failure, cancellation and timeout; each is reaped within configured LIFE-1 bounds. Any unprovable stop reports SHUTDOWN_UNRESOLVED rather than a successful exit; no PID-only identity assumption is accepted."
+    }
+  },
+  {
+    "change_id": "C014",
+    "finding_id": "F06",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-RUN-013"
+    ],
+    "before": {
+      "normative_text": "The system SHALL reconcile prior active attempts after acquiring exclusive workspace ownership before dispatching replacement work.",
+      "pass_criterion": "Killed-owner fixture is recovered without a duplicate active attempt for the same owned generation."
+    },
+    "after": {
+      "normative_text": "The system SHALL reconcile prior attempts and establish that obsolete local executors cannot overlap affected replacement work before recovery dispatches it.",
+      "pass_criterion": "Simulate owner crash with a still-running child, PID reuse and delayed remote acknowledgement. Replacement cannot start until the prior process identity is proven quiescent or a qualified external fence makes overlap impossible; unresolved external effects retain their uncertainty barrier regardless of local process exit."
+    }
+  },
+  {
+    "change_id": "C015",
+    "finding_id": "F27",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-RUN-017"
+    ],
+    "before": {
+      "normative_text": "The system SHALL preserve a managed effect operation key across retry/resume of one intended operation while assigning a distinct key to an explicitly new operation.",
+      "pass_criterion": "A retry sends the same operation key; an explicit new delivery gets a different key and separate intent record."
+    },
+    "after": {
+      "normative_text": "The system SHALL bind one stable operation key to one intended external mutation, including destination scope and canonical nonsecret argument identity, across retries of that intent.",
+      "pass_criterion": "A lost response followed by a retry retains the same key; changed arguments or destination with that key reject as an intent collision; an expressly new operation receives a distinct key and records its link to any earlier intent."
+    }
+  },
+  {
+    "change_id": "C016",
+    "finding_id": "F28",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-RUN-022"
+    ],
+    "before": {
+      "normative_text": "The system SHALL report execution, required-output validity, quality verdict and publication outcome independently.",
+      "pass_criterion": "A successful cleanup after failed computation cannot produce a successful required-output verdict."
+    },
+    "after": {
+      "normative_text": "The system SHALL report invocation execution outcome, requested-output coverage, effect certainty, check verdict and accepted-publication state separately, without deriving domain success from process exit alone.",
+      "pass_criterion": "A successful cleanup leaf after a required failure, a missing required output, a blocking failed/NOT_RUN check, an uncertain effect and unresolved shutdown cannot yield a successful requested-result outcome. Inspect/plan success means that operation completed and may still report blocked work. Supported machine exit categories match the structured outcome."
+    }
+  },
+  {
+    "change_id": "C017",
+    "finding_id": "F09",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PUB-007"
+    ],
+    "before": {
+      "normative_text": "The system SHALL restore an explicitly selected retained accepted revision without implying reversal of external side effects.",
+      "pass_criterion": "Rollback restores retained references; removed artifacts cause BLOCKED and external-effect history remains unchanged."
+    },
+    "after": {
+      "normative_text": "The system SHALL implement managed rollback by appending a fresh accepted revision that references the selected retained content, without resetting accepted-revision identity or claiming to reverse external side effects.",
+      "pass_criterion": "Rollback restores selected available bytes under a new revision with parent/reason history; previously saved plans conflict even when content equals their old baseline. Missing or disallowed content blocks rollback; no external mutation is automatically undone."
+    }
+  },
+  {
+    "change_id": "C018",
+    "finding_id": "F26",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-INT-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL provide local application operations without requiring a listening network control service.",
+      "pass_criterion": "Run, plan, apply, repair and export work with every listening socket disabled; optional UI remains separate."
+    },
+    "after": {
+      "normative_text": "The system SHALL expose first-release control capabilities without requiring a listening network control API or a resident control service.",
+      "pass_criterion": "Run validation, planning, execution, repair and publication with network control listeners forbidden; documented pipes or local domain-socket IPC may operate. The explicitly requested read-only loopback browser is tested separately and is not a control dependency."
+    }
+  },
+  {
+    "change_id": "C019",
+    "finding_id": "F18",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-SEC-002"
+    ],
+    "before": {
+      "normative_text": "The system SHALL avoid executing project imports, archive-provided scripts, macros or custom deserializers during passive inspection.",
+      "pass_criterion": "Malicious archive and import fixtures have zero code-execution side effects in inspection mode."
+    },
+    "after": {
+      "normative_text": "The system SHALL inspect stored definitions, artifacts, logs and archives without executing project code, dynamic Python imports, executable serializers or artifact-supplied database expressions.",
+      "pass_criterion": "Open a hostile archive with code hooks, crafted database objects and script-like logs under denied network: no user-code import, extension loading or active-content execution occurs. Logical history is unchanged; immutable snapshots remain byte-identical; any qualified live-store housekeeping is disclosed and bounded."
+    }
+  },
+  {
+    "change_id": "C020",
+    "finding_id": "F16",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-SEC-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL redact known resolved secret values from engine-managed logs while reporting that arbitrary transformed secrets in user output are not guaranteed removable.",
+      "pass_criterion": "Known secret sentinels are absent from managed logs; transformed output fixture is labeled outside the redaction guarantee."
+    },
+    "after": {
+      "normative_text": "The system SHALL redact known resolved secret literals from managed logs and diagnostics across streaming chunk boundaries while explicitly disclaiming complete detection of transformed or deliberately leaked secrets.",
+      "pass_criterion": "Split secret sentinels at every byte boundary across writes and exercise stderr, exceptions and protocol diagnostics; retained logs/reports contain no literal sentinel. A transformed-secret control remains outside the guarantee, and truncation/backpressure does not leak pending redaction buffers."
+    }
+  },
+  {
+    "change_id": "C021",
+    "finding_id": "F24",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-SEC-015"
+    ],
+    "before": {
+      "normative_text": "The system SHALL use an SQLite build with the documented WAL-reset defect fixed and verify the linked runtime identity before enabling WAL-backed execution.",
+      "pass_criterion": "Qualify 3.51.3-or-later or a documented fixed backport; an unverified older build fails preflight; current advisories are additionally reviewed.",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "source_references": "A01;A02;S17;A03"
+    },
+    "after": {
+      "normative_text": "When SQLite WAL is selected, the system SHALL verify that the actually linked build contains the documented WAL-reset fix and satisfies the current advisory review before enabling WAL-backed mutation.",
+      "pass_criterion": "Retain linked runtime identity and upstream fix/backport provenance; an unverified build fails preflight. Exercise all enabled writers/checkpointers/readers, including maintenance paths. Version ordering alone or a single-writer claim is insufficient to qualify the build.",
+      "scope": "CONDITIONAL_SQLITE",
+      "applicability": "Applies only if SQLite WAL is selected; any other engine remains subject to common storage, advisory and qualification requirements",
+      "source_references": "A01;A02;A03;S17;S18;S39"
+    }
+  },
+  {
+    "change_id": "C022",
+    "finding_id": "F03",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-OPS-001"
+    ],
+    "before": {
+      "normative_text": "The system SHALL provide a prebuilt native executable and a pip-installable distribution for the qualified first-release platform.",
+      "pass_criterion": "Install each artifact on clean Q-LINUX-1 without Rust; run native inspection and a Python workflow with its qualified interpreter.",
+      "blocker_ids": ""
+    },
+    "after": {
+      "normative_text": "The system SHALL provide a prebuilt native executable and a pip-installable distribution for each approved first-release distribution target.",
+      "pass_criterion": "After B02 approval, install both artifacts on clean instances of every mandatory target without Rust or Node; run native inspection and Python workflow fixtures with each approved interpreter, recording full build/platform identities.",
+      "blocker_ids": "B02"
+    }
+  },
+  {
+    "change_id": "C023",
+    "finding_id": "F10",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-OPS-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL restore a verified snapshot to a separate workspace and verify mandatory references before accepting it for execution.",
+      "pass_criterion": "Restore fixture preserves accepted revision and provenance; corrupted or incomplete backups are not silently accepted."
+    },
+    "after": {
+      "normative_text": "The system SHALL produce consistent backups of managed metadata and referenced content that can be restored into a separate workspace without altering the source.",
+      "pass_criterion": "Back up while writes occur using a qualified snapshot/pin mechanism; restore into a separate destination and verify revision, metadata and all declared available artifact digests. Copying only an active database main file is not accepted as a consistency mechanism; omitted payload is labeled."
+    }
+  },
+  {
+    "change_id": "C024",
+    "finding_id": "F26",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-OPS-007"
+    ],
+    "before": {
+      "normative_text": "The system SHALL open an unsupported future-format workspace without mutation and report the unsupported version.",
+      "pass_criterion": "Future-major archive fixture remains byte-identical after rejection."
+    },
+    "after": {
+      "normative_text": "The system SHALL reject unsupported future workspace or archive format versions before interpreting unknown structures or attempting automatic migration.",
+      "pass_criterion": "Open an unknown-major fixture with the native inspector: return UNSUPPORTED_FORMAT after bounded header validation, without writing to the source, importing project code or treating unrecognized fields as a supported older format."
+    }
+  },
+  {
+    "change_id": "C025",
+    "finding_id": "F03",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-OPS-010"
+    ],
+    "before": {
+      "normative_text": "The system SHALL publish only platforms, interpreters, filesystems and modes that passed their named qualification profiles.",
+      "pass_criterion": "Artifact labels match the qualification manifest; untested Windows/macOS modes are not labeled supported.",
+      "blocker_ids": ""
+    },
+    "after": {
+      "normative_text": "The system SHALL publish a qualification matrix that identifies exact approved platform, interpreter, filesystem, device/locking assumptions, build and feature combinations and explicitly rejects unqualified combinations.",
+      "pass_criterion": "Every supported combination maps to retained evidence and an approved QUAL-1 manifest; missing/unsupported locking, synchronization, supervision or interpreter combinations fail capability preflight rather than silently downgrade. Q-LINUX-1 is a proposal until B02 closes.",
+      "blocker_ids": "B02"
+    }
+  },
+  {
+    "change_id": "C026",
+    "finding_id": "F20",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PER-001"
+    ],
+    "before": {
+      "normative_text": "The system SHALL measure performance using PERF-1 with exact hardware, software, dataset, cache, durability and isolation settings retained.",
+      "pass_criterion": "A benchmark report omitting any mandatory profile field is invalid; raw samples and environment identity are retained.",
+      "blocker_ids": ""
+    },
+    "after": {
+      "normative_text": "The system SHALL retain a prospective PERF-1 measurement protocol with exact hardware, software, fixtures, cache state, storage durability, worker isolation, resource-accounting rules and approved acceptance metrics.",
+      "pass_criterion": "Reject an acceptance report missing a required profile field, raw samples, full process-tree accounting, invalid-run records or a premeasurement approval. Development experiments may run without approval but are labeled exploratory and cannot close release-performance gates.",
+      "blocker_ids": "B01"
+    }
+  },
+  {
+    "change_id": "C027",
+    "finding_id": "F20",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PER-009"
+    ],
+    "before": {
+      "normative_text": "The system SHALL compare with direct Python as an overhead lower bound and at least one equivalently durable local reference runner for claims of orchestration efficiency.",
+      "pass_criterion": "Report includes executable baseline configurations, raw results and guarantee differences; no aggregate speed claim is made across incompatible modes."
+    },
+    "after": {
+      "normative_text": "The system SHALL use competent, matched and explicitly configured baselines for any comparative performance or efficiency claim, including correctness, durability, isolation and evidence-retention equivalence.",
+      "pass_criterion": "Compare the same required outputs and failure guarantees on preregistered representative and negative workloads; include a direct-Python overhead reference with its missing guarantees disclosed and at least one competent local runner for orchestration-speed claims. Charge setup, hashing, warm caches, storage, Python workers and browser costs to their declared metrics; unmatched comparisons are context only."
+    }
+  },
+  {
+    "change_id": "C028",
+    "finding_id": "F19",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PER-010"
+    ],
+    "before": {
+      "normative_text": "The system SHALL enforce bounded queues and observable backpressure rather than allow unbounded memory growth when logs, workers or storage lag.",
+      "pass_criterion": "Slow-storage and log-flood cases hold inside LIM-1 buffers and report backpressure or explicit resource failure."
+    },
+    "after": {
+      "normative_text": "The system SHALL enforce finite admitted-resource bounds and observable backpressure or explicit resource failure when workers, logging, metadata storage or readers lag.",
+      "pass_criterion": "Saturate queues, metadata/key bytes, log spooling and a pinned-reader/checkpoint scenario independently; every case stays within its approved LIM-1 caps or fails safely before unbounded growth, preserving the last durable accepted revision. No evidence is silently dropped to improve the measured result."
+    }
+  },
+  {
+    "change_id": "C029",
+    "finding_id": "F20",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-PER-012"
+    ],
+    "before": {
+      "normative_text": "The system SHALL withhold each unmet or unmeasured performance claim while preserving its failed or inconclusive qualification result.",
+      "pass_criterion": "Release claim manifest marks each target PASSED, FAILED or UNMEASURED and has no assertion stronger than its evidence."
+    },
+    "after": {
+      "normative_text": "The system SHALL restrict performance claims to the measured implementation, approved metric, qualified profile, uncertainty analysis and workload scope, distinguishing exploratory, simulated, negative, blocked and inconclusive results.",
+      "pass_criterion": "Reject claims based only on source analogies, simulated task throughput, unapproved targets, favorable point estimates with inadequate precision, or durability/quality mismatch. A genuine product failure remains a failure, not an excluded statistical outlier."
+    }
+  },
+  {
+    "change_id": "C030",
+    "finding_id": "F21",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-VER-001"
+    ],
+    "before": {
+      "normative_text": "The system SHALL produce an objective result artifact for every applicable mandatory verification case before claiming release acceptance.",
+      "pass_criterion": "All applicable registry cases join to evidence with build ID, fixture ID, observations, verdict and reviewer; missing evidence blocks release."
+    },
+    "after": {
+      "normative_text": "The system SHALL retain a schema-valid, identity-linked qualification record for each applicable mandatory requirement, containing observed evidence rather than only a declared verdict.",
+      "pass_criterion": "An evidence join covers every applicable active requirement and matching case exactly by ID; records include actual build/fixture/profile/command/expected/observations/raw-evidence digests/timestamp/reviewer. Empty or null PASS records, unknown IDs and absent raw evidence cannot satisfy acceptance."
+    }
+  },
+  {
+    "change_id": "C031",
+    "finding_id": "F02",
+    "change_class": "CLARIFICATION",
+    "requirement_ids": [
+      "LF-VER-010"
+    ],
+    "before": {
+      "normative_text": "The system SHALL block a release claim when any applicable mandatory case fails, is not run, is blocked or is inconclusive.",
+      "pass_criterion": "Gate simulation with one non-PASS mandatory case returns NOT_ACCEPTED; formal scope amendment is the only applicability-change path."
+    },
+    "after": {
+      "normative_text": "The system SHALL prevent release acceptance while any applicable mandatory case lacks adequate PASS evidence or any required scope, platform, performance or redistribution decision remains unresolved.",
+      "pass_criterion": "Join release applicability, exact approved decisions and case evidence. Any FAIL, BLOCKED, NOT_RUN or INCONCLUSIVE mandatory result, unresolved B01/B02/B03 decision, or incorrectly claimed conditional exclusion rejects acceptance; approved prospective amendments create a new baseline rather than rewriting a historical failure."
+    }
+  },
+  {
+    "change_id": "C032",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-002"
+    ],
+    "before": {
+      "normative_text": "The system SHALL meet the PERF-1 warm native help/version p95 budget of 50 milliseconds on the approved reference machine.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would meet the PERF-1 warm native help/version p95 budget of 50 milliseconds on the approved reference machine.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C033",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-003"
+    ],
+    "before": {
+      "normative_text": "The system SHALL meet the PERF-1 p95 budget of 250 milliseconds for the stored 10000-node, 20000-edge unchanged planning fixture.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would meet the PERF-1 p95 budget of 250 milliseconds for the stored 10000-node, 20000-edge unchanged planning fixture.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C034",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-004"
+    ],
+    "before": {
+      "normative_text": "The system SHALL keep peak coordinator RSS at or below 50 MiB for the PERF-1 small active workload excluding workers and browser.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would keep peak coordinator RSS at or below 50 MiB for the PERF-1 small active workload excluding workers and browser.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C035",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL limit coordinator peak-RSS increase to 16 MiB when artifact size grows from 1 MiB to 5 GiB in the PERF-1 handoff fixture.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would limit coordinator peak-RSS increase to 16 MiB when artifact size grows from 1 MiB to 5 GiB in the PERF-1 handoff fixture.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C036",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-006"
+    ],
+    "before": {
+      "normative_text": "The system SHALL execute or simulate the full scheduling lifecycle of 1000000 mapped units with native coordinator peak RSS at or below 512 MiB under PERF-1.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would execute or simulate the full scheduling lifecycle of 1000000 mapped units with native coordinator peak RSS at or below 512 MiB under PERF-1.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C037",
+    "finding_id": "F02",
+    "change_class": "PROPOSED_AMENDMENT",
+    "requirement_ids": [
+      "LF-PER-007"
+    ],
+    "before": {
+      "normative_text": "The system SHALL limit the compressed Q-LINUX-1 native executable plus thin SDK distribution to 40 MiB excluding optional UI assets and user task dependencies.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "blocker_ids": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Proposed target, pending B01 approval: the system would limit the compressed Q-LINUX-1 native executable plus thin SDK distribution to 40 MiB excluding optional UI assets and user task dependencies.",
+      "status": "PROPOSED_AMENDMENT",
+      "priority": "PROPOSED",
+      "scope": "PROPOSED_PERFORMANCE",
+      "applicability": "Not an active product obligation; performance acceptance remains blocked by B01 until prospective approval or an explicitly approved replacement",
+      "blocker_ids": "B01",
+      "verification_status": "NOT_RUN_PROPOSAL"
+    }
+  },
+  {
+    "change_id": "C038",
+    "finding_id": "F23",
+    "change_class": "DEBLOAT",
+    "requirement_ids": [
+      "LF-PUB-005"
+    ],
+    "before": {
+      "normative_text": "The system SHALL compare the current accepted revision to the reviewed base revision before promotion and reject a mismatch.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "superseded_by": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Retired duplicate; the obligation is retained by LF-PLN-005. Historical ID remains reserved.",
+      "status": "RETIRED_MERGED",
+      "priority": "RETIRED",
+      "scope": "HISTORICAL",
+      "applicability": "Not independently applicable; use the surviving requirement and its combined verification scenarios",
+      "superseded_by": "LF-PLN-005",
+      "verification_status": "NOT_APPLICABLE_RETIRED"
+    }
+  },
+  {
+    "change_id": "C039",
+    "finding_id": "F23",
+    "change_class": "DEBLOAT",
+    "requirement_ids": [
+      "LF-PER-011"
+    ],
+    "before": {
+      "normative_text": "The system SHALL leave zero live supervised worker processes after a successfully completed bounded invocation on the qualified platform.",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "priority": "MANDATORY",
+      "scope": "R1",
+      "applicability": "Applies to the first-release product",
+      "superseded_by": "",
+      "verification_status": "NOT_EXECUTED_PRODUCT"
+    },
+    "after": {
+      "normative_text": "Retired duplicate; the obligation is retained by LF-RUN-011. Historical ID remains reserved.",
+      "status": "RETIRED_MERGED",
+      "priority": "RETIRED",
+      "scope": "HISTORICAL",
+      "applicability": "Not independently applicable; use the surviving requirement and its combined verification scenarios",
+      "superseded_by": "LF-RUN-011",
+      "verification_status": "NOT_APPLICABLE_RETIRED"
+    }
+  },
+  {
+    "change_id": "C040",
+    "finding_id": "F14",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-AUT-015"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-AUT-015",
+      "title": "Minimal local authoring path",
+      "category": "AUT",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL support a small local Python DAG with built-in scalar/file results without requiring a blueprint manifest, external service or hand-written advanced data contract.",
+      "parent_goals": "G01;G02",
+      "source_needs": "N01;N02;N06",
+      "source_references": "A02;A03",
+      "rationale": "The source explicitly preserves simple workflows and progressive strictness.",
+      "verification_method": "TEST",
+      "verification_case": "VT-AUT-015",
+      "pass_criterion": "Using only task/DAG declarations and built-in result handling, run a local two-task dependency chain, exit and inspect it. Opaque dependencies are visibly NONCACHEABLE and uncertain effects are not automatically retried; stricter contracts unlock additional guarantees rather than ordinary execution.",
+      "expected_evidence": "qualification/VT-AUT-015.json",
+      "owner_role": "SDK lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F14",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:614-650,754-776; A04:operator-context summary | A02:488-513,614-640,963-1056 | A02:944-981,1058-1147,1189-1207",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "AF-FAMILIAR-1;PLAN-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F14"
+    }
+  },
+  {
+    "change_id": "C041",
+    "finding_id": "F12",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-YAM-013"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-YAM-013",
+      "title": "Required custom-validation gate",
+      "category": "YAM",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL complete every applicable required custom validator under explicit code-execution authorization before launching affected work or accepting its results.",
+      "parent_goals": "G02;G04;G09",
+      "source_needs": "N05;N06;N08",
+      "source_references": "A02;S08;S31;S34;A03",
+      "rationale": "Portable schema validation cannot attest to arbitrary Python validation.",
+      "verification_method": "TEST",
+      "verification_case": "VT-YAM-013",
+      "pass_criterion": "Static inspection labels unexecuted Python validators NOT_RUN, never PASS. Apply without authorization or with a failing/absent validator blocks affected work; a changed validator identity invalidates prior approval/check evidence.",
+      "expected_evidence": "qualification/VT-YAM-013.json",
+      "owner_role": "SDK lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F12",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:944-1040,1149-1163 | A02:944-981,1058-1147,1189-1207 | A02:137-212,427-448",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "YAML-1;PLAN-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F12"
+    }
+  },
+  {
+    "change_id": "C042",
+    "finding_id": "F07",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PLN-015"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PLN-015",
+      "title": "Bind consumed input observations",
+      "category": "PLN",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL ensure that reuse and candidate validity are bound to the input versions actually consumed, using retained immutable content, qualified versioned reads or an explicit conservative noncacheable policy.",
+      "parent_goals": "G03;G04;G05",
+      "source_needs": "N07;N08;N09",
+      "source_references": "A02;A03",
+      "rationale": "Preflight validation does not by itself close the time-of-check/use gap.",
+      "verification_method": "TEST",
+      "verification_case": "VT-PLN-015",
+      "pass_criterion": "Modify a local file and remote version after planning and during execution. Snapshot/version-bound reads use the pinned observation; otherwise the affected result is rejected/replanned or declared noncacheable/unknown under the published contract. A preflight timestamp or post-hoc hash alone does not prove unchanged consumed bytes.",
+      "expected_evidence": "qualification/VT-PLN-015.json",
+      "owner_role": "Planner lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F07",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:13-135,381-425,450-486 | A02:137-212,427-448 | A02:214-271",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "PLAN-1;ID-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F07"
+    }
+  },
+  {
+    "change_id": "C043",
+    "finding_id": "F16",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PLN-016"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PLN-016",
+      "title": "Relevant context and credential scope",
+      "category": "PLN",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL include declared runtime-context dependencies and nonsecret external account/scope/version observations that affect computation in the appropriate input or computation identity.",
+      "parent_goals": "G03;G09",
+      "source_needs": "N07;N09;N10",
+      "source_references": "A02;A03",
+      "rationale": "The same credential-reference name can select a different data universe; hashing every run ID would destroy valid reuse.",
+      "verification_method": "TEST",
+      "verification_case": "VT-PLN-016",
+      "pass_criterion": "Tasks depending on logical interval, effective policy or destination account invalidate on relevant changes. Undeclared use of run/attempt/time/global context is noncacheable unless covered by a trusted contract; irrelevant run IDs do not invalidate deterministic reuse. Secret values and reversible secret-derived identifiers are absent from persisted identity records.",
+      "expected_evidence": "qualification/VT-PLN-016.json",
+      "owner_role": "Planner/security leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F16",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:13-135,381-425,450-486 | A02:214-271 | A02:273-379",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "PLAN-1;ID-1;SECURITY-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F16"
+    }
+  },
+  {
+    "change_id": "C044",
+    "finding_id": "F08",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-ART-013"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-ART-013",
+      "title": "Reader-safe reclamation boundary",
+      "category": "ART",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL serialize the final artifact-reclamation decision with live retention-root and reader-pin changes so no valid participant loses its pinned snapshot during access.",
+      "parent_goals": "G04;G06",
+      "source_needs": "N08;N11",
+      "source_references": "A02;S17;A03",
+      "rationale": "A preview or long-lived stale root scan cannot authorize destructive reclamation.",
+      "verification_method": "TEST",
+      "verification_case": "VT-ART-013",
+      "pass_criterion": "Pause a reader after resolving an accepted revision; concurrently change the head and execute an earlier GC plan. Pinned bytes remain until release. A declared expired/revoked reader fails explicitly before further access; root acquisition/release versus reclamation races never return mixed content.",
+      "expected_evidence": "qualification/VT-ART-013.json",
+      "owner_role": "Storage lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F08",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:137-212,427-448 | A02:331-448,754-776",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "STORE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F08"
+    }
+  },
+  {
+    "change_id": "C045",
+    "finding_id": "F09",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PUB-011"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PUB-011",
+      "title": "Publication-intent idempotency",
+      "category": "PUB",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL resolve retries of the same managed publication intent to its already committed revision or an explicit conflict without creating multiple accepted commits for that intent.",
+      "parent_goals": "G04;G05",
+      "source_needs": "N08;N10",
+      "source_references": "A02;A03",
+      "rationale": "Atomic commit alone does not define lost-acknowledgement retry behavior.",
+      "verification_method": "TEST",
+      "verification_case": "VT-PUB-011",
+      "pass_criterion": "Lose the response after a durable accepted-revision commit and retry the same intent. The same resulting revision is returned; different candidate/check/baseline inputs under the same intent ID reject. A new requested publication is independently identifiable.",
+      "expected_evidence": "qualification/VT-PUB-011.json",
+      "owner_role": "Storage lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F09",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:137-212,427-448 | A02:273-379",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "STORE-1;ID-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F09"
+    }
+  },
+  {
+    "change_id": "C046",
+    "finding_id": "F27",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-RUN-024"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-RUN-024",
+      "title": "Qualified external deduplication contract",
+      "category": "RUN",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL limit safe-repeat claims for external mutations to a qualified destination contract covering key scope, argument collision handling, concurrency, retention/expiry and outcome reconciliation.",
+      "parent_goals": "G05;G09",
+      "source_needs": "N10;N08",
+      "source_references": "A02;S38;A03",
+      "rationale": "A stable key or submission deduplication alone does not establish exactly-once external behavior.",
+      "verification_method": "TEST",
+      "verification_case": "VT-RUN-024",
+      "pass_criterion": "Inject lost responses, concurrent repeats, changed arguments and a retry after deduplication expiry. Only operations within the tested guarantee can repeat automatically; expired/unknown contracts become UNCERTAIN or require explicitly approved new intent, not blind replay.",
+      "expected_evidence": "qualification/VT-RUN-024.json",
+      "owner_role": "Adapter owner",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F27",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:273-379 | A02:137-212,427-448",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "EFFECT-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F27"
+    }
+  },
+  {
+    "change_id": "C047",
+    "finding_id": "F17",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-INT-011"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-INT-011",
+      "title": "Worker-to-attempt channel binding",
+      "category": "INT",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL bind each worker control channel to its authorized task, attempt and owner generation independently of identities asserted in incoming payloads.",
+      "parent_goals": "G05;G09",
+      "source_needs": "N03;N10",
+      "source_references": "A02;A03",
+      "rationale": "Structured identity fields require a trusted supervisor binding, not self-attestation.",
+      "verification_method": "TEST",
+      "verification_case": "VT-INT-011",
+      "pass_criterion": "A sibling worker forges another attempt ID, replays an old frame or writes completion-shaped text to stdout. Each fails authorization without changing the other attempt; the legitimate bound channel completes once after durable commit.",
+      "expected_evidence": "qualification/VT-INT-011.json",
+      "owner_role": "Runtime/security leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F17",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:614-650,778-860 | A02:273-379",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "IPC-1;SECURITY-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F17"
+    }
+  },
+  {
+    "change_id": "C048",
+    "finding_id": "F18",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-SEC-018"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-SEC-018",
+      "title": "Defensive passive-storage loading",
+      "category": "SEC",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL apply bounded, non-executing parsing and engine-specific untrusted-storage defenses when reading external workspace/archive metadata.",
+      "parent_goals": "G06;G09",
+      "source_needs": "N11;N12;N13",
+      "source_references": "A02;S39;A03",
+      "rationale": "A passive data file can still exercise a parser or database engine.",
+      "verification_method": "TEST",
+      "verification_case": "VT-SEC-018",
+      "pass_criterion": "Open malformed and adversarial metadata/database fixtures with extension loading and unsafe callable evaluation denied; enforce byte/depth/CPU/memory limits and stable rejection. If SQLite is selected, document trusted-schema/defensive/authorizer or equivalent controls appropriate to every opening path; raw read-only mode alone is not the security argument.",
+      "expected_evidence": "qualification/VT-SEC-018.json",
+      "owner_role": "Security/storage leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F18",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:331-448,754-776 | A02:778-896 | A01:current-information/claim requirements; A03:37-50,126-142",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "SECURITY-1;LIM-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F18"
+    }
+  },
+  {
+    "change_id": "C049",
+    "finding_id": "F15",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-SEC-019"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-SEC-019",
+      "title": "Explicit retention and erasure boundary",
+      "category": "SEC",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL distinguish authorized deletion of retained payload from historical invalidation and disclose residual copies, capability loss and limits of physical or remote erasure.",
+      "parent_goals": "G06;G09",
+      "source_needs": "N10;N11",
+      "source_references": "A02;A03",
+      "rationale": "History cannot remain silently replay-complete after deletion, and immutability is not permission to retain forbidden payload.",
+      "verification_method": "TEST",
+      "verification_case": "VT-SEC-019",
+      "pass_criterion": "Delete a selected captured input/log/source payload through an authorized preview/confirm flow; reachable protected content is not removed without explicit unpin/invalidation. Retain only permitted nonsecret tombstones, mark replay/inspection loss, and disclose exports/backups/device copies not erased; no secure-erasure claim follows from unlinking.",
+      "expected_evidence": "qualification/VT-SEC-019.json",
+      "owner_role": "Security/product leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F15",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:273-379 | A02:331-448,754-776",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "SECURITY-1;STORE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F15"
+    }
+  },
+  {
+    "change_id": "C050",
+    "finding_id": "F10",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-OPS-011"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-OPS-011",
+      "title": "Inert restore and continuation",
+      "category": "OPS",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL restore a workspace into a new inactive incarnation without reviving archived ownership, worker liveness, cached approvals or automatic external actions.",
+      "parent_goals": "G01;G05;G09",
+      "source_needs": "N01;N10;N11",
+      "source_references": "A02;A03",
+      "rationale": "Cloning durable records must not clone operational authority or duplicate external work.",
+      "verification_method": "TEST",
+      "verification_case": "VT-OPS-011",
+      "pass_criterion": "Restore a snapshot captured during running/deferred/uncertain attempts. Opening it launches no tasks; old messages and approvals reject. Explicit continuation preserves original external intent keys where reconciliation requires them and obtains fresh authorization without inventing that an old effect did or did not occur.",
+      "expected_evidence": "qualification/VT-OPS-011.json",
+      "owner_role": "Operations/runtime leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F10",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:614-650,754-776; A04:operator-context summary | A02:273-379 | A02:331-448,754-776",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "QUAL-1;LIFE-1;EFFECT-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F10"
+    }
+  },
+  {
+    "change_id": "C051",
+    "finding_id": "F03",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-OPS-012"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-OPS-012",
+      "title": "Approved operational profile",
+      "category": "OPS",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL require an approved, versioned QUAL-1 profile before declaring a supported release platform or freezing platform-specific acceptance.",
+      "parent_goals": "G07;G09;G10",
+      "source_needs": "N04;N12;N13",
+      "source_references": "A01;A02;A03",
+      "rationale": "The supplied material does not authorize exact platform exclusions or unmeasured operational ceilings.",
+      "verification_method": "INSPECTION",
+      "verification_case": "VT-OPS-012",
+      "pass_criterion": "The profile supplies the selected OS/architecture/interpreter/filesystem family, exact qualification builds, capabilities and finite LIM-1/LIFE-1 defaults. A candidate Linux/ext4/CPython matrix or an unmeasured default table does not close B02; development feasibility experiments remain labeled provisional.",
+      "expected_evidence": "qualification/VT-OPS-012.json",
+      "owner_role": "Product/release leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F03",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:600-612,652-752,878-918 | A02:778-896 | A01:current-information/claim requirements; A03:37-50,126-142",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "QUAL-1;LIFE-1;LIM-1",
+      "blocker_ids": "B02",
+      "superseded_by": "",
+      "review_findings": "F03"
+    }
+  },
+  {
+    "change_id": "C052",
+    "finding_id": "F02",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PER-013"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PER-013",
+      "title": "Prospective performance acceptance decision",
+      "category": "PER",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL require a versioned operator-approved performance acceptance profile before classifying any numeric performance proposal as an achieved release requirement.",
+      "parent_goals": "G07;G10",
+      "source_needs": "N04;N13",
+      "source_references": "A01;A02;A03",
+      "rationale": "Illustrative targets are hypotheses, not author-approved release thresholds.",
+      "verification_method": "INSPECTION",
+      "verification_case": "VT-PER-013",
+      "pass_criterion": "Approval records exact metrics, workload/capacity, practical margins, reference machine, cost accounting and decision date before acceptance sampling. Until then B01 blocks performance/release acceptance; rejected proposals remain in history with approved replacements rather than silent deletion.",
+      "expected_evidence": "qualification/VT-PER-013.json",
+      "owner_role": "Product/performance leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F02",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:600-612,652-752,878-918 | A01:current-information/claim requirements; A03:37-50,126-142",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "PERF-1",
+      "blocker_ids": "B01",
+      "superseded_by": "",
+      "review_findings": "F02"
+    }
+  },
+  {
+    "change_id": "C053",
+    "finding_id": "F20",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PER-014"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PER-014",
+      "title": "Statistically bounded comparative evidence",
+      "category": "PER",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL preregister comparative performance claims with independent sampling units, ordering/randomization, precision or power rationale, stopping rules, missingness/invalid-run rules, multiplicity handling and practical decision margins.",
+      "parent_goals": "G07;G10",
+      "source_needs": "N04;N13",
+      "source_references": "A01;A02;A03",
+      "rationale": "Thirty blocks and a nominal confidence level do not establish adequate precision for every workload.",
+      "verification_method": "ANALYSIS",
+      "verification_case": "VT-PER-014",
+      "pass_criterion": "Review protocol before runs; paired blocks, cache regimes and workload strata are explicit. Report point estimates, uncertainty intervals and all failures; no optional stopping, selection of only favorable fixtures or treating bootstrap resamples as independent data. Insufficient precision is INCONCLUSIVE; comparative claims close only their approved margins and guarantee-equivalence checks.",
+      "expected_evidence": "qualification/VT-PER-014.json",
+      "owner_role": "Performance lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F20",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:600-612,652-752,878-918 | A01:current-information/claim requirements; A03:37-50,126-142",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "PERF-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F20"
+    }
+  },
+  {
+    "change_id": "C054",
+    "finding_id": "F21",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-VER-011"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-VER-011",
+      "title": "Evidence content and digest validation",
+      "category": "VER",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL reject qualification records whose claimed PASS cannot be joined to the active requirement, exact verification case and existing digest-verified raw evidence for the claimed build and profile.",
+      "parent_goals": "G10",
+      "source_needs": "N13;N14",
+      "source_references": "A01;A03",
+      "rationale": "The candidate example schema admits empty PASS records; structure and raw-reference checks are necessary but not sufficient.",
+      "verification_method": "TEST",
+      "verification_case": "VT-VER-011",
+      "pass_criterion": "Negative fixtures include null IDs, empty observations, missing files, wrong digests, path traversal, wrong case/requirement joins, invalid timestamps and synthetic evidence presented as product results. Each rejects; structurally valid records still require substantive independent review of whether observations prove the criterion.",
+      "expected_evidence": "qualification/VT-VER-011.json",
+      "owner_role": "Verification lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F21",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A01:current-information/claim requirements; A03:37-50,126-142 | A01:deliverables/diagrams; A03:184-220",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "EVIDENCE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F21"
+    }
+  },
+  {
+    "change_id": "C055",
+    "finding_id": "F27",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-VER-012"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-VER-012",
+      "title": "Separate reproduction claims",
+      "category": "VER",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL identify whether retained evidence supports report regeneration, logical replay, numerical repeatability or statistical reproduction and list missing prerequisites for each claimed level.",
+      "parent_goals": "G05;G06;G10",
+      "source_needs": "N10;N11;N13",
+      "source_references": "A02;S35;S36;S37;A03",
+      "rationale": "These guarantees have different inputs and acceptance oracles.",
+      "verification_method": "TEST",
+      "verification_case": "VT-VER-012",
+      "pass_criterion": "A report-only archive passes regeneration but is not labeled replay-complete; changed environment/nondeterministic outputs cannot support byte-identical repeatability without evidence. A fresh observation is not called the original captured observation, and recorded output is not promoted to a correctness oracle automatically.",
+      "expected_evidence": "qualification/VT-VER-012.json",
+      "owner_role": "Verification lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F27",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:273-379 | A02:331-448,754-776 | A01:current-information/claim requirements; A03:37-50,126-142",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "REPLAY-1;EVIDENCE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F27"
+    }
+  },
+  {
+    "change_id": "C056",
+    "finding_id": "F22",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-GOV-007"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-GOV-007",
+      "title": "Profile-to-requirement closure",
+      "category": "GOV",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL maintain a reconciled mapping from every acceptance-profile rule to its active requirement IDs, with proposed parameters and unsupported features visibly separated.",
+      "parent_goals": "G10",
+      "source_needs": "N13;N14",
+      "source_references": "A01;A03",
+      "rationale": "Profiles define operative behavior and must not introduce hidden obligations.",
+      "verification_method": "INSPECTION",
+      "verification_case": "VT-GOV-007",
+      "pass_criterion": "Join every profile listed in TRS_FINAL.md to active registry rows; no profile-only mandatory rule, unmapped source need, retired-ID-only rule or unapproved numeric target can determine acceptance. Any prose/CSV mismatch fails document validation rather than selecting a preferred authority.",
+      "expected_evidence": "qualification/VT-GOV-007.json",
+      "owner_role": "Requirements lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F22",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A01:current-information/claim requirements; A03:37-50,126-142 | A01:deliverables/diagrams; A03:184-220",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "EVIDENCE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F22"
+    }
+  },
+  {
+    "change_id": "C057",
+    "finding_id": "F11",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-RUN-025"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-RUN-025",
+      "title": "Deferral versus retry accounting",
+      "category": "RUN",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL distinguish a persisted deferral continuation from a failed-attempt retry and record its identity, wake condition and budget consumption under the declared policy.",
+      "parent_goals": "G01;G05",
+      "source_needs": "N01;N10",
+      "source_references": "A02;S07;A03",
+      "rationale": "The candidate state diagram conflates a resume continuation with a failed-attempt retry.",
+      "verification_method": "TEST",
+      "verification_case": "VT-RUN-025",
+      "pass_criterion": "Defer repeatedly, exit/reinvoke, and then inject a genuine failure: reports distinguish execution segments, retry attempts and effect intents. Retry/deferral limits remain finite; no Python stack survives by implication and no wake or retry occurs while all invocations are absent.",
+      "expected_evidence": "qualification/VT-RUN-025.json",
+      "owner_role": "Runtime lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F11",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:614-650,754-776; A04:operator-context summary | A02:273-379",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "LIFE-1;EFFECT-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F11"
+    }
+  },
+  {
+    "change_id": "C058",
+    "finding_id": "F19",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-PER-015"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-PER-015",
+      "title": "Aggregate capacity admission",
+      "category": "PER",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL bound aggregate graph/expansion metadata, mapped-key bytes, parse/expansion work, persistent log growth and live-reader retention in addition to individual document and frame sizes.",
+      "parent_goals": "G07;G09",
+      "source_needs": "N04;N12",
+      "source_references": "A02;A03",
+      "rationale": "Per-item caps alone do not bound total resource usage.",
+      "verification_method": "TEST",
+      "verification_case": "VT-PER-015",
+      "pass_criterion": "Generate many individually valid documents/keys/frames whose aggregate exceeds each configured cap. Admission stops before unbounded allocation or storage growth; stable resource diagnostics identify the exhausted cap and durable evidence remains inspectable. Cap increases are explicit and never silently change an acceptance profile.",
+      "expected_evidence": "qualification/VT-PER-015.json",
+      "owner_role": "Runtime/performance leads",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F19",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:600-612,652-752,878-918 | A02:778-896",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "LIM-1;PERF-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F19"
+    }
+  },
+  {
+    "change_id": "C059",
+    "finding_id": "F09",
+    "change_class": "COMPLETION",
+    "requirement_ids": [
+      "LF-IDN-011"
+    ],
+    "before": null,
+    "after": {
+      "requirement_id": "LF-IDN-011",
+      "title": "Workspace and revision lineage",
+      "category": "IDN",
+      "classification": "DERIVED",
+      "normative_text": "The system SHALL identify each workspace incarnation and accepted revision uniquely within recorded lineage, including an explicit empty genesis revision and fresh identities for rollback or restore.",
+      "parent_goals": "G03;G04;G05",
+      "source_needs": "N07;N08;N10",
+      "source_references": "A02;A03",
+      "rationale": "Logical content equality is not equality of publication or ownership history.",
+      "verification_method": "TEST",
+      "verification_case": "VT-IDN-011",
+      "pass_criterion": "Create an empty workspace, publish, roll back, export and restore: no accepted revision identity is reused as a different event, source content may be shared by digest, and stale plans/worker messages from an old incarnation cannot mutate the new one.",
+      "expected_evidence": "qualification/VT-IDN-011.json",
+      "owner_role": "Storage lead",
+      "scope": "R1",
+      "status": "SPECIFIED_NOT_IMPLEMENTED",
+      "verification_status": "NOT_EXECUTED_PRODUCT",
+      "introduced_revision": "1.1-final",
+      "change_history": "1.1-final: introduced for F09",
+      "priority": "MANDATORY",
+      "trs_section": "",
+      "authority_basis": "Source-grounded completion under A03; not an assertion of verbatim operator approval",
+      "source_locator": "A02:13-135,381-425,450-486 | A02:137-212,427-448 | A02:273-379",
+      "applicability": "Applies to the first-release product",
+      "profile_ids": "ID-1;STORE-1",
+      "blocker_ids": "",
+      "superseded_by": "",
+      "review_findings": "F09"
+    }
+  },
+  {
+    "change_id": "C060",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-SEC-014"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B03"
+    }
+  },
+  {
+    "change_id": "C061",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-ENG-003"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B03"
+    }
+  },
+  {
+    "change_id": "C062",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-ENG-009"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B03"
+    }
+  },
+  {
+    "change_id": "C063",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-VER-010"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B03"
+    }
+  },
+  {
+    "change_id": "C064",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-GOV-003"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B04"
+    }
+  },
+  {
+    "change_id": "C065",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-ENG-009"
+    ],
+    "before": {
+      "blocker_ids": "B03"
+    },
+    "after": {
+      "blocker_ids": "B03;B04"
+    }
+  },
+  {
+    "change_id": "C066",
+    "finding_id": "F25",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-OPS-006"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B04"
+    }
+  },
+  {
+    "change_id": "C067",
+    "finding_id": "F22",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-VER-010"
+    ],
+    "before": {
+      "blocker_ids": "B03"
+    },
+    "after": {
+      "blocker_ids": "B01;B02;B03"
+    }
+  },
+  {
+    "change_id": "C068",
+    "finding_id": "F20",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-PER-014"
+    ],
+    "before": {
+      "blocker_ids": ""
+    },
+    "after": {
+      "blocker_ids": "B01"
+    }
+  },
+  {
+    "change_id": "C069",
+    "finding_id": "F22",
+    "change_class": "TRACEABILITY_REPAIR",
+    "requirement_ids": [
+      "LF-ART-001",
+      "LF-ART-002",
+      "LF-ART-003",
+      "LF-ART-004",
+      "LF-ART-005",
+      "LF-ART-006",
+      "LF-ART-007",
+      "LF-ART-008",
+      "LF-ART-009",
+      "LF-ART-010",
+      "LF-ART-011",
+      "LF-ART-013",
+      "LF-AUT-001",
+      "LF-AUT-002",
+      "LF-AUT-003",
+      "LF-AUT-004",
+      "LF-AUT-005",
+      "LF-AUT-006",
+      "LF-AUT-007",
+      "LF-AUT-008",
+      "LF-AUT-009",
+      "LF-AUT-010",
+      "LF-AUT-011",
+      "LF-AUT-012",
+      "LF-AUT-013",
+      "LF-AUT-014",
+      "LF-AUT-015",
+      "LF-BPT-001",
+      "LF-BPT-002",
+      "LF-BPT-003",
+      "LF-BPT-004",
+      "LF-BPT-005",
+      "LF-BPT-006",
+      "LF-BPT-007",
+      "LF-ENG-001",
+      "LF-ENG-002",
+      "LF-ENG-003",
+      "LF-ENG-004",
+      "LF-ENG-005",
+      "LF-ENG-006",
+      "LF-ENG-007",
+      "LF-ENG-008",
+      "LF-ENG-009",
+      "LF-ENG-010",
+      "LF-GOV-001",
+      "LF-GOV-003",
+      "LF-GOV-004",
+      "LF-GOV-006",
+      "LF-GOV-007",
+      "LF-IDN-001",
+      "LF-IDN-002",
+      "LF-IDN-003",
+      "LF-IDN-004",
+      "LF-IDN-005",
+      "LF-IDN-007",
+      "LF-IDN-008",
+      "LF-IDN-011",
+      "LF-INT-001",
+      "LF-INT-002",
+      "LF-INT-003",
+      "LF-INT-004",
+      "LF-INT-005",
+      "LF-INT-006",
+      "LF-INT-009",
+      "LF-INT-010",
+      "LF-INT-011",
+      "LF-LIF-003",
+      "LF-LIF-004",
+      "LF-LIF-006",
+      "LF-LIF-007",
+      "LF-LIF-008",
+      "LF-LIF-009",
+      "LF-LIF-010",
+      "LF-OBS-001",
+      "LF-OBS-002",
+      "LF-OBS-003",
+      "LF-OBS-004",
+      "LF-OBS-005",
+      "LF-OBS-006",
+      "LF-OBS-007",
+      "LF-OBS-008",
+      "LF-OPS-001",
+      "LF-OPS-002",
+      "LF-OPS-003",
+      "LF-OPS-004",
+      "LF-OPS-005",
+      "LF-OPS-006",
+      "LF-OPS-007",
+      "LF-OPS-008",
+      "LF-OPS-009",
+      "LF-OPS-010",
+      "LF-OPS-011",
+      "LF-OPS-012",
+      "LF-PER-001",
+      "LF-PER-008",
+      "LF-PER-009",
+      "LF-PER-010",
+      "LF-PER-012",
+      "LF-PER-013",
+      "LF-PER-014",
+      "LF-PER-015",
+      "LF-PLN-001",
+      "LF-PLN-002",
+      "LF-PLN-003",
+      "LF-PLN-004",
+      "LF-PLN-005",
+      "LF-PLN-006",
+      "LF-PLN-007",
+      "LF-PLN-008",
+      "LF-PLN-009",
+      "LF-PLN-010",
+      "LF-PLN-011",
+      "LF-PLN-012",
+      "LF-PLN-014",
+      "LF-PLN-015",
+      "LF-PLN-016",
+      "LF-PRT-001",
+      "LF-PRT-002",
+      "LF-PRT-003",
+      "LF-PRT-004",
+      "LF-PRT-005",
+      "LF-PRT-006",
+      "LF-PRT-007",
+      "LF-PRT-008",
+      "LF-PRT-009",
+      "LF-PRT-010",
+      "LF-PRT-011",
+      "LF-PRT-012",
+      "LF-PUB-001",
+      "LF-PUB-002",
+      "LF-PUB-003",
+      "LF-PUB-004",
+      "LF-PUB-006",
+      "LF-PUB-007",
+      "LF-PUB-008",
+      "LF-PUB-010",
+      "LF-PUB-011",
+      "LF-RPR-001",
+      "LF-RPR-002",
+      "LF-RPR-003",
+      "LF-RPR-004",
+      "LF-RPR-005",
+      "LF-RPR-006",
+      "LF-RPR-007",
+      "LF-RPR-008",
+      "LF-RUN-003",
+      "LF-RUN-004",
+      "LF-RUN-005",
+      "LF-RUN-006",
+      "LF-RUN-007",
+      "LF-RUN-008",
+      "LF-RUN-009",
+      "LF-RUN-010",
+      "LF-RUN-011",
+      "LF-RUN-012",
+      "LF-RUN-013",
+      "LF-RUN-014",
+      "LF-RUN-015",
+      "LF-RUN-016",
+      "LF-RUN-017",
+      "LF-RUN-018",
+      "LF-RUN-020",
+      "LF-RUN-021",
+      "LF-RUN-022",
+      "LF-RUN-023",
+      "LF-RUN-024",
+      "LF-RUN-025",
+      "LF-SEC-002",
+      "LF-SEC-003",
+      "LF-SEC-004",
+      "LF-SEC-005",
+      "LF-SEC-006",
+      "LF-SEC-007",
+      "LF-SEC-008",
+      "LF-SEC-009",
+      "LF-SEC-010",
+      "LF-SEC-011",
+      "LF-SEC-012",
+      "LF-SEC-013",
+      "LF-SEC-014",
+      "LF-SEC-015",
+      "LF-SEC-016",
+      "LF-SEC-017",
+      "LF-SEC-018",
+      "LF-SEC-019",
+      "LF-VER-001",
+      "LF-VER-002",
+      "LF-VER-003",
+      "LF-VER-004",
+      "LF-VER-005",
+      "LF-VER-006",
+      "LF-VER-007",
+      "LF-VER-008",
+      "LF-VER-009",
+      "LF-VER-010",
+      "LF-VER-011",
+      "LF-VER-012",
+      "LF-YAM-002",
+      "LF-YAM-003",
+      "LF-YAM-004",
+      "LF-YAM-005",
+      "LF-YAM-006",
+      "LF-YAM-007",
+      "LF-YAM-008",
+      "LF-YAM-009",
+      "LF-YAM-010",
+      "LF-YAM-011",
+      "LF-YAM-012",
+      "LF-YAM-013"
+    ],
+    "before": {
+      "profile_mapping": "Family-level incorporation only",
+      "blocker_reverse_join": "B02 list omitted LF-VER-010 despite the requirement already carrying B02"
+    },
+    "after": {
+      "profile_mapping": "78 text-digested profile units with clause-specific active-ID mapping; cross-family profile references reconciled",
+      "blocker_reverse_join": "B02 register, decision copy and human handoff/review now include LF-VER-010; no requirement semantics changed"
+    }
+  }
+]

@@ -1,0 +1,94 @@
+test_domain_separation (test_contracts.CodecContracts.test_domain_separation) ... ok
+test_duplicate_json_reject (test_contracts.CodecContracts.test_duplicate_json_reject) ... ok
+test_exact_null_canonical (test_contracts.CodecContracts.test_exact_null_canonical) ... ok
+test_invalid_values_reject (test_contracts.CodecContracts.test_invalid_values_reject) ... ok
+test_lfar_changed_payload_reject (test_contracts.CodecContracts.test_lfar_changed_payload_reject) ... ok
+test_lfar_declared_limit_reject (test_contracts.CodecContracts.test_lfar_declared_limit_reject) ... ok
+test_lfar_roundtrip_and_seal (test_contracts.CodecContracts.test_lfar_roundtrip_and_seal) ... ok
+test_lfar_trailing_and_truncation_reject (test_contracts.CodecContracts.test_lfar_trailing_and_truncation_reject) ... ok
+test_negative_zero_and_typed_number_distinct (test_contracts.CodecContracts.test_negative_zero_and_typed_number_distinct) ... ok
+test_nfc_collision_reject (test_contracts.CodecContracts.test_nfc_collision_reject) ... ok
+test_nonfinite_json_reject (test_contracts.CodecContracts.test_nonfinite_json_reject) ... ok
+test_present_null_not_missing (test_contracts.CodecContracts.test_present_null_not_missing) ... ok
+test_retained_identity_vectors (test_contracts.CodecContracts.test_retained_identity_vectors) ... ok
+test_retained_lfar_framing_fixture (test_contracts.CodecContracts.test_retained_lfar_framing_fixture) ... ok
+test_semantic_null_valid (test_contracts.CodecContracts.test_semantic_null_valid) ... ok
+test_structural_float_reject (test_contracts.CodecContracts.test_structural_float_reject) ... ok
+test_utf16_order_not_codepoint (test_contracts.CodecContracts.test_utf16_order_not_codepoint) ... ok
+test_valid_data_text_not_normalized (test_contracts.CodecContracts.test_valid_data_text_not_normalized) ... ok
+test_candidate_ddl_reject_negative_generation (test_contracts.SchemaContracts.test_candidate_ddl_reject_negative_generation) ... ok
+test_candidate_ddl_syntax_without_wal (test_contracts.SchemaContracts.test_candidate_ddl_syntax_without_wal) ... ok
+test_meta_and_shape_fixtures (test_contracts.SchemaContracts.test_meta_and_shape_fixtures) ... ok
+test_missing_worker_binding_reject (test_contracts.SchemaContracts.test_missing_worker_binding_reject) ... ok
+test_unknown_record_field_reject (test_contracts.SchemaContracts.test_unknown_record_field_reject) ... /opt/pyvenv/lib/python3.13/site-packages/jsonschema/_keywords.py:285: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f93e5969210>
+  if not any(validator.is_type(instance, type) for type in types):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/opt/pyvenv/lib/python3.13/site-packages/jsonschema/_keywords.py:285: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f93e596a110>
+  if not any(validator.is_type(instance, type) for type in types):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_worker_message_payload_names (test_contracts.SchemaContracts.test_worker_message_payload_names) ... ok
+test_component_primary_task (test_final_audit.FinalAuditNegativeControls.test_component_primary_task) ... ok
+test_component_requirement (test_final_audit.FinalAuditNegativeControls.test_component_requirement) ... ok
+test_manifest_required (test_final_audit.FinalAuditNegativeControls.test_manifest_required) ... ok
+test_profile_empty_path (test_final_audit.FinalAuditNegativeControls.test_profile_empty_path) ... ok
+test_reciprocal_task_test (test_final_audit.FinalAuditNegativeControls.test_reciprocal_task_test) ... ok
+test_requirement_hash (test_final_audit.FinalAuditNegativeControls.test_requirement_hash) ... ok
+test_risk_unknown_decision (test_final_audit.FinalAuditNegativeControls.test_risk_unknown_decision) ... ok
+test_risk_unknown_task (test_final_audit.FinalAuditNegativeControls.test_risk_unknown_task) ... ok
+test_task_without_test (test_final_audit.FinalAuditNegativeControls.test_task_without_test) ... ok
+test_test_without_task (test_final_audit.FinalAuditNegativeControls.test_test_without_task) ... ok
+test_wrong_existing_case_join (test_final_audit.FinalAuditNegativeControls.test_wrong_existing_case_join) ... ok
+test_fractional_metadata_counter_rejected (test_final_audit.PhysicalSchemaBoundary.test_fractional_metadata_counter_rejected) ... ok
+test_activated_proposal_rejected (test_package.AdditionalNegativeControls.test_activated_proposal_rejected) ... ok
+test_changed_acceptance_oracle_rejected (test_package.AdditionalNegativeControls.test_changed_acceptance_oracle_rejected) ... ok
+test_changed_requirement_criterion_rejected (test_package.AdditionalNegativeControls.test_changed_requirement_criterion_rejected) ... ok
+test_changed_requirement_text_rejected (test_package.AdditionalNegativeControls.test_changed_requirement_text_rejected) ... ok
+test_changed_source_blocker_rejected (test_package.AdditionalNegativeControls.test_changed_source_blocker_rejected) ... ok
+test_changed_spike_oracle_rejected (test_package.AdditionalNegativeControls.test_changed_spike_oracle_rejected) ... ok
+test_component_without_qualification_rejected (test_package.AdditionalNegativeControls.test_component_without_qualification_rejected) ... ok
+test_dependency_cycle_rejected (test_package.AdditionalNegativeControls.test_dependency_cycle_rejected) ... ok
+test_duplicate_requirement_rejected (test_package.AdditionalNegativeControls.test_duplicate_requirement_rejected) ... ok
+test_extra_component_rejected (test_package.AdditionalNegativeControls.test_extra_component_rejected) ... ok
+test_fabricated_product_pass_rejected (test_package.AdditionalNegativeControls.test_fabricated_product_pass_rejected) ... ok
+test_false_completion_rejected (test_package.AdditionalNegativeControls.test_false_completion_rejected) ... ok
+test_forged_lock_claim_rejected (test_package.AdditionalNegativeControls.test_forged_lock_claim_rejected) ... ok
+test_invented_numeric_default_rejected (test_package.AdditionalNegativeControls.test_invented_numeric_default_rejected) ... ok
+test_missing_acceptance_rejected (test_package.AdditionalNegativeControls.test_missing_acceptance_rejected) ... ok
+test_missing_environment_rejected (test_package.AdditionalNegativeControls.test_missing_environment_rejected) ... ok
+test_missing_ledger_task_rejected (test_package.AdditionalNegativeControls.test_missing_ledger_task_rejected) ... ok
+test_missing_requirement_evidence_rejected (test_package.AdditionalNegativeControls.test_missing_requirement_evidence_rejected) ... ok
+test_orphan_design_rejected (test_package.AdditionalNegativeControls.test_orphan_design_rejected) ... ok
+test_orphan_task_rejected (test_package.AdditionalNegativeControls.test_orphan_task_rejected) ... ok
+test_orphan_test_rejected (test_package.AdditionalNegativeControls.test_orphan_test_rejected) ... ok
+test_removed_profile_clause_rejected (test_package.AdditionalNegativeControls.test_removed_profile_clause_rejected) ... ok
+test_unbounded_limit_rejected (test_package.AdditionalNegativeControls.test_unbounded_limit_rejected) ... ok
+test_unknown_dependency_rejected (test_package.AdditionalNegativeControls.test_unknown_dependency_rejected) ... ok
+test_weakened_profile_clause_rejected (test_package.AdditionalNegativeControls.test_weakened_profile_clause_rejected) ... ok
+test_clean_baseline (test_package.PackageNegativeControls.test_clean_baseline) ... ok
+test_missing_requirement_rejected (test_package.PackageNegativeControls.test_missing_requirement_rejected) ... ok
+test_delete_resurrection_and_keyset_cut (test_review_models.AsOfProjection.test_delete_resurrection_and_keyset_cut) ... ok
+test_failed_update_rolls_back_closed_interval (test_review_models.AsOfProjection.test_failed_update_rolls_back_closed_interval) ... ok
+test_idempotent_write_and_conflicting_sequence (test_review_models.AsOfProjection.test_idempotent_write_and_conflicting_sequence) ... ok
+test_latest_row_filter_counterexample (test_review_models.AsOfProjection.test_latest_row_filter_counterexample) ... ok
+test_overflow_and_fractional_cut_reject (test_review_models.AsOfProjection.test_overflow_and_fractional_cut_reject) ... ok
+test_overwritten_value_survives_old_cut (test_review_models.AsOfProjection.test_overwritten_value_survives_old_cut) ... ok
+test_facet_replacement_not_deep_merge_and_order_independent (test_review_models.ObservationSemantics.test_facet_replacement_not_deep_merge_and_order_independent) ... ok
+test_missing_order_is_not_inferred_from_arrival (test_review_models.ObservationSemantics.test_missing_order_is_not_inferred_from_arrival) ... ok
+test_occurrence_identity_not_payload_identity (test_review_models.ObservationSemantics.test_occurrence_identity_not_payload_identity) ... ok
+test_same_order_conflict_retained_as_conflict (test_review_models.ObservationSemantics.test_same_order_conflict_retained_as_conflict) ... ok
+test_all_operational_limit_names_have_required_schema_and_fixture (test_review_models.ResultAndMeasurement.test_all_operational_limit_names_have_required_schema_and_fixture) ... ok
+test_complete_result_record_id_and_inline_size (test_review_models.ResultAndMeasurement.test_complete_result_record_id_and_inline_size) ... ok
+test_empty_or_insufficient_confirmation_reject (test_review_models.ResultAndMeasurement.test_empty_or_insufficient_confirmation_reject) ... ok
+test_exact_binomial_quantile_upper_rank (test_review_models.ResultAndMeasurement.test_exact_binomial_quantile_upper_rank) ... ok
+test_result_codec_and_value_change_identity_not_self_id (test_review_models.ResultAndMeasurement.test_result_codec_and_value_change_identity_not_self_id) ... ok
+test_all_twelve_messages_accept_only_declared_sender (test_review_models.WorkerSemanticBoundaries.test_all_twelve_messages_accept_only_declared_sender) ... ok
+test_missing_extra_wrong_tag_and_unknown_message_reject (test_review_models.WorkerSemanticBoundaries.test_missing_extra_wrong_tag_and_unknown_message_reject) ... ok
+test_nullable_id_is_not_empty_string (test_review_models.WorkerSemanticBoundaries.test_nullable_id_is_not_empty_string) ... ok
+test_u64_overflow_and_negative_reject (test_review_models.WorkerSemanticBoundaries.test_u64_overflow_and_negative_reject) ... ok
+test_wrong_id_domain_reject (test_review_models.WorkerSemanticBoundaries.test_wrong_id_domain_reject) ... ok
+
+----------------------------------------------------------------------
+Ran 83 tests in 1.852s
+
+OK

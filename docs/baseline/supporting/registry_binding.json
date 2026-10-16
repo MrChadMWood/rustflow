@@ -1,0 +1,6 @@
+{
+  "algorithm": "SHA256(UTF8(json.dumps(source_csv_row, sort_keys=True, separators=(comma,colon), ensure_ascii=False)))",
+  "scope": "All original CSV fields as strings, before adding derived columns. LF uses authoritative requirements row; RP uses original performance_requirements row; PB uses original benchmark_catalog row.",
+  "product_revision": "NONE_SUPPLIED",
+  "review_date": "2026-10-16"
+}

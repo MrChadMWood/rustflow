@@ -1,0 +1,14 @@
+{
+  "evidence_level": "E0_SOURCE_PACKAGE_INTEGRITY",
+  "status": "PASS",
+  "counts": {
+    "trs_source_manifest_entries": 68,
+    "trs_authority_copies": 69,
+    "architecture_source_manifest_entries": 100,
+    "architecture_authority_copies": 23,
+    "trs_mirror_members": 69
+  },
+  "failure_count": 0,
+  "failures": [],
+  "product_qualification": "NOT_RUN"
+}

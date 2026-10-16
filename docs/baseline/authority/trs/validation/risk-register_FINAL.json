@@ -1,0 +1,154 @@
+[
+  [
+    "R01",
+    "Invalid reuse through undeclared input/code/environment changes",
+    "Critical",
+    "Actual consumed-input/environment binding; declared-context closure; opaque noncacheable policy; concurrent-change controls",
+    "PLN; IDN; BPT",
+    "SDK / planner lead"
+  ],
+  [
+    "R02",
+    "External effect repeated after lost acknowledgement",
+    "Critical",
+    "Durable intent; stable operation key; UNCERTAIN; qualified reconciliation",
+    "RUN; SEC",
+    "Runtime / adapter lead"
+  ],
+  [
+    "R03",
+    "Accepted reference points to partial or nondurable content",
+    "Critical",
+    "Content-before-reference ordering; fault injection; qualified filesystem",
+    "ART; PUB; VER",
+    "Storage lead"
+  ],
+  [
+    "R04",
+    "Old worker survives takeover or submits late completion",
+    "Critical",
+    "Physical quiescence plus message fencing; PID/incarnation identity; uncertain remote outcomes remain blocked",
+    "LIF; RUN",
+    "Runtime lead"
+  ],
+  [
+    "R05",
+    "YAML/archives/browser inputs execute code or escape paths",
+    "Critical",
+    "Strict parsing, bounds, safe codecs, containment and nonexecuting UI",
+    "YAM; ART; SEC",
+    "Security lead"
+  ],
+  [
+    "R06",
+    "Time-zone changes or DST produce wrong repair coverage",
+    "High",
+    "Recorded boundaries/tz identity; ambiguous-time rejection; temporal fixtures",
+    "PRT; IDN",
+    "Planner lead"
+  ],
+  [
+    "R07",
+    "Semantic drift across YAML and Python",
+    "High",
+    "One normalized model and kernel; shared conformance corpus",
+    "AUT; YAM; BPT; ENG",
+    "Frontend lead"
+  ],
+  [
+    "R08",
+    "Selected storage-engine defect or incorrectly linked dependency",
+    "Critical",
+    "Conditional SQLite fixed-build gate or equivalent engine qualification; current advisories and actual linked identity",
+    "SEC; OPS; VER",
+    "Storage / release lead"
+  ],
+  [
+    "R09",
+    "Resource explosion from mapping, logging or decompression",
+    "High",
+    "LIM-1 streaming bounds and backpressure; capacity/fuzz controls",
+    "YAM; PER; SEC",
+    "Runtime lead"
+  ],
+  [
+    "R10",
+    "Performance targets unachievable under honest durability",
+    "High",
+    "B01 prospective approval and honest experiments; retain negative outcomes; no assumed hardware baseline",
+    "PER; ENG",
+    "Performance lead"
+  ],
+  [
+    "R11",
+    "Framework/private dependency coupling recreates heavy service stack",
+    "High",
+    "One authority, dependency inventory, stable adapter boundary and size gates",
+    "ENG; INT",
+    "Engineering lead"
+  ],
+  [
+    "R12",
+    "Preview artifacts accepted against a changed baseline",
+    "Critical",
+    "Use-time inputs, baseline CAS, fresh rollback event IDs and publication-intent deduplication",
+    "PLN; PUB",
+    "Planner / storage lead"
+  ],
+  [
+    "R13",
+    "Retention removes evidence needed for replay or rollback",
+    "High",
+    "Active-reader/export/run roots, final GC recheck, explicit deletion and capability-loss labels",
+    "ART; OPS",
+    "Storage lead"
+  ],
+  [
+    "R14",
+    "Scope expands into full provider compatibility or visual IDE",
+    "High",
+    "Explicit R1, extension gates, controlled amendments",
+    "GOV; ENG",
+    "Product owner"
+  ],
+  [
+    "R15",
+    "Document checks misrepresented as product acceptance",
+    "Critical",
+    "Separated E0\u2013E4 evidence and NOT_EXECUTED_PRODUCT status",
+    "GOV; VER",
+    "Requirements / verification lead"
+  ],
+  [
+    "R16",
+    "Restore revives old authority or repeats effects",
+    "Critical",
+    "New inactive incarnation; fresh authorization; retain and reconcile external intent identity",
+    "OPS; RUN; IDN",
+    "Operations/runtime leads"
+  ],
+  [
+    "R17",
+    "A permissive evidence schema admits empty or fabricated-looking PASS",
+    "Critical",
+    "Strict schema, active ID/case join, actual raw file digests and substantive review; E0 excluded from product qualification",
+    "VER; GOV",
+    "Verification lead"
+  ],
+  [
+    "R18",
+    "Unapproved numbers or support exclusions become hidden release acceptance",
+    "High",
+    "B01/B02 scoped gates; proposals remain visible; no acceptance until explicit decisions",
+    "PER; OPS; GOV",
+    "Product owner"
+  ],
+  [
+    "R19",
+    "Privacy deletion conflicts with historical evidence or duplicates in exports",
+    "High",
+    "Permitted payload removal, nonsecret tombstones, capability downgrades and residual-copy disclosure",
+    "SEC; ART; OPS",
+    "Security/product leads"
+  ]
+]

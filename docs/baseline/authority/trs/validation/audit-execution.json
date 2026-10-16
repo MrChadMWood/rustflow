@@ -1,0 +1,56 @@
+{
+  "kind": "E0_DOCUMENT_TOOL_EXECUTION",
+  "recorded_at_utc": "2026-10-14T19:49:33.975502+00:00",
+  "python": "3.13.5",
+  "jsonschema": "4.26.0",
+  "commands": [
+    {
+      "command": "python -m unittest discover -s validation -p 'test_*.py' -v",
+      "exit_code": 0,
+      "tests": 60,
+      "errors": 0,
+      "failures": 0
+    },
+    {
+      "command": "python validation/validate_package.py",
+      "exit_code": 0,
+      "passed_check_groups": 10,
+      "failed_check_groups": 0
+    }
+  ],
+  "product_qualification": false,
+  "artifacts": [
+    {
+      "path": "validation/validate_package.py",
+      "sha256": "15eec83e8f462952835312a2ac1e8dba70c3cdff141999a0dda735dcc839866a"
+    },
+    {
+      "path": "validation/test_package.py",
+      "sha256": "34081628f0bb5a57793f5e0a298c84ca59e2abbf05e248a06e64db1e660c357b"
+    },
+    {
+      "path": "validation/validate_evidence.py",
+      "sha256": "2411a7fb21ce6b0b2e9df1dedffb62b98f7e68c72fbae94c37bed04a26aa3b9f"
+    },
+    {
+      "path": "validation/test_evidence.py",
+      "sha256": "90fda0ad32078e2603afc88c100291cadbd48e0891fa16f30a58a6727497f95f"
+    },
+    {
+      "path": "validation/qualification-record_FINAL.schema.json",
+      "sha256": "c09f9282a10f90cb47ee547ea64386ee6fa8e5e9d3bceb4f8ad802b1ee585576"
+    },
+    {
+      "path": "validation/requirements.txt",
+      "sha256": "5ecf1e9b475ebf76bc75e157e22a1a59da9aae0686fc1ac0d21b083bb73a4aac"
+    },
+    {
+      "path": "validation/regression-tests.log",
+      "sha256": "d0ba29eec6e2a00aaa2eb85b7a9dbf63bb120180b160d2efd56414e017fcb00e"
+    },
+    {
+      "path": "validation/package-validation.json",
+      "sha256": "f1a45b8b094251eb70b79dfffb85efb8d2e4580518ad7b23441e2cbc40b64be1"
+    }
+  ]
+}

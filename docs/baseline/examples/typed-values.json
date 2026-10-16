@@ -1,0 +1,20 @@
+{
+  "tag": "map",
+  "entries": {
+    "number": {
+      "tag": "int",
+      "decimal": "1"
+    },
+    "float": {
+      "tag": "f64",
+      "bits": "3ff0000000000000"
+    },
+    "negative_zero": {
+      "tag": "f64",
+      "bits": "8000000000000000"
+    },
+    "null": {
+      "tag": "null"
+    }
+  }
+}

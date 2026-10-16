@@ -1,0 +1,207 @@
+{
+  "authority": "Final input reconciliation; approved direction is not qualification. Frozen upstream rows remain unchanged.",
+  "blockers": [
+    {
+      "blocker_id": "B01",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "LF-PER-001",
+        "LF-PER-002",
+        "LF-PER-003",
+        "LF-PER-004",
+        "LF-PER-005",
+        "LF-PER-006",
+        "LF-PER-007",
+        "LF-PER-013",
+        "LF-PER-014",
+        "LF-VER-010"
+      ],
+      "closure_tasks": [
+        "LF-T044",
+        "LF-T047"
+      ],
+      "tdd_disposition": "Six numerical targets are approved direction in the supplied operator record. Exact prospectively registered measurement protocol/margins/machines and independent confirmation remain outstanding.",
+      "design_ids": [
+        "D17",
+        "D19"
+      ],
+      "test_ids": [
+        "AT-X18",
+        "PB-22",
+        "Q33",
+        "Q34",
+        "VT-GOV-002",
+        "VT-PER-001",
+        "VT-PER-008",
+        "VT-PER-009",
+        "VT-PER-012",
+        "VT-PER-013",
+        "VT-PER-014",
+        "VT-VER-012"
+      ]
+    },
+    {
+      "blocker_id": "B02",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "LF-OPS-001",
+        "LF-OPS-010",
+        "LF-OPS-012",
+        "LF-VER-010"
+      ],
+      "closure_tasks": [
+        "LF-T043"
+      ],
+      "tdd_disposition": "Broad Tier 1/2 platform and Python direction is supplied. Exact patch/ABI/filesystem/capability matrix and 70 finite operational bounds still need registered profiles and real qualification.",
+      "design_ids": [
+        "D02",
+        "D17",
+        "D19"
+      ],
+      "test_ids": [
+        "AT-X17",
+        "Q33",
+        "VT-GOV-005",
+        "VT-INT-009",
+        "VT-OPS-001",
+        "VT-OPS-010",
+        "VT-OPS-012"
+      ]
+    },
+    {
+      "blocker_id": "B03",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "LF-SEC-014",
+        "LF-ENG-003",
+        "LF-ENG-009",
+        "LF-VER-010"
+      ],
+      "closure_tasks": [
+        "LF-T002",
+        "LF-T045"
+      ],
+      "tdd_disposition": "MPL-2.0 and Rustflow working name are intended. Actual source ownership, third-party obligations, namespace clearance and distributable inventory remain open.",
+      "design_ids": [
+        "D02",
+        "D20"
+      ],
+      "test_ids": [
+        "Q31",
+        "VT-ENG-003",
+        "VT-ENG-004",
+        "VT-ENG-006",
+        "VT-INT-007",
+        "VT-SEC-014",
+        "VT-VER-009"
+      ]
+    },
+    {
+      "blocker_id": "B04",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "LF-GOV-003",
+        "LF-OPS-006",
+        "LF-ENG-009"
+      ],
+      "closure_tasks": [
+        "LF-T001"
+      ],
+      "tdd_disposition": "All five input packages bound by hash; no product repository, commit, lockfile or target qualification provided. Start LF-T001; do not infer a repository exists.",
+      "design_ids": [
+        "D00",
+        "D01",
+        "D21"
+      ],
+      "test_ids": [
+        "AT-F01",
+        "VT-ENG-001",
+        "VT-ENG-007",
+        "VT-ENG-009",
+        "VT-ENG-010",
+        "VT-GOV-003",
+        "VT-GOV-005",
+        "VT-GOV-007"
+      ]
+    },
+    {
+      "blocker_id": "B05",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "RP-002",
+        "RP-012",
+        "RP-013",
+        "RP-014",
+        "RP-015",
+        "RP-016",
+        "RP-017",
+        "RP-018",
+        "RP-019",
+        "RP-020",
+        "RP-021",
+        "RP-022",
+        "RP-023",
+        "RP-024",
+        "RP-025",
+        "RP-026",
+        "RP-027",
+        "RP-029",
+        "RP-030",
+        "RP-033",
+        "RP-034",
+        "RP-042",
+        "RP-043",
+        "RP-044"
+      ],
+      "closure_tasks": [
+        "LF-T055",
+        "LF-T056",
+        "LF-T057"
+      ],
+      "design_ids": [
+        "D22"
+      ],
+      "test_ids": [
+        "AT-F05",
+        "PB-07",
+        "PB-12"
+      ],
+      "tdd_disposition": "Storage-only OpenLineage direction is recorded; mandatory R1 scope and concrete source/publication profiles need versioned registration. Remote read capability remains optional."
+    },
+    {
+      "blocker_id": "B06",
+      "status": "OPEN_SCOPED",
+      "requirement_ids": [
+        "RP-010",
+        "RP-011",
+        "RP-021",
+        "RP-032",
+        "RP-037",
+        "RP-038",
+        "RP-042"
+      ],
+      "closure_tasks": [
+        "LF-T058",
+        "LF-T059",
+        "LF-T060"
+      ],
+      "design_ids": [
+        "D24"
+      ],
+      "test_ids": [
+        "PB-19",
+        "PB-20",
+        "PB-15"
+      ],
+      "tdd_disposition": "Independent-job qualification may proceed as a bounded adapter track. Portable continuation and successor map format remain blocked on explicit ADR/profile closure."
+    }
+  ],
+  "proposed_change": {
+    "id": "PSC-001",
+    "status": "NOT_APPLIED",
+    "requirement_ids": [
+      "LF-SEC-013"
+    ],
+    "effect": "Retain mandatory Linux permission witness unless approved amendment replaces it."
+  }
+}

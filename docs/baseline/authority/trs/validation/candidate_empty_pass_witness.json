@@ -1,0 +1,18 @@
+{
+  "record": {
+    "requirement_id": null,
+    "verification_case": null,
+    "build_identity": "x",
+    "fixture_identity": "x",
+    "profile": "x",
+    "method": null,
+    "command": "x",
+    "expected": null,
+    "observations": [],
+    "raw_evidence": [],
+    "verdict": "PASS",
+    "executed_at": "x",
+    "reviewer": "x"
+  },
+  "candidate_schema_accepts": true
+}

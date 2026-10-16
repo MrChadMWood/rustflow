@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "AGENT_IMPLEMENTATION_WORKSPACE",
+  "assembly_date": "2026-10-16",
+  "assembly_scope": "Packaging, writable progress tracking and developer navigation only; no product implementation or new qualification.",
+  "source_archive_name": "Rustflow_TDD_FINAL_2026-10-16_COMPLETE(1).zip",
+  "source_archive_sha256": "8c87a6d0c1b87047add9c1a7df267ddb27e072b4abcc18d2c01f67eea86816e4",
+  "source_archive_size_bytes": 43828131,
+  "source_archive_member_count": 175,
+  "source_prefix": "Rustflow_TDD_FINAL_2026-10-16/",
+  "baseline_path": "docs/baseline",
+  "baseline_member_count": 175,
+  "baseline_manifest_sha256": "85f2cb3bf161090c12037fea81bd8f66e2fa159df6fd053b966d8b73d6e62c44",
+  "baseline_readiness": "READY_WITH_SCOPED_BLOCKERS",
+  "product_source_supplied": false,
+  "live_status_authority": "todo.md",
+  "immutable_snapshot": "docs/baseline/todo_FINAL.md",
+  "product_qualification": "NOT_RUN",
+  "external_dependencies_vendored": false
+}

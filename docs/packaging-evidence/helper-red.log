@@ -1,0 +1,15 @@
+test_developer_helper_is_delivered (test_project.EntryPoint.test_developer_helper_is_delivered) ... FAIL
+
+======================================================================
+FAIL: test_developer_helper_is_delivered (test_project.EntryPoint.test_developer_helper_is_delivered)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/project_assembly/delivery/rustflow/tools/tests/test_project.py", line 56, in test_developer_helper_is_delivered
+    self.assertTrue(TOOL.is_file(), 'tools/project.py must be delivered; there is no implementation yet')
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true : tools/project.py must be delivered; there is no implementation yet
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+FAILED (failures=1)

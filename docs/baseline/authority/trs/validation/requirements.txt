@@ -1,0 +1,2 @@
+# Document-checking dependency observed in this audit, not a LocalFlow product dependency.
+jsonschema==4.26.0
