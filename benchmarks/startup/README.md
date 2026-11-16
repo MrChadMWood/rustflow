@@ -1,5 +1,91 @@
 # Startup syscall observer — Linux x86-64 candidate
 
+## Fixed-seed primary startup blocks (exploratory)
+
+`blocks.py` runs actual uninstrumented `--help` and `--version` processes in each
+block. A supplied 64-character lowercase hexadecimal seed and domain-separated
+SHA256 low bits fix both-command order before launch. Warmup and measurement
+phases remain separate. The block value is the maximum of its two complete,
+successful launch-through-reap observations; JSON/observation modes never enter
+this population. Command-specific terminal checks reject version-as-help and
+prefix/truncated responses. These checks target the current development CLI.
+
+```sh
+.venv-dev/bin/python -B benchmarks/startup/blocks.py \
+  --binary target/startup-block-test-bin/flow-stripped --scratch-parent target \
+  --seed 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef \
+  --warmup-blocks 1 --measured-blocks 2 --out target/startup-block-example
+target/debug/xtask performance analyze \
+  --input target/startup-block-example/analysis.json \
+  --evidence-root target/startup-block-example --exploratory
+```
+
+Use a binary built from the selected source and record any stripping step and both
+hashes. A full-debug executable can exceed the retained 128 MiB hash bound or the
+64 MiB per-file cache bound; these bounds are not enlarged. The example path is a
+locally derived correctness-test artifact, not a distributed or qualified build.
+
+The output directory must be new. `plan.json` is fsynced before execution; each
+completed invocation is written create-only and fsynced before the next launch.
+`raw.json` retains all ordered outcomes, cache observations and the final cleanup.
+If interrupted, retain the plan and invocation prefix; they are incomplete and
+cannot become a complete analysis cohort. A failed write stops execution and
+preserves the owned fixture for diagnosis. An abrupt kill is not a supported
+automatic continuation mechanism. Do not retry into or overwrite that directory.
+
+Warmup plus measured blocks must total at most **32**, with at least one measured
+block. They share the existing per-stream output cap, aggregate output allowance,
+sample deadline and single run admission deadline; no block renews an allowance.
+The default 64 KiB output allowance can exhaust before 32 large help responses.
+Resource exhaustion is retained and the suffix is NOT_RUN, never silently omitted.
+The proposed 20/200 confirmation schedule is unavailable in this bounded lane.
+
+`--cache-entries PATH` optionally consumes the bounded JSON `entries` list from
+`warm_cache.closure` after a separately retained, successful, binary-bound startup
+trace. Discovery and tracing are outside the untraced sample and must be retained
+as preparation costs. The runner validates the complete declaration, prepares it
+once, and uses `warm_cache.observe` for pre/post snapshots without reading/hashing
+selected file contents. Metadata identity checks and mincore do not prove immutable
+bytes or continuous residency. Observer API/header work remains observer cost.
+The list is selected-file scope only: the runner does not authenticate that a
+caller supplied the complete trace-derived closure. An executable-only list is
+useful for physical controls and cannot establish a warm regime.
+
+Masked residency or incomplete selected-file residency remains visible uncertainty;
+successful invocations remain in the exploratory population. Changed identities or
+failed cache observation stop subsequent launches. Product failures take precedence
+in derived block outcomes and retain their raw observations. Direct wait4 minor/
+major faults and block-input/output counters are recorded without claiming complete
+process-tree accounting. Reap, pidfd death and output EOF remain mandatory.
+
+`analysis.json` is derived by rereading and hashing retained raw bytes, never by
+accepting separately supplied success measurements. It is absent if any invocation
+is NOT_RUN. Complete failed cohorts remain analyzable as failures; cache/source
+identity loss cannot produce a successful block. Stationarity and process-tree
+assumptions are false, so a successful correctness check is not p95 acceptance.
+The native analyzer also labels this exploratory math only. Cache preparation,
+journaling, observer and cleanup costs are retained separately and in inclusive
+runner/CLI costs, never subtracted from primary samples.
+
+For deterministic controls and physical correctness using a separately built
+binary (including during competing builds, with no performance interpretation):
+
+```sh
+.venv-dev/bin/python -B -m unittest tools.tests.test_startup_blocks.BlockLogic -v
+RUSTFLOW_STARTUP_BLOCK_BINARY="$PWD/target/startup-block-test-bin/flow-stripped" \
+  .venv-dev/bin/python -B -m unittest tools.tests.test_startup_blocks.BlockPhysical -v
+RUSTFLOW_STARTUP_TEST_BINARY="$PWD/target/startup-block-test-bin/flow-stripped" \
+  CARGO_HOME="$PWD/.cargo-home" CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_JOBS=1 \
+  .venv-dev/bin/python -B -m unittest tools.tests.test_startup_measure tools.tests.test_startup_cache -v
+```
+
+The legacy suites still build their native dependency locked/offline; the explicit
+test-binary override selects a separately bound artifact without replacing Cargo's
+output. Actual statistical campaigns require a quiet selected machine and resolved
+prospective approvals. This lane does not claim confirmation, full PB-01 or any
+LF-T043/T044/T046/T047 exit. Old fixture/protocol JSON remains immutable; v13 is a
+source-bound successor fixture, not a retroactive update of performance-v20.
+
 `linux_trace.observe` is a development-only own-child observer using prepared
 Python's ctypes and the running kernel's ptrace interface. No strace/perf package,
 product dependency, Rust unsafe exception, attach-to-existing-PID API or scheduler

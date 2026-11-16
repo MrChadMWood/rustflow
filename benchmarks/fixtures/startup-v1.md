@@ -44,6 +44,23 @@ target/default approval and independent review stay open. This budget component
 does not complete PB-01's passive-inspect/offline Python/YAML/clean-install scope;
 LF-T008/LF-T042 and other real platform/qualification obligations remain required.
 
+The successor `benchmarks/startup/blocks.py` implements the primary two-command
+block as an exploratory functional scenario. A supplied 256-bit seed fixes order
+before launch; warmup plus measured blocks share the existing 32-cycle ceiling,
+single run deadline and aggregate output allowance. Optional selected-file
+preparation happens once; separate non-warming metadata-bound snapshots bracket
+each invocation. Permission masking and incomplete residency remain uncertainty,
+not warm qualification or grounds to discard slow observations. The source-bound
+v13 fixture records this tooling; old fixture/protocol artifacts remain immutable.
+
+The runner retains direct wait4 faults/block I/O, output and EOF/reap checks,
+command-specific response validation, per-invocation records and derived block
+maxima. Complete exploratory ledgers can feed the existing native analyzer;
+unattempted invocations leave analysis unavailable. This finite lane does not
+execute the proposed 20/200 confirmation schedule. Machine/profile approval,
+full process-tree accounting, stationary sampling and complete cache closure
+remain unestablished, and its measurements never qualify B01/B02.
+
 Primary interface references inspected for this candidate:
 - https://man7.org/linux/man-pages/man2/mincore.2.html (man-pages 6.19 rendering)
 - https://raw.githubusercontent.com/torvalds/linux/v6.18/mm/mincore.c
