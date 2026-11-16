@@ -54,6 +54,42 @@ with DAG('grouped') as workflow:
         right=consume(produce())
 '''
 
+    def test_closed_group_composition_matches_explicit_native_edges_and_identities(self):
+        text = (ROOT/'tests/fixtures/authoring/group_control.py').read_text()
+        grouped = self.compiled(text)
+        explicit = self.compiled(text.replace('start >> extract >> transform >> finish',
+                                              'start >> extracted >> transformed >> finish'))
+        self.assertEqual(grouped['definition']['payload']['edges'], explicit['definition']['payload']['edges'])
+        # Source capture identities differ; native task paths and ordinary contracts do not.
+        for first, second in zip(grouped['definition']['payload']['tasks'], explicit['definition']['payload']['tasks']):
+            self.assertEqual(first['path'], second['path'])
+            self.assertEqual(first['bindings'], second['bindings'])
+            self.assertEqual(first['outputs'], second['outputs'])
+
+    def test_public_group_handle_chain_runs_then_inspects_without_source_or_python(self):
+        self.authoring_source((ROOT/'tests/fixtures/authoring/group_control.py').read_text())
+        argv = [str(self.release_flow), 'run', str(self.source), '--workspace', str(self.workspace),
+                '--profile', str(self.profile), '--candidate-profile', '--interpreter', sys.executable,
+                '--trust-project', '--intent', 'command:r128:'+'d'*32, '--json']
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+        self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode,
+                                      stdout=result.stdout, stderr=result.stderr))
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        data = json.loads(result.stdout)['data']
+        self.assertEqual(set(data['workflow']['tasks']), {'step', 'extract/nested/step', 'transform/step', 'step_2'})
+        for task in data['workflow']['tasks'].values():
+            self.assertEqual(task['outputs']['result']['result']['payload']['value'], {'tag':'int', 'decimal':'7'})
+        self.source.unlink()
+        replay = subprocess.run([str(self.release_flow), 'inspect', '--workspace', str(self.workspace),
+                                 '--profile', str(self.profile), '--candidate-profile',
+                                 '--intent', 'command:r128:'+'d'*32, '--json'],
+                                capture_output=True, text=True, timeout=10,
+                                env={'PATH':'/nonexistent', 'HOME':str(self.root)})
+        self.observations.append(dict(case=self.id(), passive_replay=True, exit_code=replay.returncode,
+                                      stdout=replay.stdout, stderr=replay.stderr))
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)['data'], data)
+
     def test_groups_reuse_short_names_as_distinct_visible_native_tasks_without_bodies(self):
         self.authoring_source(self.source_text());result=self.call()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

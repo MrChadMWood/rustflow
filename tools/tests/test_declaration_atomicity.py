@@ -16,6 +16,7 @@ from flow_sdk import (
     AssetKey,
     Output,
     RequiredInputWindow,
+    TaskGroup,
 )
 from flow_sdk.authoring import AuthoringError, OutputRef
 
@@ -36,6 +37,144 @@ def pair_outputs(value):
 
 
 class DeclarationAtomicity(unittest.TestCase):
+    def test_group_expansion_has_identical_definition_to_explicit_edges(self):
+        def construct(grouped):
+            with DAG("equivalent") as graph:
+                start = produce()
+                with TaskGroup("extract") as extract:
+                    left = produce()
+                    right = produce()
+                with TaskGroup("transform") as transform:
+                    first = consume(left, 1)
+                    second = consume(right, 2)
+                finish = produce()
+                if grouped:
+                    start >> extract >> transform >> finish
+                else:
+                    start >> [left, right]
+                    left >> [first, second]
+                    right >> [first, second]
+                    [first, second] >> finish
+            return graph
+
+        context = dict(module_name=__name__, environment_id="environment",
+                       implementation_identity="implementation", policy_id="policy",
+                       resources=dict(workers="1", cpu_units="1", memory_bytes="67108864",
+                                      staging_bytes="0", log_bytes="0", external={}))
+        self.assertEqual(construct(True).definition(context), construct(False).definition(context))
+
+    def test_group_boundaries_include_nested_data_control_and_preserve_task_identity(self):
+        graph = DAG("groups")
+        with graph:
+            start = produce()
+            with TaskGroup("extract") as extract:
+                first = produce()
+                with TaskGroup("nested") as nested:
+                    second = produce()
+                    joined = consume(first, second)
+                tail = task(produce.__wrapped__, outputs={})()
+                joined >> tail
+            with TaskGroup("transform") as transform:
+                named = pair_outputs(1)
+                independent = produce()
+            finish = produce()
+        calls = list(graph._calls)
+        self.assertEqual(extract.member_paths, (first.task_path, second.task_path, joined.task_path, tail.task_path))
+        self.assertEqual(nested.member_paths, (second.task_path, joined.task_path))
+        start >> extract >> transform >> finish
+        self.assertEqual(graph._calls, calls)
+        self.assertEqual([(edge["from_task"], edge["to_task"]) for edge in graph._edges if edge["kind"] == "CONTROL"], [
+            (joined.task_path, tail.task_path),
+            (start.task_path, first.task_path), (start.task_path, second.task_path),
+            (tail.task_path, named.task_path), (tail.task_path, independent.task_path),
+            (named.task_path, finish.task_path), (independent.task_path, finish.task_path),
+        ])
+
+    def test_group_invalid_batches_leave_complete_declaration_state_unchanged(self):
+        with DAG("foreign"):
+            with TaskGroup("foreign") as foreign:
+                produce()
+        graph = DAG("atomic-groups")
+        with graph:
+            start = produce()
+            with TaskGroup("empty") as empty:
+                pass
+            with TaskGroup("outer") as outer:
+                first = produce()
+                with TaskGroup("inner") as inner:
+                    produce()
+                before = self.state(graph)
+                with self.assertRaises(AuthoringError):
+                    start >> outer
+                self.assertEqual(self.state(graph), before)
+            for action in (
+                lambda: start >> [inner, None], lambda: [inner, None] >> start,
+                lambda: start >> [inner, foreign], lambda: start >> empty,
+                lambda: empty >> start, lambda: outer >> inner,
+                lambda: inner >> outer, lambda: outer >> outer,
+                lambda: first >> outer, lambda: outer >> first,
+                lambda: bool(outer),
+            ):
+                before = self.state(graph)
+                with self.assertRaises(AuthoringError):
+                    action()
+                self.assertEqual(self.state(graph), before)
+            # Full product is admitted before any edge, including a late overflow.
+            graph._edges = [dict(from_task="x", to_task="y", kind="CONTROL") for _ in range(1021)]
+            before = self.state(graph)
+            with self.assertRaises(AuthoringError) as refused:
+                start >> [inner, outer, inner]
+            self.assertEqual(refused.exception.code, "AUTHORING_RESOURCE_LIMIT")
+            self.assertEqual(self.state(graph), before)
+
+    def test_escaped_group_and_members_remain_stale_after_graph_asset_path_reuse(self):
+        escaped = []
+
+        @graph_asset(key=AssetKey("demo", ["groups"]), graph_id="product")
+        def product(fail):
+            with TaskGroup("nested") as group:
+                member = produce()
+            if fail:
+                escaped.append((group, member))
+                raise RuntimeError("rollback")
+            return member
+
+        graph = DAG("stale-group")
+        with graph:
+            before = self.state(graph)
+            with self.assertRaises(RuntimeError):
+                product(True)
+            self.assertEqual(self.state(graph), before)
+            fresh = product(False)
+            stale, member = escaped[0]
+            for action in (lambda: stale.member_paths, lambda: stale >> fresh,
+                           lambda: fresh >> stale, lambda: fresh >> [fresh, stale],
+                           lambda: member >> fresh):
+                before = self.state(graph)
+                with self.assertRaises(AuthoringError):
+                    action()
+                self.assertEqual(self.state(graph), before)
+
+    def test_group_boundaries_are_current_and_context_exception_keeps_declarations(self):
+        graph = DAG("unwind")
+        with graph:
+            start = produce()
+            try:
+                with TaskGroup("group") as group:
+                    first = produce()
+                    second = produce()
+                    raise RuntimeError("ordinary unwind")
+            except RuntimeError:
+                pass
+            finish = produce()
+            first >> second
+            start >> group >> finish
+        self.assertEqual(group.member_paths, (first.task_path, second.task_path))
+        self.assertEqual([(e["from_task"], e["to_task"]) for e in graph._edges], [
+            (first.task_path, second.task_path), (start.task_path, first.task_path),
+            (second.task_path, finish.task_path),
+        ])
+
     def test_required_input_windows_validate_before_graph_commit_and_preserve_omission(
         self,
     ):

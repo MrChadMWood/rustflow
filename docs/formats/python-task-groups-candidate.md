@@ -11,10 +11,13 @@ def produce():
     return 7
 
 with DAG('example') as workflow:
-    with TaskGroup('left'):
+    start = produce()
+    with TaskGroup('left') as left:
         produce()
-    with TaskGroup('right'):
+    with TaskGroup('right') as right:
         produce()
+    finish = produce()
+    start >> left >> right >> finish
 ```
 
 Construction records `left/produce` and `right/produce`; it does not execute either
@@ -29,6 +32,24 @@ tasks, data/control edges, outputs and native attempts remain individually visib
 Empty group contexts reserve declaration names during construction but do not create
 an executable node. No separate snake-case group decorator API is advertised by
 this increment. Root tasks and group tasks use the same existing model/codec bytes.
+
+`with TaskGroup(...) as group` yields a handle with a readable `group_path` and
+immutable `member_paths` tuple. Membership includes concrete nested descendants
+declared during that context. Wiring is allowed only after exit and for nonempty
+groups. At wiring time, internal DATA **and** CONTROL edges determine roots and
+leaves. Task→group connects to every root, group→task connects every leaf, and
+group→group connects the Cartesian product of source leaves and target roots.
+Finite list/tuple endpoints may mix tasks and groups; their original return
+identity and task-only duplicate/cycle behavior are retained. No iterable
+flattening, task-body execution or data binding is introduced.
+
+Open, empty, foreign-DAG, stale and overlapping endpoints reject the whole batch
+before mutation. This includes parent→child and task→containing-group wiring.
+All expanded edges must fit the existing edge cap before any are appended.
+Group truthiness rejects like task truthiness. Graph-asset rollback invalidates
+escaped handles through concrete member identity tokens, even after path reuse.
+Ordinary context exceptions still retain successful declarations and restore the
+parent scope; they do not introduce an implicit rollback.
 
 The synchronous context requires an active DAG and one valid ASCII group segment.
 Depth is at most 32, group declaration count at most 1024 and full group path at most
@@ -45,13 +66,17 @@ ordering. Python contributes declarations only; native metadata/permission/outpu
 and ready-work decisions remain unchanged. No alternate normalization shim remains
 in the runtime and no group metadata can authorize code or publication.
 
-The source SDK remains within the unchanged four 4096-byte fragments / 16384-byte
-ceiling. Repeated literal error strings and identical fixed output metadata were
-factored without changing their serialized codes/slots; no cap, dependency, startup
-hook or opaque/pickle fallback was added. Actual SDK/environment hashes change and
-are verified at the existing builder/worker boundaries.
+The effective transport is the verified versioned SDK package over a sealed handle,
+with limits from `contracts/sdk-bundle-budget.json`. Installed and bundled authoring
+consume the same module source. The former four 4096-byte fragments / 16384-byte
+ceiling describes historical transport, not the current bundle contract. This
+increment changes no package limits, dependencies or startup hooks; SDK/environment
+hashes change and are verified at existing builder/worker boundaries.
 
 The delivered grouped_tasks.py fixture is natively compiled into four visible nodes.
+The companion group_control.py fixture exercises nested group-handle composition
+through ordinary public initialization/run and source-free inspection.
+The following earlier execution evidence is historical:
 Actual four-task execution/replay uses an explicitly recorded locked/offline release
 binary under the same original candidate profile. Earlier debug executions hit the
 unchanged 10-second invocation bound after three tasks; those failed receipts and
@@ -61,10 +86,10 @@ an approved performance comparison or a promise that every graph fits that profi
 
 ## Remaining LF-T011 work
 
-Basic OutputRef >> wiring and current all_success execution are retained; complete
-list/group wiring, named/optional outputs, branch declarations, reconstructable
-callable surface and precise per-call/error provenance still need their exact
-slices. Existing whole-file source-map capture remains bound, but this increment
+Task/group and finite list/tuple wiring are implemented; this contribution does
+not close the broader LF-T011 acceptance or independent review gates. Earlier
+claims that named/optional outputs and all list wiring were absent are historical;
+current source and root todo own those capabilities. Existing source-map capture remains bound, but this increment
 does not claim new task-specific diagnostic spans or full Q07/parity/component /
 supported-target/release completion. LF-T011 remains IN_PROGRESS.
 
