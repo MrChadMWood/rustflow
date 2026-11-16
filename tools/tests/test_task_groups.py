@@ -54,6 +54,97 @@ with DAG('grouped') as workflow:
         right=consume(produce())
 '''
 
+    def test_closed_group_composition_matches_explicit_native_edges_and_identities(self):
+        text = (ROOT/'tests/fixtures/authoring/group_control.py').read_text()
+        grouped = self.compiled(text)
+        explicit = self.compiled(text.replace('start >> extract >> transform >> finish',
+                                              'start >> extracted >> transformed >> finish'))
+        self.assertEqual(grouped['definition']['payload']['edges'], explicit['definition']['payload']['edges'])
+        # Source capture identities differ; native task paths and ordinary contracts do not.
+        for first, second in zip(grouped['definition']['payload']['tasks'], explicit['definition']['payload']['tasks']):
+            self.assertEqual(first['path'], second['path'])
+            self.assertEqual(first['bindings'], second['bindings'])
+            self.assertEqual(first['outputs'], second['outputs'])
+
+    def test_verified_bundle_expands_to_identical_native_normalization_input(self):
+        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+@task
+def value():raise RuntimeError('body')
+def construct(grouped):
+    with DAG('equivalent') as graph:
+        start=value()
+        with TaskGroup('extract') as extract:
+            left=value()
+            right=value()
+        with TaskGroup('transform') as transform:
+            first=value()
+            second=value()
+        finish=value()
+        if grouped:
+            start >> extract >> transform >> finish
+        else:
+            start >> [left,right]
+            left >> [first,second]
+            right >> [first,second]
+            [first,second] >> finish
+    return graph
+def build_definition(context):
+    grouped=construct(True).definition(context)
+    explicit=construct(False).definition(context)
+    assert grouped==explicit
+    return grouped
+''')
+        self.assertEqual(len(data['definition']['payload']['edges']), 8)
+
+    def test_verified_bundle_rejects_invalid_group_batches_without_partial_mutation(self):
+        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+@task
+def value():raise RuntimeError('body')
+with DAG('atomic') as workflow:
+    start=value()
+    with TaskGroup('empty') as empty:pass
+    with TaskGroup('outer') as outer:
+        member=value()
+        try:start >> outer
+        except ValueError:pass
+        else:raise AssertionError('open group')
+        with TaskGroup('nested') as nested:value()
+    for action in (lambda:start >> [nested,None], lambda:outer >> nested,
+                   lambda:member >> outer, lambda:start >> empty, lambda:bool(outer)):
+        before=(list(workflow._calls),list(workflow._edges),dict(workflow._occurrences),
+                set(workflow._paths),dict(workflow._call_tokens),set(workflow._groups))
+        try:action()
+        except ValueError:pass
+        else:raise AssertionError('invalid group accepted')
+        assert before==(list(workflow._calls),list(workflow._edges),dict(workflow._occurrences),
+                        set(workflow._paths),dict(workflow._call_tokens),set(workflow._groups))
+''')
+        self.assertEqual(data['definition']['payload']['edges'], [])
+
+    def test_public_group_handle_chain_runs_then_inspects_without_source_or_python(self):
+        self.authoring_source((ROOT/'tests/fixtures/authoring/group_control.py').read_text())
+        argv = [str(self.release_flow), 'run', str(self.source), '--workspace', str(self.workspace),
+                '--profile', str(self.profile), '--candidate-profile', '--interpreter', sys.executable,
+                '--trust-project', '--intent', 'command:r128:'+'d'*32, '--json']
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+        self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode,
+                                      stdout=result.stdout, stderr=result.stderr))
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        data = json.loads(result.stdout)['data']
+        self.assertEqual(set(data['workflow']['tasks']), {'step', 'extract/nested/step', 'transform/step', 'step_2'})
+        for task in data['workflow']['tasks'].values():
+            self.assertEqual(task['outputs']['result']['result']['payload']['value'], {'tag':'int', 'decimal':'7'})
+        self.source.unlink()
+        replay = subprocess.run([str(self.release_flow), 'inspect', '--workspace', str(self.workspace),
+                                 '--profile', str(self.profile), '--candidate-profile',
+                                 '--intent', 'command:r128:'+'d'*32, '--json'],
+                                capture_output=True, text=True, timeout=10,
+                                env={'PATH':'/nonexistent', 'HOME':str(self.root)})
+        self.observations.append(dict(case=self.id(), passive_replay=True, exit_code=replay.returncode,
+                                      stdout=replay.stdout, stderr=replay.stderr))
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)['data'], data)
+
     def test_groups_reuse_short_names_as_distinct_visible_native_tasks_without_bodies(self):
         self.authoring_source(self.source_text());result=self.call()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

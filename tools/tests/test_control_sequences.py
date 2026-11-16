@@ -47,6 +47,33 @@ class ControlSequences(unittest.TestCase):
             [('value','value_2','CONTROL'),('value','value_3','CONTROL'),('value_2','value_4','CONTROL'),('value_3','value_4','CONTROL')])
         self.assertTrue(all(task['bindings']=={} for task in definition['tasks']))
 
+    def test_mixed_task_group_sequences_preserve_containers_and_native_edges(self):
+        text = '''from flow_sdk import DAG, TaskGroup, task
+@task
+def value():raise RuntimeError('body')
+with DAG('mixed') as workflow:
+    start=value()
+    with TaskGroup('group') as group:
+        left=value()
+        right=value()
+    other=value()
+    finish=value()
+targets=[group,other]
+assert (start >> targets) is targets
+assert (targets >> finish) is finish
+'''
+        self.authoring_source(text)
+        result = self.call()
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        definition = json.loads(result.stdout)['definition']['payload']
+        self.assertEqual(len(definition['edges']), 6)
+        self.assertTrue(all(edge['kind']=='CONTROL' for edge in definition['edges']))
+        self.assertTrue(all(task['bindings']=={} for task in definition['tasks']))
+        script = 'import sys;sys.path.insert(0,sys.argv[1]);\n'+text+'\nassert len(workflow._edges)==6\n'
+        installed = subprocess.run([sys.executable, '-I', '-S', '-c', script, str(ROOT/'python')],
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
     def test_delivered_control_diamond_fixture_compiles_to_four_visible_tasks(self):
         self.authoring_source((ROOT/'tests/fixtures/authoring/control_diamond.py').read_text());result=self.call()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);definition=json.loads(result.stdout)['definition']['payload']

@@ -249,13 +249,87 @@ class TaskRef:
         refs = other if type(other) in (list, tuple) else (other,)
         _require(len(refs) + len(self._dag._edges) <= self._dag._budget.edges, _LIMIT)
         _require(
-            all(isinstance(ref, TaskRef) and ref._dag is self._dag for ref in refs)
+            all(
+                isinstance(ref, (TaskRef, TaskGroupRef)) and ref._dag is self._dag
+                for ref in refs
+            )
         )
         for ref in refs:
             ref._validate()
+        endpoints = []
+        count = len(self._dag._edges)
         for ref in refs:
             source, target = (ref, self) if reverse else (self, ref)
-            self._dag._edge(source.task_path, target.task_path, "CONTROL", None, None)
+            if isinstance(source, TaskGroupRef) or isinstance(target, TaskGroupRef):
+                source_members = (
+                    source.member_paths
+                    if isinstance(source, TaskGroupRef)
+                    else (source.task_path,)
+                )
+                target_members = (
+                    target.member_paths
+                    if isinstance(target, TaskGroupRef)
+                    else (target.task_path,)
+                )
+                _require(not set(source_members).intersection(target_members))
+            sources = (
+                source._boundary(False)
+                if isinstance(source, TaskGroupRef)
+                else (source.task_path,)
+            )
+            targets = (
+                target._boundary(True)
+                if isinstance(target, TaskGroupRef)
+                else (target.task_path,)
+            )
+            count += len(sources) * len(targets)
+            _require(count <= self._dag._budget.edges, _LIMIT)
+            endpoints.append((sources, targets))
+        for sources, targets in endpoints:
+            for source in sources:
+                for target in targets:
+                    self._dag._edge(source, target, "CONTROL", None, None)
+
+
+class TaskGroupRef:
+    """Closed group's concrete tasks, including nested descendants.
+
+    Membership is fixed on exit; dependency boundaries are computed when wired.
+    """
+
+    __slots__ = ("_dag", "group_path", "_members", "_closed")
+
+    def __init__(self, graph, path):
+        self._dag, self.group_path = graph, path
+        self._members = ()
+        self._closed = False
+
+    @property
+    def member_paths(self):
+        self._validate()
+        return tuple(member.task_path for member in self._members)
+
+    def _validate(self):
+        _require(self._closed and bool(self._members))
+        _require(self.group_path in self._dag._groups)
+        for member in self._members:
+            member._validate()
+
+    def _boundary(self, roots):
+        members = self.member_paths
+        paths = set(members)
+        excluded = set()
+        for edge in self._dag._edges:
+            if edge["from_task"] in paths and edge["to_task"] in paths:
+                excluded.add(edge["to_task"] if roots else edge["from_task"])
+        boundary = tuple(path for path in members if path not in excluded)
+        _require(bool(boundary))
+        return boundary
+
+    __bool__ = TaskRef.__bool__
+    __rshift__ = TaskRef.__rshift__
+    __rrshift__ = TaskRef.__rrshift__
+    _control = TaskRef._control
 
 
 class OutputRef(TaskRef):
@@ -2408,10 +2482,16 @@ def TaskGroup(group_id):
     path = "/".join(parts)
     _require(path not in graph._groups)
     graph._groups.add(path)
+    reference = TaskGroupRef(graph, path)
+    start = len(graph._calls)
     previous, graph._group = graph._group, parts
     try:
-        yield
+        yield reference
     finally:
+        reference._members = tuple(
+            TaskRef(graph, member) for member, _, _ in graph._calls[start:]
+        )
+        reference._closed = True
         graph._group = previous
 
 
