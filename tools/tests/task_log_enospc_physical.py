@@ -1,7 +1,7 @@
 """Opt-in Linux native ENOSPC control; never fill a shared filesystem.
 
 Run with the prepared interpreter, --flow PATH and a fresh --out DIRECTORY.
-Creates a private unprivileged user/mount namespace and a 1 MiB tmpfs. Only the
+Creates private unprivileged user/mount/PID namespaces and a 1 MiB tmpfs. Only the
 optional log directory is bind-mounted there; SQLite remains on its normal FS.
 No mounts, filler bytes, or workers survive namespace exit. Small reports and
 fresh native workspaces remain in --out, including on assertion failure.
@@ -15,13 +15,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 CAP = 1024 * 1024
+NAMESPACE_INIT = False
 
 
 def require(condition, message):
@@ -29,13 +32,85 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def record_command(out, name, argv, *, env=None, timeout=30):
-    result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout)
+def record_command(out, name, argv, *, env=None, timeout=30, pass_fds=()):
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, env=env, pass_fds=pass_fds)
+    stat = Path(f"/proc/{process.pid}/stat").read_text().rsplit(')', 1)[1].split()
+    (out / (name + "-process.json")).write_text(json.dumps({
+        "pid": process.pid, "start_ticks": stat[19],
+    }) + "\n")
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException as error:
+        (out / (name + "-interrupted.json")).write_text(json.dumps({
+            "exception": type(error).__name__, "timeout": timeout,
+        }) + "\n")
+        if NAMESPACE_INIT:
+            # Killing only the command can leave descendants holding pipes or
+            # mounts. PID-namespace init death kills ALL descendants in-kernel,
+            # including nested native-gate PID namespaces. Do not wait on pipes.
+            os.kill(1, signal.SIGKILL)
+        process.kill()
+        # Outside the namespace this process is unshare, whose --kill-child
+        # terminates namespace init. The parent-liveness pipe is a second path.
+        process.communicate(timeout=10)
+        raise
+    result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
     (out / (name + ".json")).write_text(json.dumps({
         "argv": argv, "exit": result.returncode,
         "stdout": result.stdout, "stderr": result.stderr,
     }, indent=2) + "\n")
     return result
+
+
+def watch_parent(fd):
+    """Only the outer runner owns the write end; exec children never inherit it."""
+    try:
+        while os.read(fd, 1):
+            pass
+    finally:
+        os.kill(1, signal.SIGKILL)
+
+
+def containment_fixture(out, flow, control):
+    """Real native worker/owner/mount barrier for the opt-in teardown controls."""
+    fixture = out / "fixture"
+    fixture.mkdir(mode=0o700)
+    workspace = fixture / "workspace"
+    mount = fixture / "bounded-tmpfs"
+    mount.mkdir(mode=0o700)
+    base = ["--workspace", str(workspace), "--profile", str(PROFILE),
+            "--candidate-profile", "--json"]
+    checked(fixture, "init", [flow, "init", *base,
+                              "--intent", "command:r128:" + "a" * 32])
+    logs = workspace / "task-logs-v2"
+    logs.mkdir(mode=0o700)
+    checked(fixture, "mount", ["mount", "-t", "tmpfs", "-o",
+                               f"size={CAP},nr_inodes=128,mode=0700", "tmpfs", str(mount)])
+    (mount / "logs").mkdir(mode=0o700)
+    checked(fixture, "bind", ["mount", "--bind", str(mount / "logs"), str(logs)])
+    require(mount.stat().st_dev != workspace.stat().st_dev, "SQLite shares tmpfs")
+    require(os.statvfs(mount).f_blocks * os.statvfs(mount).f_frsize == CAP, "tmpfs cap")
+    (fixture / "namespace.json").write_text(json.dumps({
+        "mount_namespace": os.readlink('/proc/self/ns/mnt'),
+        "pid_namespace": os.readlink('/proc/self/ns/pid'), "init_pid": os.getpid(),
+    }) + "\n")
+    source = fixture / "task.py"
+    source.write_text(f'''from pathlib import Path
+import time
+from flow_sdk import DAG, task
+@task
+def hold():
+    Path({str(fixture / 'worker-ready')!r}).write_text('native worker entered task')
+    time.sleep(60)
+with DAG('containment') as workflow:
+    hold()
+''')
+    record_command(fixture, "held-flow", [flow, "run", str(source),
+        "--interpreter", sys.executable, "--trust-project", *base,
+        "--intent", "command:r128:" + "b" * 32, "--retain-task-logs"],
+        timeout=3 if control == "command-timeout" else 30)
+    raise AssertionError("containment stimulus did not interrupt live native work")
 
 
 def checked(out, name, argv):
@@ -191,27 +266,47 @@ with DAG('full-disk') as workflow:
 
 
 def main():
+    global NAMESPACE_INIT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flow", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--inside-private-namespace", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--containment-control", choices=["command-timeout", "outer-timeout",
+                        "launcher-loss", "parent-loss", "interrupt"], help=argparse.SUPPRESS)
     args = parser.parse_args()
     out = args.out.absolute()
     flow = str(args.flow.resolve(strict=True))
     if args.inside_private_namespace:
+        require(os.getpid() == 1, "runner must be private PID namespace init")
         # Parent's namespace identity prevents accidental direct host invocation.
         require(os.environ.get("RUSTFLOW_ENOSPC_PARENT_MNT") != os.readlink('/proc/self/ns/mnt')
                 and os.environ.get("RUSTFLOW_ENOSPC_PARENT_MNT") is not None,
                 "requires private mount namespace")
+        NAMESPACE_INIT = True
+        parent_fd = int(os.environ["RUSTFLOW_ENOSPC_PARENT_FD"])
+        os.set_inheritable(parent_fd, False)
+        threading.Thread(target=watch_parent, args=(parent_fd,), daemon=True).start()
         checked(out, "private-propagation", ["mount", "--make-rprivate", "/"])
+        if args.containment_control:
+            containment_fixture(out, flow, args.containment_control)
         for name, failed in [("success", False), ("semantic-failure", True)]:
             scenario(out / name, flow, failed)
         return 0
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    env = dict(os.environ, RUSTFLOW_ENOSPC_PARENT_MNT=os.readlink('/proc/self/ns/mnt'))
-    result = record_command(out, "namespace", ["unshare", "--user", "--map-root-user",
-        "--mount", "--fork", "--kill-child=KILL", sys.executable, "-B", str(Path(__file__).resolve()),
-        "--flow", flow, "--out", str(out), "--inside-private-namespace"], env=env, timeout=180)
+    reader, writer = os.pipe()  # CLOEXEC: no descendant may retain the writer.
+    env = dict(os.environ, RUSTFLOW_ENOSPC_PARENT_MNT=os.readlink('/proc/self/ns/mnt'),
+               RUSTFLOW_ENOSPC_PARENT_FD=str(reader))
+    try:
+        result = record_command(out, "namespace", ["unshare", "--user", "--map-root-user",
+            "--mount", "--pid", "--mount-proc", "--fork", "--kill-child=KILL",
+            sys.executable, "-B", str(Path(__file__).resolve()),
+            "--flow", flow, "--out", str(out), "--inside-private-namespace",
+            *(["--containment-control", args.containment_control] if args.containment_control else [])],
+            env=env, timeout=5 if args.containment_control == "outer-timeout" else 180,
+            pass_fds=(reader,))
+    finally:
+        os.close(writer)
+        os.close(reader)
     print(result.stdout, end="")
     print(result.stderr, end="", file=sys.stderr)
     print("PASS" if result.returncode == 0 else "FAIL_OR_MECHANISM_REFUSAL")
