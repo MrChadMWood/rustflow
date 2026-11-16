@@ -1,0 +1,751 @@
+//! Passive asset-workflow declarations. Callable code is supplied separately by
+//! explicit prepared modules; this parser never imports or authorizes execution.
+use crate::{
+    document::{Error, Kind, Node, Writer},
+    typed_scalar::{Budget, Scalar},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn fail(node: &Node, code: &'static str) -> Error {
+    Error {
+        code,
+        pointer: node.pointer.clone(),
+        at: node.origin.clone().map(Box::new),
+        first: None,
+        admission_phase: None,
+    }
+}
+
+fn fields<'a>(
+    node: &'a Node,
+    allowed: &[&str],
+    required: &[&str],
+) -> Result<&'a std::collections::BTreeMap<String, crate::document::Entry>, Error> {
+    let Kind::Map(entries) = &node.kind else {
+        return Err(fail(node, "YAML_EXPECTED_MAPPING"));
+    };
+    if let Some((_, entry)) = entries
+        .iter()
+        .find(|(key, _)| !allowed.contains(&key.as_str()))
+    {
+        return Err(Error {
+            code: "YAML_UNKNOWN_FIELD",
+            pointer: entry.node.pointer.clone(),
+            at: Some(Box::new(entry.key_origin.clone())),
+            first: None,
+            admission_phase: None,
+        });
+    }
+    if required.iter().any(|key| !entries.contains_key(*key)) {
+        return Err(fail(node, "YAML_REQUIRED_FIELD"));
+    }
+    Ok(entries)
+}
+
+fn text(node: &Node) -> Result<&str, Error> {
+    match &node.kind {
+        Kind::Scalar(Scalar::Text(text)) => Ok(text),
+        _ => Err(fail(node, "YAML_EXPECTED_TEXT")),
+    }
+}
+
+fn texts(node: &Node) -> Result<Vec<String>, Error> {
+    let Kind::List(items) = &node.kind else {
+        return Err(fail(node, "YAML_EXPECTED_SEQUENCE"));
+    };
+    items
+        .iter()
+        .map(|item| text(item).map(str::to_owned))
+        .collect()
+}
+
+fn identifier(node: &Node, value: &str, path: bool) -> Result<(), Error> {
+    if value.len() > 1024 {
+        return Err(fail(node, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+    }
+    for part in if path {
+        value.split('/').collect::<Vec<_>>()
+    } else {
+        vec![value]
+    } {
+        if part.is_empty()
+            || part.len() > 1024
+            || matches!(part, "." | "..")
+            || !part.is_ascii()
+            || !part
+                .bytes()
+                .all(|byte| (32..127).contains(&byte) && !b"/\\".contains(&byte))
+        {
+            return Err(fail(node, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+        }
+    }
+    Ok(())
+}
+
+fn charge_tree(node: &Node, budget: &mut Budget) -> Result<(), Error> {
+    budget.charge(1).map_err(|code| fail(node, code))?;
+    match &node.kind {
+        Kind::Scalar(_) => (),
+        Kind::List(items) => {
+            for item in items {
+                charge_tree(item, budget)?;
+            }
+        }
+        Kind::Map(entries) => {
+            for entry in entries.values() {
+                budget.charge(1).map_err(|code| fail(node, code))?;
+                charge_tree(&entry.node, budget)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn metadata(node: &Node, budget: &mut Budget) -> Result<Value, Error> {
+    budget.charge(1).map_err(|code| fail(node, code))?;
+    match &node.kind {
+        Kind::Scalar(Scalar::Text(value)) => Ok(Value::String(value.clone())),
+        Kind::Scalar(Scalar::Null) => Ok(Value::Null),
+        Kind::List(items) => items
+            .iter()
+            .map(|item| metadata(item, budget))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        Kind::Map(items) => {
+            let mut result = serde_json::Map::new();
+            for (key, item) in items {
+                budget.charge(1).map_err(|code| fail(node, code))?;
+                result.insert(key.clone(), metadata(&item.node, budget)?);
+            }
+            Ok(Value::Object(result))
+        }
+        _ => Err(fail(node, "YAML_EXPECTED_TEXT")),
+    }
+}
+
+fn declaration_profile(
+    node: &Node,
+    key: &flow_model::asset::AssetKey,
+    scope: &flow_model::asset::DeploymentScope,
+) -> Result<(), Error> {
+    identifier(node, &key.namespace, false)?;
+    if key.path.len() > 32 {
+        return Err(fail(node, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+    }
+    for part in &key.path {
+        identifier(node, part, false)?;
+    }
+    for part in &scope.name {
+        identifier(node, part, false)?;
+    }
+    identifier(node, &scope.account_scope, false)?;
+    identifier(node, &scope.resource_scope, false)
+}
+
+pub fn report(
+    root: &Node,
+    budget: &mut Budget,
+    bytes: usize,
+    limits: flow_model::Limits,
+) -> Result<String, Error> {
+    // Structural/schema work counts semantic visits. Output bytes retain their
+    // independent response cap and remaining-parser-work admission in render.
+    charge_tree(root, budget)?;
+    let charge = |budget: &mut Budget, count| budget.charge(count).map_err(|code| fail(root, code));
+    let root_fields = fields(
+        root,
+        &[
+            "schema_version",
+            "dag_id",
+            "producers",
+            "external",
+            "aliases",
+            "views",
+            "registered",
+            "partition_predecessors",
+            "keyed_expansions",
+        ],
+        &["schema_version", "dag_id", "producers"],
+    )?;
+    if !matches!(&root_fields["schema_version"].node.kind, Kind::Scalar(Scalar::Int(value)) if value == "1")
+    {
+        return Err(fail(
+            &root_fields["schema_version"].node,
+            "UNSUPPORTED_YAML_SCHEMA_VERSION",
+        ));
+    }
+    let dag = text(&root_fields["dag_id"].node)?;
+    identifier(root, dag, false)?;
+    let node = &root_fields["producers"].node;
+    let Kind::Map(producers) = &node.kind else {
+        return Err(fail(node, "YAML_EXPECTED_MAPPING"));
+    };
+    if producers.len() > 1024 {
+        return Err(fail(node, "RESOURCE_LIMIT"));
+    }
+    let paths: BTreeSet<_> = producers.keys().map(String::as_str).collect();
+    let mut lowered = Vec::new();
+    let mut logical_keys = BTreeSet::new();
+    let mut external = Vec::new();
+    let mut aliases = Vec::new();
+    if let Some(entry) = root_fields.get("external") {
+        let Kind::List(items) = &entry.node.kind else {
+            return Err(fail(&entry.node, "YAML_EXPECTED_SEQUENCE"));
+        };
+        for item in items {
+            let request =
+                flow_model::asset::ExternalAssetRequest::parse(&metadata(item, budget)?, limits)
+                    .map_err(|_| fail(item, "INVALID_EXTERNAL_ASSET_REQUEST"))?;
+            declaration_profile(item, &request.key, &request.scope)?;
+            identifier(item, &request.reference.namespace, false)?;
+            if request.partition.is_some() {
+                return Err(fail(item, "UNSUPPORTED_ASSET_GRAPH_PARTITION"));
+            }
+            if !logical_keys.insert((request.key.namespace.clone(), request.key.path.clone())) {
+                return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
+            }
+            external.push(
+                serde_json::to_value(request).map_err(|_| fail(item, "INVALID_FRONTEND_REPORT"))?,
+            );
+        }
+    }
+    if let Some(entry) = root_fields.get("aliases") {
+        let Kind::List(items) = &entry.node.kind else {
+            return Err(fail(&entry.node, "YAML_EXPECTED_SEQUENCE"));
+        };
+        for item in items {
+            let alias: flow_model::asset_graph::AliasDeclaration =
+                serde_json::from_value(metadata(item, budget)?)
+                    .map_err(|_| fail(item, "INVALID_ALIAS_REQUEST"))?;
+            flow_model::asset_graph::key_id(&alias.key, limits)
+                .map_err(|_| fail(item, "INVALID_ALIAS_REQUEST"))?;
+            flow_model::asset_graph::key_id(&alias.target, limits)
+                .map_err(|_| fail(item, "INVALID_ALIAS_REQUEST"))?;
+            alias
+                .scope
+                .validate(limits)
+                .map_err(|_| fail(item, "INVALID_ALIAS_REQUEST"))?;
+            declaration_profile(item, &alias.key, &alias.scope)?;
+            declaration_profile(item, &alias.target, &alias.scope)?;
+            if !logical_keys.insert((alias.key.namespace.clone(), alias.key.path.clone())) {
+                return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
+            }
+            aliases.push(
+                serde_json::to_value(alias).map_err(|_| fail(item, "INVALID_FRONTEND_REPORT"))?,
+            );
+        }
+    }
+    let mut views = Vec::new();
+    if let Some(entry) = root_fields.get("views") {
+        let Kind::List(items) = &entry.node.kind else {
+            return Err(fail(&entry.node, "YAML_EXPECTED_SEQUENCE"));
+        };
+        for item in items {
+            let mut view: flow_model::asset_graph::ViewDeclaration =
+                serde_json::from_value(metadata(item, budget)?)
+                    .map_err(|_| fail(item, "INVALID_VIEW_REQUEST"))?;
+            declaration_profile(item, &view.key, &view.scope)?;
+            view.scope
+                .validate(limits)
+                .map_err(|_| fail(item, "INVALID_VIEW_REQUEST"))?;
+            if view.expression.is_empty() {
+                return Err(fail(item, "INVALID_VIEW_REQUEST"));
+            }
+            let mut keys = BTreeSet::new();
+            for key in &view.inputs {
+                declaration_profile(item, key, &view.scope)?;
+                if !keys.insert((key.namespace.clone(), key.path.clone())) {
+                    return Err(fail(item, "DUPLICATE_VIEW_INPUT"));
+                }
+            }
+            view.inputs
+                .sort_by(|a, b| (&a.namespace, &a.path).cmp(&(&b.namespace, &b.path)));
+            if !logical_keys.insert((view.key.namespace.clone(), view.key.path.clone())) {
+                return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
+            }
+            views.push(
+                serde_json::to_value(view).map_err(|_| fail(item, "INVALID_FRONTEND_REPORT"))?,
+            );
+        }
+    }
+    let mut registered = Vec::new();
+    if let Some(entry) = root_fields.get("registered") {
+        let Kind::List(items) = &entry.node.kind else {
+            return Err(fail(&entry.node, "YAML_EXPECTED_SEQUENCE"));
+        };
+        for item in items {
+            let pin: flow_model::asset_graph::RegisteredDeclaration =
+                serde_json::from_value(metadata(item, budget)?)
+                    .map_err(|_| fail(item, "INVALID_REGISTERED_ASSET_REQUEST"))?;
+            declaration_profile(item, &pin.key, &pin.scope)?;
+            declaration_profile(item, &pin.target_key, &pin.scope)?;
+            pin.scope
+                .validate(limits)
+                .map_err(|_| fail(item, "INVALID_REGISTERED_ASSET_REQUEST"))?;
+            flow_model::asset::content_ref(&pin.target_binding_id, "asset_binding")
+                .map_err(|_| fail(item, "INVALID_REGISTERED_ASSET_REQUEST"))?;
+            if !logical_keys.insert((pin.key.namespace.clone(), pin.key.path.clone())) {
+                return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
+            }
+            registered.push(
+                serde_json::to_value(pin).map_err(|_| fail(item, "INVALID_FRONTEND_REPORT"))?,
+            );
+        }
+    }
+    if producers
+        .len()
+        .checked_add(external.len())
+        .and_then(|n| n.checked_add(aliases.len()))
+        .and_then(|n| n.checked_add(views.len()))
+        .and_then(|n| n.checked_add(registered.len()))
+        .is_none_or(|n| n == 0 || n > 1024)
+    {
+        return Err(fail(root, "RESOURCE_LIMIT"));
+    }
+    let mut task_origins = serde_json::Map::new();
+    for (path, entry) in producers {
+        charge(budget, 1)?;
+        identifier(&entry.node, path, true)?;
+        // A collection's parser marker is not its complete lexical range. The
+        // declaration key is an exact, useful anchor; never invent its map end.
+        if let (Some(start), Some(end)) = (entry.key_origin.start, entry.key_origin.end) {
+            let retained = path
+                .len()
+                .checked_add(256)
+                .ok_or_else(|| fail(root, "RESOURCE_LIMIT"))?;
+            budget.bytes = budget
+                .bytes
+                .checked_sub(retained)
+                .ok_or_else(|| fail(root, "RESOURCE_LIMIT"))?;
+            // Schema work counts logical assertions, not serialized bytes. The
+            // metadata reservation above and response cap cover those separately.
+            charge(budget, 1)?;
+            task_origins.insert(
+                path.clone(),
+                json!({
+                    "byte_start":start.to_string(), "byte_end":end.to_string(),
+                    "line":entry.key_origin.line.to_string(),
+                    "column":entry.key_origin.column.to_string()
+                }),
+            );
+        }
+        let properties = fields(
+            &entry.node,
+            &[
+                "callable",
+                "inputs",
+                "assets",
+                "scope",
+                "after",
+                "input_windows",
+                "trigger_rule",
+            ],
+            &["callable"],
+        )?;
+        let callable = text(&properties["callable"].node)?;
+        let trigger_rule = properties
+            .get("trigger_rule")
+            .map(|entry| {
+                let rule = text(&entry.node)?;
+                if !matches!(
+                    rule,
+                    "all_success"
+                        | "all_failed"
+                        | "all_done"
+                        | "all_done_min_one_success"
+                        | "one_failed"
+                        | "one_success"
+                        | "one_done"
+                ) {
+                    return Err(fail(&entry.node, "INVALID_CONTROL_RULE"));
+                }
+                Ok(rule)
+            })
+            .transpose()?;
+        let (module, function) = callable
+            .rsplit_once('.')
+            .ok_or_else(|| fail(&entry.node, "YAML_INVALID_CALLABLE"))?;
+        if !flow_model::prepared_project::python_module(module)
+            || !flow_model::prepared_project::python_module(function)
+            || function.contains('.')
+        {
+            return Err(fail(&entry.node, "YAML_INVALID_CALLABLE"));
+        }
+        let after = properties
+            .get("after")
+            .map(|entry| texts(&entry.node))
+            .transpose()?
+            .unwrap_or_default();
+        let mut dependencies = BTreeSet::new();
+        for dependency in &after {
+            charge(budget, 1)?;
+            if !paths.contains(dependency.as_str()) {
+                return Err(fail(&entry.node, "YAML_UNKNOWN_DEPENDENCY"));
+            }
+            if !dependencies.insert(dependency) {
+                return Err(fail(&entry.node, "YAML_DUPLICATE_DEPENDENCY"));
+            }
+        }
+        let mut bindings = serde_json::Map::new();
+        if let Some(inputs) = properties.get("inputs") {
+            let Kind::Map(inputs) = &inputs.node.kind else {
+                return Err(fail(&inputs.node, "YAML_EXPECTED_MAPPING"));
+            };
+            for (name, input) in inputs {
+                charge(budget, 1)?;
+                identifier(&input.node, name, false)?;
+                let binding = fields(
+                    &input.node,
+                    &[
+                        "literal",
+                        "task",
+                        "output",
+                        "asset",
+                        "mapping_relation_id",
+                        "collection",
+                    ],
+                    &[],
+                )?;
+                let value = if let Some(literal) = binding.get("literal") {
+                    if binding.len() != 1 {
+                        return Err(fail(&input.node, "YAML_UNKNOWN_FIELD"));
+                    }
+                    let mut out = Writer::new(bytes);
+                    crate::document::value(&literal.node, &mut out)?;
+                    let value: Value = serde_json::from_str(&out.text)
+                        .map_err(|_| fail(&input.node, "INVALID_FRONTEND_REPORT"))?;
+                    json!({"kind":"literal","value":value})
+                } else if let Some(asset) = binding.get("asset") {
+                    if binding.len() != 1 {
+                        return Err(fail(&input.node, "YAML_UNKNOWN_FIELD"));
+                    }
+                    let key: flow_model::asset::AssetKey =
+                        serde_json::from_value(metadata(&asset.node, budget)?)
+                            .map_err(|_| fail(&asset.node, "INVALID_ASSET_DECLARATION"))?;
+                    flow_model::asset_graph::key_id(&key, limits)
+                        .map_err(|_| fail(&asset.node, "INVALID_ASSET_DECLARATION"))?;
+                    json!({"kind":"asset","key":key})
+                } else {
+                    let collection = if let Some(selection) = binding.get("collection") {
+                        if !matches!(&selection.node.kind, Kind::Scalar(Scalar::Bool(true)))
+                            || binding.contains_key("mapping_relation_id")
+                        {
+                            return Err(fail(&selection.node, "INVALID_COLLECTION_BINDING"));
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if binding.len()
+                        != 2 + usize::from(binding.contains_key("mapping_relation_id"))
+                            + usize::from(collection)
+                    {
+                        return Err(fail(&input.node, "YAML_REQUIRED_FIELD"));
+                    }
+                    let producer = text(
+                        &binding
+                            .get("task")
+                            .ok_or_else(|| fail(&input.node, "YAML_REQUIRED_FIELD"))?
+                            .node,
+                    )?;
+                    let output = text(
+                        &binding
+                            .get("output")
+                            .ok_or_else(|| fail(&input.node, "YAML_REQUIRED_FIELD"))?
+                            .node,
+                    )?;
+                    identifier(&input.node, output, false)?;
+                    if !paths.contains(producer) {
+                        return Err(fail(&input.node, "YAML_UNKNOWN_DEPENDENCY"));
+                    }
+                    let mut value = json!({"kind":if collection {"collection"} else {"output"},"task_path":producer,"output_name":output});
+                    if let Some(mapping) = binding.get("mapping_relation_id") {
+                        let id = text(&mapping.node)?;
+                        flow_model::asset::content_ref(id, "partition_mapping")
+                            .map_err(|_| fail(&mapping.node, "INVALID_MAPPED_DATA_INPUT"))?;
+                        value["mapping_relation_id"] = id.into();
+                    }
+                    value
+                };
+                bindings.insert(name.clone(), value);
+            }
+        }
+        let scope = if let Some(scope) = properties.get("scope") {
+            let properties = fields(
+                &scope.node,
+                &["name", "account_scope", "resource_scope"],
+                &["name", "account_scope", "resource_scope"],
+            )?;
+            json!({"name":texts(&properties["name"].node)?,"account_scope":text(&properties["account_scope"].node)?,
+                "resource_scope":text(&properties["resource_scope"].node)?})
+        } else {
+            json!({"name":["local"],"account_scope":"local","resource_scope":"local"})
+        };
+        let checked_scope: flow_model::asset::DeploymentScope =
+            serde_json::from_value(scope.clone())
+                .map_err(|_| fail(&entry.node, "INVALID_ASSET_DECLARATION"))?;
+        checked_scope
+            .validate(limits)
+            .map_err(|_| fail(&entry.node, "INVALID_ASSET_DECLARATION"))?;
+        for name in &checked_scope.name {
+            identifier(&entry.node, name, false)?;
+        }
+        identifier(&entry.node, &checked_scope.account_scope, false)?;
+        identifier(&entry.node, &checked_scope.resource_scope, false)?;
+        let mut assets = serde_json::Map::new();
+        if let Some(declarations) = properties.get("assets") {
+            let Kind::Map(declarations) = &declarations.node.kind else {
+                return Err(fail(&declarations.node, "YAML_EXPECTED_MAPPING"));
+            };
+            for (port, key) in declarations {
+                charge(budget, 1)?;
+                identifier(&key.node, port, false)?;
+                let properties = fields(&key.node, &["namespace", "path"], &["namespace", "path"])?;
+                let key = flow_model::asset::AssetKey::new(
+                    text(&properties["namespace"].node)?,
+                    &texts(&properties["path"].node)?,
+                    limits,
+                )
+                .map_err(|_| fail(&entry.node, "INVALID_ASSET_DECLARATION"))?;
+                identifier(&entry.node, &key.namespace, false)?;
+                if key.path.len() > 32 {
+                    return Err(fail(&entry.node, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+                }
+                for name in &key.path {
+                    identifier(&entry.node, name, false)?;
+                }
+                if !logical_keys.insert((key.namespace.clone(), key.path.clone())) {
+                    return Err(fail(&entry.node, "DUPLICATE_ASSET_DECLARATION"));
+                }
+                assets.insert(
+                    port.clone(),
+                    serde_json::to_value(key)
+                        .map_err(|_| fail(&entry.node, "INVALID_FRONTEND_REPORT"))?,
+                );
+            }
+        }
+        let mut producer = json!({"path":path,"module":module,"callable":function,"bindings":bindings,"assets":assets,"scope":scope,"after":after});
+        if let Some(rule) = trigger_rule {
+            producer["trigger_rule"] = rule.into();
+        }
+        if let Some(windows) = properties.get("input_windows") {
+            let windows_value = metadata(&windows.node, budget)?;
+            // The bounded YAML tree and its metadata conversion already admitted
+            // this wire representation. Validate its declaration links directly;
+            // do not serialize it again or reparse bindings constructed above.
+            let groups = windows_value
+                .as_object()
+                .filter(|groups| !groups.is_empty())
+                .ok_or_else(|| fail(&windows.node, "INVALID_INPUT_WINDOWS"))?;
+            for (label, group) in groups {
+                charge(budget, 1)?;
+                identifier(&windows.node, label, false)?;
+                let fields = group
+                    .as_object()
+                    .ok_or_else(|| fail(&windows.node, "INVALID_INPUT_WINDOW"))?;
+                if fields.len() != 2
+                    || !fields.contains_key("input_names")
+                    || !fields.contains_key("window")
+                {
+                    return Err(fail(&windows.node, "INVALID_INPUT_WINDOW"));
+                }
+                let names = group["input_names"]
+                    .as_array()
+                    .filter(|names| !names.is_empty())
+                    .ok_or_else(|| fail(&windows.node, "INVALID_INPUT_WINDOW_NAMES"))?;
+                let mut seen = BTreeSet::new();
+                for name in names {
+                    charge(budget, 1)?;
+                    let name = name
+                        .as_str()
+                        .ok_or_else(|| fail(&windows.node, "INVALID_INPUT_WINDOW_NAMES"))?;
+                    identifier(&windows.node, name, false)?;
+                    if !seen.insert(name) {
+                        return Err(fail(&windows.node, "DUPLICATE_INPUT_WINDOW_NAME"));
+                    }
+                    let binding = producer["bindings"]
+                        .get(name)
+                        .ok_or_else(|| fail(&windows.node, "UNKNOWN_INPUT_WINDOW_BINDING"))?;
+                    if binding["kind"] != "output" || binding.get("mapping_relation_id").is_none() {
+                        return Err(fail(&windows.node, "INVALID_MAPPED_DATA_INPUT"));
+                    }
+                }
+                flow_model::partition::window::TimeWindowQuery::parse(
+                    &group["window"],
+                    limits,
+                    &mut |n| budget.charge(n).map_err(flow_model::Error),
+                )
+                .map_err(|error| fail(&windows.node, error.0))?;
+            }
+            producer["input_windows"] = windows_value;
+        }
+        lowered.push(producer);
+    }
+    for producer in &lowered {
+        for binding in producer["bindings"]
+            .as_object()
+            .ok_or_else(|| fail(root, "INVALID_FRONTEND_REPORT"))?
+            .values()
+        {
+            if binding["kind"] == "asset" {
+                let key: flow_model::asset::AssetKey =
+                    serde_json::from_value(binding["key"].clone())
+                        .map_err(|_| fail(root, "INVALID_ASSET_DECLARATION"))?;
+                if !logical_keys.contains(&(key.namespace, key.path)) {
+                    return Err(fail(root, "YAML_UNKNOWN_ASSET_DEPENDENCY"));
+                }
+            }
+        }
+    }
+    let mut manifest = json!({"dag_id":dag,"producers":lowered});
+    if let Some(entry) = root_fields.get("keyed_expansions") {
+        let properties = fields(
+            &entry.node,
+            &["format_version", "templates"],
+            &["format_version", "templates"],
+        )?;
+        let version = match &properties["format_version"].node.kind {
+            Kind::Scalar(Scalar::Int(value)) if value == "1" => 1,
+            Kind::Scalar(Scalar::Int(value)) if value == "2" => 2,
+            _ => {
+                return Err(fail(
+                    &properties["format_version"].node,
+                    "INVALID_KEYED_EXPANSIONS",
+                ));
+            }
+        };
+        let raw = json!({"format_version":version,"templates":metadata(&properties["templates"].node, budget)?});
+        let declared = flow_model::keyed_expansions::KeyedExpansions::parse_with_limits(
+            &raw,
+            limits,
+            producers.len(),
+            &mut |n| budget.charge(n).map_err(flow_model::Error),
+        )
+        .map_err(|error| fail(&entry.node, error.0))?;
+        for template in declared.templates() {
+            identifier(&entry.node, template.task_path, true)?;
+            identifier(&entry.node, template.producer_path, true)?;
+            identifier(&entry.node, template.output_name, false)?;
+            for name in &template.input_names {
+                identifier(&entry.node, name, false)?;
+            }
+            if !paths.contains(template.task_path) || !paths.contains(template.producer_path) {
+                return Err(fail(&entry.node, "YAML_UNKNOWN_DEPENDENCY"));
+            }
+            charge(budget, producers.len())?;
+            let task = manifest["producers"]
+                .as_array_mut()
+                .ok_or_else(|| fail(&entry.node, "INVALID_KEYED_EXPANSIONS"))?
+                .iter_mut()
+                .find(|task| task["path"] == template.task_path)
+                .ok_or_else(|| fail(&entry.node, "YAML_UNKNOWN_DEPENDENCY"))?;
+            let after = task["after"]
+                .as_array_mut()
+                .ok_or_else(|| fail(&entry.node, "INVALID_KEYED_EXPANSIONS"))?;
+            let mut present = false;
+            for path in after.iter() {
+                let path = path
+                    .as_str()
+                    .ok_or_else(|| fail(&entry.node, "INVALID_KEYED_EXPANSIONS"))?;
+                charge(
+                    budget,
+                    path.len()
+                        .checked_add(template.producer_path.len())
+                        .and_then(|n| n.checked_add(1))
+                        .ok_or_else(|| fail(&entry.node, "RESOURCE_LIMIT"))?,
+                )?;
+                present |= path == template.producer_path;
+            }
+            if !present {
+                charge(
+                    budget,
+                    template
+                        .producer_path
+                        .len()
+                        .checked_add(1)
+                        .ok_or_else(|| fail(&entry.node, "RESOURCE_LIMIT"))?,
+                )?;
+                after.push(Value::String(template.producer_path.to_owned()));
+            }
+        }
+        manifest["keyed_expansions"] = declared.to_value();
+    }
+    if let Some(entry) = root_fields.get("partition_predecessors") {
+        let mut raw = metadata(&entry.node, budget)?;
+        let groups = raw
+            .as_object_mut()
+            .filter(|groups| !groups.is_empty())
+            .ok_or_else(|| fail(&entry.node, "INVALID_PREDECESSOR_GROUPS"))?;
+        for (label, group) in groups {
+            identifier(&entry.node, label, false)?;
+            let names = group
+                .get_mut("state_tasks")
+                .and_then(Value::as_array_mut)
+                .filter(|names| !names.is_empty())
+                .ok_or_else(|| fail(&entry.node, "INVALID_PREDECESSOR_TASKS"))?;
+            let mut sorted = BTreeSet::new();
+            for name in names.iter() {
+                let path = name
+                    .as_str()
+                    .ok_or_else(|| fail(&entry.node, "INVALID_PREDECESSOR_TASKS"))?;
+                identifier(&entry.node, path, true)?;
+                // Bound comparison/retention before ordered insertion. The
+                // complete metadata tree was admitted before this conversion.
+                let work = (path.len() + 1)
+                    .checked_mul(sorted.len() + 1)
+                    .ok_or_else(|| fail(&entry.node, "RESOURCE_LIMIT"))?;
+                charge(budget, work)?;
+                if !paths.contains(path) {
+                    return Err(fail(&entry.node, "UNKNOWN_PREDECESSOR_TASK"));
+                }
+                if !sorted.insert(path.to_owned()) {
+                    return Err(fail(&entry.node, "NONCANONICAL_PREDECESSOR_TASKS"));
+                }
+            }
+            *names = sorted.into_iter().map(Value::String).collect();
+            for port in ["state_output_name", "predecessor_input_name"] {
+                identifier(
+                    &entry.node,
+                    group[port]
+                        .as_str()
+                        .ok_or_else(|| fail(&entry.node, "INVALID_PREDECESSOR_GROUP"))?,
+                    false,
+                )?;
+            }
+        }
+        // The containing YAML tree has already been admitted. The complete
+        // normalized report is encoded/bounded below, including escaping.
+        flow_model::workflow::predecessors::PredecessorGroups::validate_admitted_syntax(
+            &raw,
+            limits,
+            &mut |n| budget.charge(n).map_err(flow_model::Error),
+        )
+        .map_err(|error| fail(&entry.node, error.0))?;
+        // Callable outputs and actual input associations do not exist in passive
+        // YAML. The prepared SDK and native Definition validation must join them.
+        manifest["partition_predecessors"] = raw;
+    }
+    if root_fields.contains_key("external")
+        || root_fields.contains_key("aliases")
+        || root_fields.contains_key("views")
+        || root_fields.contains_key("registered")
+    {
+        manifest["asset_graph"] = json!({"external":external,"aliases":aliases,"reads":[]});
+        if !views.is_empty() {
+            manifest["asset_graph"]["views"] = Value::Array(views);
+        }
+        if !registered.is_empty() {
+            manifest["asset_graph"]["registered"] = Value::Array(registered);
+        }
+    }
+    let report = json!({"status":"ASSET_MANIFEST_VALIDATED","manifest":manifest,
+        "task_origins":{"coverage":"TASK_KEY_ANCHOR","paths":task_origins},
+        "execution_authorized":false,"apply_authorized":false});
+    let encoded =
+        serde_json::to_string(&report).map_err(|_| fail(root, "INVALID_FRONTEND_REPORT"))?;
+    if encoded.len() > bytes {
+        return Err(fail(root, "RESOURCE_LIMIT"));
+    }
+    Ok(encoded)
+}

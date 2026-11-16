@@ -18,6 +18,7 @@ import subprocess
 import tarfile
 import tomllib
 import urllib.request
+import external_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,7 +74,11 @@ def verify_local_sources(report, policy, manifest):
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--offline',
         '--format-version', '1', '--manifest-path', str(manifest)], cwd=ROOT, env=env))
     nodes = {node['id']: node['features'] for node in metadata['resolve']['nodes']}
-    packages = {(p['name'], p['version']): p for p in metadata['packages'] if p['source']}
+    packages = {}
+    for item in metadata['packages']:
+        entry=external_sources.external_entry(item,policy,ROOT)
+        if item['source'] or entry:packages[(item['name'],item['version'])]=item
+        elif not external_sources.owned(item,metadata,manifest,ROOT):errors.append('UNREVIEWED_PATH_PACKAGE:'+item['name'])
     if set(packages) != {(p['name'], p['version']) for p in report['packages']}:
         errors.append('DEPENDENCY_GRAPH_CHANGED')
     for package in report['packages']:
@@ -84,6 +89,19 @@ def verify_local_sources(report, policy, manifest):
         if sorted(nodes[actual['id']]) != sorted(package['enabled_features']):
             errors.append('FEATURES_CHANGED: ' + name)
         base = Path(actual['manifest_path']).parent
+        local=external_sources.external_entry(actual,policy,ROOT)
+        if local:
+            proof,archive=external_sources.inspect(local,ROOT)
+            if package['sha256']!=sha(archive):errors.append('EXTERNAL_ARCHIVE_BINDING_CHANGED:'+name)
+            if package['license']!=actual['license']:errors.append('EXTERNAL_LICENSE_IDENTITY_CHANGED:'+name)
+            scripts={Path(t['src_path']).relative_to(base).as_posix():sha(Path(t['src_path'])) for t in actual['targets'] if 'custom-build' in t['kind']}
+            if scripts!=package['build_scripts']:errors.append('EXTERNAL_BUILD_SCRIPT_SET_CHANGED:'+name)
+            if package.get('local_modification',{}).get('provenance_sha256')!=local['provenance_sha256']:errors.append('EXTERNAL_INVENTORY_BINDING_CHANGED:'+name)
+            errors.extend(external_sources.verify(actual,local,ROOT))
+            if package['license'] not in policy['licenses']:errors.append('LICENSE_POLICY_CHANGED:'+name)
+            for path,digest in package['build_scripts'].items():
+                if policy['build_scripts'].get(f'{name}@{version}',{}).get(path)!=digest:errors.append('BUILD_SCRIPT_POLICY_CHANGED:'+name)
+            continue
         # Never traverse a substituted cache directory or source symlink.
         current = ROOT
         for part in base.relative_to(ROOT).parts:
@@ -136,13 +154,19 @@ def inventory(manifest, policy):
     features = {n['id']: n['features'] for n in metadata['resolve']['nodes']}
     packages = []
     for package in metadata['packages']:
-        if not package['source']:
+        local=external_sources.external_entry(package,policy,ROOT)
+        if not package['source'] and not local:
+            if not external_sources.owned(package,metadata,manifest,ROOT):raise ValueError('UNREVIEWED_PATH_PACKAGE:'+package['name'])
             continue
         name, version = package['name'], package['version']
         base = Path(package['manifest_path']).parent
-        archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
+        if local:
+            proof,archive=external_sources.inspect(local,ROOT)
+            errors=external_sources.verify(package,local,ROOT)
+            if errors:raise ValueError(repr(errors))
+        else:archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
         digest = sha(archive)
-        if digest != checksums[(name, version)]:
+        if digest != (proof['upstream_archive_sha256'] if local else checksums[(name, version)]):
             raise ValueError('Downloaded crate differs from lock: ' + name)
         scripts = {Path(t['src_path']).relative_to(base).as_posix(): sha(Path(t['src_path']))
                    for t in package['targets'] if 'custom-build' in t['kind']}
@@ -162,6 +186,7 @@ def inventory(manifest, policy):
             'unsafe_token_counts_by_file': unsafe_files,
             'advisory_source': 'https://api.osv.dev/v1/querybatch', 'advisory_status': 'UNKNOWN',
         })
+        if local:packages[-1]['local_modification']=dict(variant=proof['variant'],classification='MODIFIED_EXTERNAL_SOURCE_NOT_OWNED',provenance=local['provenance'],provenance_sha256=local['provenance_sha256'],patch=local['patch'],patch_sha256=local['patch_sha256'],advisory_scope='Exact upstream version observation plus separately reviewed local delta; not absence-of-bugs or release clearance')
     query = {'queries': [{'package': {'ecosystem': 'crates.io', 'name': p['name']},
                           'version': p['version']} for p in packages]}
     request = urllib.request.Request('https://api.osv.dev/v1/querybatch',

@@ -1,0 +1,95 @@
+{
+  "artifact_path": "benchmarks/fixtures/handoff-v4.json",
+  "definition": {
+    "block_bytes": 65536,
+    "compressible_pattern": true,
+    "domain": "rustflow-pb14-reference-v1",
+    "generator_payload_buffer_bound_bytes": 65536,
+    "native_durable_reference": "NOT_RUN",
+    "native_lifecycle": "NOT_RUN",
+    "single_pass_optimization": "NOT_RUN",
+    "sizes_bytes": [
+      1048576,
+      5368709120
+    ],
+    "verification": "REOPEN_SIZE_TYPE_OWNER_LINK_PATTERN_FULL_DIGEST_AND_FSTAT_STABILITY",
+    "verifier_payload_buffer_bound_bytes": 131072,
+    "word": "SHA256_DOMAIN_NUL_LE_U64_BLOCK_ORDINAL",
+    "word_bytes": 32,
+    "word_repetitions": 2048,
+    "writer": "CREATE_ONLY_FULL_LOGICAL_WRITES_FSYNC_FILE_AND_DIRECTORY"
+  },
+  "fixture_identity": "fixture:sha256:4b66470681dbdeb4f5541112d2f65b62b73b3a01d0afaa28e0fb195b8a560979",
+  "fixture_kind": "PB14_REFERENCE_BYTES_NOT_NATIVE_DURABLE_HANDOFF",
+  "measurement_boundary": {
+    "approval_authenticity_proven": false,
+    "buffer_bounds_are_not_rss_limits": true,
+    "native_object_install_race": "NOT_RUN",
+    "native_quiescence": "NOT_RUN",
+    "payload_sized_ipc_exclusion": "NOT_RUN",
+    "reference_io": "OBSERVED_NOT_NATIVE_HANDOFF",
+    "rss_delta_qualified": false,
+    "whole_process_tree_memory": "NOT_ESTABLISHED"
+  },
+  "native_handoff_qualified": false,
+  "performance_qualified": false,
+  "reference_pair_source": "qualification/progress/LF-T044/handoff-reference-files/actual-handoff-reference-pair.json",
+  "reference_payloads": [
+    {
+      "sha256": "ef01cc2afdfd59af98b2bd228be4dacf25e62ce5aff44c2ddac4b99c64eb7f40",
+      "size_bytes": 1048576
+    },
+    {
+      "sha256": "98c9238861d2297ff8259e1ce895abce1904aee0bb48303b75be50b4228dd683",
+      "size_bytes": 5368709120
+    }
+  ],
+  "schema_version": 1,
+  "source_files": [
+    {
+      "path": "xtask/src/performance_handoff_fixture.rs",
+      "sha256": "cf3c781f8d56e0388909115444792952699b3271409596812bb29b875f9213dc",
+      "size_bytes": 4735
+    },
+    {
+      "path": "xtask/src/performance_fixture.rs",
+      "sha256": "87dae3b6fa9cf5b121dd1d0c836753592f7521929cb334c782569afc40e2bb03",
+      "size_bytes": 16279
+    },
+    {
+      "path": "xtask/src/performance.rs",
+      "sha256": "19b4e3d8d169a9cb4f13319efe2a2dc6cd4d9e74fdd3026b25655df18ba43f8d",
+      "size_bytes": 26193
+    },
+    {
+      "path": "xtask/src/evidence_io.rs",
+      "sha256": "2081371d0db7576f7173e0b7ec4f0fe392731bd2b5220ce3771dc7754482ca86",
+      "size_bytes": 9651
+    },
+    {
+      "path": "benchmarks/artifacts/reference.py",
+      "sha256": "9f14983795b5f5cfa0abd3841c4b25dc8d2d7b3fcaba65cbeed82df98c52471e",
+      "size_bytes": 11962
+    },
+    {
+      "path": "benchmarks/fixtures/handoff-v1.md",
+      "sha256": "3d9ef24ceee3b6e998a00a733a7d2405437a920bd7b7f04f08b5d12ea0678f02",
+      "size_bytes": 2699
+    },
+    {
+      "path": "tools/prepare_handoff_fixture.py",
+      "sha256": "b26f7600c7e4fa0c5c085d31513d65a5bb79e9455e7dcaa180233bcd7ad3207c",
+      "size_bytes": 2194
+    },
+    {
+      "path": "tests/fixtures/process_tree/handoff_mutator.py",
+      "sha256": "8c8f37e072b5d33559f3ed0b76bf010f62c88c3b83cb7aae35835bcf8fe047b2",
+      "size_bytes": 359
+    },
+    {
+      "path": "qualification/progress/LF-T044/handoff-reference-files/actual-handoff-reference-pair.json",
+      "sha256": "15e3bbd5a3e9259973bea87e0d8a4b5545bb60a06fe999c2e0cdebfc78daaa6e",
+      "size_bytes": 7824
+    }
+  ]
+}

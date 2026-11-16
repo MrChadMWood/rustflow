@@ -1,0 +1,736 @@
+"""Thin literal-argv client. Native code owns compilation, execution and replay."""
+
+from dataclasses import dataclass
+from contextlib import ExitStack
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from .authoring import AssetKey
+
+
+@dataclass(frozen=True)
+class DefinitionRef:
+    construction_id: str
+    construction_request_digest: str
+    definition_id: str
+    source_id: str
+    environment_id: str
+    workspace: str
+    incarnation: str
+    profile_id: str
+
+
+class NativeCommandError(RuntimeError):
+    def __init__(self, result):
+        self.result = result
+        super().__init__(result.get("error", {}).get("code", "NATIVE_COMMAND_FAILED"))
+
+
+def _partition_selection(partition):
+    if (
+        type(partition) is not dict
+        or set(partition)
+        not in (
+            {"space_revision_id", "member_index"},
+            {"space_revision_id", "member_index", "time_axis_binding_id"},
+        )
+        or type(partition["space_revision_id"]) is not str
+        or type(partition["member_index"]) is not int
+        or not 0 <= partition["member_index"] < 2**53
+    ):
+        raise ValueError("INVALID_SOURCE_REQUEST")
+    for field, domain in (
+        ("space_revision_id", "partition_space"),
+        ("time_axis_binding_id", "partition_time_axis"),
+    ):
+        if field not in partition:
+            continue
+        text = partition[field]
+        prefix = domain + ":sha256:"
+        if (
+            type(text) is not str
+            or not text.startswith(prefix)
+            or len(text) != len(prefix) + 64
+            or any(char not in "0123456789abcdef" for char in text[len(prefix) :])
+        ):
+            raise ValueError("INVALID_SOURCE_REQUEST")
+    return partition
+
+
+def _invoke(operation, request):
+    allowed = {
+        "source",
+        "workspace",
+        "profile",
+        "interpreter",
+        "trust_project",
+        "candidate_profile",
+        "command_id",
+        "native_executable",
+        "timeout",
+        "cwd",
+        "secret_env",
+        "resources",
+        "allow_resources",
+        "trusted_python_results",
+        "prepared_project",
+        "partition",
+        "task_partitions",
+        "targets",
+        "reuse_eligible",
+        "invocation_policy_file",
+    }
+    if (
+        type(request) is not dict
+        or set(request) - allowed
+        or not {"source", "workspace", "profile"} <= set(request)
+    ):
+        raise ValueError("INVALID_SOURCE_REQUEST")
+    for flag in (
+        "trust_project",
+        "candidate_profile",
+        "trusted_python_results",
+        "prepared_project",
+        "reuse_eligible",
+    ):
+        if flag in request and type(request[flag]) is not bool:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+    timeout = request.get("timeout", 30)
+    if type(timeout) not in (int, float) or not 0 < timeout <= 3600:
+        raise ValueError("INVALID_SOURCE_REQUEST")
+    intent = request.get("command_id", "command:r128:" + secrets.token_hex(16))
+    argv = [
+        os.fspath(request.get("native_executable", "flow")),
+        operation,
+        os.fspath(request["source"]),
+        "--workspace",
+        os.fspath(request["workspace"]),
+        "--profile",
+        os.fspath(request["profile"]),
+        "--interpreter",
+        os.fspath(request.get("interpreter", sys.executable)),
+        "--intent",
+        intent,
+        "--json",
+    ]
+    if request.get("trust_project", False):
+        argv.append("--trust-project")
+    if request.get("candidate_profile", False):
+        argv.append("--candidate-profile")
+    if request.get("prepared_project", False):
+        argv.append("--prepared-project")
+    if "invocation_policy_file" in request:
+        path = request["invocation_policy_file"]
+        if operation != "run" or type(path) is not str or not path or "\0" in path:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        argv += ["--invocation-policy-file", path]
+    if request.get("reuse_eligible", False):
+        if operation != "run":
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        argv.append("--reuse-eligible")
+    if request.get("trusted_python_results", False):
+        if operation != "run":
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        argv.append("--trusted-python-results")
+    if "cwd" in request:
+        argv += ["--cwd", os.fspath(request["cwd"])]
+    if "partition" in request:
+        if operation != "run":
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        partition = _partition_selection(request["partition"])
+        argv += [
+            "--partition-space",
+            partition["space_revision_id"],
+            "--partition-index",
+            str(partition["member_index"]),
+        ]
+        if "time_axis_binding_id" in partition:
+            argv += ["--partition-time-axis", partition["time_axis_binding_id"]]
+    task_partitions = None
+    if "task_partitions" in request:
+        task_partitions = request["task_partitions"]
+        if (
+            operation != "run"
+            or type(task_partitions) is not dict
+            or not task_partitions
+        ):
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        for path, selection in task_partitions.items():
+            if type(path) is not str or not path or "\0" in path:
+                raise ValueError("INVALID_SOURCE_REQUEST")
+            _partition_selection(selection)
+    if "resources" in request:
+        argv += ["--resources", os.fspath(request["resources"])]
+    if "targets" in request:
+        targets = request["targets"]
+        if operation != "run" or type(targets) not in (list, tuple) or not targets:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        for target in targets:
+            if (
+                type(target) is not dict
+                or set(target) != {"task_path", "output_name"}
+                or type(target["task_path"]) is not str
+                or not target["task_path"]
+                or "\0" in target["task_path"]
+                or (
+                    target["output_name"] is not None
+                    and (
+                        type(target["output_name"]) is not str
+                        or not target["output_name"]
+                        or "\0" in target["output_name"]
+                    )
+                )
+            ):
+                raise ValueError("INVALID_SOURCE_REQUEST")
+            if target["output_name"] is None:
+                argv += ["--select-task", target["task_path"]]
+            else:
+                argv += ["--select-output", target["task_path"], target["output_name"]]
+    resources = request.get("allow_resources", [])
+    if type(resources) not in (list, tuple) or len(resources) > 1024:
+        raise ValueError("INVALID_SOURCE_REQUEST")
+    for resource in resources:
+        if type(resource) is not str or not resource or "\0" in resource:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        argv += ["--allow-resource", resource]
+    for option, flag, arity in (("secret_env", "--secret-env", 3),):
+        entries = request.get(option, [])
+        if type(entries) not in (list, tuple) or len(entries) > 1024:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        if option == "secret_env" and operation != "run" and entries:
+            raise ValueError("INVALID_SOURCE_REQUEST")
+        for entry in entries:
+            if (
+                type(entry) not in (list, tuple)
+                or len(entry) != arity
+                or any(
+                    type(value) is not str or not value or "\0" in value
+                    for value in entry
+                )
+            ):
+                raise ValueError("INVALID_SOURCE_REQUEST")
+            argv.extend((flag, *entry))
+    with ExitStack() as cleanup:
+        if task_partitions is not None:
+            directory = cleanup.enter_context(
+                tempfile.TemporaryDirectory(prefix="rustflow-partitions-")
+            )
+            path = Path(directory) / "task-partitions.json"
+            with path.open("w") as stream:
+                json.dump(task_partitions, stream)
+            argv += ["--task-partitions", str(path)]
+        completed = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    try:
+        result = json.loads(completed.stdout)
+    except ValueError:
+        raise ValueError("INVALID_NATIVE_RESPONSE") from None
+    if (
+        type(result) is not dict
+        or type(result.get("schema_version")) is not int
+        or result["schema_version"] != 1
+        or result.get("command_id") != intent
+        or result.get("operation") != operation
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result
+
+
+def compile_definition(source, trust, profile, *, workspace, **options):
+    """Compile with one native invocation; never import the source in this process."""
+    result = _invoke(
+        "compile",
+        dict(
+            options,
+            source=source,
+            trust_project=trust,
+            profile=profile,
+            workspace=workspace,
+        ),
+    )
+    if result.get("error") is not None:
+        raise NativeCommandError(result)
+    return DefinitionRef(**result["data"]["definition_ref"])
+
+
+def run(request):
+    """Return the native CommandResult, including failed domain outcomes unchanged.
+
+    Optional invocation_policy_file is a nonempty, NUL-free string path forwarded
+    to native run only. Native code loads and validates it; omission keeps existing
+    defaults. This option does not extend supported recovery or bypass pending
+    SOURCE guards. Client timeout is a wait limit, not an invocation policy clock.
+    """
+    return _invoke("run", request)
+
+
+def _asset_arguments(
+    action, subject, workspace, profile, executable, candidate, timeout
+):
+    if (
+        type(candidate) is not bool
+        or type(timeout) not in (int, float)
+        or not 0 < timeout <= 3600
+    ):
+        raise ValueError("INVALID_ASSET_REQUEST")
+    argv = [
+        os.fspath(executable),
+        "asset",
+        action,
+        subject,
+        "--workspace",
+        os.fspath(workspace),
+        "--profile",
+        os.fspath(profile),
+        "--json",
+    ]
+    if candidate:
+        argv.append("--candidate-profile")
+    return argv
+
+
+def _native_id(value, domain, width):
+    prefix = domain + (":r128:" if width == 32 else ":sha256:")
+    return (
+        type(value) is str
+        and value.startswith(prefix)
+        and len(value) == len(prefix) + width
+        and all(char in "0123456789abcdef" for char in value[len(prefix) :])
+    )
+
+
+def _unsigned(value, *, positive=False):
+    return (
+        type(value) is str
+        and 0 < len(value) <= 20
+        and all(char in "0123456789" for char in value)
+        and (value == "0" or not value.startswith("0"))
+        and int(value) <= 2**64 - 1
+        and (not positive or value != "0")
+    )
+
+
+def _asset_record(value, kind):
+    return (
+        type(value) is dict
+        and set(value) == {"schema_version", "record_type", "record_id", "payload"}
+        and type(value["schema_version"]) is int
+        and value["schema_version"] == 1
+        and value["record_type"] == kind
+        and _native_id(value["record_id"], kind, 64)
+        and type(value["payload"]) is dict
+    )
+
+
+def _binding_record(value):
+    if not _asset_record(value, "asset_binding"):
+        return False
+    payload = value["payload"]
+    if set(payload) != {
+        "asset_key_id",
+        "asset_definition_id",
+        "scope",
+        "partition",
+        "target",
+    }:
+        return False
+    scope, partition, target = payload["scope"], payload["partition"], payload["target"]
+    if (
+        not _native_id(payload["asset_key_id"], "asset_key", 64)
+        or not _native_id(payload["asset_definition_id"], "asset_definition", 64)
+        or type(scope) is not dict
+        or set(scope) != {"name", "account_scope", "resource_scope"}
+        or type(scope["name"]) is not list
+        or not scope["name"]
+        or any(type(part) is not str or not part for part in scope["name"])
+        or any(
+            type(scope[field]) is not str or not scope[field]
+            for field in ("account_scope", "resource_scope")
+        )
+        or type(target) is not dict
+        or type(target.get("kind")) is not str
+    ):
+        return False
+    if partition is not None and (
+        type(partition) is not dict
+        or set(partition) != {"space_revision_id", "values"}
+        or not _native_id(partition["space_revision_id"], "partition_space", 64)
+        or type(partition["values"]) is not dict
+    ):
+        return False
+    reference = {
+        "VIRTUAL": "virtual_definition",
+        "PRODUCED": "producer_binding",
+        "EXTERNAL": "external_data_ref",
+    }.get(target["kind"])
+    if reference is None:
+        return False
+    fields = {"kind", reference + "_id"}
+    if target["kind"] == "PRODUCED":
+        fields.add("output")
+        output = target.get("output")
+        if (
+            type(output) is not dict
+            or set(output) != {"task_path", "output_name"}
+            or any(type(value) is not str or not value for value in output.values())
+        ):
+            return False
+    return set(target) == fields and _native_id(
+        target[reference + "_id"], reference, 64
+    )
+
+
+def _asset_error(error, status):
+    if type(error) is not dict or set(error) != {
+        "code",
+        "category",
+        "message",
+        "source_spans",
+        "entity_ids",
+        "retry_advice",
+        "cause_codes",
+        "incident_id",
+    }:
+        return False
+    code = error["code"]
+    return (
+        type(code) is str
+        and 0 < len(code) <= 128
+        and "A" <= code[0] <= "Z"
+        and all(char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for char in code)
+        and error["category"] == status
+        and type(error["message"]) is str
+        and len(error["message"]) <= 256
+        and error["source_spans"] == []
+        and error["entity_ids"] == []
+        and error["retry_advice"] == "NO_AUTOMATIC_RETRY"
+        and error["cause_codes"] in ([], ["DIAGNOSTIC_RESOURCE_LIMIT"])
+        and error["incident_id"] is None
+    )
+
+
+def _resolution_shape(data):
+    if (
+        not _native_id(data.get("workspace"), "workspace", 32)
+        or not _native_id(data.get("incarnation"), "incarnation", 32)
+        or not _native_id(data.get("profile_id"), "profile", 64)
+        or not _unsigned(data.get("owner_generation"), positive=True)
+        or not _unsigned(data.get("cut_sequence"), positive=True)
+        or type(data.get("alias_chain")) is not list
+        or type(data.get("terminal")) is not dict
+    ):
+        return False
+    for hop in data["alias_chain"]:
+        if (
+            type(hop) is not dict
+            or set(hop)
+            != {"asset_binding", "virtual_definition_id", "target_binding_id"}
+            or not _binding_record(hop["asset_binding"])
+            or not _native_id(hop["virtual_definition_id"], "virtual_definition", 64)
+            or not _native_id(hop["target_binding_id"], "asset_binding", 64)
+        ):
+            return False
+    terminal = data["terminal"]
+    if (
+        set(terminal) != {"kind", "asset_binding", "declaration", "reference_strength"}
+        or type(terminal["kind"]) is not str
+    ):
+        return False
+    kinds = {
+        "PRODUCED": (
+            "producer_binding",
+            ("PRODUCER_DECLARATION_NO_EXECUTION_SELECTED",),
+        ),
+        "EXTERNAL": (
+            "external_data_ref",
+            (
+                "MUTABLE_LOCATION_ONLY",
+                "DECLARED_PINNING_UNVERIFIED",
+                "NATIVE_MANAGED_RESULT",
+            ),
+        ),
+        "VIEW": ("virtual_definition", ("OPAQUE_VIEW_NOT_EVALUATED",)),
+    }
+    expected = kinds.get(terminal["kind"])
+    return (
+        expected is not None
+        and _binding_record(terminal["asset_binding"])
+        and _asset_record(terminal["declaration"], expected[0])
+        and terminal["reference_strength"] in expected[1]
+    )
+
+
+def _asset_result(argv, timeout):
+    completed = subprocess.run(
+        argv, capture_output=True, text=True, timeout=timeout, check=False
+    )
+    try:
+        result = json.loads(completed.stdout)
+    except ValueError:
+        raise ValueError("INVALID_NATIVE_RESPONSE") from None
+    if (
+        type(result) is not dict
+        or set(result)
+        != {
+            "schema_version",
+            "command_id",
+            "operation",
+            "operation_status",
+            "error",
+            "outcomes",
+            "data",
+        }
+        or type(result.get("schema_version")) is not int
+        or result["schema_version"] != 1
+        or result.get("operation") != "asset"
+        or not _native_id(result.get("command_id"), "command", 32)
+        or type(result.get("outcomes")) is not dict
+        or set(result["outcomes"])
+        != {"execution", "required_outputs", "checks", "publication", "shutdown"}
+        or any(value != "NOT_APPLICABLE" for value in result["outcomes"].values())
+        or type(result["operation_status"]) is not str
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    if result["error"] is None:
+        if (
+            completed.returncode != 0
+            or result.get("operation_status") != "OK"
+            or type(result["data"]) is not dict
+        ):
+            raise ValueError("INVALID_NATIVE_RESPONSE")
+    elif (
+        completed.returncode == 0
+        or result.get("operation_status")
+        not in {
+            "INVALID",
+            "UNSUPPORTED",
+            "BLOCKED",
+            "FAILED",
+            "UNCERTAIN",
+            "CONFLICT",
+            "RESOURCE_LIMIT",
+            "CANCELED",
+            "IO",
+            "CORRUPT",
+        }
+        or not _asset_error(result["error"], result["operation_status"])
+        or result["data"] is not None
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result
+
+
+def _declare_asset(
+    action, payload, workspace, profile, command_id, executable, candidate, timeout
+):
+    intent = (
+        "command:r128:" + secrets.token_hex(16) if command_id is None else command_id
+    )
+    if not _native_id(intent, "command", 32):
+        raise ValueError("INVALID_ASSET_REQUEST")
+    # Validate options before creating transport; native owns declaration meaning.
+    argv = _asset_arguments(
+        action, "", workspace, profile, executable, candidate, timeout
+    )
+    with tempfile.TemporaryDirectory(prefix="rustflow-asset-") as directory:
+        request = Path(directory) / "request.json"
+        encoded = json.dumps(payload)
+        # Correlate with the actual wire submission, not caller-owned mutable
+        # dictionaries that may change while the native invocation is running.
+        submitted = json.loads(encoded)
+        request.write_text(encoded, encoding="utf-8")
+        argv[3] = str(request)
+        result = _asset_result([*argv, "--intent", intent], timeout)
+    if result["error"] is not None:
+        return result, submitted
+    data = result["data"]
+    record, receipt = data.get("record"), data.get("receipt")
+    if (
+        data.get("commit_model") != "REGISTRY_MULTI_COMMIT"
+        or not _binding_record(record)
+        or type(receipt) is not dict
+        or set(receipt)
+        != {
+            "intent_id",
+            "record_id",
+            "incarnation",
+            "owner_generation",
+            "committed_sequence",
+        }
+        or receipt.get("intent_id") != intent
+        or receipt.get("record_id") != record["record_id"]
+        or not _native_id(receipt["incarnation"], "incarnation", 32)
+        or not _unsigned(receipt["owner_generation"], positive=True)
+        or not _unsigned(receipt["committed_sequence"], positive=True)
+        or any(
+            data.get(field) != value
+            for field, value in {
+                "declaration_status": "REGISTERED",
+                "materialization": "NOT_CREATED",
+                "execution": "NOT_STARTED",
+                "checks": "NOT_RUN",
+                "publication": "NOT_PUBLISHED",
+            }.items()
+        )
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result, submitted
+
+
+def declare_asset_alias(
+    key: AssetKey,
+    target_binding_id: str,
+    *,
+    workspace,
+    profile,
+    command_id=None,
+    native_executable="flow",
+    candidate_profile=False,
+    timeout=30,
+):
+    """Return native alias registration results; never execute or retry work.
+
+    Supply command_id to control resume after timeout. It is the durable parent
+    intent in data.receipt, not the per-invocation envelope command ID. Timeout
+    may leave committed metadata; removing the temporary transport is no rollback.
+    """
+    if (
+        type(key) is not AssetKey
+        or type(target_binding_id) is not str
+        or not target_binding_id
+        or "\0" in target_binding_id
+    ):
+        raise ValueError("INVALID_ASSET_REQUEST")
+    result, _ = _declare_asset(
+        "alias",
+        dict(key=key.as_dict(), target_binding_id=target_binding_id),
+        workspace,
+        profile,
+        command_id,
+        native_executable,
+        candidate_profile,
+        timeout,
+    )
+    if result["error"] is None and (
+        result["data"].get("scope") != "NATIVE_VIRTUAL_ALIAS_DECLARATION"
+        or result["data"].get("target_binding_id") != target_binding_id
+        or result["data"]["record"]["payload"]["target"]["kind"] != "VIRTUAL"
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result
+
+
+def declare_external_asset(
+    key: AssetKey,
+    reference: dict,
+    *,
+    scope: dict,
+    partition=None,
+    workspace,
+    profile,
+    command_id=None,
+    native_executable="flow",
+    candidate_profile=False,
+    timeout=30,
+):
+    """Return native external metadata registration; never read external data.
+
+    Reference fields are persisted metadata and must be credential-free. Native
+    code validates reference/scope/partition meaning. Supply command_id for
+    deliberate prefix resume after timeout; transport cleanup is not rollback.
+    """
+    if (
+        type(key) is not AssetKey
+        or type(reference) is not dict
+        or type(scope) is not dict
+        or (partition is not None and type(partition) is not dict)
+    ):
+        raise ValueError("INVALID_ASSET_REQUEST")
+    result, submitted = _declare_asset(
+        "external",
+        dict(key=key.as_dict(), reference=reference, scope=scope, partition=partition),
+        workspace,
+        profile,
+        command_id,
+        native_executable,
+        candidate_profile,
+        timeout,
+    )
+    if result["error"] is not None:
+        return result
+    data = result["data"]
+    binding = data["record"]["payload"]
+    mode = submitted["reference"].get("read_binding")
+    strengths = {
+        "LOCATION_ONLY": "MUTABLE_LOCATION_ONLY",
+        "DECLARED_VERSION": "DECLARED_PINNING_UNVERIFIED",
+        "NATIVE_RESULT": "NATIVE_MANAGED_RESULT",
+    }
+    if (
+        data.get("scope") != "NATIVE_EXTERNAL_ASSET_DECLARATION"
+        or binding["target"]["kind"] != "EXTERNAL"
+        or not _native_id(data.get("external_data_ref_id"), "external_data_ref", 64)
+        or data["external_data_ref_id"] != binding["target"].get("external_data_ref_id")
+        or type(mode) is not str
+        or mode not in strengths
+        or data.get("reference_strength") != strengths[mode]
+        or binding["scope"] != submitted["scope"]
+        or binding["partition"] != submitted["partition"]
+        or data.get("physical_availability") != "NOT_EVALUATED"
+        or data.get("expiry") != "NOT_EVALUATED"
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result
+
+
+def resolve_asset_binding(
+    binding_id: str,
+    *,
+    workspace,
+    profile,
+    native_executable="flow",
+    candidate_profile=False,
+    timeout=30,
+):
+    """Return native passive binding meaning; never fetch data or evaluate views."""
+    if type(binding_id) is not str or not binding_id or "\0" in binding_id:
+        raise ValueError("INVALID_ASSET_REQUEST")
+    argv = _asset_arguments(
+        "resolve",
+        binding_id,
+        workspace,
+        profile,
+        native_executable,
+        candidate_profile,
+        timeout,
+    )
+    result = _asset_result(argv, timeout)
+    if result["error"] is not None:
+        return result
+    data = result["data"]
+    if (
+        data.get("scope") != "REGISTERED_ASSET_BINDING_RESOLUTION"
+        or data.get("requested_binding_id") != binding_id
+        or not _resolution_shape(data)
+        or any(
+            data.get(field) != value
+            for field, value in {
+                "resolution_authority": "DECLARATION_ONLY",
+                "materialization": "NOT_SELECTED",
+                "physical_availability": "NOT_EVALUATED",
+                "expiry": "NOT_EVALUATED",
+                "partition_translation": "NOT_EVALUATED",
+                "execution": "NOT_STARTED",
+                "checks": "NOT_RUN",
+                "publication": "NOT_PUBLISHED",
+            }.items()
+        )
+    ):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return result

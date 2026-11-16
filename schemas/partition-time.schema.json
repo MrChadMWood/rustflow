@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:partition-time:1",
+  "title": "Explicit finite TIME_INSTANTS axis binding",
+  "description": "Portable shape only. Native registration proves exact sparse space membership, TZif calendar support and finite UTC horizon. No inferred workflow consumption, grain, completeness or IANA-origin authentication.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"const": "partition_time_axis"},
+    "record_id": {"type": "string", "pattern": "^partition_time_axis:sha256:[0-9a-f]{64}$"},
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["space_revision_id", "axis", "tzif_hex", "start_utc", "end_utc"],
+      "properties": {
+        "space_revision_id": {"type": "string", "pattern": "^partition_space:sha256:[0-9a-f]{64}$"},
+        "axis": {"type": "string", "minLength": 1},
+        "tzif_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
+        "start_utc": {"$ref": "#/$defs/Seconds"},
+        "end_utc": {"$ref": "#/$defs/Seconds"}
+      }
+    }
+  },
+  "$defs": {
+    "Seconds": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,18})$"}
+  }
+}

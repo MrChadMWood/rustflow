@@ -1,0 +1,176 @@
+{
+  "schema_version": 2,
+  "protocol_id": "B01-performance-direction-v16",
+  "synthetic": false,
+  "author": "OpenCode implementation agent; proposal only",
+  "registered_at": "2026-10-18T20:40:09Z",
+  "budget_scope": "DIRECTION_WORKLOADS_NOT_FULL_PB_CATALOG",
+  "catalog_sha256": "b9dd6359ffcf51c0a238a4a8436b3865e0da6498788a2e00f19f4ed6cb0db376",
+  "reference_machine": null,
+  "target_profile": null,
+  "analysis": {
+    "path": "benchmarks/protocols/analysis-v8.json",
+    "sha256": "8398f366c5ef35087408f6a4ba8238eeaefcbf80bed2cba8612505f760ee5d68",
+    "size_bytes": 1188
+  },
+  "baseline": null,
+  "random_seed": null,
+  "selected_store": "SQLITE_WAL",
+  "features": [
+    "fresh_workers",
+    "browser_capability_required",
+    "prepared_offline_python_required"
+  ],
+  "workloads": [
+    {
+      "metric": "startup",
+      "benchmark_id": "PB-01",
+      "fixture_identity": "fixture:sha256:46308f4741a8c30685906221e11591d7574c2bec22452222c8365803d71e8927",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 50,
+        "unit": "ms"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "EMPIRICAL_P95_WITH_PREREGISTERED_UNCERTAINTY"
+    },
+    {
+      "metric": "planning",
+      "benchmark_id": "PB-02",
+      "fixture_identity": "fixture:sha256:b90ebcf1b74cf882d9565d59b1cfdb49938c5313cd4ce600eb2eb9566ba811ea",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 250,
+        "unit": "ms"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "EMPIRICAL_P95_WITH_PREREGISTERED_UNCERTAINTY"
+    },
+    {
+      "metric": "coordinator",
+      "benchmark_id": "PB-05",
+      "fixture_identity": "fixture:sha256:738999901e527ff4795b60713480cb83d022794a04ea59a1f444e57afc849984",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 50,
+        "unit": "MiB"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "MAXIMUM_OBSERVED_PEAK"
+    },
+    {
+      "metric": "handoff",
+      "benchmark_id": "PB-14",
+      "fixture_identity": "fixture:sha256:4b66470681dbdeb4f5541112d2f65b62b73b3a01d0afaa28e0fb195b8a560979",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 16,
+        "unit": "MiB"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "MAXIMUM_OBSERVED_PEAK"
+    },
+    {
+      "metric": "mapping",
+      "benchmark_id": "PB-05",
+      "fixture_identity": "fixture:sha256:88b2d6e312f1688d72a16e81231dd3b32761ac3201242667b40e8055042f88ba",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 512,
+        "unit": "MiB"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "MAXIMUM_OBSERVED_PEAK"
+    },
+    {
+      "metric": "distribution_native",
+      "benchmark_id": "PB-01",
+      "fixture_identity": "fixture:sha256:4b02920699c913f9a98ba7ce8c9045baca92ada7568d1c9b7225be536745c427",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 40,
+        "unit": "MiB"
+      },
+      "warmup_trials": 0,
+      "measured_trials": 1,
+      "estimator": "EXACT_COMPRESSED_BYTES"
+    },
+    {
+      "metric": "distribution_web",
+      "benchmark_id": "PB-01",
+      "fixture_identity": "fixture:sha256:41aa63a8bf277cdb02926dea6f09194e1c78837b393506b8d5c086faba2a50f1",
+      "practical_margin": {
+        "relation": "AT_MOST",
+        "value": 80,
+        "unit": "MiB"
+      },
+      "warmup_trials": 0,
+      "measured_trials": 1,
+      "estimator": "EXACT_COMPRESSED_BYTES"
+    },
+    {
+      "metric": "reuse_100_80",
+      "benchmark_id": "PB-22",
+      "fixture_identity": "fixture:sha256:9742e8454f1cd781aa0dd9fa552e5a4102537a9a0880ed4f67eadbc16f17962a",
+      "practical_margin": {
+        "relation": "AT_LEAST",
+        "value": 3,
+        "unit": "ratio"
+      },
+      "warmup_trials": 20,
+      "measured_trials": 200,
+      "estimator": "PAIRED_LOG_SPEEDUP_WITH_PREREGISTERED_UNCERTAINTY"
+    }
+  ],
+  "rules": {
+    "costs": [
+      "PREPARATION",
+      "QUALIFICATION",
+      "INSTALLATION",
+      "EXECUTION",
+      "PROCESS_TREE",
+      "HELPERS",
+      "LOGS",
+      "ESSENTIAL_EVIDENCE",
+      "MAINTENANCE",
+      "SHUTDOWN",
+      "CLEANUP",
+      "OPERATOR_STEPS",
+      "NETWORK_PROVIDER_IF_SELECTED"
+    ],
+    "product_failures": "RETAIN",
+    "slow_tails": "RETAIN",
+    "essential_evidence": "ALWAYS_ON",
+    "optional_observer": "PAIRED_OFF_ON_RAW_OVERHEAD_NEVER_SUBTRACTED",
+    "ordering": "PAIRED_RANDOMIZED_BLOCKS",
+    "stopping": "FIXED_COUNTS_NO_DATA_DEPENDENT_STOP",
+    "confidence": "PINNED_ANALYSIS_ONE_SIDED_FAMILYWISE_INTERVAL_OR_INCONCLUSIVE",
+    "multiplicity": "BONFERRONI_EIGHT_PRIMARY_WORKLOADS_ALPHA_1_OVER_20",
+    "worker_policy": "FRESH_WORKERS",
+    "durability_policy": "MATCHED_FULL_DURABILITY",
+    "output_check_policy": "REQUIRED_VALIDATION_IN_BOTH_ARMS",
+    "invalidity_causes": [
+      "OBSERVER_FAULT",
+      "MACHINE_BINDING_LOST",
+      "BROKEN_CLOCK_PROBE"
+    ],
+    "pilot_policy": "DISJOINT_NEVER_RELABEL"
+  },
+  "excluded_pilots": [
+    {
+      "path": "qualification/progress/LF-T053/startup-slice-review/native-startup-pilot.json",
+      "sha256": "8553336cb4aba206082925d09f3aa52eed1464b994a0a44612add30dc2337207",
+      "size_bytes": 65781
+    },
+    {
+      "path": "qualification/progress/LF-T053/untraced-startup-pilot/native-startup-pilot.json",
+      "sha256": "18e8d5fb57f782e8fcf19495dd11204299bd7141a7a0b31674b1584c75d18ab3",
+      "size_bytes": 65849
+    }
+  ]
+}

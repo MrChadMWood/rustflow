@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "scope": "READ_ONLY_UPLOADED_ARCHIVE_REVIEW",
+  "archive_sha256": "0517aa270625b8a0d111f0604c8f787f152d5ddc62581f8ebea14ed9b058f2d7",
+  "archive_root": "RustFlow/rustflow",
+  "archive_exclusions_supplied_by_user": [
+    "RustFlow/rustflow/qualification/raw/builds",
+    "RustFlow/rustflow/qualification/raw",
+    "RustFlow/rustflow/target",
+    "RustFlow/rustflow/.opencode",
+    "RustFlow/rustflow/.cargo-home"
+  ],
+  "review_only_additional_exclusions": [
+    ".cache",
+    ".venv-dev",
+    "archive symlinks and hardlinks"
+  ],
+  "head": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+  "index_entries_sha256": "858495bc393fd23d0aa991660a6cf0427dc3362114133deb2987c3a77441d512",
+  "active_task_at_archive": "LF-T011",
+  "baseline_states": {
+    "DONE": 10,
+    "IN_PROGRESS": 3,
+    "NOT_STARTED": 40,
+    "BLOCKED": 7
+  },
+  "sdk_source_bytes": 16382,
+  "native_test_rerun_here": "NOT_RUN_NO_CARGO_OR_RUSTC",
+  "runtime_environment": {
+    "python": "3.13.5",
+    "prepared_project_python": "3.13.15 (archive receipt; not available here)",
+    "rust": "1.98.1 (project pin; not available here)"
+  },
+  "source_files": {
+    "AGENTS.md": {
+      "sha256": "9ddd52796a047bf2c89cffe5ec0bb78ec574bfa3459e58f6a8c5fee5410581c5",
+      "size_bytes": 11334
+    },
+    "todo.md": {
+      "sha256": "5c22cfcf578977808b7cb2f716f8e09d34b42f3cfbb84c4cb9684c89d7eceabd",
+      "size_bytes": 145858
+    },
+    "Decisions.md": {
+      "sha256": "b264d6a81c48f3300718bb319bdf895e1ab39da537bb83df2a2f99f6a52dce8f",
+      "size_bytes": 3499
+    },
+    "tools/project.py": {
+      "sha256": "cd12231cd01d9ef251791f3fa01cea80f9c7461f9c8d04789718ac49bee915c5",
+      "size_bytes": 15884
+    },
+    "tools/checkpoint_snapshot.py": {
+      "sha256": "30e8d91bb39faceda150bf41e8a78f9d98e83fd6c818914a1d7fd9554facd1be",
+      "size_bytes": 4220
+    },
+    "tools/record_gate_progress.py": {
+      "sha256": "e8752bc3bdf19660e6eabd5cb44b817c75441d1e2f7af0cb160fcedfb68efa34",
+      "size_bytes": 15807
+    },
+    "tools/record_graph_progress.py": {
+      "sha256": "3caf2d98a4293628010d67818d8b5429804be753c617b0a3a95e49bf670417ab",
+      "size_bytes": 12059
+    },
+    "tools/tests/test_named_outputs.py": {
+      "sha256": "d21675cccf2c30fa61a624405ddc2a8b801491fc6626dcb7890999aef35d78a5",
+      "size_bytes": 7143
+    },
+    "tools/tests/test_secret_worker.py": {
+      "sha256": "b21a6285bd47eed2061a4f4f5a0757c1458dc6ebcced3148a3e58536b95a1bad",
+      "size_bytes": 15048
+    },
+    "python/flow_sdk/authoring.py": {
+      "sha256": "a7af922dc1fb61ec651a66b51958ca877e9da4fbad1afdfe8cc6c93dd5974d75",
+      "size_bytes": 16382
+    },
+    "python/flow_sdk/__init__.py": {
+      "sha256": "67ca4098dc912af502de5ca3852a65eda4e712a34c7d1c1545064a47360aeda1",
+      "size_bytes": 511
+    },
+    "python/rustflow_worker/builder.py": {
+      "sha256": "b0b525eacba414f06b3d2353f2f9f020c873d903a07797fac83b5968dbeb6005",
+      "size_bytes": 11485
+    },
+    "python/rustflow_worker/bootstrap.py": {
+      "sha256": "01d597acd97aa478c4d09fd3af973736008f17fddaffc5e2ffef7ba1d2f1b610",
+      "size_bytes": 11519
+    },
+    "python/rustflow_worker/task.py": {
+      "sha256": "a422341342745064f109654eafa2f478c48cc557e52adea44666a34a77ca8354",
+      "size_bytes": 7152
+    },
+    "crates/flow-runtime/src/python_builder.rs": {
+      "sha256": "f44c42ddcf5e9695790800b1feb1e47c2a90ced8d7c28f9684180c2c3d8759b4",
+      "size_bytes": 22706
+    },
+    "crates/flow-runtime/src/python_worker.rs": {
+      "sha256": "7ddc798592b22a7991087ab7e0ed58d268c149e8c3d41db81c8ad005af2dda95",
+      "size_bytes": 15948
+    },
+    "crates/flow-runtime/src/python.rs": {
+      "sha256": "0390033ec00897d2753b211ed6e670081af7454d0feb6db90e70cf219eea6937",
+      "size_bytes": 8344
+    },
+    "crates/flow-runtime/src/secrets.rs": {
+      "sha256": "d58f72e269e0b757cb6e2c940a69e01297d7d90c46fb34d9e694c5fcd9b7c836",
+      "size_bytes": 6800
+    },
+    "crates/flow-runtime/src/task_worker.rs": {
+      "sha256": "f5801f87e9bedec6de12dc30a9d3cbceae7348134f9137cf23f3c236eea0ec60",
+      "size_bytes": 17481
+    },
+    "crates/flow-model/src/scalar_output.rs": {
+      "sha256": "c9fa8967369be37670e9632755604f93b9cbe7aa0243db289054ff8df97619f7",
+      "size_bytes": 7451
+    },
+    "crates/flow-model/src/task_output.rs": {
+      "sha256": "39dd028e841dc9595b77e0061a45ebd5271d03f922885253cc46705464521d6c",
+      "size_bytes": 2083
+    },
+    "crates/flow-model/src/workflow.rs": {
+      "sha256": "f4dbba0669c56ff3836fb1dc90862bfd19c8fcdc4bc3f9e60cfedcd53e99bfff",
+      "size_bytes": 9068
+    },
+    "crates/flow-model/src/identity.rs": {
+      "sha256": "62801ac1c33393d6c1c236a349dffe491225dcaed8e0d5143311f4031db47378",
+      "size_bytes": 7246
+    },
+    "crates/flow-core/src/normalize.rs": {
+      "sha256": "d454f46c56e4380517e62ed11d0470c055a8f4f66fc1cb0b735489c1950e00cf",
+      "size_bytes": 7082
+    },
+    "crates/flow-store/src/scalar_outputs.rs": {
+      "sha256": "99256cf626c9d6db155927069762028cfad3ea9ac563de432632fa56ad9de005",
+      "size_bytes": 7559
+    },
+    "crates/flow-store/src/task_completions.rs": {
+      "sha256": "d63625d048f0080b829aec2305b264643a11d611fa18ba90ab3f6021663cc0f8",
+      "size_bytes": 23829
+    },
+    "crates/flow-store/src/data_inputs.rs": {
+      "sha256": "21fefa78939e7fdefeda51f6ac308883df0d9c758732d07a3c95d19f2c386bfe",
+      "size_bytes": 7289
+    },
+    "crates/flow-store/src/schema.sql": {
+      "sha256": "8e51c318e08cb65a3a8c2de435789e0beaf53999b179d6021fe79305d05dcb21",
+      "size_bytes": 10984
+    },
+    "crates/flow-store/src/sqlite.rs": {
+      "sha256": "a3e24f943ef19b69b022b75e58c980e68dbd3071edcf36873319ffd15c63c303",
+      "size_bytes": 8155
+    },
+    "crates/flow-store/src/workspace.rs": {
+      "sha256": "6db896889ef635cbf07ec52966c1bf4eb7556483339a53f153a5172e4a3faef1",
+      "size_bytes": 42515
+    },
+    "docs/baseline/MANIFEST.sha256": {
+      "sha256": "85f2cb3bf161090c12037fea81bd8f66e2fa159df6fd053b966d8b73d6e62c44",
+      "size_bytes": 18879
+    },
+    "docs/baseline/TDD_FINAL.md": {
+      "sha256": "6c7a02b2303395875f5751245f0dbb5cfc22922a52b308e9d3d84f8fd1643a43",
+      "size_bytes": 159554
+    },
+    "docs/baseline/supporting/work_item_contracts.json": {
+      "sha256": "69a831907c7b2465242ac3f3f8c61197cb97d7f4ce766472e44bf077167b4174",
+      "size_bytes": 197221
+    },
+    "rust-toolchain.toml": {
+      "sha256": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0",
+      "size_bytes": 86
+    },
+    "Cargo.toml": {
+      "sha256": "42c9b11146c3ef5b2fb50a005f02c9ec30cf103f6b8b24fb9f286c4ae40b61cd",
+      "size_bytes": 844
+    },
+    "Cargo.lock": {
+      "sha256": "01432a3c8c1e31938c859f691cac90cacdd58ccd7e5838d2e6c3670f86d34723",
+      "size_bytes": 10277
+    }
+  },
+  "retained_receipt_checks": [
+    {
+      "path": "qualification/progress/LF-T011/control-sequences/receipt.json",
+      "checks_passed_recorded": true,
+      "slice_complete_recorded": false,
+      "sha256": "24a9ca2bb272a28fbedd5d2755f45195c591a093ac45de9f0d94093f06ad365b",
+      "verification": {
+        "raw": {
+          "matched": 18
+        },
+        "manifests": {
+          "matched": 2
+        },
+        "binaries": {
+          "not_in_review_archive": 4
+        }
+      }
+    },
+    {
+      "path": "qualification/progress/LF-T011/optional-scalar-output/receipt.json",
+      "checks_passed_recorded": false,
+      "slice_complete_recorded": false,
+      "sha256": "30bd65ea087eead5531e6093967bd15cda4584fc141b54fefb6cb9856d28b670",
+      "verification": {
+        "raw": {
+          "matched": 18
+        },
+        "manifests": {
+          "matched": 2
+        },
+        "binaries": {
+          "not_in_review_archive": 4
+        }
+      }
+    },
+    {
+      "path": "qualification/progress/LF-T011/optional-scalar-output-validated/receipt.json",
+      "checks_passed_recorded": true,
+      "slice_complete_recorded": false,
+      "sha256": "112be2d97476cbdc31d5452a8cc6c9f3ba52dde37a1ed53c174ea385207de3e4",
+      "verification": {
+        "raw": {
+          "matched": 18
+        },
+        "manifests": {
+          "matched": 2
+        },
+        "binaries": {
+          "not_in_review_archive": 4
+        }
+      }
+    },
+    {
+      "path": "qualification/progress/LF-T011/named-port-reproduction/receipt.json",
+      "checks_passed_recorded": false,
+      "slice_complete_recorded": false,
+      "sha256": "d47eb85296c3dcdf4d9876edfcbca4cffe409ab652c7b70380c4cc650006b9fb",
+      "verification": {
+        "raw": {
+          "matched": 4
+        },
+        "manifests": {
+          "matched": 2
+        },
+        "binaries": {
+          "not_in_review_archive": 4
+        }
+      }
+    }
+  ]
+}

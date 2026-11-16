@@ -1,0 +1,30 @@
+schema_version: 1
+dag_id: assets
+registered:
+  - key: {namespace: demo, path: [outside-pin]}
+    target_binding_id: __EXTERNAL_BINDING__
+    target_key: {namespace: demo, path: [outside]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+  - key: {namespace: demo, path: [historic-pin]}
+    target_binding_id: __MANAGED_BINDING__
+    target_key: {namespace: demo, path: [historic]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+aliases:
+  - key: {namespace: demo, path: [friendly]}
+    target: {namespace: demo, path: [catalog]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+views:
+  - key: {namespace: demo, path: [catalog]}
+    inputs:
+      - {namespace: demo, path: [outside-pin]}
+      - {namespace: demo, path: [historic-pin]}
+    expression: opaque, not a fetch or evaluator
+    scope: {name: [local], account_scope: local, resource_scope: local}
+producers:
+  report:
+    callable: ops.report
+    inputs:
+      catalog: {asset: {namespace: demo, path: [friendly]}}
+      metadata: {asset: {namespace: demo, path: [historic-pin]}}
+    assets:
+      result: {namespace: demo, path: [report]}

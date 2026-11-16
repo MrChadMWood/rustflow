@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/storage-linux.json'
@@ -125,6 +126,12 @@ class NativeStore(unittest.TestCase):
         self.assertEqual(reopened['data']['selected_store'], 'SQLITE_WAL')
         self.assertEqual(reopened['data']['accepted_event_count'], '1')
         self.assertEqual(reopened['data']['candidate_output_count'], '0')
+        self.assertIn('engine', reopened['data'])
+        pinned = json.loads((ROOT / 'contracts/sqlite-build.json').read_text())
+        self.assertEqual(reopened['data']['engine'], {
+            field: pinned[field]
+            for field in ('sqlite_version', 'sqlite_source_id', 'sqlite_compile_options')
+        })
 
     def test_repeated_init_intent_returns_original_receipt(self):
         result, first = self.call()
@@ -331,6 +338,90 @@ class NativeStore(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output['error']['code'], expected)
                 self.assertEqual((self.workspace / 'metadata.sqlite').read_bytes(), before)
+
+    def test_pre_named_candidate_schema_is_refused_without_mutating_stored_data(self):
+        schema = (ROOT / 'tests/fixtures/store/pre-sdk-bundle-schema.sql').read_text()
+        self.assertEqual(hashlib.sha256(schema.encode()).hexdigest(), '8e51c318e08cb65a3a8c2de435789e0beaf53999b179d6021fe79305d05dcb21')
+        old = schema.replace("CHECK(length(CAST(output_name AS BLOB)) BETWEEN 1 AND 1024)",
+                             "CHECK(output_name='result')")
+        # Exact retained optional-output candidate, not a fictional released format.
+        old_digest = '7b5257e47939b229c2178e8c9bb6d7ed72110008feb28b344ebaf3e651135000'
+        self.assertEqual(hashlib.sha256(old.encode()).hexdigest(), old_digest)
+        self.assertEqual(self.call()[0].returncode, 0)
+        table = old[old.index('CREATE TABLE task_scalar_outputs ('):].split(';', 1)[0] + ';'
+        with database(self.workspace / 'metadata.sqlite') as connection:
+            connection.execute('DROP TABLE task_output_slots')
+            connection.execute(table)
+            connection.execute('CREATE INDEX task_scalar_outputs_result_birth ON task_scalar_outputs(result_id,committed_sequence)')
+            connection.execute('UPDATE schema_info SET schema_digest=?', ('sha256:' + old_digest,))
+            connection.commit()
+        before = {p.name: p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        result, output = self.call('inspect')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output['error']['code'], 'UNSUPPORTED_STORE_SCHEMA')
+        after = {p.name: p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        self.assertEqual({name: after[name] for name in before}, before)
+        # A read-only SQLite WAL open can materialize coordination sidecars.
+        self.assertLessEqual(set(after) - set(before), {'metadata.sqlite-wal', 'metadata.sqlite-shm'})
+        self.assertEqual(after.get('metadata.sqlite-wal', b''), b'')
+        self.observe('pre_named_schema_refused', schema_digest='sha256:' + old_digest,
+                     stored_files_unchanged=True)
+
+    def test_pre_sdk_bundle_digest_refuses_even_with_unchanged_sql_structure(self):
+        self.assertEqual(self.call()[0].returncode, 0)
+        old_digest = 'sha256:8e51c318e08cb65a3a8c2de435789e0beaf53999b179d6021fe79305d05dcb21'
+        with database(self.workspace / 'metadata.sqlite') as connection:
+            connection.execute('UPDATE schema_info SET schema_digest=?', (old_digest,))
+            connection.commit()
+        before = {p.name: p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        result, output = self.call('inspect')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output['error']['code'], 'UNSUPPORTED_STORE_SCHEMA')
+        after = {p.name: p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        self.assertEqual({name: after[name] for name in before}, before)
+        self.assertLessEqual(set(after) - set(before), {'metadata.sqlite-wal', 'metadata.sqlite-shm'})
+        self.assertEqual(after.get('metadata.sqlite-wal', b''), b'')
+        self.observe('pre_sdk_bundle_digest_refused', schema_digest=old_digest, stored_files_unchanged=True)
+
+    def test_retained_sdk_schema_projections_refuse_before_any_store_mutation(self):
+        old=(ROOT/'tests/fixtures/store/pre-output-set-schema.sql').read_text()
+        digest='94bddec413b87d5b1901b08a30cf915ef18bf440f73ac726c0ad43d6ec11b31d'
+        self.assertEqual(hashlib.sha256(old.encode()).hexdigest(),digest)
+        self.assertEqual(self.call()[0].returncode,0)
+        with database(self.workspace/'metadata.sqlite') as connection:
+            connection.execute('DROP TABLE task_output_slots')
+            for table in ('task_file_outputs','task_scalar_outputs'):
+                statement=old[old.index('CREATE TABLE '+table+' ('):].split(';',1)[0]+';'
+                connection.execute(statement)
+            connection.execute('CREATE INDEX task_file_result ON task_file_outputs(result_id,committed_sequence)')
+            connection.execute('CREATE INDEX task_scalar_outputs_result_birth ON task_scalar_outputs(result_id,committed_sequence)')
+            connection.execute('UPDATE schema_info SET schema_digest=?',('sha256:'+digest,));connection.commit()
+        before={p.name:p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        result,output=self.call('inspect')
+        self.assertNotEqual(result.returncode,0);self.assertEqual(output['error']['code'],'UNSUPPORTED_STORE_SCHEMA')
+        after={p.name:p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        self.assertEqual({name:after[name] for name in before},before)
+        self.assertLessEqual(set(after)-set(before),{'metadata.sqlite-wal','metadata.sqlite-shm'})
+        self.assertEqual(after.get('metadata.sqlite-wal',b''),b'')
+        self.observe('retained_sdk_schema_refused',schema_digest='sha256:'+digest,stored_files_unchanged=True)
+
+    def test_pre_multi_file_digest_refuses_without_mutating_prior_candidate(self):
+        old=(ROOT/'tests/fixtures/store/pre-multi-file-schema.sql').read_bytes()
+        digest='d55d9eeb3b5aa7dc6a0ff20bc52cd6c2cb3ed7d60731b9ce112e588761a0f9bf'
+        self.assertEqual(hashlib.sha256(old).hexdigest(),digest)
+        self.assertEqual(self.call()[0].returncode,0)
+        with database(self.workspace/'metadata.sqlite') as connection:
+            connection.execute('UPDATE schema_info SET schema_digest=?',('sha256:'+digest,))
+            connection.commit()
+        before={p.name:p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        result,output=self.call('inspect')
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(output['error']['code'],'UNSUPPORTED_STORE_SCHEMA')
+        after={p.name:p.read_bytes() for p in self.workspace.iterdir() if p.is_file()}
+        self.assertEqual({name:after[name] for name in before},before)
+        self.assertLessEqual(set(after)-set(before),{'metadata.sqlite-wal','metadata.sqlite-shm'})
+        self.assertEqual(after.get('metadata.sqlite-wal',b''),b'')
+        self.observe('pre_multi_file_digest_refused',schema_digest='sha256:'+digest,stored_files_unchanged=True)
 
     def test_missing_live_owner_lock_is_not_recreated(self):
         self.assertEqual(self.call()[0].returncode, 0)

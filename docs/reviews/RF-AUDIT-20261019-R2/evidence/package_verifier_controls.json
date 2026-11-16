@@ -1,0 +1,26 @@
+[
+  {
+    "case": "changed_bytes",
+    "expected": "FAIL",
+    "actual_exit": 1,
+    "diagnostic": "Hash mismatch: README.md"
+  },
+  {
+    "case": "extra_file",
+    "expected": "FAIL",
+    "actual_exit": 1,
+    "diagnostic": "Manifest coverage mismatch: ['unexpected.txt']"
+  },
+  {
+    "case": "missing_prompt",
+    "expected": "FAIL",
+    "actual_exit": 1,
+    "diagnostic": "Missing file: prompts/02_RESUME_DEVELOPMENT.md"
+  },
+  {
+    "case": "duplicate_ids_resealed",
+    "expected": "FAIL",
+    "actual_exit": 1,
+    "diagnostic": "Original 32 finding IDs are not covered exactly once"
+  }
+]

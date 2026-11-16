@@ -1,0 +1,52 @@
+{
+  "research_date_local": "2026-10-18",
+  "timezone": "America/Los_Angeles",
+  "product_implementation_tested": false,
+  "original_archive_modified": false,
+  "archive": {
+    "filename": "Rust flow.zip",
+    "sha256": "c624636466f5972395fafa11e1e1a62d75625d775a6bad88463792bea4d66659"
+  },
+  "baseline_files": [
+    {
+      "path": "TDD_FINAL.md",
+      "sha256": "6c7a02b2303395875f5751245f0dbb5cfc22922a52b308e9d3d84f8fd1643a43",
+      "bytes": 159554
+    },
+    {
+      "path": "STATUS_FINAL.md",
+      "sha256": "da4c6e79c30543aaa29965dda163593def060857f93073a63931442d1e3582ce",
+      "bytes": 2090
+    },
+    {
+      "path": "todo_FINAL.md",
+      "sha256": "fa8bbe3fc638029b1fc0bb3c08f9f51a11b071d7b975cf757a5166588e5ee37d",
+      "bytes": 74189
+    },
+    {
+      "path": "authority/trs/TRS_FINAL.md",
+      "sha256": "80a4d146b8ec1a2b43ecfea78dd92ef9063751222feac024ec11225e48680dd7",
+      "bytes": 296876
+    },
+    {
+      "path": "authority/architecture/ARCHITECTURE_FINAL.md",
+      "sha256": "93f92ad589befc60cb421e2d397c3cb442c1d7a4f2b3b2c5eccc756b3165d996",
+      "bytes": 84327
+    },
+    {
+      "path": "authority/performance/01_OPERATOR_DECISIONS.md",
+      "sha256": "8b17a2d76a14909bafbfb2f96dd2381a2fe388c02a31e046b5a11729a3555682",
+      "bytes": 7035
+    },
+    {
+      "path": "authority/performance/RUSTFLOW_PERFORMANCE_DESIGN.md",
+      "sha256": "cd354d077a7b900092f19bed140ac299bd3f2384a1c8e53adb6933184d4bb09b",
+      "bytes": 180315
+    },
+    {
+      "path": "supporting/amendments/AMENDMENTS_FINAL.md",
+      "sha256": "7434fb190912db37af0d86dc7bb5b299a1c8aa7d0b4b39825fa8a3e8fc587b88",
+      "bytes": 3669
+    }
+  ]
+}

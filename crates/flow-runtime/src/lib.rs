@@ -1,4 +1,25 @@
 //! Runtime mechanics, separate from semantic decisions and metadata authority.
 #![forbid(unsafe_code)]
+#[cfg(target_os = "linux")]
+mod candidate_slot;
+pub mod driver_authority;
 #[cfg(unix)]
 pub mod ipc;
+pub mod metrics;
+#[cfg(target_os = "linux")]
+pub mod output;
+pub mod provider_registry;
+#[cfg(target_os = "linux")]
+pub mod python;
+#[cfg(target_os = "linux")]
+pub mod python_builder;
+#[cfg(target_os = "linux")]
+pub mod python_worker;
+pub mod sdk_bundle;
+pub mod secrets;
+pub mod source;
+mod source_handle;
+#[cfg(target_os = "linux")]
+pub mod supervisor;
+#[cfg(target_os = "linux")]
+pub mod task_worker;

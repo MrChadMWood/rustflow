@@ -90,6 +90,47 @@ pub fn encode_frame(envelope: &Value, max_frame: usize, limits: Limits) -> Resul
     Ok(frame)
 }
 
+/// Constrain serialization before allocating a complete outbound frame. The
+/// partial-buffer cap includes the four-byte header; the aggregate is shared
+/// across sends and receives by the owning session.
+pub(crate) fn encode_budgeted(
+    envelope: &Value,
+    budget: Budget,
+    remaining: &mut usize,
+) -> Result<Vec<u8>, Error> {
+    let maximum = budget
+        .frame_bytes
+        .min(budget.partial_bytes.saturating_sub(4))
+        .min(remaining.saturating_sub(4));
+    if maximum == 0 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let frame = encode_frame(envelope, maximum, budget.limits)?;
+    *remaining = remaining
+        .checked_sub(frame.len())
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    Ok(frame)
+}
+
+/// The caller has already charged/read the header. Reject before reserving a
+/// payload buffer, including when a parser cap is lower than the wire-frame cap.
+pub(crate) fn admit_payload(
+    length: usize,
+    budget: Budget,
+    remaining: &mut usize,
+) -> Result<(), Error> {
+    if length == 0
+        || length > budget.frame_bytes
+        || length > budget.limits.bytes
+        || length > *remaining
+        || length.checked_add(4).ok_or(Error("RESOURCE_LIMIT"))? > budget.partial_bytes
+    {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    *remaining -= length;
+    Ok(())
+}
+
 pub struct BoundReceiver {
     stream: UnixStream,
     binding: Binding,
@@ -152,14 +193,7 @@ impl BoundReceiver {
         if length == 0 {
             return Err(Error("INVALID_FRAME"));
         }
-        if length > self.budget.frame_bytes
-            || length > self.budget.limits.bytes
-            || length > self.remaining
-            || length.checked_add(4).ok_or(Error("RESOURCE_LIMIT"))? > self.budget.partial_bytes
-        {
-            return Err(Error("RESOURCE_LIMIT"));
-        }
-        self.remaining -= length;
+        admit_payload(length, self.budget, &mut self.remaining)?;
         let mut raw = Vec::new();
         raw.try_reserve_exact(length)
             .map_err(|_| Error("RESOURCE_LIMIT"))?;
@@ -214,4 +248,72 @@ fn read_until(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn selected(partial_bytes: usize, total_bytes: usize) -> Budget {
+        Budget {
+            frame_bytes: 32,
+            partial_bytes,
+            total_bytes,
+            timeout: Duration::from_secs(1),
+            limits: Limits {
+                bytes: 32,
+                depth: 8,
+                nodes: 64,
+                integer_digits: 20,
+            },
+        }
+    }
+    #[test]
+    fn outbound_partial_cap_is_admitted_before_complete_frame_encoding() {
+        let budget = selected(10, 100);
+        let mut remaining = 100;
+        assert_eq!(
+            encode_budgeted(&json!("hello"), budget, &mut remaining).unwrap_err(),
+            Error("RESOURCE_LIMIT")
+        );
+        assert_eq!(remaining, 100);
+        let frame = encode_budgeted(&json!("hello"), selected(11, 100), &mut remaining).unwrap();
+        assert_eq!(frame.len(), 11);
+        assert_eq!(remaining, 89);
+    }
+    #[test]
+    fn aggregate_budget_is_shared_across_outbound_and_inbound_bytes() {
+        let budget = selected(32, 21);
+        let mut remaining = 21;
+        assert_eq!(
+            encode_budgeted(&json!("hello"), budget, &mut remaining)
+                .unwrap()
+                .len(),
+            11
+        );
+        remaining -= 4;
+        admit_payload(6, budget, &mut remaining).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            encode_budgeted(&json!(0), budget, &mut remaining).unwrap_err(),
+            Error("RESOURCE_LIMIT")
+        );
+    }
+    #[test]
+    fn parser_and_partial_limits_reject_inbound_before_payload_reservation() {
+        let mut budget = selected(32, 100);
+        budget.limits.bytes = 3;
+        let mut remaining = 96;
+        assert_eq!(
+            admit_payload(4, budget, &mut remaining).unwrap_err(),
+            Error("RESOURCE_LIMIT")
+        );
+        assert_eq!(remaining, 96);
+        assert_eq!(
+            admit_payload(8, selected(11, 100), &mut remaining).unwrap_err(),
+            Error("RESOURCE_LIMIT")
+        );
+        admit_payload(8, selected(12, 100), &mut remaining).unwrap();
+        assert_eq!(remaining, 88);
+    }
 }

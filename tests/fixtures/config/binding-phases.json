@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "phase": "RUNTIME",
+  "bindings": {
+    "literal": {"kind": "literal", "value": {"tag": "text", "value": "${threshold}"}},
+    "threshold": {"kind": "parameter", "name": "threshold"},
+    "interval": {"kind": "context", "field": "logical_interval"},
+    "input": {"kind": "output", "task_path": "producer", "output_name": "result"},
+    "credential": {"kind": "secret", "reference_id": "example-reference-not-secret-material", "capability_scope": "example-account-scope"}
+  },
+  "parameters": {"tag": "map", "entries": {"threshold": {"tag": "int", "decimal": "7"}}},
+  "context": {"invocation_kind": {"presence": "PRESENT", "value": {"tag": "text", "value": "MANUAL"}}, "logical_interval": {"presence": "ABSENT"}}
+}

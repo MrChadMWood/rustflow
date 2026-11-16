@@ -50,6 +50,16 @@ pub fn inspect(mut reader: impl Read, limits: Limits) -> Result<Value, Error> {
     }
     match domain {
         "definition" => flow_model::definition::validate(&record, limits)?,
+        "policy" if payload["kind"] == flow_model::publication_policy::KIND => {
+            flow_model::publication_policy::parse_record(&record, limits)?;
+        }
+        "contract" | "check" => flow_model::check::validate_record(&record, limits)?,
+        domain if flow_model::asset::DOMAINS.contains(&domain) => {
+            flow_model::asset::parse_record(&record, limits)?;
+        }
+        domain if flow_model::release::DOMAINS.contains(&domain) => {
+            flow_model::release::validate_record(&record, limits)?;
+        }
         _ => return Err(Error("UNSUPPORTED_RECORD")),
     }
     Ok(record)

@@ -1,0 +1,86 @@
+{
+  "type": "object",
+  "required": ["external", "aliases", "reads"],
+  "additionalProperties": false,
+  "properties": {
+    "registered": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["key", "target_binding_id", "target_key", "scope"], "additionalProperties": false,
+        "properties": {
+          "key": {"$ref": "#/$defs/AssetGraphKey"},
+          "target_key": {"$ref": "#/$defs/AssetGraphKey"},
+          "target_binding_id": {"type": "string", "minLength": 1},
+          "scope": {"$ref": "#/$defs/AssetGraphScope"}
+        }
+      }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["key", "inputs", "expression", "scope"], "additionalProperties": false,
+        "properties": {
+          "key": {"$ref": "#/$defs/AssetGraphKey"},
+          "inputs": {"type": "array", "items": {"$ref": "#/$defs/AssetGraphKey"}},
+          "expression": {"type": "string", "minLength": 1},
+          "scope": {"$ref": "#/$defs/AssetGraphScope"}
+        }
+      }
+    },
+    "external": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "reference", "scope", "partition"],
+        "additionalProperties": false,
+        "properties": {
+          "key": {"$ref": "#/$defs/AssetGraphKey"},
+          "scope": {"$ref": "#/$defs/AssetGraphScope"},
+          "partition": {"type": "null"},
+          "reference": {
+            "type": "object",
+            "required": ["namespace", "account_scope", "resource_scope", "locator", "read_binding", "version_id", "native_result_id", "schema_id", "observed_at_ms", "expires_at_ms", "integrity_digest", "observation_ids", "read_contract_id"],
+            "additionalProperties": false,
+            "properties": {
+              "namespace": {"type": "string", "minLength": 1},
+              "account_scope": {"type": "string", "minLength": 1},
+              "resource_scope": {"type": "string", "minLength": 1},
+              "locator": {"type": "string", "minLength": 1},
+              "read_binding": {"enum": ["LOCATION_ONLY", "DECLARED_VERSION", "NATIVE_RESULT"]},
+              "version_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "native_result_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "schema_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "observed_at_ms": {"type": "string"},
+              "expires_at_ms": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "integrity_digest": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "observation_ids": {"type": "array", "items": {"type": "string"}},
+              "read_contract_id": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            }
+          }
+        }
+      }
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["key", "target", "scope"], "additionalProperties": false,
+        "properties": {
+          "key": {"$ref": "#/$defs/AssetGraphKey"},
+          "target": {"$ref": "#/$defs/AssetGraphKey"},
+          "scope": {"$ref": "#/$defs/AssetGraphScope"}
+        }
+      }
+    },
+    "reads": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["task_path", "input_name", "key"], "additionalProperties": false,
+        "properties": {
+          "task_path": {"type": "string", "minLength": 1},
+          "input_name": {"type": "string", "minLength": 1},
+          "key": {"$ref": "#/$defs/AssetGraphKey"}
+        }
+      }
+    }
+  }
+}

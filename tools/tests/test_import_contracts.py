@@ -1,0 +1,424 @@
+"""Only adopted product-schema deltas may be reimported; baseline is frozen."""
+import hashlib
+import importlib.util
+import json
+import shutil
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from jsonschema import Draft202012Validator
+
+ROOT=Path(__file__).resolve().parents[2]
+spec=importlib.util.spec_from_file_location('contract_import_tool',ROOT/'tools/import_contracts.py')
+tool=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+
+class ContractImport(unittest.TestCase):
+    def setUp(self):self.raw=(ROOT/'docs/baseline/schemas/records.schema.json').read_bytes()
+
+    def test_partition_permission_adds_only_its_explicit_optional_value_map(self):
+        source=(ROOT/'docs/baseline'/tool.COPIES['schemas/message-payload-contracts.json']).read_bytes()
+        successor=json.loads(tool.adapted_messages(source, task_failure=False))
+        self.assertEqual(successor['messages']['EXECUTE_PERMISSION'].pop('optional_field_types'),{'partition_key':'map'})
+        self.assertEqual(successor,json.loads(source))
+
+    def test_failure_diagnostic_adds_only_optional_completion_metadata(self):
+        source=(ROOT/'docs/baseline'/tool.COPIES['schemas/message-payload-contracts.json']).read_bytes()
+        current=json.loads(tool.adapted_messages(source))
+        self.assertEqual(current['messages']['COMPLETION_PROPOSED'].pop('optional_field_types'), {'failure':'map'})
+        self.assertEqual(current,json.loads(tool.adapted_messages(source,task_failure=False)))
+        self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['task-completion'],3)
+
+    def test_successor_changes_only_output_unit_nullability_from_the_qualified_genesis_copy(self):
+        prior=tool.adapted_records(self.raw,False,False,False,False,False,mapped_inputs=False)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),'6469c33acb36ef1f30ff089bce1382559e4c56076d34ec68626b83e608192118')
+        successor=tool.adapted_records(self.raw,True,False,False,False,False,mapped_inputs=False)
+        data=json.loads(successor)
+        self.assertEqual(data['$defs']['OutputUnit']['properties']['output_name'],{'anyOf':[{'type':'string'},{'type':'null'}]})
+        data['$defs']['OutputUnit']['properties']['output_name']={'type':'string'}
+        self.assertEqual(json.loads(prior),data)
+        self.assertTrue(tool.approved_record_target(self.raw,prior))
+        self.assertTrue(tool.approved_record_target(self.raw,successor))
+
+    def test_provider_successor_adds_only_the_explicit_implementation_variant(self):
+        prior=json.loads(tool.adapted_records(self.raw,True,False,False,False,False,workflow_reuse=False))
+        successor=json.loads(tool.adapted_records(self.raw,assets=False,native_checks=False,publications=False,workflow_reuse=False))
+        provider=successor['$defs']['Implementation']['oneOf'].pop(0)
+        self.assertEqual(provider['properties']['kind'],{'const':'provider_operation'})
+        self.assertIn('resource_ref',provider['required'])
+        self.assertFalse(provider['additionalProperties'])
+        self.assertEqual(successor,prior)
+
+    def test_asset_successor_adds_only_the_explicit_structural_contract(self):
+        prior=json.loads(tool.adapted_records(self.raw,assets=False,native_checks=False,publications=False))
+        successor=json.loads(tool.adapted_records(self.raw,native_checks=False,publications=False,asset_authoring=False,partition_relations=False))
+        asset_schema=successor['oneOf'].pop()
+        self.assertEqual(asset_schema['$id'],'urn:rustflow:asset-records:1')
+        self.assertEqual(asset_schema['$defs']['Materialization']['properties']['metadata'],{'$ref':'#/$defs/Value'})
+        self.assertEqual(successor,prior)
+        self.assertTrue(tool.approved_record_target(self.raw,tool.adapted_records(self.raw,assets=False,native_checks=False,publications=False)))
+
+    def test_pure_reuse_effect_is_an_explicit_additive_contract(self):
+        prior=json.loads(tool.adapted_records(self.raw,workflow_reuse=False))
+        current=json.loads(tool.adapted_records(self.raw))
+        self.assertEqual(current['$defs']['EffectContract']['properties']['kind']['enum'].pop(),'PURE')
+        self.assertEqual(current,prior)
+
+    def test_asset_authoring_adds_only_optional_declarations_without_reinterpreting_tasks(self):
+        prior=json.loads(tool.adapted_records(self.raw,asset_authoring=False))
+        successor=json.loads(tool.adapted_records(self.raw,asset_graph=False))
+        definition=next(case for case in successor['oneOf'] if case.get('properties',{}).get('record_type',{}).get('const')=='definition')
+        self.assertNotIn('assets',definition['properties']['payload']['required'])
+        declaration=definition['properties']['payload']['properties'].pop('assets')
+        self.assertEqual(declaration,{'type':'array','items':json.loads((ROOT/'schemas/asset-declaration.schema.json').read_bytes())})
+        self.assertEqual(successor,prior)
+        self.assertTrue(tool.approved_record_target(self.raw,tool.adapted_records(self.raw,asset_authoring=False)))
+
+    def test_asset_graph_adds_only_optional_shared_declarations_and_keeps_prior_preimages(self):
+        prior = json.loads(tool.adapted_records(self.raw, asset_graph=False))
+        successor = json.loads(tool.adapted_records(self.raw))
+        definition = next(case for case in successor['oneOf'] if case.get('properties', {}).get('record_type', {}).get('const') == 'definition')
+        self.assertNotIn('asset_graph', definition['properties']['payload']['required'])
+        self.assertEqual(definition['properties']['payload']['properties'].pop('asset_graph'), json.loads((ROOT/'schemas/asset-graph.schema.json').read_bytes()))
+        self.assertEqual(successor['$defs'].pop('AssetGraphKey'), json.loads((ROOT/'schemas/asset-declaration.schema.json').read_bytes())['properties']['key'])
+        self.assertEqual(successor['$defs'].pop('AssetGraphScope'), json.loads((ROOT/'schemas/asset-declaration.schema.json').read_bytes())['properties']['scope'])
+        self.assertEqual(successor, prior)
+        self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['asset-graph'], 3)
+
+    def test_workflow_selection_extends_only_the_explicit_producer_capability_enum(self):
+        current=(ROOT/'qualification/progress/LF-DX008/membership-v1/pre-membership-asset-records.schema.json').read_bytes()
+        prior=current.replace(b'{"enum": ["WHOLE_DEFINITION", "TASK_ANCESTOR_CLOSED"]}', b'{"const": "WHOLE_DEFINITION"}')
+        self.assertNotEqual(prior,current)
+        manifest=json.loads((ROOT/'qualification/progress/LF-T011/observed-impact-development-v2/source-manifest.json').read_bytes())
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),manifest['product']['files']['schemas/asset-records.schema.json']['sha256'])
+        required=json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']
+        self.assertEqual(required['workflow-selection'],1)
+
+    def test_native_check_successor_is_additive_and_keeps_legacy_checks(self):
+        prior=json.loads(tool.adapted_records(self.raw,native_checks=False,publications=False))
+        successor=json.loads(tool.adapted_records(self.raw,publications=False,native_check_v2=False))
+        self.assertEqual(successor['oneOf'].pop()['$id'],'urn:rustflow:native-checks:1')
+        self.assertEqual(successor,prior)
+
+    def test_publication_records_are_an_additive_explicit_successor(self):
+        prior=json.loads(tool.adapted_records(self.raw,publications=False,native_check_v2=False))
+        successor=json.loads(tool.adapted_records(self.raw,publication_policy=False,native_check_v2=False,publication_journal=False))
+        self.assertEqual(successor['oneOf'].pop()['$id'],'urn:rustflow:publication-map:1')
+        self.assertEqual(successor,prior)
+        domains=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        older=json.loads(tool.adapted_domains(domains,False,partition_relations=False))
+        current=json.loads(tool.adapted_domains(domains,publication_journal=False,partition_relations=False))
+        self.assertEqual(current['content_domains'],older['content_domains']+tool.PUBLICATION_DOMAINS)
+        self.assertEqual(current['event_domains'],older['event_domains'])
+
+    def test_publication_policy_declaration_is_a_separate_additive_resource(self):
+        prior=json.loads(tool.adapted_records(self.raw,publication_policy=False,native_check_v2=False,publication_journal=False))
+        successor=json.loads(tool.adapted_records(self.raw,native_check_v2=False,publication_journal=False))
+        self.assertEqual(successor['oneOf'].pop()['$id'],'urn:rustflow:publication-policy:2')
+        self.assertEqual(successor,prior)
+
+    def test_publication_journal_does_not_reinterpret_old_candidates_or_acceptance_ids(self):
+        prior=json.loads(tool.adapted_records(self.raw,publication_journal=False))
+        successor=json.loads(tool.adapted_records(self.raw))
+        self.assertEqual(successor['oneOf'].pop()['$id'],'urn:rustflow:publication-journal:1')
+        acceptance=next(case for case in successor['oneOf'] if case.get('properties',{}).get('record_type',{}).get('const')=='acceptance')
+        self.assertEqual(acceptance['properties']['payload']['properties']['reason']['enum'].pop(),'POLICY_ACTIVATION')
+        self.assertEqual(successor,prior)
+
+    def test_integer_sum_check_v2_adds_a_distinct_contract_without_reinterpreting_v1(self):
+        prior=json.loads(tool.adapted_records(self.raw,native_check_v2=False))
+        successor=json.loads(tool.adapted_records(self.raw))
+        added=next(case for case in successor['oneOf'] if case.get('$id')=='urn:rustflow:native-check-contract:2')
+        successor['oneOf'].remove(added)
+        self.assertEqual(added['properties']['payload']['properties']['kind'],{'const':'NATIVE_CHECK_CONTRACT_V2'})
+        self.assertEqual(successor,prior)
+
+    def test_unrelated_schema_change_and_duplicate_keys_cannot_be_overwritten(self):
+        successor=tool.adapted_records(self.raw)
+        changed=json.loads(successor)
+        changed['unapproved_authority']=True
+        self.assertFalse(tool.approved_record_target(self.raw,json.dumps(changed).encode()))
+        data=json.loads(successor)
+        key=next(iter(data))
+        duplicate=b'{'+json.dumps({key:data[key]})[1:-1].encode()+b','+successor[1:]
+        self.assertFalse(tool.approved_record_target(self.raw,duplicate))
+
+    def test_current_record_schema_is_exactly_reproducible_from_preserved_authority(self):
+        current=(ROOT/'schemas/records.schema.json').read_bytes()
+        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True))
+
+    def test_mapped_binding_adds_only_optional_relation_and_preserves_accepted_schema(self):
+        prior = tool.adapted_records(self.raw, mapped_inputs=False)
+        manifest = json.loads((ROOT / 'qualification/progress/LF-T011/time-windows-development-v3/source-manifest.json').read_bytes())
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),
+                         manifest['product']['files']['schemas/records.schema.json']['sha256'])
+        current = json.loads(tool.adapted_records(self.raw, required_windows=False))
+        output = next(binding for binding in current['$defs']['Binding']['oneOf']
+                      if binding.get('properties', {}).get('kind', {}).get('const') == 'output')
+        self.assertNotIn('mapping_relation_id', output['required'])
+        self.assertEqual(output['properties'].pop('mapping_relation_id'), {'type': 'string'})
+        self.assertEqual(current, json.loads(prior))
+        self.assertTrue(tool.approved_record_target(self.raw, prior))
+        changed = json.loads(prior)
+        changed['$defs']['Binding']['unapproved_authority'] = True
+        self.assertFalse(tool.approved_record_target(self.raw, json.dumps(changed).encode()))
+
+    def test_required_window_groups_are_optional_and_preserve_accepted_mapped_schema(self):
+        prior = tool.adapted_records(self.raw, required_windows=False)
+        manifest = json.loads((ROOT / 'qualification/progress/LF-T011/mapped-inputs-development-v2/source-manifest.json').read_bytes())
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), manifest['product']['files']['schemas/records.schema.json']['sha256'])
+        current = json.loads(tool.adapted_records(self.raw))
+        task = current['$defs']['TaskDef']
+        self.assertNotIn('input_windows', task['required'])
+        self.assertEqual(task['properties'].pop('input_windows'), {
+            'type':'object','additionalProperties':{'$ref':'#/$defs/RequiredInputWindow'}})
+        group = current['$defs'].pop('RequiredInputWindow')
+        self.assertFalse(group['additionalProperties'])
+        self.assertEqual(group['properties']['input_names']['minItems'], 1)
+        self.assertEqual(current, json.loads(prior))
+        self.assertTrue(tool.approved_record_target(self.raw, prior))
+
+    def test_predecessor_preview_is_explicit_optional_and_exactly_additive(self):
+        prior = tool.adapted_records(self.raw)
+        preview = tool.adapted_records(self.raw, partition_predecessors=True)
+        current = json.loads(preview)
+        definition = next(case for case in current['oneOf']
+                          if case.get('properties', {}).get('record_type', {}).get('const') == 'definition')
+        payload = definition['properties']['payload']
+        self.assertNotIn('partition_predecessors', payload['required'])
+        self.assertEqual(payload['properties'].pop('partition_predecessors'), {
+            'type':'object','additionalProperties':{'$ref':'#/$defs/PartitionPredecessorGroup'}})
+        group = current['$defs'].pop('PartitionPredecessorGroup')
+        self.assertFalse(group['additionalProperties'])
+        self.assertEqual(set(group['required']), set(group['properties']))
+        self.assertEqual(len(group['required']), 9)
+        self.assertEqual(group['properties']['state_tasks'], {
+            'type':'array','minItems':1,'items':{'type':'string'}})
+        self.assertEqual(group['properties']['grain'], {'enum':['HOUR','DAY']})
+        self.assertEqual(current, json.loads(prior))
+        historical = json.loads((ROOT/'qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json').read_bytes())
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), historical['product']['files']['schemas/records.schema.json']['sha256'])
+        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
+                         (ROOT/'schemas/records.schema.json').read_bytes())
+        self.assertEqual(preview, tool.adapted_records(self.raw, partition_predecessors=True))
+        self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['partition-predecessors'], 1)
+
+    def test_predecessor_preview_shape_is_closed_but_not_native_semantic_proof(self):
+        preview = json.loads(tool.adapted_records(self.raw, partition_predecessors=True))
+        definition = next(case for case in preview['oneOf']
+                          if case.get('properties', {}).get('record_type', {}).get('const') == 'definition')
+        shape = dict(definition['properties']['payload']['properties']['partition_predecessors'],
+                     **{'$defs':preview['$defs']})
+        validator = Draft202012Validator(shape)
+        group = dict(axis_binding_id='partition_time_axis:sha256:'+'1'*64,
+                     mapping_relation_id='partition_mapping:sha256:'+'2'*64,
+                     grain='DAY', start_local_seconds='0', end_local_seconds='86400',
+                     lag_grains='1', state_tasks=['seed'], state_output_name='result',
+                     predecessor_input_name='previous')
+        validator.validate({'balance':group})
+        for field in group:
+            missing = dict(group)
+            del missing[field]
+            self.assertTrue(list(validator.iter_errors({'balance':group, 'zz_late':missing})))
+        for invalid in (None, [], 7, {'balance':None}, {'balance':dict(group, extra=None)},
+                        {'balance':dict(group, state_tasks=[])},
+                        {'balance':dict(group, state_tasks=['seed', None])},
+                        {'balance':dict(group, grain='WEEK')},
+                        {'balance':dict(group, lag_grains=1)}):
+            self.assertTrue(list(validator.iter_errors(invalid)), invalid)
+        # These are shared portable/native semantic checks, not schema shape.
+        # Do not claim this preview establishes nonempty groups, canonical decimal
+        # strings, path ordering/association, registered roots or seed coverage.
+        validator.validate({})
+        validator.validate({'balance':dict(group, lag_grains='00', state_tasks=['missing','missing'])})
+
+    def test_predecessor_preview_recognition_keeps_exact_historical_and_refusal_boundaries(self):
+        for raw in (tool.adapted_records(self.raw),
+                    tool.adapted_records(self.raw, required_windows=False),
+                    tool.adapted_records(self.raw, mapped_inputs=False),
+                    tool.adapted_records(self.raw, partition_predecessors=True)):
+            self.assertTrue(tool.approved_record_target(self.raw, raw))
+        preview = tool.adapted_records(self.raw, partition_predecessors=True)
+        changed = json.loads(preview)
+        changed['$defs']['PartitionPredecessorGroup']['additionalProperties'] = True
+        self.assertFalse(tool.approved_record_target(self.raw, json.dumps(changed).encode()))
+        changed = json.loads(preview)
+        changed['unapproved_authority'] = True
+        self.assertFalse(tool.approved_record_target(self.raw, json.dumps(changed).encode()))
+        duplicate = b'{"$defs":{},' + preview[1:]
+        self.assertFalse(tool.approved_record_target(self.raw, duplicate))
+
+    def test_partition_relation_is_additive_without_changing_prior_record_preimages(self):
+        prior=json.loads(tool.adapted_records(self.raw,partition_relations=False))
+        current=json.loads(tool.adapted_records(self.raw,partition_time=False))
+        addition=next(case for case in current['oneOf'] if case.get('$id')=='urn:rustflow:partition-relations-v1')
+        current['oneOf'].remove(addition)
+        self.assertEqual(current,prior)
+        self.assertEqual(addition['properties']['record_type'],{'const':'partition_mapping'})
+        self.assertFalse(addition['properties']['payload']['additionalProperties'])
+        domains=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        old_domains=json.loads(tool.adapted_domains(domains,partition_relations=False))
+        new_domains=json.loads(tool.adapted_domains(domains,partition_time=False))
+        self.assertEqual(new_domains['content_domains'],old_domains['content_domains']+['partition_mapping'])
+        self.assertEqual(new_domains['event_domains'],old_domains['event_domains'])
+        self.assertEqual((old_domains['version'],new_domains['version']),(4,5))
+        self.assertTrue(tool.approved_record_target(self.raw,tool.adapted_records(self.raw,partition_relations=False)))
+
+    def test_partition_time_binding_adds_one_domain_without_reinterpreting_spaces(self):
+        prior=json.loads(tool.adapted_records(self.raw,partition_time=False))
+        current=json.loads(tool.adapted_records(self.raw,partition_membership=False))
+        addition=next(case for case in current['oneOf'] if case.get('$id')=='urn:rustflow:partition-time:1')
+        current['oneOf'].remove(addition)
+        self.assertEqual(current,prior)
+        self.assertEqual(addition['properties']['record_type'],{'const':'partition_time_axis'})
+        self.assertFalse(addition['properties']['payload']['additionalProperties'])
+        raw=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        old=json.loads(tool.adapted_domains(raw,partition_time=False))
+        new=json.loads(tool.adapted_domains(raw,partition_membership=False))
+        self.assertEqual(new['content_domains'],old['content_domains']+['partition_time_axis'])
+        self.assertEqual(new['event_domains'],old['event_domains'])
+        self.assertEqual((old['version'],new['version']),(5,6))
+
+    def test_typed_membership_is_additive_and_legacy_label_spaces_remain_exact(self):
+        prior=json.loads(tool.adapted_records(self.raw,partition_membership=False))
+        current=json.loads(tool.adapted_records(self.raw))
+        addition=next(case for case in current['oneOf'] if case.get('$id')=='urn:rustflow:partition-membership:1')
+        current['oneOf'].remove(addition)
+        assets=next(case for case in current['oneOf'] if case.get('$id')=='urn:rustflow:asset-records:1')
+        definitions=assets['$defs']
+        field=definitions['PartitionSpace']['properties'].pop('axis_definitions')
+        axis_definition=definitions.pop('AxisDefinition')
+        self.assertEqual(field['minProperties'],1)
+        self.assertEqual(definitions['PartitionSpace']['required'],['axes','members'])
+        self.assertEqual(len(axis_definition['oneOf']),2)
+        self.assertEqual(current,prior)
+        raw=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        old=json.loads(tool.adapted_domains(raw,partition_membership=False))
+        new=json.loads(tool.adapted_domains(raw))
+        self.assertEqual(new['content_domains'],old['content_domains']+['partition_membership'])
+        self.assertEqual(new['event_domains'],old['event_domains'])
+        self.assertEqual((old['version'],new['version']),(6,7))
+
+
+class ImportInstallation(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for directory in ('schemas', 'contracts', 'docs/baseline', 'profiles/candidates'):
+            shutil.copytree(ROOT / directory, self.root / directory)
+        shutil.copy2(ROOT / 'PROJECT_SOURCE.json', self.root / 'PROJECT_SOURCE.json')
+        for decision in ('docs/decisions/RF-SDK-FIRST-002/TASK_FAILURE_DIAGNOSTICS.md',
+                         'docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md',
+                         'docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md',
+                          'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md',
+                          'docs/decisions/RF-SDK-FIRST-002/MAPPED_DATA_INPUTS.md',
+                          'docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md',
+                           'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md',
+                           'docs/formats/declared-expansion-generations-model-v2.md',
+                           'docs/formats/expansion-cohort-contract-model-v3.md'):
+            (self.root / decision).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / decision, self.root / decision)
+        patched = patch.object(tool, 'ROOT', self.root)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def snapshot(self):
+        paths = [*tool.COPIES, 'contracts/provenance.json', 'profiles/candidates/native-read.json']
+        return {path: (self.root / path).read_bytes() for path in paths}
+
+    def change_component(self):
+        path = self.root / 'schemas/publication-journal.schema.json'
+        data = json.loads(path.read_bytes())
+        data['description'] = 'Approved component successor in disposable fixture'
+        path.write_text(json.dumps(data) + '\n')
+
+    def test_prior_generated_output_survives_component_change_and_repeat_is_noop(self):
+        before = self.snapshot()
+        self.change_component()
+        tool.main()
+        after = self.snapshot()
+        self.assertNotEqual(before['schemas/records.schema.json'], after['schemas/records.schema.json'])
+        self.assertNotEqual(before['contracts/provenance.json'], after['contracts/provenance.json'])
+        tool.main()
+        self.assertEqual(after, self.snapshot())
+
+    def test_late_unknown_target_refuses_without_installing_any_output(self):
+        # Earlier targets are recognized baseline predecessors that would change.
+        for destination in ('schemas/records.schema.json', 'schemas/record-domains.json'):
+            original = tool.COPIES[destination]
+            shutil.copy2(self.root / 'docs/baseline' / original, self.root / destination)
+        (self.root / 'contracts/provenance.json').unlink()
+        (self.root / 'contracts/identity-vectors.json').write_text('{"unknown": true}\n')
+        before = {path: (self.root / path).read_bytes() for path in tool.COPIES}
+        with self.assertRaises(SystemExit):
+            tool.main()
+        self.assertEqual(before, {path: (self.root / path).read_bytes() for path in tool.COPIES})
+        self.assertFalse((self.root / 'contracts/provenance.json').exists())
+
+    def test_interrupted_install_does_not_accept_a_recognized_but_unrecorded_target(self):
+        self.change_component()
+        raw = (self.root / 'docs/baseline/schemas/records.schema.json').read_bytes()
+        (self.root / 'schemas/records.schema.json').write_bytes(tool.adapted_records(raw))
+        before = self.snapshot()
+        with self.assertRaisesRegex(SystemExit, 'provenance'):
+            tool.main()
+        self.assertEqual(before, self.snapshot())
+
+    def test_frozen_input_change_refuses_without_mutation(self):
+        path = self.root / 'docs/baseline/schemas/value.schema.json'
+        path.write_bytes(path.read_bytes() + b'\n')
+        before = self.snapshot()
+        with self.assertRaises(SystemExit):
+            tool.main()
+        self.assertEqual(before, self.snapshot())
+
+    def test_actual_install_interruption_is_detected_with_and_without_prior_provenance(self):
+        for bootstrap in (False, True):
+            with self.subTest(bootstrap=bootstrap):
+                saved = self.snapshot()
+                if bootstrap:
+                    (self.root / 'contracts/provenance.json').unlink()
+                    shutil.copy2(self.root / 'docs/baseline/schemas/records.schema.json',
+                                 self.root / 'schemas/records.schema.json')
+                self.change_component()
+                replace = tool.os.replace
+
+                def interrupt(source, destination):
+                    replace(source, destination)
+                    raise OSError('simulated installation interruption')
+
+                with patch.object(tool.os, 'replace', side_effect=interrupt):
+                    with self.assertRaises(OSError):
+                        tool.main()
+                interrupted = {path: (self.root / path).read_bytes()
+                               for path in tool.COPIES}
+                with self.assertRaisesRegex(SystemExit, 'Interrupted import'):
+                    tool.main()
+                self.assertEqual(interrupted, {path: (self.root / path).read_bytes()
+                                               for path in tool.COPIES})
+                # Explicit fixture recovery: restore the matched set, clear marker.
+                for path, data in saved.items():
+                    (self.root / path).write_bytes(data)
+                (self.root / 'contracts/import-pending.json').unlink()
+
+    def test_duplicate_component_or_recorded_output_refuses_before_install(self):
+        for path in ('schemas/publication-journal.schema.json', 'schemas/records.schema.json'):
+            with self.subTest(path=path):
+                original = (self.root / path).read_bytes()
+                (self.root / path).write_bytes(b'{"duplicate":1,"duplicate":2,' + original[1:])
+                provenance_path = self.root / 'contracts/provenance.json'
+                provenance = provenance_path.read_bytes()
+                if path == 'schemas/records.schema.json':
+                    data = json.loads(provenance)
+                    data[path]['sha256'] = hashlib.sha256((self.root / path).read_bytes()).hexdigest()
+                    provenance_path.write_text(json.dumps(data))
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, 'Duplicate schema key'):
+                    tool.main()
+                self.assertEqual(before, self.snapshot())
+                self.assertFalse((self.root / 'contracts/import-pending.json').exists())
+                (self.root / path).write_bytes(original)
+                provenance_path.write_bytes(provenance)

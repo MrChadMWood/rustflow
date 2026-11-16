@@ -4,7 +4,7 @@
 use crate::{Error, Limits, identity, json, value};
 use serde_json::Value;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OperationalProfile {
     pub limits: Limits,
     pub query_rows: usize,
@@ -145,7 +145,8 @@ pub fn parse(raw: &[u8], allow_candidate: bool) -> Result<OperationalProfile, Er
         integer_digits: number(&limits["integer_digits"], true)?,
     }
     .validate()?;
-    if number(&limits["inline_value_bytes"], true)? != resolved.bytes
+    // Inline data may have a stricter bound than control/metadata documents.
+    if number(&limits["inline_value_bytes"], true)? > resolved.bytes
         || number(&limits["value_depth"], true)? != resolved.depth
     {
         return Err(Error("UNSUPPORTED_PROFILE"));

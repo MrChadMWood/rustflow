@@ -1,0 +1,3 @@
+from flow_sdk import asset,AssetKey
+@asset(key=AssetKey('demo',['covered']))
+def produce(): return 42

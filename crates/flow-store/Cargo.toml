@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 flow-model = { path = "../flow-model" }
+flow-core = { path = "../flow-core" }
 serde_json.workspace = true
+serde.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true
 

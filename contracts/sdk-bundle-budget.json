@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "status": "CANDIDATE_UNQUALIFIED",
+  "scope": "SDK_PACKAGE_V1_LINUX_SEALED_HANDLE",
+  "limits": {
+    "modules": 64,
+    "module_bytes": 262144,
+    "total_bytes": 1048576,
+    "manifest_bytes": 16384,
+    "path_bytes": 256
+  },
+  "control_frame_bytes_unchanged": 16384,
+  "qualification": "Prepared Linux candidate only; shipped-package load/work/memory and supported defaults remain LF-DX003/LF-T043 qualification. Package bytes are separate from control IPC and remain within the existing invocation memory reservation."
+}

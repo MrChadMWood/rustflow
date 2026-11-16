@@ -1,0 +1,38 @@
+{
+  "analysis_id": "B01_EXACT_ORDER_BOUNDS_V1",
+  "artifact_kind": "ANALYSIS_SOURCE_MANIFEST_NOT_APPROVAL",
+  "family_size": 8,
+  "familywise_alpha_denominator": 20,
+  "familywise_alpha_numerator": 1,
+  "local_risk_divisor": 160,
+  "max_measurements": 1000,
+  "probability_limbs": 160,
+  "schema_version": 1,
+  "source_files": [
+    {
+      "path": "xtask/src/performance_analysis.rs",
+      "sha256": "5b6b28e9251fa51ea89ebbc90646957ca77cd5cc402571d1dd30d883ec5083e4",
+      "size_bytes": 17347
+    },
+    {
+      "path": "xtask/src/performance_probability.rs",
+      "sha256": "124a364ee4d720163d125bc18397ed35d618c27abafd4c21b1544109010d1b80",
+      "size_bytes": 6271
+    },
+    {
+      "path": "xtask/src/performance.rs",
+      "sha256": "d051edf0126aac20a61ddcde9d3e4f79cd9149aa653823e29e0870e27ccde505",
+      "size_bytes": 25083
+    },
+    {
+      "path": "xtask/src/evidence_io.rs",
+      "sha256": "2081371d0db7576f7173e0b7ec4f0fe392731bd2b5220ce3771dc7754482ca86",
+      "size_bytes": 9651
+    },
+    {
+      "path": "benchmarks/protocols/analysis-v1.md",
+      "sha256": "495c73bfed5bc92a0d5f2f7a4e2a1b96726530fb2f52ffe7504946269ac41607",
+      "size_bytes": 3900
+    }
+  ]
+}

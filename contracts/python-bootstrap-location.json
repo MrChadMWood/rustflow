@@ -1,0 +1,13 @@
+{
+  "scope": "INTERNAL_PREPARED_INTERPRETER_LOCATION",
+  "executable": "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13",
+  "interpreter_digest": "sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f",
+  "prefix": "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu",
+  "exec_prefix": "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu",
+  "paths": [
+    "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python313.zip",
+    "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13",
+    "/home/developer/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/lib-dynload"
+  ],
+  "stdlib_content_qualification": "NOT_COMPLETE"
+}

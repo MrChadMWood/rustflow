@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Transient native-lowered task configuration requests candidate",
+  "type": "object",
+  "minProperties": 1,
+  "propertyNames": {"type": "string", "minLength": 1},
+  "additionalProperties": {"$ref": "config-request.schema.json"},
+  "$comment": "Builder-candidate metadata only, removed before closed Definition validation. Native checks each key names exactly one task with empty literal configuration and lowers all six explicit layers. Requests/proofs share finite selected profile budgets. Labels do not establish separately registered origin authority; no external schema retrieval occurs."
+}

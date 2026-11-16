@@ -82,6 +82,18 @@ fn oversize_header_rejects_without_waiting_for_a_body() {
 }
 
 #[test]
+fn partial_payload_cap_rejects_from_header_without_reading_a_body() {
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    let mut selected = budget();
+    selected.partial_bytes = 4;
+    let mut receiver = BoundReceiver::new(local, binding(), Sender::Worker, selected).unwrap();
+    peer.write_all(&1_u32.to_be_bytes()).unwrap();
+    assert_eq!(receiver.receive(0).unwrap_err(), Error("RESOURCE_LIMIT"));
+    assert_eq!(receiver.counters().bytes_read(), 4);
+    assert_eq!(receiver.receive(0).unwrap_err(), Error("IPC_CLOSED"));
+}
+
+#[test]
 fn every_truncated_prefix_is_rejected() {
     let frame = encode_frame(&message(), 16384, LIMITS).unwrap();
     for end in 0..frame.len() {

@@ -1,0 +1,9 @@
+test_current_record_schema_is_exactly_reproducible_from_preserved_authority (test_import_contracts.ContractImport.test_current_record_schema_is_exactly_reproducible_from_preserved_authority) ... ok
+test_provider_successor_adds_only_the_explicit_implementation_variant (test_import_contracts.ContractImport.test_provider_successor_adds_only_the_explicit_implementation_variant) ... ok
+test_successor_changes_only_output_unit_nullability_from_the_qualified_genesis_copy (test_import_contracts.ContractImport.test_successor_changes_only_output_unit_nullability_from_the_qualified_genesis_copy) ... ok
+test_unrelated_schema_change_and_duplicate_keys_cannot_be_overwritten (test_import_contracts.ContractImport.test_unrelated_schema_change_and_duplicate_keys_cannot_be_overwritten) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.026s
+
+OK

@@ -1,0 +1,113 @@
+//! Finite local-civil slots. This shape grants no calendar or registry authority.
+use super::{Error, Limits, Value, admit, asset, time::seconds};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalGrain {
+    Hour,
+    Day,
+}
+
+impl LocalGrain {
+    pub fn seconds(self) -> i64 {
+        match self {
+            Self::Hour => 3600,
+            Self::Day => 86400,
+        }
+    }
+}
+
+/// Half-open local-clock range, not a fixed elapsed UTC duration. The containing
+/// slot is always included; preceding slots need not have existing partitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalWindow {
+    start: i64,
+    end: i64,
+}
+
+impl LocalWindow {
+    pub fn containing(grain: LocalGrain, anchor: i64, preceding: i64) -> Result<Self, Error> {
+        if preceding < 0 {
+            return Err(Error("INVALID_TIME_WINDOW"));
+        }
+        let width = i128::from(grain.seconds());
+        let aligned = i128::from(anchor).div_euclid(width) * width;
+        let start = aligned - i128::from(preceding) * width;
+        let end = aligned + width;
+        Ok(Self {
+            start: start.try_into().map_err(|_| Error("INVALID_TIME_WINDOW"))?,
+            end: end.try_into().map_err(|_| Error("INVALID_TIME_WINDOW"))?,
+        })
+    }
+
+    pub fn start(self) -> i64 {
+        self.start
+    }
+
+    pub fn end(self) -> i64 {
+        self.end
+    }
+}
+
+pub struct TimeWindowQuery<'a> {
+    pub axis_binding_id: &'a str,
+    pub grain: LocalGrain,
+    pub anchor_local_seconds: i64,
+    pub preceding_grains: i64,
+    pub window: LocalWindow,
+}
+
+impl<'a> TimeWindowQuery<'a> {
+    pub fn parse(
+        input: &'a Value,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        charge(1)?;
+        crate::value::exact_fields(
+            input
+                .as_object()
+                .ok_or(Error("INVALID_TIME_WINDOW_QUERY"))?,
+            &[
+                "axis_binding_id",
+                "grain",
+                "anchor_local_seconds",
+                "preceding_grains",
+            ],
+        )?;
+        let text = |name| {
+            input[name]
+                .as_str()
+                .ok_or(Error("INVALID_TIME_WINDOW_QUERY"))
+        };
+        let id = text("axis_binding_id")?;
+        let grain = text("grain")?;
+        let anchor = text("anchor_local_seconds")?;
+        let preceding = text("preceding_grains")?;
+        let work = [id, grain, anchor, preceding]
+            .iter()
+            .try_fold(128usize, |n, s| {
+                s.len()
+                    .checked_mul(2)
+                    .and_then(|size| n.checked_add(size))
+                    .ok_or(Error("RESOURCE_LIMIT"))
+            })?;
+        charge(work)?;
+        admit(input, 5, 1, limits)?;
+        asset::content_ref(id, "partition_time_axis")?;
+        let grain = match grain {
+            "HOUR" => LocalGrain::Hour,
+            "DAY" => LocalGrain::Day,
+            _ => return Err(Error("INVALID_TIME_WINDOW_GRAIN")),
+        };
+        let anchor = seconds(anchor)?;
+        let preceding = seconds(preceding)?;
+        let window = LocalWindow::containing(grain, anchor, preceding)?;
+        Ok(Self {
+            axis_binding_id: id,
+            grain,
+            anchor_local_seconds: anchor,
+            preceding_grains: preceding,
+            window,
+        })
+    }
+}

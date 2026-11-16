@@ -2,6 +2,25 @@
 #![forbid(unsafe_code)]
 
 mod baseline;
+mod evidence;
+mod evidence_applicability;
+mod evidence_claims;
+mod evidence_coverage;
+mod evidence_io;
+mod evidence_schema;
+mod evidence_selection;
+mod evidence_writer;
+mod performance;
+mod performance_analysis;
+mod performance_coordinator_fixture;
+mod performance_distribution_fixture;
+mod performance_fixture;
+mod performance_handoff_fixture;
+mod performance_mapping_fixture;
+mod performance_planning_fixture;
+mod performance_probability;
+mod performance_startup_fixture;
+mod qualify;
 
 use std::{env, path::PathBuf, process::ExitCode};
 
@@ -11,6 +30,15 @@ fn main() -> ExitCode {
         eprintln!("usage: xtask baseline [--root PATH] [--python EXECUTABLE]");
         return ExitCode::from(2);
     };
+    if command == "evidence" {
+        return qualify::entry(args.collect());
+    }
+    if command == "performance" {
+        return performance::entry(args.collect());
+    }
+    if command == "performance-fixture" {
+        return performance_fixture::entry(args.collect());
+    }
     if command != "baseline" {
         eprintln!("unsupported xtask command: {}", command.to_string_lossy());
         return ExitCode::from(2);

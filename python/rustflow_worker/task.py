@@ -1,0 +1,387 @@
+"""Native-digest-bound execution code, loaded only after EXECUTE_PERMISSION."""
+
+import hashlib
+import importlib
+import struct
+import sys
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .bootstrap import canonical, exact, message_id, require, text
+    from .sdk_handle import load_sdk_handle
+    from .values import decode_value, code_digest
+
+
+def execute_task(channel, binding, task, permission):
+    from contextlib import ExitStack
+
+    with ExitStack() as resources:
+        return _execute_task(channel, binding, task, permission, resources)
+
+
+def _failure_metadata(error, callable_code, source_id, private):
+    """Never inspect exception text, names, notes, causes, locals or repr hooks."""
+    null = {"tag": "null"}
+    fields = dict(
+        kind=text(
+            "PRIVATE_EXCEPTION_SUPPRESSED" if private else "TASK_CONTRACT_FAILURE"
+        ),
+        exception_type=null,
+        captured_source_id=null,
+        source_line=null,
+    )
+    if private:
+        return {"tag": "map", "entries": fields}
+    frame = BaseException.__dict__["__traceback__"].__get__(error, BaseException)
+    line = None
+    while frame is not None:
+        if frame.tb_frame.f_code is callable_code:
+            line = frame.tb_lineno
+        frame = frame.tb_next
+    if line is not None and 0 < line <= 2**32 - 1:
+        name = "USER_EXCEPTION"
+        for exception_type, label in (
+            (AssertionError, "AssertionError"),
+            (AttributeError, "AttributeError"),
+            (ImportError, "ImportError"),
+            (IndexError, "IndexError"),
+            (KeyError, "KeyError"),
+            (NameError, "NameError"),
+            (OSError, "OSError"),
+            (RuntimeError, "RuntimeError"),
+            (TypeError, "TypeError"),
+            (ValueError, "ValueError"),
+            (ZeroDivisionError, "ZeroDivisionError"),
+        ):
+            if type(error) is exception_type:
+                name = label
+                break
+        fields.update(
+            kind=text("USER_EXCEPTION"),
+            exception_type=text(name),
+            captured_source_id=text(source_id),
+            source_line={"tag": "int", "decimal": str(line)},
+        )
+    return {"tag": "map", "entries": fields}
+
+
+def _execute_task(channel, binding, task, permission, resources):
+    import ast
+    import types
+
+    exact(
+        task,
+        {
+            "source_record",
+            "source_utf8",
+            "implementation_identity",
+            "implementation_descriptor",
+            "callable",
+            "input_bindings",
+            "configuration",
+            "permission",
+        }
+        | (
+            {"authoring", "declared_outputs", "runtime_context"}
+            if "authoring" in task
+            else set()
+        )
+        | ({"file_outputs"} if "file_outputs" in task else set())
+        | ({"file_inputs"} if "file_inputs" in task else set())
+        | ({"secret_bindings"} if "secret_bindings" in task else set())
+        | ({"result_reporting"} if "result_reporting" in task else set())
+        | ({"prepared_archive"} if "prepared_archive" in task else set()),
+    )
+    result_reporting = task.get("result_reporting", "RESTRICTIVE_V1")
+    require(result_reporting in ("RESTRICTIVE_V1", "TRUSTED_PYTHON_V1"))
+    sdk: Any = None
+    if "authoring" in task:
+        sdk = resources.enter_context(
+            load_sdk_handle(task["authoring"]).install("worker")
+        )
+    raw = task["source_utf8"].encode("utf-8")
+    record = task["source_record"]
+    exact(record, {"schema_version", "record_type", "record_id", "payload"})
+    require(
+        record["schema_version"] == 1 and record["record_type"] == "source_snapshot"
+    )
+    source = record["payload"]
+    exact(
+        source,
+        {
+            "language",
+            "encoding",
+            "original_digest",
+            "byte_count",
+            "capture_policy_id",
+            "source_blob",
+        },
+    )
+    require(source["language"] == "python" and source["encoding"] == "UTF-8")
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    require(
+        source["source_blob"] == digest
+        and source["original_digest"] == digest
+        and source["byte_count"] == str(len(raw))
+    )
+    canonical_source = canonical(source)
+    domain = b"source_snapshot"
+    preimage = (
+        b"localflow\0"
+        + struct.pack(">HH", 1, len(domain))
+        + domain
+        + struct.pack(">Q", len(canonical_source))
+        + canonical_source
+    )
+    require(
+        record["record_id"]
+        == "source_snapshot:sha256:" + hashlib.sha256(preimage).hexdigest()
+    )
+    tree = ast.parse(task["source_utf8"], filename=record["record_id"], mode="exec")
+    kind, ast_digest = code_digest(tree, task["source_utf8"])
+    descriptor = task["implementation_descriptor"]
+    exact(descriptor, {"kind", "interpreter_identity", "ast_digest"})
+    require(descriptor["kind"] == kind and descriptor["ast_digest"] == ast_digest)
+    body = canonical(descriptor)
+    preimage = (
+        b"localflow\0"
+        + struct.pack(">HH", 1, 11)
+        + b"fingerprint"
+        + struct.pack(">Q", len(body))
+        + body
+    )
+    require(
+        task["implementation_identity"]
+        == "fingerprint:sha256:" + hashlib.sha256(preimage).hexdigest()
+    )
+    exact(task["callable"], {"module", "qualname"})
+    name = task["callable"]["qualname"]
+    require(type(name) is str)
+    decorated = name.endswith(".__wrapped__")
+    name = name[:-12] if decorated else name
+    require(not decorated or sdk is not None)
+    require(
+        type(task["callable"]["module"]) is str
+        and name.isascii()
+        and name.isidentifier()
+    )
+    require(
+        task["input_bindings"] == permission["input_bindings"]
+        and task["input_bindings"]["tag"] == "map"
+    )
+    kwargs = decode_value(task["input_bindings"])
+    require("context" not in kwargs and all(key.isidentifier() for key in kwargs))
+    context = dict(binding, configuration=decode_value(task["configuration"]))
+    runtime = None
+    if decorated:
+        fields = task["runtime_context"]
+        exact(
+            fields,
+            {
+                "run_id",
+                "attempt_id",
+                "segment_id",
+                "task_path",
+                "configuration",
+                "invocation_kind",
+                "mapped_key",
+                "partition_key",
+                "logical_interval",
+            },
+        )
+        for field in ("run_id", "attempt_id", "segment_id", "task_path"):
+            require(
+                fields[field] == {"presence": "PRESENT", "value": text(binding[field])}
+            )
+        require(
+            fields["configuration"]
+            == {"presence": "PRESENT", "value": task["configuration"]}
+        )
+        require(
+            fields["invocation_kind"]
+            == {"presence": "PRESENT", "value": text("MANUAL")}
+        )
+        for field in ("mapped_key", "logical_interval"):
+            require(fields[field] == {"presence": "ABSENT"})
+        if "partition_key" in permission:
+            require(permission["partition_key"]["tag"] == "map")
+            require(
+                fields["partition_key"]
+                == {"presence": "PRESENT", "value": permission["partition_key"]}
+            )
+        else:
+            require(fields["partition_key"] == {"presence": "ABSENT"})
+        runtime = {
+            name: dict(
+                presence=item["presence"],
+                **(
+                    {"value": decode_value(item["value"])}
+                    if item["presence"] == "PRESENT"
+                    else {}
+                ),
+            )
+            for name, item in fields.items()
+        }
+    secrets = {}
+
+    class Secret:
+        __slots__ = ("_bytes",)
+
+        def __init__(self, text):
+            self._bytes = bytearray(text.encode("utf-8"))
+
+        def __repr__(self):
+            return "<secret>"
+
+        def reveal_text(self):
+            require(bool(self._bytes))
+            return self._bytes.decode("utf-8")
+
+        def close(self):
+            self._bytes[:] = b"\x00" * len(self._bytes)
+            self._bytes.clear()
+
+    if "secret_bindings" in task:
+        require(
+            decorated
+            and type(task["secret_bindings"]) is dict
+            and bool(task["secret_bindings"])
+        )
+        frame = channel.receive()
+        exact(frame, {"kind", "binding", "permit_id", "references", "values"})
+        require(
+            frame["kind"] == "SECRET_INPUTS"
+            and frame["binding"] == binding
+            and frame["permit_id"] == permission["committed_permit_id"]
+        )
+        require(
+            frame["references"] == task["secret_bindings"]
+            and type(frame["values"]) is dict
+            and set(frame["values"]) == set(task["secret_bindings"])
+        )
+        for key, reference in task["secret_bindings"].items():
+            exact(reference, {"reference_id", "capability_scope"})
+            require(
+                key not in kwargs
+                and key != "context"
+                and key.isidentifier()
+                and type(frame["values"][key]) is str
+                and bool(frame["values"][key])
+            )
+            secrets[key] = Secret(frame["values"][key])
+        frame["values"].clear()
+        del frame
+        kwargs.update(secrets)
+    status, outputs = 0, []
+    invocation_started = False
+    failure = None
+    try:
+        prepared = {}
+        if task.get("prepared_archive") is not None:
+            require(sdk is not None)
+            from flow_sdk._prepared import install
+
+            prepared = resources.enter_context(
+                install(
+                    task["source_utf8"],
+                    record["record_id"],
+                    task.get("prepared_archive"),
+                )
+            )
+        module = types.ModuleType("rustflow_captured")
+        module.__file__ = record["record_id"]
+        sys.modules[module.__name__] = module
+        exec(
+            compile(tree, record["record_id"], "exec", dont_inherit=True),
+            module.__dict__,
+        )
+        selected_module = task["callable"]["module"]
+        require(selected_module == "rustflow_captured" or selected_module in prepared)
+        selected = sys.modules.get(selected_module)
+        if selected is None and selected_module in prepared:
+            # A retained callable need not have been imported by entry-module
+            # top-level code. Resolve only this already-authorized prepared
+            # module; the exact archive/loader/code-origin checks still apply.
+            selected = importlib.import_module(selected_module)
+        if selected is None:
+            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
+        module = selected
+        function = module.__dict__.get(name)
+        if function is None:
+            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
+        if decorated:
+            require(type(function) is sdk.Task)
+            function = function.__wrapped__
+        if (
+            not isinstance(function, types.FunctionType)
+            or function.__module__ != module.__name__
+            or function.__qualname__ != name
+        ):
+            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
+        if selected_module == "rustflow_captured":
+            require(function.__code__.co_filename == record["record_id"])
+        else:
+            import zipimport
+
+            if module.__spec__ is None:
+                raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
+            require(
+                isinstance(module.__loader__, zipimport.zipimporter)
+                and module.__loader__.archive == prepared[selected_module]
+                and function.__code__.co_filename == module.__spec__.origin
+            )
+        callable_code = function.__code__
+        invocation_started = True
+        if decorated:
+            outputs = sdk._invoke(
+                module,
+                name,
+                kwargs,
+                binding,
+                context["configuration"],
+                task.get("file_outputs"),
+                task.get("file_inputs"),
+                runtime,
+                secrets,
+                result_reporting,
+            )
+        else:
+            require(function(context, **kwargs) is None)
+    except BaseException as error:
+        if invocation_started:
+            failure = _failure_metadata(
+                error,
+                callable_code,
+                record["record_id"],
+                bool(task.get("secret_bindings")),
+            )
+        print("TASK_FAILED", file=sys.stderr)
+        status, outputs = 1, []
+    finally:
+        for secret in secrets.values():
+            secret.close()
+        secrets.clear()
+    entries = {
+        "outcome": text("SUCCEEDED" if status == 0 else "FAILED"),
+        "output_slots": {"tag": "list", "items": outputs},
+        "effect_intent_ids": {"tag": "list", "items": []},
+        "diagnostic_id": {"tag": "null"},
+    }
+    if failure is not None:
+        entries["failure"] = failure
+    channel.send(
+        dict(
+            binding,
+            major=1,
+            minor=0,
+            type="COMPLETION_PROPOSED",
+            sequence="1",
+            message_id=message_id(binding["channel_id"], "WORKER_TO_PARENT", 1),
+            payload={
+                "tag": "map",
+                "entries": entries,
+            },
+        )
+    )
+    channel.socket.close()
+    return status

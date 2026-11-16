@@ -1,0 +1,14 @@
+{
+  "report_words": 14131,
+  "major_sections": 20,
+  "workloads": 24,
+  "proposed_changes": 24,
+  "primary_web_references": 28,
+  "illustrative_python_syntax": "PARSES_ONLY_NOT_IMPLEMENTED",
+  "illustrative_yaml_blocks_parsed": 2,
+  "reference_model_tests": 15,
+  "reference_model_failures": 0,
+  "reference_model_errors": 0,
+  "dangling_reference_ids": [],
+  "validation_limitations": "Structural document checks and bounded independent semantic models only; not approval of all architectural claims or native product qualification."
+}

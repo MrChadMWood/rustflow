@@ -1,0 +1,38 @@
+{
+  "type": "research_design_package",
+  "excluded_from_self_hash": [
+    "package_manifest.json"
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 1260,
+      "sha256": "af065fe9fcd7e772f4935603969bc22e20e3191cd9cd5c4a45d3903b908d01ab"
+    },
+    {
+      "path": "Rustflow_Full_Release_DataOps_Architecture_Report.md",
+      "bytes": 109743,
+      "sha256": "eff9e4d79194b1f0c9fcd3067a4f865e409213bd37285b8fc1832ef902ba1e89"
+    },
+    {
+      "path": "baseline_audit.json",
+      "bytes": 1656,
+      "sha256": "cb8c07c73c178ae4da736e94710552bbe983c5a02c35d9128d1f24f1231c7d25"
+    },
+    {
+      "path": "reference_models.py",
+      "bytes": 11278,
+      "sha256": "dec54beeb65e517f0697261c24735a080d1e58f4ec1257afc65af8770648c31e"
+    },
+    {
+      "path": "reference_results.json",
+      "bytes": 983,
+      "sha256": "f74e48ab18e74cd9c72efeaf42633ae7955e5d2bc9beb8003213f234212725c7"
+    },
+    {
+      "path": "report_validation.json",
+      "bytes": 537,
+      "sha256": "1310a7373a1e1206540f420e9975c5dccd67d6bbfa571e550ce31db3780ad4d0"
+    }
+  ]
+}

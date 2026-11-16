@@ -1,0 +1,37 @@
+{
+  "scope": "Python first field gates only; NOT native qualification",
+  "results": [
+    {
+      "worker": "task.py",
+      "frame": "ordinary",
+      "observed": "ACCEPTED",
+      "expected": "ACCEPTED",
+      "matched": true,
+      "detail": "Stopped before any SDK load or execution"
+    },
+    {
+      "worker": "task.py",
+      "frame": "provider",
+      "observed": "REJECTED",
+      "expected": "REJECTED",
+      "matched": true,
+      "detail": "{\"missing\": [], \"extra\": [\"driver_artifact_digest\", \"driver_authorization\"]}"
+    },
+    {
+      "worker": "provider_task.py",
+      "frame": "provider",
+      "observed": "ACCEPTED",
+      "expected": "ACCEPTED",
+      "matched": true,
+      "detail": "Stopped before any SDK load or execution"
+    },
+    {
+      "worker": "provider_task.py",
+      "frame": "ordinary",
+      "observed": "REJECTED",
+      "expected": "REJECTED",
+      "matched": true,
+      "detail": "{\"missing\": [\"driver_artifact_digest\", \"driver_authorization\"], \"extra\": []}"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "scope": "INTERNAL_TRUSTED_BUILDER_CANDIDATE",
+  "implementation": "cpython",
+  "version": [
+    3,
+    13,
+    15
+  ],
+  "abi": "cpython-313-x86_64-linux-gnu",
+  "interpreter_digest": "sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f",
+  "closure_status": "OPAQUE_NONCACHEABLE"
+}

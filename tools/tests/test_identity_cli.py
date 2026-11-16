@@ -108,9 +108,39 @@ class NativeIdentity(unittest.TestCase):
             raw = (ROOT / destination).read_bytes()
             source = (ROOT / binding['source']).read_bytes()
             if 'adaptation' in binding:
-                self.assertEqual(destination, 'schemas/records.schema.json')
-                self.assertEqual(binding['adaptation'], 'docs/decisions/genesis-candidate-null-context.md')
+                if destination == 'schemas/record-domains.json':
+                    self.assertEqual(binding['adaptation'], 'docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md')
+                    original = json.loads(source)
+                    successor = json.loads(raw)
+                    self.assertEqual(successor['content_domains'][:len(original['content_domains'])], original['content_domains'])
+                    self.assertEqual(successor['event_domains'], original['event_domains'])
+                elif destination == 'schemas/message-payload-contracts.json':
+                    self.assertEqual(binding['adaptation'],'docs/decisions/RF-SDK-FIRST-002/PARTITION_INVOCATION.md')
+                    successor = json.loads(raw)
+                    self.assertEqual(successor['messages']['EXECUTE_PERMISSION'].pop('optional_field_types'),{'partition_key':'map'})
+                    self.assertEqual(successor['messages']['COMPLETION_PROPOSED'].pop('optional_field_types'),{'failure':'map'})
+                    self.assertEqual(successor,json.loads(source))
+                else:
+                    self.assertEqual(destination, 'schemas/records.schema.json')
+                    self.assertEqual(binding['adaptation'], 'docs/decisions/genesis-candidate-null-context.md')
+                    self.assertEqual(binding['successor_adaptations'],[
+                        'docs/decisions/RF-DATAOPS-001/output-set-schema-adaptation.md',
+                         'docs/decisions/RF-DATAOPS-001/PROVIDER_OPERATION_CORRECTION.md',
+                         'docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md',
+                         'docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md',
+                         'docs/decisions/RF-SDK-FIRST-002/PERSISTENT_PUBLICATION.md',
+                          'docs/decisions/RF-SDK-FIRST-002/ASSET_AUTHORING.md',
+                           'docs/decisions/RF-SDK-FIRST-002/PARTITION_RELATIONS.md',
+                           'docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md',
+                           'docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md',
+                            'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md',
+                            'docs/decisions/RF-SDK-FIRST-002/MAPPED_DATA_INPUTS.md',
+                             'docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md',
+                             'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md'])
+                    self.assertTrue(all((ROOT/path).is_file() for path in binding['successor_adaptations']))
                 self.assertEqual(hashlib.sha256(source).hexdigest(), binding['source_sha256'])
+                for path, digest in binding.get('adaptation_inputs', {}).items():
+                    self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
                 self.assertTrue((ROOT / binding['adaptation']).is_file())
             else:
                 self.assertEqual(raw, source)

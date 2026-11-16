@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "fixture_kind": "PB14_REFERENCE_BYTES_NOT_NATIVE_DURABLE_HANDOFF",
+  "definition": {
+    "sizes_bytes": [
+      1048576,
+      5368709120
+    ],
+    "block_bytes": 65536,
+    "word_bytes": 32,
+    "word": "SHA256_DOMAIN_NUL_LE_U64_BLOCK_ORDINAL",
+    "domain": "rustflow-pb14-reference-v1",
+    "word_repetitions": 2048,
+    "compressible_pattern": true,
+    "writer": "CREATE_ONLY_FULL_LOGICAL_WRITES_FSYNC_FILE_AND_DIRECTORY",
+    "verification": "REOPEN_SIZE_TYPE_OWNER_LINK_PATTERN_FULL_DIGEST_AND_FSTAT_STABILITY",
+    "generator_payload_buffer_bound_bytes": 65536,
+    "verifier_payload_buffer_bound_bytes": 131072,
+    "native_lifecycle": "NOT_RUN",
+    "native_durable_reference": "NOT_RUN",
+    "single_pass_optimization": "NOT_RUN"
+  },
+  "source_files": [
+    {
+      "path": "benchmarks/artifacts/reference.py",
+      "sha256": "9f14983795b5f5cfa0abd3841c4b25dc8d2d7b3fcaba65cbeed82df98c52471e",
+      "size_bytes": 11962
+    },
+    {
+      "path": "benchmarks/fixtures/handoff-v1.md",
+      "sha256": "3d9ef24ceee3b6e998a00a733a7d2405437a920bd7b7f04f08b5d12ea0678f02",
+      "size_bytes": 2699
+    },
+    {
+      "path": "tests/fixtures/process_tree/handoff_mutator.py",
+      "sha256": "8c8f37e072b5d33559f3ed0b76bf010f62c88c3b83cb7aae35835bcf8fe047b2",
+      "size_bytes": 359
+    },
+    {
+      "path": "tools/prepare_handoff_fixture.py",
+      "sha256": "b26f7600c7e4fa0c5c085d31513d65a5bb79e9455e7dcaa180233bcd7ad3207c",
+      "size_bytes": 2194
+    }
+  ],
+  "native_handoff_qualified": false,
+  "performance_qualified": false,
+  "fixture_identity": "fixture:sha256:1b085111274daeb193c6310db7c26c9f9aa88e415ee9f93339fc955f8b5562ed"
+}

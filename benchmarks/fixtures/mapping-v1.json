@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "fixture_kind": "PB05_FINITE_ASCII_KEY_SPOOL_NOT_NATIVE_LIFECYCLE",
+  "definition": {
+    "row_bytes": 8,
+    "key_encoding": "ASCII_K_PLUS_7_DECIMAL_DOMAIN_0_999999",
+    "maximum_rows": "1000000",
+    "strata": [
+      "0",
+      "1",
+      "100",
+      "10000",
+      "1000000"
+    ],
+    "variants": [
+      "ORDERED",
+      "REVERSED",
+      "LATE_DUPLICATE",
+      "CROSS_PRODUCT",
+      "EXPLICIT_CONTROL"
+    ],
+    "cross_product_dimensions": [
+      "1000",
+      "1000"
+    ],
+    "index_bytes": 125000,
+    "payload_buffer_bound_bytes": 65536,
+    "source_order": "FILE_ROW_ORDINAL",
+    "duplicate_lookup": "DISCLOSED_BOUNDED_SECOND_READ",
+    "native_lifecycle": "NOT_RUN",
+    "arbitrary_typed_keys": "NOT_QUALIFIED"
+  },
+  "source_files": [
+    {
+      "path": "benchmarks/mapping/reference.py",
+      "sha256": "f0ee7af46f8bbab1bf4f83222a3cccec33b9840797a86a33caf4958e5ffec455",
+      "size_bytes": 15910
+    },
+    {
+      "path": "benchmarks/fixtures/mapping-v1.md",
+      "sha256": "d8ce658efd313cd6def9d9ba719d8a03c94cbde78dddb8802cff5703c0d1e208",
+      "size_bytes": 3139
+    },
+    {
+      "path": "tools/prepare_mapping_fixture.py",
+      "sha256": "804b128e68c2b9ac8eb99dbadf7d9f564df6b69e5e5748e63d8a09d652341309",
+      "size_bytes": 2057
+    }
+  ],
+  "native_mapping_qualified": false,
+  "performance_qualified": false,
+  "fixture_identity": "fixture:sha256:b4b79f17b6dbfdc16d119ce7a62d3935bbe4e27143c772e6d386821aaefe36b2"
+}

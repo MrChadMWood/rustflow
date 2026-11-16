@@ -1,0 +1,75 @@
+# Agent workflow for this full-release implementation
+
+## Purpose
+
+Preserve the agent's good boundary testing and honest evidence while removing artificial source-size work and unnecessary repeated preparation. This is an execution policy for the existing project, not another framework to implement or a requirement to install a plugin.
+
+## Start and continuation
+
+Read `AGENTS.md`, the short current handoff in `todo.md`, this amendment's `ADOPTION.md`, and the active task through `python3 -B tools/project.py task TASK_ID --tests`. Read the precise affected baseline sections and the relevant engineering contract. Do not reread the complete old session or the 110 KB research report every loop; follow their specific references when needed.
+
+Inspect live files before trusting the archive review's cut. Completed named-output work may have advanced. Preserve and use its evidence instead of replaying already-established red tests. A new source change or new requirement does require an appropriate new test; do not fake a red run for behavior that already exists.
+
+Only root `todo.md` holds live task states. A useful handoff contains the active task, one next action, source cut, current changes, meaningful test outcomes, blockers and evidence links. Historical paragraphs belong in retained history documents, not in repeated multi-kilobyte status lines. Move them verbatim with provenance before shortening the live file; retain all task rows and evidence references.
+
+## Choose a coherent unit of work
+
+A unit is a behavior or cross-boundary contract that a reviewer can accept or reject independently: complete output-set semantics, the SDK package protocol, or cursor/demand atomicity. It is not every helper extraction, nor an entire orchestrator rewrite.
+
+Implement common semantics once. Baseline and DX task joins identify shared work. Do not finish a restricted obsolete implementation to obtain a checkbox and then rebuild it for assets. A baseline task can remain open while an extension implements a shared prerequisite; keep both statuses truthful and close each only against its own exit.
+
+Before editing, identify the affected public path, model, store transaction, worker/provider boundary, tests and fixtures. Search direct and indirect callers across `crates/`, `python/`, `tools/tests/` and active fixture producers. An SDK-private helper may still be called by the worker or an attack fixture.
+
+## Three verification modes
+
+| Mode | When | Required behavior | Claims allowed |
+|---|---|---|---|
+| Developer iteration | During a coherent change | Retain initial meaningful red/negative controls; use prepared tools and incremental builds; run focused unit and affected physical-boundary tests | Exactly the named tests and source tested |
+| Integration checkpoint | Stable coherent boundary | Complete affected SDK/native/store/security/parity suites; format/lint/schema/dependency checks; fresh fixture state and retained failures | That integrated scope, not all product support |
+| Task/release qualification | Declared task/profile exit or final gate | Required clean locked/offline build, complete applicable suites, actual process/store/provider/platform observations, independent review where required, exact source/build/profile bindings | Only the qualified exit and profile |
+
+Cargo's incremental cache is a legitimate developer optimization; it is not evidence of a clean build. Do not rerun every 18-minute developer suite after a docstring or one-line helper edit. Conversely, do not avoid a full required suite because a small test passed. A changed security, persistence or IPC boundary triggers its complete affected boundary suite promptly, not only at final release.
+
+Reuse build artifacts, never unsafely reuse mutable test state or assume a provider interaction passed because it passed before. Tests involving time, process death, real storage, permissions or remote state run against fresh controlled fixtures. Clean qualification remains distinct. If test selection cannot determine the affected boundary confidently, use the broader suite and record that rationale once.
+
+After a failure, retain the result and reproduce it narrowly. Classify product bug, fixture drift, environment/precondition, interruption or unknown. Repair the correct thing without weakening the intended assertion. A user-aborted test command is INTERRUPTED/INCOMPLETE, not PASS or an agent hang. A failure after an obsolete private-helper monkeypatch needs proof that the revised attack still reaches and exercises the native boundary.
+
+## Evidence without recursive paperwork
+
+Use one generic test runner/receipt format per verification mode, not a bespoke recorder, review essay and source manifest for every tiny feature. Refactor the current recorder gradually; retain old records unchanged.
+
+Record three explicit source scopes:
+
+1. **Product/build closure:** Actual code, manifests, lockfiles, generated source inputs, embedded schemas/policies, compiler configuration and vendored dependencies consumed by that build. Include native `include_str!` inputs and embedded SDK assets. Do not guess the closure from file extensions alone.
+2. **Verification closure:** Test/harness code, fixtures, profile/protocol definitions and any historical evidence files the current tests actually read. Do not blanket-exclude `qualification/` when a governance test uses an input there.
+3. **Control snapshot:** Active plan/amendment references, ledger cut and operator decisions. Bind what guided the work without treating every subsequent prose-only handoff as a different executable.
+
+Hash each closure once per stable scope; reuse immutable manifest references when unchanged. Record explicit additions/removals. Preserve source binding and provenance, not the accidental property that every historical log recursively becomes a build input. A new scope format creates a new versioned receipt; it does not retroactively reseal prior evidence.
+
+Keep commands, exit outcomes, test census, key negative controls, logs/manifests and limitations. Write a concise review explaining consequential invariants and uncovered risks. Do not manually reformat thousands of hashes or narrate each successful shell command. Never count metadata validation as runtime correctness.
+
+## Readability and performance
+
+Do not remove whitespace, comments, type annotations or public signature clarity merely to fit the current SDK transfer cap. LF-DX003 exists to replace that cap with a sound package boundary. Until its versioned protocol is ready, preserve the old protocol for its existing scope rather than adding bypasses.
+
+Optimize measured code paths, not token counts or arbitrary source-file bytes. Keep focused modules and literal names. Do not add long-lived processes, silent ambient caches, out-of-process services or separate schedulers to hide startup cost. Bounded package loading, passive compiled definitions, sparse state and incremental indexes should carry the performance goals.
+
+## Git and ownership
+
+Keep the live implementation in the current root so the owner's archive command continues to include it. Preserve dirty/staged user work, current index and all historical qualified worktrees. No `reset --hard`, `clean -fdx`, forced checkout, bulk stash, history rewrite or automatic worktree pruning.
+
+Use `tools/checkpoint_snapshot.py` only after inspecting its contract. It expects a new clean registered worktree at the same base HEAD and rejects source deletions. On the live machine, preserve its intended exclusions and the external raw evidence referenced by receipts. The review archive's intentionally missing raw/target paths are not a reason to change the live index.
+
+At a coherent checkpoint, review the exact owned source set and create the existing isolated checkpoint with the configured identity. Do not blindly stage the mixed main index or cherry-pick all old checkpoint branches. A later consolidation can be done deliberately from actual ancestry and content, not as a prerequisite bureaucracy before every feature.
+
+Do not run another writer against the same source while collecting a source-bound qualification snapshot. Keep developer builds in distinct target directories when needed. Record source changes during tests honestly; do not mutate an old receipt to make it pass.
+
+## Autonomy and escalation
+
+The owner has approved the full-release direction. Continue through ready tasks without requesting routine implementation permission, re-proposing the architecture every loop or recreating the plan. Use ordinary repository tools; no dependency on a plugin or external agent framework is required.
+
+A real blocked boundary does not halt unrelated ready work. Record the exact unmet condition, next safe action and scope affected. Only destructive actions, new costs/external access, genuine unresolved operator choices or changes to non-amended safety/release guarantees require a new owner decision. Never invent credentials, benchmark approvals, independent reviewer identity, supported platforms or license text.
+
+With a fresh reviewer/subagent available, use it at critical semantic/store/security/publication boundaries, not for every small edit. Without one, label the review self-review and keep the required independent gate open. Do not simulate independence by renaming the same implementing agent's pass.
+
+A final handoff should state what works, what is incomplete, what actually ran, any retained failures and the next concrete action. Avoid a large generic checklist repeated from the previous turn.

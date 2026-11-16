@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:candidate:config-request:1",
+  "title": "Literal CFG-1 candidate request; native semantic validation remains required",
+  "type": "object",
+  "required": ["schema_version", "schema", "layers", "invocation_overrides"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "schema": {"$ref": "#/$defs/structural_schema"},
+    "layers": {
+      "type": "array", "minItems": 6, "maxItems": 6,
+      "prefixItems": [
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "engine"}}}]},
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "component"}}}]},
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "project"}}}]},
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "dag"}}}]},
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "task"}}}]},
+        {"allOf": [{"$ref": "#/$defs/layer"}, {"properties": {"layer": {"const": "invocation"}}}]}
+      ]
+    },
+    "invocation_overrides": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "schema_defaults": {
+      "type": "object", "required": ["layer", "source_id", "pointer"], "additionalProperties": false,
+      "properties": {"layer": {"enum": ["engine", "component"]}, "source_id": {"type": "string", "minLength": 1}, "pointer": {"type": "string"}},
+      "description": "Explicit annotation lowering before the named defaults layer's supplied values; caller-declared origin, not registered authority. Without this descriptor native rejects default annotations."
+    }
+  },
+  "$defs": {
+    "layer": {
+      "type": "object", "required": ["layer", "source_id", "pointer", "values"], "additionalProperties": false,
+      "properties": {
+        "layer": {"enum": ["engine", "component", "project", "dag", "task", "invocation"]},
+        "source_id": {"type": "string", "minLength": 1},
+        "pointer": {"type": "string"},
+        "values": {"type": "object", "required": ["tag", "entries"], "additionalProperties": false,
+          "properties": {"tag": {"const": "map"}, "entries": {"type": "object"}}}
+      }
+    },
+    "structural_schema": {
+      "type": "object", "required": ["type"], "additionalProperties": false,
+      "properties": {
+        "$schema": {"const": "https://json-schema.org/draft/2020-12/schema"},
+        "type": {"oneOf": [{"$ref": "#/$defs/type_name"}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/type_name"}}]},
+        "properties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/structural_schema"}},
+        "required": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "additionalProperties": {"const": false},
+        "items": {"$ref": "#/$defs/structural_schema"},
+        "title": {"type": "string"}, "description": {"type": "string"}, "default": {}
+      },
+      "description": "Native validates keyword/type compatibility, closed maps, required membership, pointers and tagged values. Default annotations require explicit schema_defaults lowering; their plain JSON values use the bounded structural JSON subset. Enum/const, numeric/string/array bounds and references remain unsupported."
+    },
+    "type_name": {"enum": ["null", "boolean", "integer", "number", "string", "array", "object"]}
+  }
+}

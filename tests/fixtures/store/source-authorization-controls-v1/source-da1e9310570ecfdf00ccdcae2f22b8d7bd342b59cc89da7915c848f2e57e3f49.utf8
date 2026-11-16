@@ -1,0 +1,6 @@
+from flow_sdk import DAG,task
+@task(task_id='same')
+def unit(): raise RuntimeError('task must not execute')
+with DAG('duplicate') as workflow:
+    unit()
+    unit()

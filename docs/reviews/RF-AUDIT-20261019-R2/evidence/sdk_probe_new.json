@@ -1,0 +1,63 @@
+[
+  {
+    "root": "/mnt/data/rustflow_followup_work/new/RustFlow/rustflow",
+    "python": "3.13.5",
+    "scope": "SDK only; no native admission or publication",
+    "probes": [
+      {
+        "name": "failed_call_atomicity",
+        "error": "UNSUPPORTED_AUTHORING_CODEC",
+        "recorded_tasks_after_failure": [
+          "produce"
+        ],
+        "edges_after_failure": [
+          {
+            "from_task": "produce",
+            "to_task": "consume",
+            "kind": "DATA",
+            "output_name": "result",
+            "input_name": "a"
+          }
+        ],
+        "orphan_edges": [
+          {
+            "from_task": "produce",
+            "to_task": "consume",
+            "kind": "DATA",
+            "output_name": "result",
+            "input_name": "a"
+          }
+        ],
+        "occurrences_after_failure": {
+          "('produce',)": 1,
+          "('consume',)": 1
+        },
+        "subsequent_valid_call_path": "consume_2",
+        "finding_reproduced": true
+      },
+      {
+        "name": "authoring_capacity",
+        "completed_calls": 1024,
+        "attempted_calls": 1025,
+        "error": "AUTHORING_RESOURCE_LIMIT",
+        "finding_reproduced": true
+      },
+      {
+        "name": "imported_task_declaration",
+        "task_module": "audit_tasks",
+        "entry_module": "different_entry_module",
+        "result": "UNSUPPORTED_PYTHON_CALLABLE",
+        "finding_reproduced": true
+      },
+      {
+        "name": "public_decorator_signature",
+        "signature": "(function=None, **options)"
+      },
+      {
+        "name": "ordinary_credential_task_useful_result",
+        "result": "UNSUPPORTED_AUTHORING_CODEC",
+        "finding_reproduced": true
+      }
+    ]
+  }
+]

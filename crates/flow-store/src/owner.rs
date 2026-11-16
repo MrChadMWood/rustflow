@@ -36,6 +36,29 @@ impl Owner {
 }
 
 impl ContentGuard {
+    pub fn verify(&self, root: &Root) -> Result<(), Error> {
+        let named = root
+            .open_file("retention.lock", false, false)?
+            .ok_or(Error("CONTENT_GUARD_LOST"))?;
+        let held = rustix::fs::fstat(&self._file).map_err(|_| Error("STORAGE_IO"))?;
+        let current = rustix::fs::fstat(&named).map_err(|_| Error("STORAGE_IO"))?;
+        if held.st_nlink != 1 || (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino) {
+            return Err(Error("CONTENT_GUARD_LOST"));
+        }
+        Ok(())
+    }
+
+    pub fn exclusive(root: &Root) -> Result<Self, Error> {
+        let file = root
+            .open_file("retention.lock", true, false)?
+            .ok_or(Error("INCOMPLETE_WORKSPACE"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(Error("GC_BUSY")),
+            Err(_) => Err(Error("STORAGE_IO")),
+        }
+    }
+
     pub fn shared(root: &Root, create: bool) -> Result<Self, Error> {
         let file = root
             .open_file("retention.lock", create, create)?

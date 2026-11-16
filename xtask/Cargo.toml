@@ -6,5 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Rustflow development gates; not the workflow runtime"
 
+[dependencies]
+flow-model = { path = "../crates/flow-model" }
+serde_json.workspace = true
+rustix.workspace = true
+
 [lints]
 workspace = true

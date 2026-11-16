@@ -1,0 +1,91 @@
+{
+  "artifact_path": "benchmarks/fixtures/startup-v1.json",
+  "definition": {
+    "cache_faults_and_slow_tails": "RETAIN_NO_RETROACTIVE_EXCLUSION",
+    "cache_file_set": "EXECUTABLE_PT_INTERP_SUCCESSFUL_TRACE_SELECTED_REGULAR_FILES",
+    "cache_probe": "BOUNDED_READ_SHA256_OWNER_VISIBLE_MINCORE_SNAPSHOTS",
+    "cache_visibility_unknown": "UNVERIFIABLE_NEVER_WARM_ACCEPTANCE",
+    "cold_regime": "SEPARATE_REAL_CAPABILITY_REQUIRED_NO_GLOBAL_EVICTION",
+    "diagnostics": "ALIASES_JSON_AND_OPTIONAL_OBSERVATION_NEVER_POOLED_PRIMARY",
+    "essential_output": "ALWAYS_REQUIRED",
+    "full_pb01_prerequisites": [
+      "LF-T003",
+      "LF-T008",
+      "LF-T042"
+    ],
+    "implementation_scope": "BEHAVIOR_AND_EXPLORATORY_CACHE_PROBE_NOT_CONFIRMATION_DRIVER",
+    "measured_unit": "PREREGISTERED_RANDOM_ORDER_TWO_FRESH_PROCESS_BLOCK",
+    "primary_commands": [
+      [
+        "--help"
+      ],
+      [
+        "--version"
+      ]
+    ],
+    "primary_format": "HUMAN_UNINSTRUMENTED",
+    "primary_value": "MAXIMUM_PRIMARY_LAUNCH_TO_REAP_NS_PER_BLOCK",
+    "quantity_scope": "PARENT_LAUNCH_TO_REAP_WALL_NS",
+    "required_cleanup": [
+      "WAIT4_REAP",
+      "PIDFD_DEATH",
+      "OUTPUT_EOF",
+      "RECORDED_OWNED_SCRATCH"
+    ]
+  },
+  "fixture_identity": "fixture:sha256:0c14a400430fd124dceed91791081280bd55751122157f84625d33f6f2efe4bd",
+  "fixture_kind": "STARTUP_BUDGET_COMPONENT_NOT_FULL_PB01",
+  "schema_version": 1,
+  "source_files": [
+    {
+      "path": "xtask/src/performance_startup_fixture.rs",
+      "sha256": "fe7618bb65b78e3aa6bc6d2f0206ad5ff27580352d8f0f92d42dfda280c528ae",
+      "size_bytes": 4232
+    },
+    {
+      "path": "benchmarks/fixtures/startup-v1.md",
+      "sha256": "71f1cf93e20f08a4f901e0625ee24094cf0e521e4d1908e99e675935379ffad3",
+      "size_bytes": 3495
+    },
+    {
+      "path": "benchmarks/startup/warm_cache.py",
+      "sha256": "8d8d4562439c707a1aba2ed965b79c440ac68676c49400f9bc214cc89b1ab6f3",
+      "size_bytes": 10798
+    },
+    {
+      "path": "benchmarks/startup/linux_trace.py",
+      "sha256": "917d754fa3336d45033e1381f4e26832ba9d0738ee3c0a8f8549391048fe1ded",
+      "size_bytes": 19343
+    },
+    {
+      "path": "benchmarks/startup/measure.py",
+      "sha256": "0775f4f369253458bb5f57ac1bbd0058180e8f5722dbfb85236bc5dfeeb4ae57",
+      "size_bytes": 22547
+    },
+    {
+      "path": "crates/flow-cli/src/bootstrap.rs",
+      "sha256": "0d88e031f2ce5997f2b13ffe7b3523b3457b94a4ff4f99cf774163fd2f6f978f",
+      "size_bytes": 3202
+    },
+    {
+      "path": "crates/flow-cli/src/main.rs",
+      "sha256": "2df6a186fbac61908f99260432c96e08e123cc05f78874d77ec6963432506972",
+      "size_bytes": 4587
+    },
+    {
+      "path": "crates/flow-cli/src/commands/mod.rs",
+      "sha256": "b76801507976af5e3da89e6af3d44e0bc4cb293f24245235d0ee12681036c79a",
+      "size_bytes": 5770
+    },
+    {
+      "path": "crates/flow-runtime/src/metrics.rs",
+      "sha256": "4bd21dec120ebaeda7f9594aebff58c0067c4bc5916ab45091d9568f7b3905bd",
+      "size_bytes": 3205
+    },
+    {
+      "path": "xtask/src/evidence_io.rs",
+      "sha256": "2081371d0db7576f7173e0b7ec4f0fe392731bd2b5220ce3771dc7754482ca86",
+      "size_bytes": 9651
+    }
+  ]
+}

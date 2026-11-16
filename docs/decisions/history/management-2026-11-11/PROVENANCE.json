@@ -1,0 +1,34 @@
+{
+  "kind": "live-pre-migration-preservation",
+  "date": "2026-11-11",
+  "archive": "RustFlow-20261111backup.tar.gz",
+  "archive_sha256": "e3c092789284d74f904787d60284e2eb7cf921a270ec9c3dafee369bdec9e644",
+  "archive_root": "RustFlow/rustflow",
+  "instruction": "Actual live bytes matched all supplied reviewed hashes. Preserved verbatim before replacement. Archived links resolve against original source_path; old action sequences are superseded by current WORKFLOW.md. No native qualification asserted.",
+  "files": [
+    {
+      "source_path": "AGENTS.md",
+      "source_sha256": "c2db226ffd71d421e367e2fbe50fc725e3342b6995a7620c9b29dbe1829af2c4",
+      "source_bytes": 4043,
+      "preserved_copy": "docs/decisions/history/management-2026-11-11/AGENTS.before.txt"
+    },
+    {
+      "source_path": "docs/decisions/RF-DATAOPS-001/WORKFLOW.md",
+      "source_sha256": "206a15b1213588dc5ffade520cc7c828aa36b01f30fa2d915e3f226fda3582bd",
+      "source_bytes": 9568,
+      "preserved_copy": "docs/decisions/history/management-2026-11-11/WORKFLOW.before.txt"
+    },
+    {
+      "source_path": "todo.md",
+      "source_sha256": "8f2081cde5eaf03e50ff4d27a4d423be64a8542ce07271b2e6ffaf88aba9a133",
+      "source_bytes": 586139,
+      "preserved_copy": "docs/decisions/history/management-2026-11-11/todo.md"
+    }
+  ],
+  "historical_relative_links": "Resolve archived relative links against each recorded original source_path, not their relocated history directory. The originals remain byte-for-byte unchanged.",
+  "captured_at": "2026-11-12T02:50:44.338633+00:00",
+  "checkout": "/home/developer/Projects/RustFlow/rustflow",
+  "head": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+  "index_file_sha256": "9998c037b932f05cd9177f346853aa86f18828f4ce16856046dcde11e1cdc37c",
+  "staged_diff_sha256": "af178d50096c69b2e17b808b1699b217777ac69754520fe1e5e846db11e77100"
+}

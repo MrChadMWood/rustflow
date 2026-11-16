@@ -1,0 +1,117 @@
+{
+  "files": {
+    "format.json": {
+      "sha256": "76e41aad642f89b44daa2a7efe4ac803570bdc8ce39d99ddf9398fd917f4a8f6",
+      "size_bytes": 1218
+    },
+    "init-request.json": {
+      "sha256": "ebbb0e9b69f9725f53a3ccb28523930d7190fc39d981c16c0837cd6b2dfe34e8",
+      "size_bytes": 1200
+    },
+    "metadata.sqlite": {
+      "sha256": "0e929a9aa1cab07a2503c76668bf5d9db9be57c4a5ce126f5d6e9a11ad9a13e1",
+      "size_bytes": 1671168
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-d6bdc95c09867dbd7617828077e5549f4eebfc44d83652a852394580c36fac76.utf8": {
+      "sha256": "d6bdc95c09867dbd7617828077e5549f4eebfc44d83652a852394580c36fac76",
+      "size_bytes": 102
+    }
+  },
+  "generator": "tools/prepare_mapped_store_fixtures.py",
+  "profile": "profiles/candidates/prepared-python-linux.json",
+  "provenance": "Fresh native invocation:3 execution; historical fixtures unchanged",
+  "record_contracts": {
+    "manifest_version": 1,
+    "optional_contracts": {},
+    "record_identity_major": 1,
+    "required_contracts": {
+      "asset-authoring": 1,
+      "asset-graph": 3,
+      "asset-records": 2,
+      "builder-rejection": 1,
+      "construction-members": 1,
+      "core-records": 1,
+      "native-bootstrap": 2,
+      "native-checks": 3,
+      "output-slots": 1,
+      "partition-invocation": 3,
+      "partition-membership": 1,
+      "partition-predecessors": 1,
+      "partition-relations": 1,
+      "partition-time": 2,
+      "partition-window-inputs": 1,
+      "prepared-python": 2,
+      "provider-operation": 2,
+      "publication": 2,
+      "read-projections": 1,
+      "runtime-admission": 3,
+      "source-rejection": 1,
+      "stage-set": 1,
+      "task-completion": 3,
+      "task-context": 3,
+      "workflow-reuse": 1,
+      "workflow-selection": 1
+    }
+  },
+  "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_COVERAGE_FIXTURE",
+  "requests": {
+    "first": {
+      "expected_space_revision_id": "partition_space:sha256:8d5ce0b024a9684b966052f56dbf4e6b2a12d746a846e4cac6a78ec24e88fd2b",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:90e127e27d915bb6978e0351296143c6"
+    },
+    "stale": {
+      "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:90e127e27d915bb6978e0351296143c6"
+    },
+    "complete": {
+      "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:9cd704ae6822aba4ee44a94d757d1bcc"
+    }
+  },
+  "expected": {
+    "first": {
+      "status": "COMPLETE",
+      "assessment_id": "fingerprint:sha256:d9c5d059d1722a7f4487e19efae23fa28c2a7a1749be200a8acf57e0b5730a6e"
+    },
+    "stale": {
+      "status": "INCOMPLETE",
+      "assessment_id": "fingerprint:sha256:a5cbb5d4331bce0fa57acb44b7d5640d41db2ce3d12de3543d4a798757870e15"
+    },
+    "complete": {
+      "status": "COMPLETE",
+      "assessment_id": "fingerprint:sha256:4dae8584a2d8cb2e4e0d7190d436f4af2ba566976dc8f724f1fe94facb30348f"
+    }
+  }
+}

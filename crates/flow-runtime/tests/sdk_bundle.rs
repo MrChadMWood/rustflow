@@ -1,0 +1,82 @@
+//! Real sealed package handles, with no reusable worker or pathname authority.
+use flow_model::{Limits, identity, profile::OperationalProfile};
+use flow_runtime::sdk_bundle::SdkPackage;
+use serde_json::Value;
+use std::io::{Read, Seek, SeekFrom, Write};
+
+fn profile() -> OperationalProfile {
+    flow_model::profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn shipped_package_has_exact_manifest_and_independent_size_budget() {
+    let package = SdkPackage::shipped(&profile()).unwrap();
+    let description = package.description();
+    let manifest = package.manifest();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(
+        manifest["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "flow_sdk/__init__.py",
+            "flow_sdk/_bundle.py",
+            "flow_sdk/_locations.py",
+            "flow_sdk/_native.py",
+            "flow_sdk/_prepared.py",
+            "flow_sdk/authoring.py",
+            "flow_sdk/client.py",
+            "flow_sdk/prepare.py"
+        ]
+    );
+    assert!(description["size_bytes"].as_u64().unwrap() > 16384);
+    assert_eq!(description["bundle_id"], manifest["bundle_id"]);
+    let budget = flow_model::sdk_bundle::SdkBundleBudget {
+        modules: 64,
+        module_bytes: 262144,
+        total_bytes: 1048576,
+        manifest_bytes: 16384,
+        path_bytes: 256,
+    };
+    flow_model::sdk_bundle::SdkBundleManifest::parse(
+        manifest,
+        budget,
+        Limits {
+            bytes: 16384,
+            depth: 32,
+            nodes: 4096,
+            integer_digits: 4096,
+        },
+    )
+    .unwrap();
+    let bytes = package.bytes();
+    assert_eq!(description["sha256"], identity::blob_digest(bytes));
+    assert_eq!(&bytes[..8], b"RFSKD001");
+    let length = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let retained: Value = serde_json::from_slice(&bytes[12..12 + length]).unwrap();
+    assert_eq!(&retained, manifest);
+}
+
+#[test]
+fn sealed_handle_refuses_write_resize_and_seal_removal_with_exact_readback() {
+    let package = SdkPackage::shipped(&profile()).unwrap();
+    let mut file = package.sealed_file().unwrap();
+    assert!(file.write_all(b"changed").is_err());
+    assert!(file.set_len(0).is_err());
+    assert!(file.set_len(package.bytes().len() as u64 + 1).is_err());
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut actual = Vec::new();
+    file.read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, package.bytes());
+    use rustix::fs::{SealFlags, fcntl_add_seals, fcntl_get_seals};
+    let seals = SealFlags::SEAL | SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW;
+    assert_eq!(fcntl_get_seals(&file).unwrap() & seals, seals);
+    assert!(fcntl_add_seals(&file, SealFlags::empty()).is_err());
+}

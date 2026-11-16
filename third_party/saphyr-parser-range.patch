@@ -1,0 +1,11 @@
+--- a/src/scanner.rs
++++ b/src/scanner.rs
+@@ -1772,7 +1772,7 @@
+         }
+ 
+         let mut line_buffer = String::with_capacity(100);
+-        let start_mark = self.mark;
++        // Rustflow range correction: keep the header marker captured above.
+         while self.mark.col == indent && !self.input.next_is_z() {
+             if indent == 0 {
+                 self.input.lookahead(4);

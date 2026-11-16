@@ -83,9 +83,113 @@ def check_manifest(root: Path, name: str = 'PROJECT_MANIFEST.sha256') -> list[st
     return errors
 
 
+CHANGE = Path('docs/decisions/RF-DATAOPS-001')
+
+
+def read_change(root: Path) -> dict | None:
+    """Load an explicitly installed additive contract; never invent approval/evidence."""
+    directory = root / CHANGE
+    if not directory.exists() and not directory.is_symlink():
+        return None
+    local_path(root, CHANGE.as_posix())
+    adoption = json.loads(local_path(root, (CHANGE / 'CHANGE_ADOPTION.json').as_posix()).read_text(encoding='utf-8'))
+    if (adoption.get('schema_version') != 1 or adoption.get('change_id') != 'RF-DATAOPS-001'
+            or adoption.get('status') != 'ADOPTED_FOR_IMPLEMENTATION'):
+        raise ValueError('Invalid or inactive DataOps adoption record')
+    change = json.loads(local_path(root, (CHANGE / 'registry.json').as_posix()).read_text(encoding='utf-8'))
+    if (change.get('schema_version') != 1 or change.get('change_id') != 'RF-DATAOPS-001'
+            or change.get('status_authority') != 'todo.md'):
+        raise ValueError('Invalid DataOps change register')
+    for key in ('tasks', 'acceptance_cases', 'required_selected_baseline_tasks', 'required_change_tasks'):
+        if not isinstance(change.get(key), list):
+            raise ValueError('Invalid DataOps register field: ' + key)
+    if not isinstance(change.get('baseline_additions'), dict):
+        raise ValueError('Invalid baseline additions')
+    case_ids = [row.get('acceptance_id') for row in change['acceptance_cases'] if isinstance(row, dict)]
+    if (len(case_ids) != len(change['acceptance_cases']) or len(set(case_ids)) != len(case_ids)
+            or any(not isinstance(x, str) or not re.fullmatch(r'DX-(?:AT-\d{3}|W\d{2})', x) for x in case_ids)):
+        raise ValueError('Invalid or duplicate DataOps acceptance identity')
+    if change.get('full_release_gate') != 'LF-T048':
+        raise ValueError('The inherited full-release gate must be retained')
+    return change
+
+
 def read_tasks(root: Path) -> list[dict]:
     path = root / BASELINE / 'supporting/work_item_contracts.json'
-    return json.loads(path.read_text(encoding='utf-8'))['tasks']
+    original = json.loads(path.read_text(encoding='utf-8'))['tasks']
+    change = read_change(root)
+    if change is None:
+        return original
+    original_ids = {task['task_id'] for task in original}
+    additional = change['tasks']
+    required_fields = {'task_id', 'title', 'milestone', 'depends_on', 'blocked_by', 'optional',
+                       'acceptance_ids', 'deliverable', 'oracle', 'implementation_surface', 'exit_evidence'}
+    ids = []
+    for task in additional:
+        if (not isinstance(task, dict) or not required_fields.issubset(task)
+                or not isinstance(task['task_id'], str) or not re.fullmatch(r'LF-DX\d{3}', task['task_id'])
+                or task['optional'] is not False):
+            raise ValueError('Invalid full-release DataOps task')
+        ids.append(task['task_id'])
+    if len(set(ids)) != len(ids) or original_ids.intersection(ids):
+        raise ValueError('Duplicate or conflicting DataOps task')
+    if set(change['required_change_tasks']) != set(ids) or len(change['required_change_tasks']) != len(ids):
+        raise ValueError('DataOps full-release task scope is incomplete')
+    if (not set(change['baseline_additions']).issubset(original_ids)
+            or not set(change['required_selected_baseline_tasks']).issubset(original_ids)):
+        raise ValueError('DataOps register references unknown baseline tasks')
+    case_ids = {row['acceptance_id'] for row in change['acceptance_cases']}
+    for task in additional:
+        if (not isinstance(task['depends_on'], list) or not isinstance(task['acceptance_ids'], list)
+                or not task['acceptance_ids'] or not set(task['acceptance_ids']).issubset(case_ids)):
+            raise ValueError('Invalid DataOps dependency or acceptance join: ' + task['task_id'])
+    merged = [dict(task, **({'effective_change_additions': change['baseline_additions'][task['task_id']]}
+                          if task['task_id'] in change['baseline_additions'] else {})) for task in original] + additional
+    by_id = {task['task_id']: task for task in merged}
+    if len(by_id) != len(merged):
+        raise ValueError('Duplicate effective task')
+    pending = {}
+    for task in merged:
+        contribution = task.get('bounded_contribution')
+        if contribution is not None and (
+                not isinstance(contribution, dict)
+                or set(contribution) != {'coordinator', 'scope'}
+                or not isinstance(contribution['coordinator'], str)
+                or contribution['coordinator'] not in by_id
+                or contribution['coordinator'] == task['task_id']
+                or not isinstance(contribution['scope'], str) or not contribution['scope'].strip()):
+            raise ValueError('Invalid bounded contribution contract: ' + task['task_id'])
+        deps = task['depends_on']
+        if len(set(deps)) != len(deps) or not set(deps).issubset(by_id):
+            raise ValueError('Unknown or duplicate effective task prerequisite: ' + task['task_id'])
+        pending[task['task_id']] = set(deps)
+    done = set()
+    while pending:
+        ready = {key for key, deps in pending.items() if deps.issubset(done)}
+        if not ready:
+            raise ValueError('Effective task dependency cycle')
+        done.update(ready)
+        for key in ready:
+            del pending[key]
+    return merged
+
+
+def change_progress_errors(root: Path, rows: dict[str, list[str]]) -> list[str]:
+    """Structural full-scope checks; no test truth or independent approval claims."""
+    change = read_change(root)
+    if change is None:
+        return []
+    errors = []
+    required = change['required_selected_baseline_tasks'] + change['required_change_tasks']
+    for task_id in required:
+        if task_id in rows and rows[task_id][3] == 'NOT_SELECTED':
+            errors.append('DATAOPS_REQUIRED_SCOPE: ' + task_id)
+    gate = rows.get(change['full_release_gate'])
+    if gate and gate[3] == 'DONE':
+        for task_id in required:
+            if task_id not in rows or rows[task_id][3] != 'DONE':
+                errors.append('DATAOPS_RELEASE_INCOMPLETE: ' + task_id)
+    return errors
 
 
 def id_list(text: str) -> list[str]:
@@ -112,16 +216,23 @@ def check_progress(root: Path, tasks: list[dict]) -> list[str]:
     expected = {task['task_id']: task for task in tasks}
     rows: dict[str, list[str]] = {}
     gates: dict[str, list[str]] = {}
+    contributions: dict[str, list[str]] = {}
     for line in text.splitlines():
         if not line.startswith('|'):
             continue
         fields = [value.strip() for value in line.strip().strip('|').split('|')]
-        if fields and re.fullmatch(r'LF-T\d{3}', fields[0]):
+        if fields and re.fullmatch(r'LF-(?:T|DX)\d{3}', fields[0]):
             task_id = fields[0]
             if len(fields) != 8 or task_id in rows:
                 errors.append('PROGRESS_ROW: malformed or duplicate ' + task_id)
             else:
                 rows[task_id] = fields
+        elif fields and fields[0].startswith('LOCAL:'):
+            task_id = fields[0].removeprefix('LOCAL:')
+            if len(fields) != 6 or task_id in contributions:
+                errors.append('PROGRESS_CONTRIBUTION_ROW: ' + task_id)
+            else:
+                contributions[task_id] = fields
         elif fields and re.fullmatch(r'(?:B\d{2}|PSC-\d{3})', fields[0]):
             if len(fields) != 3 or fields[0] in gates:
                 errors.append('PROGRESS_GATE: malformed or duplicate ' + fields[0])
@@ -177,6 +288,17 @@ def check_progress(root: Path, tasks: list[dict]) -> list[str]:
                 except (OSError, UnicodeError, ValueError):
                     errors.append('PROGRESS_RECEIPT_JSON: ' + task_id)
     active = headers.get('Active task')
+    # Local contributions are explicitly bounded work, separate from task start
+    # readiness and full-task exits. They never bypass prerequisite checks above.
+    for task_id, fields in contributions.items():
+        _, coordinator, scope, inputs, evidence, state = fields
+        permission = expected.get(task_id, {}).get('bounded_contribution', {})
+        if (not permission or coordinator != permission.get('coordinator')
+                or scope != permission.get('scope') or coordinator != active
+                or coordinator not in rows or rows[coordinator][3] != 'IN_PROGRESS'
+                or state != 'IN_PROGRESS' or not evidence_file(root, inputs)
+                or not evidence_file(root, evidence)):
+            errors.append('PROGRESS_CONTRIBUTION: ' + task_id)
     milestone = headers.get('Active milestone')
     in_progress = [task_id for task_id, row in rows.items() if row[3] == 'IN_PROGRESS']
     if in_progress and active not in in_progress:
@@ -188,6 +310,7 @@ def check_progress(root: Path, tasks: list[dict]) -> list[str]:
         errors.append('PROGRESS_ACTIVE: unknown or absent active task')
     elif milestone != expected[active]['milestone'] or rows[active][3] in {'DONE', 'NOT_SELECTED'}:
         errors.append('PROGRESS_ACTIVE: mismatched milestone or completed/excluded task')
+    errors.extend(change_progress_errors(root, rows))
     return errors
 
 
@@ -245,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument('--delivery', action='store_true', help='also enforce the unchanged full delivery file set')
     commands.add_parser('check-progress', help='read-only structural checks on the writable todo.md')
     commands.add_parser('baseline', help='verify frozen baseline and sources independently of live task state')
-    task = commands.add_parser('task', help='show the exact baseline contract for one task')
+    task = commands.add_parser('task', help='show the effective baseline or adopted-change contract for one task')
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
     commands.add_parser('test-baseline', help='run all inherited reference tests; skips exit nonzero')
@@ -275,12 +398,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'task':
             matches = [task for task in tasks if task['task_id'] == args.task_id]
             if len(matches) != 1:
-                raise ValueError('Unknown or duplicate baseline task: ' + args.task_id)
-            report = {'contract_source': (BASELINE / 'supporting/work_item_contracts.json').as_posix(),
+                raise ValueError('Unknown or duplicate effective task: ' + args.task_id)
+            report = {'contract_source': ((CHANGE / 'registry.json').as_posix() if args.task_id.startswith('LF-DX')
+                                           else (BASELINE / 'supporting/work_item_contracts.json').as_posix()),
                       'live_status_source': 'todo.md', 'contract': matches[0]}
+            direction = 'docs/decisions/RF-SDK-FIRST-002/DECISION.md'
+            if (root / direction).is_file():
+                report['effective_supersession'] = {
+                    'decision': direction,
+                    'scope': 'SDK-first external interaction and explicit trusted ordinary-Python results; retained native semantics and selected support obligations remain.',
+                    'historical_contract_notice': 'Read this decision before interpreting older provider-only prose in any joined contract or acceptance row.',
+                }
+            if matches[0].get('effective_change_additions'):
+                report['additional_contract_source'] = (CHANGE / 'registry.json').as_posix()
             if args.tests:
                 with (root / BASELINE / 'acceptance_tests_FINAL.csv').open(newline='', encoding='utf-8') as stream:
                     all_cases = list(csv.DictReader(stream))
+                change = read_change(root)
+                if change is not None:
+                    all_cases.extend(change['acceptance_cases'])
                 id_field = 'acceptance_id'
                 if all_cases and id_field not in all_cases[0]:
                     raise ValueError('The baseline acceptance register no longer uses the expected acceptance_id field')
@@ -292,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         errors = [] if args.command == 'baseline' else check_progress(root, tasks)
         report = {'scope': 'DEVELOPER_WORKSPACE_STRUCTURE_ONLY', 'errors': errors,
-                  'product_qualification': 'NOT_RUN'}
+                  'product_qualification': 'NOT_RUN', 'effective_task_count': len(tasks)}
         if args.command in {'verify', 'baseline'}:
             errors.extend(baseline_errors(root))
             if args.command == 'verify' and args.delivery:

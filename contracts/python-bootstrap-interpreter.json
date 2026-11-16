@@ -1,0 +1,13 @@
+{
+  "scope": "INTERNAL_PREPARED_PYTHON_BOOTSTRAP_CANDIDATE",
+  "implementation": "cpython",
+  "version": [
+    3,
+    13,
+    15
+  ],
+  "interpreter_sha256": "8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f",
+  "prepared_entry": ".venv-dev/bin/python",
+  "runtime_library_and_stdlib_qualification": "NOT_COMPLETE",
+  "support_and_distribution_clearance": "NOT_RUN"
+}

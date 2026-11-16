@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped workflow-expansion-collection-data:1 input selection",
+  "description": "Shape only. Native scope, complete family membership, historical cut, Result proofs, limits and execution authority are independently authenticated.",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "WORKFLOW_EXPANSION_COLLECTION:1"},
+    "producer_command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "output_name": {"type": "string", "minLength": 1},
+    "seal_id": {"type": "string", "pattern": "^expansion:sha256:[0-9a-f]{64}$"},
+    "family_sequence": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "family_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "required": ["kind", "producer_command_id", "output_name", "seal_id", "family_sequence", "family_digest"],
+  "additionalProperties": false
+}

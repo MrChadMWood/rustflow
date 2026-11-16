@@ -1,0 +1,201 @@
+{
+  "sdk_cap": [
+    {
+      "path": "crates/flow-runtime/src/python_builder.rs",
+      "line": 330,
+      "text": "        if SDK.len() > 16384 {"
+    },
+    {
+      "path": "crates/flow-runtime/src/python_worker.rs",
+      "line": 23,
+      "text": "pub(crate) const AUTHORING_SOURCE: &str = include_str!(\"../../../python/flow_sdk/authoring.py\");"
+    },
+    {
+      "path": "crates/flow-runtime/src/python_worker.rs",
+      "line": 26,
+      "text": "    if AUTHORING_SOURCE.len() > 16384 {"
+    },
+    {
+      "path": "crates/flow-runtime/src/python_worker.rs",
+      "line": 30,
+      "text": "    let mut remaining = AUTHORING_SOURCE;"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 69,
+      "text": "    def exact(self, count, deadline):"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 71,
+      "text": "        while len(data) < count:"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 75,
+      "text": "            part = self.socket.recv(count-len(data))"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 103,
+      "text": "        self.calls, self.count, self.selected, self.rejection = {}, 0, None, None"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 132,
+      "text": "            self.count += 1"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 133,
+      "text": "            sdk._require(self.count <= 1024,sdk._LIMIT)"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 172,
+      "text": "    sdk_fields = {'major','kind','binding','source_id','environment_id','authoring_source','authoring_source_digest','index','count'}"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 175,
+      "text": "    count=sdk_grant['count']"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 176,
+      "text": "    require(type(count) is int and 1 <= count <= 4)"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 178,
+      "text": "    for index in range(count):"
+    },
+    {
+      "path": "python/rustflow_worker/builder.py",
+      "line": 182,
+      "text": "        require(type(fragment['major']) is int and type(fragment['count']) is int)"
+    },
+    {
+      "path": "python/rustflow_worker/bootstrap.py",
+      "line": 239,
+      "text": "            require(fragment['kind']=='TASK_AUTHORING_SDK' and fragment['binding']==expected"
+    }
+  ],
+  "store_schema": [
+    {
+      "path": "crates/flow-store/src/sqlite.rs",
+      "line": 212,
+      "text": "pub(crate) fn validate_schema(connection: &Connection) -> Result<(), Error> {"
+    },
+    {
+      "path": "crates/flow-store/src/schema.sql",
+      "line": 126,
+      "text": "CREATE TABLE task_scalar_outputs ("
+    },
+    {
+      "path": "crates/flow-store/src/workspace.rs",
+      "line": 148,
+      "text": "            \"schema_digest\","
+    },
+    {
+      "path": "crates/flow-store/src/workspace.rs",
+      "line": 156,
+      "text": "        || data[\"schema_digest\"] != identity::blob_digest(sqlite::SCHEMA.as_bytes())"
+    },
+    {
+      "path": "crates/flow-store/src/workspace.rs",
+      "line": 520,
+      "text": "        let semantic = object!({\"operation\":\"init\",\"profile_id\":profile.profile_id,\"selected_store\":\"SQLITE_WAL\",\"schema_digest\":identity::blob_digest(sqlite::SCHEMA.as_bytes())});"
+    },
+    {
+      "path": "crates/flow-store/src/workspace.rs",
+      "line": 735,
+      "text": "        let expected = object!({\"schema_version\":1,\"schema_digest\":identity::blob_digest(sqlite::SCHEMA.as_bytes()),"
+    }
+  ],
+  "single_output": [
+    {
+      "path": "crates/flow-model/src/scalar_output.rs",
+      "line": 9,
+      "text": "    if ports.len() != 1 {"
+    },
+    {
+      "path": "crates/flow-model/src/task_output.rs",
+      "line": 5,
+      "text": "pub fn is_file(outputs: &Value) -> bool {"
+    },
+    {
+      "path": "crates/flow-store/src/task_completions.rs",
+      "line": 93,
+      "text": "fn output_result("
+    }
+  ],
+  "credential_results": [
+    {
+      "path": "crates/flow-runtime/src/secrets.rs",
+      "line": 156,
+      "text": "pub(crate) fn validate_completion(envelope: &Value, outputs: &Value) -> Result<(), Error> {"
+    },
+    {
+      "path": "python/flow_sdk/authoring.py",
+      "line": 377,
+      "text": "    if secret_inputs: _require(returned is None and declaration.codec == 'json', _CODEC)"
+    }
+  ],
+  "execution_path": [
+    {
+      "path": "crates/flow-model/src/workflow.rs",
+      "line": 42,
+      "text": "            return Err(Error(\"UNSUPPORTED_WORKFLOW_CONTRACT\"));"
+    },
+    {
+      "path": "crates/flow-model/src/workflow.rs",
+      "line": 51,
+      "text": "                return Err(Error(\"UNSUPPORTED_WORKFLOW_CONTRACT\"));"
+    },
+    {
+      "path": "crates/flow-model/src/workflow.rs",
+      "line": 68,
+      "text": "                return Err(Error(\"UNSUPPORTED_WORKFLOW_CONTRACT\"));"
+    },
+    {
+      "path": "crates/flow-runtime/src/python.rs",
+      "line": 105,
+      "text": "        let Some(path) = ready.first() else {"
+    }
+  ],
+  "test_overhead": [
+    {
+      "path": "tools/record_gate_progress.py",
+      "line": 30,
+      "text": "def snapshot():"
+    },
+    {
+      "path": "tools/record_graph_progress.py",
+      "line": 35,
+      "text": "        temporary=Path(temporary);env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],CARGO_HOME=str(ROOT/'.cargo-home'),CARGO_TARGET_DIR=str(temporary/'build'),CARGO_INCREMENTAL='0',TMPDIR=str(temporary))"
+    },
+    {
+      "path": "tools/record_graph_progress.py",
+      "line": 66,
+      "text": "        if args.named_outputs:required={'test_named_scalar_port_binds_and_commits_selected_name_end_to_end'}"
+    }
+  ],
+  "navigation": [
+    {
+      "path": "tools/project.py",
+      "line": 86,
+      "text": "def read_tasks(root: Path) -> list[dict]:"
+    },
+    {
+      "path": "tools/project.py",
+      "line": 119,
+      "text": "        if fields and re.fullmatch(r'LF-T\\d{3}', fields[0]):"
+    },
+    {
+      "path": "todo.md",
+      "line": 8,
+      "text": "**Next action:** Inspect LF-T011 single-port scalar naming across SDK references, native plan/data selection, worker metadata and durable projections; add a public red named-port binding fixture before the first end-to-end named-output slice. Optional scalar is verified at optional-scalar-output-validated: twelve cases/fourteen observations, 102 Ru"
+    }
+  ]
+}

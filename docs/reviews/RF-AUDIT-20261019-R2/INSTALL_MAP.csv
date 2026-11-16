@@ -1,0 +1,12 @@
+source,destination,action
+templates/DECISION.md,docs/decisions/RF-SDK-FIRST-002/DECISION.md,Agent merges after owner prompt adoption; no code or qualification claim
+templates/AGENTS.md,AGENTS.md,Agent reconciles live file; no blind overwrite; remove superseded live wording
+templates/scopes/model.md,docs/development/scopes/model.md,Agent merges equivalent scoped premise; root explicitly routes reads
+templates/scopes/core.md,docs/development/scopes/core.md,Agent merges equivalent scoped premise; root explicitly routes reads
+templates/scopes/store.md,docs/development/scopes/store.md,Agent merges equivalent scoped premise; root explicitly routes reads
+templates/scopes/runtime.md,docs/development/scopes/runtime.md,Agent merges equivalent scoped premise; root explicitly routes reads
+templates/scopes/python.md,docs/development/scopes/python.md,Agent merges equivalent scoped premise; root explicitly routes reads
+templates/scopes/verification.md,docs/development/scopes/verification.md,Agent merges equivalent scoped premise; root explicitly routes reads
+02_finding_disposition.json + 04_RECOVERY_GATE.md,todo.md,"Merge current dispositions, owners, gates and short handoff; preserve task IDs/history"
+requirements_disposition.json + adopted decision,Existing effective RF-DATAOPS-001 registry/task navigation and active contracts,"Reconcile exact effective joins; retain frozen baseline, no duplicate mutable registry"
+06_TOOLS_ASSESSMENT.md,No automatic destination,No plugin/global config/tool install. Optional owner-approved dev-tool trial only

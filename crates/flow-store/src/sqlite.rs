@@ -6,6 +6,14 @@ use std::{path::Path, time::Duration};
 
 pub const SCHEMA: &str = include_str!("schema.sql");
 
+#[cfg(test)]
+#[path = "sqlite_build_diagnostics.rs"]
+pub(crate) mod build_diagnostics;
+
+#[cfg(test)]
+#[path = "sqlite_byte_guard_controls.rs"]
+mod byte_guard_controls;
+
 #[derive(Debug, Clone)]
 pub struct BuildIdentity {
     pub version: String,
@@ -39,7 +47,24 @@ pub(crate) fn error(error: rusqlite::Error) -> Error {
 }
 
 pub fn preflight() -> Result<BuildIdentity, Error> {
+    // Declared before the connection so its drop is included in test attribution.
+    #[cfg(test)]
+    let _span = build_diagnostics::start_preflight();
     let connection = Connection::open_in_memory().map_err(error)?;
+    #[cfg(test)]
+    build_diagnostics::connection_opened();
+    observe_build(&connection)
+}
+
+/// Report a freshly observed, pinned build on an already-open native connection.
+/// Initial WAL admission still uses the standalone preflight above.
+pub(crate) fn preflight_connection(connection: &Connection) -> Result<BuildIdentity, Error> {
+    #[cfg(test)]
+    let _span = build_diagnostics::start_preflight();
+    observe_build(connection)
+}
+
+fn observe_build(connection: &Connection) -> Result<BuildIdentity, Error> {
     let (version, source_id) = connection
         .query_row("SELECT sqlite_version(),sqlite_source_id()", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -57,7 +82,11 @@ pub fn preflight() -> Result<BuildIdentity, Error> {
         source_id,
         compile_options,
     };
+    #[cfg(test)]
+    build_diagnostics::observed();
     verify_build(&observed)?;
+    #[cfg(test)]
+    build_diagnostics::verified();
     Ok(observed)
 }
 
@@ -128,12 +157,40 @@ fn defensive(connection: &Connection, profile: &OperationalProfile) -> Result<()
     Ok(())
 }
 
+/// Private, disposable validation index; never opens an authoritative catalogue.
+pub(crate) fn expansion_scratch(profile: &OperationalProfile) -> Result<Connection, Error> {
+    preflight()?;
+    let connection = Connection::open_in_memory().map_err(error)?;
+    defensive(&connection, profile)?;
+    let page_size = 4096usize;
+    // Conservative database-page ceiling only. The unused half is headroom,
+    // NOT an established bound on journals, total temporary I/O or process heap.
+    let pages = profile.limit("staging_bytes")? / (2 * page_size);
+    let cache = profile.limit("parser_memory_bytes")?.min(1024 * 1024) / 1024;
+    if pages == 0 || cache == 0 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    connection.execute_batch(&format!(
+        "PRAGMA temp_store=FILE; PRAGMA temp.page_size={page_size}; PRAGMA temp.cache_size=-{cache}; PRAGMA temp.max_page_count={pages};"
+    )).map_err(error)?;
+    let storage: i64 = connection
+        .pragma_query_value(None, "temp_store", |r| r.get(0))
+        .map_err(error)?;
+    if storage != 1 {
+        return Err(Error("UNSUPPORTED_STORE_SETTINGS"));
+    }
+    Ok(connection)
+}
+
 pub(crate) fn connect(
     path: &Path,
     profile: &OperationalProfile,
     writer: bool,
     initialize: bool,
 ) -> Result<Connection, Error> {
+    // Admission verifies the actual linked engine before opening/configuration.
+    // Writer initialization may enable WAL; this is a persistent setup effect,
+    // not read-only validation. Read handles use query_only and never enable it.
     preflight()?;
     let mode = if writer {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -194,30 +251,108 @@ pub(crate) fn connect(
 type SchemaRow = (String, String, String, Option<String>);
 
 fn signature(connection: &Connection) -> Result<Vec<SchemaRow>, Error> {
-    let rows = connection
-        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name LIMIT 129")
-        .map_err(error)?
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .map_err(error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
+    let mut statement=connection.prepare("SELECT type,name,tbl_name,sql,length(CAST(type AS BLOB))+length(CAST(name AS BLOB))+length(CAST(tbl_name AS BLOB))+coalesce(length(CAST(sql AS BLOB)),0) FROM sqlite_schema ORDER BY name LIMIT 129").map_err(error)?;
+    let mut query = statement.query([]).map_err(error)?;
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = query.next().map_err(error)? {
+        let size: i64 = row.get(4).map_err(error)?;
+        bytes = bytes
+            .checked_add(usize::try_from(size).map_err(|_| Error("RESOURCE_LIMIT"))?)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        if bytes > 262144 || rows.len() == 128 {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        rows.push((
+            row.get(0).map_err(error)?,
+            row.get(1).map_err(error)?,
+            row.get(2).map_err(error)?,
+            row.get(3).map_err(error)?,
+        ));
+    }
     if rows.len() > 128 {
         return Err(Error("RESOURCE_LIMIT"));
     }
     Ok(rows)
 }
 
+fn catalogue_digest(connection: &Connection) -> Result<String, Error> {
+    let mut hash = flow_model::identity::BlobHasher::default();
+    hash.update(b"rustflow-sqlite-catalogue\0\x00\x01")?;
+    let rows = signature(connection)?;
+    hash.update(&(rows.len() as u64).to_be_bytes())?;
+    let mut tokens_left = 32768usize;
+    for (kind, name, table, sql) in rows {
+        for field in [&kind, &name, &table] {
+            hash.update(&(field.len() as u64).to_be_bytes())?;
+            hash.update(field.as_bytes())?;
+        }
+        if let Some(sql) = sql {
+            hash.update(&[1])?;
+            let tokens = crate::ddl::tokens(&sql, tokens_left, 262144)?;
+            tokens_left -= tokens.len();
+            hash.update(&(tokens.len() as u64).to_be_bytes())?;
+            for token in tokens {
+                hash.update(&(token.len() as u64).to_be_bytes())?;
+                hash.update(token.as_bytes())?;
+            }
+        } else {
+            hash.update(&[0])?;
+        }
+    }
+    Ok(hash.finish().0)
+}
+pub fn physical_schema_digest() -> Result<String, Error> {
+    let expected = Connection::open_in_memory().map_err(error)?;
+    expected.execute_batch(SCHEMA).map_err(error)?;
+    catalogue_digest(&expected)
+}
+pub fn ddl_source_digest() -> String {
+    flow_model::identity::blob_digest(SCHEMA.as_bytes())
+}
+
 pub(crate) fn validate_schema(connection: &Connection) -> Result<(), Error> {
     let expected = Connection::open_in_memory().map_err(error)?;
     expected.execute_batch(SCHEMA).map_err(error)?;
-    if signature(connection)? != signature(&expected)? {
+    if catalogue_digest(connection)? != catalogue_digest(&expected)? {
         return Err(Error("UNSUPPORTED_STORE_SCHEMA"));
     }
     let digest: String = connection.query_row("SELECT schema_digest FROM schema_info WHERE singleton=1 AND schema_major=1 AND selected_store='SQLITE_WAL'", [], |row| row.get(0)).map_err(error)?;
-    if digest != flow_model::identity::blob_digest(SCHEMA.as_bytes()) {
+    if digest != catalogue_digest(&expected)? {
         return Err(Error("UNSUPPORTED_STORE_SCHEMA"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod catalogue_tests {
+    use super::*;
+    #[test]
+    fn actual_catalogue_signature_retains_constraints_fk_collation_indexes_and_options() {
+        let ddl = "CREATE TABLE parent(id INTEGER PRIMARY KEY) STRICT; CREATE TABLE child(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED,name TEXT COLLATE BINARY CHECK(length(name)>0)) STRICT; CREATE INDEX child_name ON child(lower(name)) WHERE id>0;";
+        let signature = |source: &str| {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(source).unwrap();
+            catalogue_digest(&db).unwrap()
+        };
+        let expected = signature(ddl);
+        assert_eq!(
+            expected,
+            signature(&ddl.replace("CREATE TABLE", "CREATE /* source */ TABLE"))
+        );
+        for changed in [
+            ddl.replace("length(name)>0", "length(name)>1"),
+            ddl.replace(
+                "DEFERRABLE INITIALLY DEFERRED",
+                "NOT DEFERRABLE INITIALLY IMMEDIATE",
+            ),
+            ddl.replace("COLLATE BINARY", "COLLATE NOCASE"),
+            ddl.replace("CREATE INDEX", "CREATE UNIQUE INDEX"),
+            ddl.replace("lower(name)", "upper(name)"),
+            ddl.replace("WHERE id>0", "WHERE id>=0"),
+            ddl.replace(" STRICT", ""),
+        ] {
+            assert_ne!(expected, signature(&changed));
+        }
+    }
 }

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "release_qualified": false,
+  "claims": [
+    {
+      "claim_id": "native_evidence_structure_and_joins",
+      "status": "IMPLEMENTED_NOT_QUALIFIED",
+      "description": "Native bounded local qualification-record checks, content-addressed retention and conservative or declared-candidate requirement coverage inventories.",
+      "requirement_ids": ["LF-VER-001", "LF-VER-011"],
+      "verification_cases": ["VT-VER-001", "VT-VER-011"],
+      "selected_profiles": ["NATIVE_EVIDENCE_CHECKER_LOCAL_SNAPSHOT"],
+      "qualification_receipts": [],
+      "limitations": [
+        "Schema and digest/identity joins are necessary checks, not authenticity or proof of observations.",
+        "Synthetic E0 inputs cannot qualify the product.",
+        "Whole-case coverage, approved release applicability, independent critical review and release gates remain open."
+      ]
+    }
+  ]
+}

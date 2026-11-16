@@ -1,6 +1,6 @@
 //! Strict D03 tagged values. Presence is an outer contract, never a null alias.
 
-use crate::{Error, Limits, identity::canonical};
+use crate::{Error, Limits, identity::canonical, json::FieldRead};
 use serde_json::{Map, Value};
 
 pub fn exact_fields(map: &Map<String, Value>, fields: &[&str]) -> Result<(), Error> {
@@ -39,19 +39,26 @@ fn base64url(text: &str) -> bool {
     }
 }
 
-fn visit(value: &Value, limits: Limits, depth: usize, left: &mut usize) -> Result<(), Error> {
+fn visit_read(
+    value: FieldRead<'_>,
+    limits: Limits,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(), Error> {
     if depth > limits.depth || *left == 0 {
         return Err(Error("RESOURCE_LIMIT"));
     }
     *left -= 1;
-    let map = value.as_object().ok_or(Error("INVALID_VALUE"))?;
-    let tag = map
-        .get("tag")
-        .and_then(Value::as_str)
-        .ok_or(Error("INVALID_VALUE"))?;
-    let field = match tag {
+    if value.object_len()?.is_none() {
+        return Err(Error("INVALID_VALUE"));
+    }
+    let tag = value
+        .member("tag")?
+        .ok_or(Error("INVALID_VALUE"))?
+        .text(Error("INVALID_VALUE"))?;
+    let field = match tag.as_ref() {
         "null" => {
-            return exact_fields(map, &["tag"]);
+            return value.exact_fields(&["tag"]);
         }
         "bool" | "text" => "value",
         "int" => "decimal",
@@ -61,33 +68,36 @@ fn visit(value: &Value, limits: Limits, depth: usize, left: &mut usize) -> Resul
         "map" => "entries",
         _ => return Err(Error("INVALID_VALUE")),
     };
-    exact_fields(map, &["tag", field])?;
-    let item = &map[field];
-    let valid = match tag {
+    value.exact_fields(&["tag", field])?;
+    let item = value.member(field)?.ok_or(Error("INVALID_FIELDS"))?;
+    let valid = match tag.as_ref() {
         "bool" => item.is_boolean(),
         "text" => item.is_string(),
-        "int" => item.as_str().is_some_and(|s| {
-            s.strip_prefix('-').unwrap_or(s).len() <= limits.integer_digits && decimal(s)
+        "int" => item.text(Error("INVALID_VALUE")).is_ok_and(|s| {
+            s.strip_prefix('-').unwrap_or(&s).len() <= limits.integer_digits && decimal(&s)
         }),
-        "f64" => item.as_str().is_some_and(|s| {
+        "f64" => item.text(Error("INVALID_VALUE")).is_ok_and(|s| {
             s.len() == 16
                 && s.bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                && u64::from_str_radix(s, 16).is_ok_and(|bits| f64::from_bits(bits).is_finite())
+                && u64::from_str_radix(&s, 16).is_ok_and(|bits| f64::from_bits(bits).is_finite())
         }),
-        "bytes" => item.as_str().is_some_and(base64url),
+        "bytes" => item
+            .text(Error("INVALID_VALUE"))
+            .is_ok_and(|text| base64url(&text)),
         "list" => {
-            let values = item.as_array().ok_or(Error("INVALID_VALUE"))?;
-            for value in values {
-                visit(value, limits, depth + 1, left)?;
+            if item.array_len()?.is_none() {
+                return Err(Error("INVALID_VALUE"));
             }
+            item.visit_array(&mut |_, value| visit_read(value, limits, depth + 1, left))?;
             true
         }
         "map" => {
-            let values = item.as_object().ok_or(Error("INVALID_VALUE"))?;
-            for value in values.values() {
-                visit(value, limits, depth + 1, left)?;
+            if item.object_len()?.is_none() {
+                return Err(Error("INVALID_VALUE"));
             }
+            // The adapter visits in Value's Rust string order, not UTF16 wire order.
+            item.visit_object(&mut |_, value| visit_read(value, limits, depth + 1, left))?;
             true
         }
         _ => false,
@@ -100,9 +110,35 @@ fn visit(value: &Value, limits: Limits, depth: usize, left: &mut usize) -> Resul
 }
 
 pub fn validate(value: &Value, limits: Limits) -> Result<(), Error> {
+    validate_read(FieldRead::Value(value), limits)
+}
+
+/// Validate either representation with the owned API's semantic-before-encoding order.
+/// Source canonicality is not a substitute for the current encoding limits.
+pub fn validate_read(value: FieldRead<'_>, limits: Limits) -> Result<(), Error> {
     limits.validate()?;
     let mut left = limits.nodes;
-    visit(value, limits, 0, &mut left)?;
-    canonical(value, limits)?;
-    Ok(())
+    visit_read(value, limits, 0, &mut left)?;
+    value.canonical_bytes(limits).map(|_| ())
+}
+
+/// Validate the tagged value and retain its admitted canonical representation,
+/// avoiding a second serialization for consumers that actually need the bytes.
+pub fn canonical_bytes(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
+    limits.validate()?;
+    let mut left = limits.nodes;
+    visit_read(FieldRead::Value(value), limits, 0, &mut left)?;
+    canonical(value, limits)
+}
+
+/// Validate canonical bytes of the same closed tagged grammar as [`validate`],
+/// without constructing candidate containers. Both structural and tagged-semantic
+/// limits apply. Invalid/noncanonical bytes are a different input domain: error
+/// categories and ordering need not match the owned-Value API (which checks tagged
+/// semantics before encoding). Acceptance of canonical bytes at equal bounds does.
+/// This establishes no native authority or aggregate memory/work guarantee.
+pub fn validate_canonical(raw: &[u8], limits: Limits) -> Result<(), Error> {
+    let value = FieldRead::canonical(raw, limits)?;
+    let mut left = limits.nodes;
+    visit_read(value, limits, 0, &mut left)
 }

@@ -1,0 +1,51 @@
+[
+  {
+    "id": "R2-N01",
+    "priority": "P1",
+    "title": "Binder malformed-input and atomicity patch needs fresh native validation",
+    "status": "PATCH_PRESENT_UNVERIFIED_FINAL_NATIVE_CUT",
+    "owners": [
+      "LF-T011",
+      "LF-DX005"
+    ],
+    "evidence": [
+      "N06",
+      "N14",
+      "transcript 4447\u20134523, 4703\u20135010"
+    ],
+    "closure": "Independent malformed root/task/nested/late-batch native tests return errors with unchanged proposals and actual clean construction/worker lifecycle."
+  },
+  {
+    "id": "R2-N02",
+    "priority": "P1",
+    "title": "Descriptor grammar and constructor assumptions need coherent validation",
+    "status": "GRAMMAR_PATCH_PRESENT_UNVERIFIED_FINAL_NATIVE_CUT",
+    "owners": [
+      "LF-T013",
+      "LF-DX005"
+    ],
+    "evidence": [
+      "N07",
+      "transcript 4477\u20134495, 4770\u20135010"
+    ],
+    "closure": "Positive descriptors and malformed report/input/credential/collision/capability/revision/primitive constructor cases; actual runtime interpretation matches the admitted grammar."
+  },
+  {
+    "id": "R2-N03",
+    "priority": "P1",
+    "title": "Active directions and runbooks contradict the new resource and storage code",
+    "status": "OPEN_SOURCE_CONFIRMED",
+    "owners": [
+      "LF-DX002",
+      "LF-DX005",
+      "LF-T034"
+    ],
+    "evidence": [
+      "N01",
+      "N02",
+      "N12",
+      "N18"
+    ],
+    "closure": "Root guidance, active task lookup, resource API and lf/2 workspace contract agree; old wording is explicitly historical; no frozen evidence rewrite."
+  }
+]

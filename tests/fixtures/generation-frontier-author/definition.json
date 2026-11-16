@@ -1,0 +1,455 @@
+{
+  "payload": {
+    "component_lock_ids": [],
+    "construction_observation_ids": [],
+    "dag_id": "generations",
+    "edges": [
+      {
+        "from_task": "rows",
+        "input_name": null,
+        "kind": "CONTROL",
+        "output_name": null,
+        "to_task": "a"
+      },
+      {
+        "from_task": "rows",
+        "input_name": null,
+        "kind": "CONTROL",
+        "output_name": null,
+        "to_task": "x"
+      },
+      {
+        "from_task": "b",
+        "input_name": null,
+        "kind": "CONTROL",
+        "output_name": null,
+        "to_task": "c"
+      },
+      {
+        "from_task": "a",
+        "input_name": "items",
+        "kind": "DATA",
+        "output_name": "result",
+        "to_task": "b"
+      },
+      {
+        "from_task": "c",
+        "input_name": "items",
+        "kind": "DATA",
+        "output_name": "result",
+        "to_task": "d"
+      }
+    ],
+    "keyed_expansions": {
+      "format_version": 2,
+      "templates": [
+        {
+          "input_names": [
+            "chunk"
+          ],
+          "producer": {
+            "output_name": "result",
+            "task_path": "rows"
+          },
+          "task_path": "a"
+        },
+        {
+          "input_names": [
+            "chunk"
+          ],
+          "producer": {
+            "output_name": "result",
+            "task_path": "b"
+          },
+          "task_path": "c"
+        },
+        {
+          "input_names": [
+            "chunk"
+          ],
+          "producer": {
+            "output_name": "result",
+            "task_path": "rows"
+          },
+          "task_path": "x"
+        }
+      ]
+    },
+    "operational_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "parameters": {
+      "entries": {},
+      "tag": "map"
+    },
+    "partition_policy_ids": [],
+    "required_outputs": [],
+    "schedule_id": null,
+    "tasks": [
+      {
+        "bindings": {
+          "chunk": {
+            "kind": "literal",
+            "value": {
+              "tag": "null"
+            }
+          }
+        },
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "json",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "a",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "0",
+          "workers": "1"
+        }
+      },
+      {
+        "bindings": {
+          "items": {
+            "kind": "collection",
+            "output_name": "result",
+            "task_path": "a"
+          }
+        },
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "file",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "b",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "4096",
+          "workers": "1"
+        }
+      },
+      {
+        "bindings": {
+          "chunk": {
+            "kind": "literal",
+            "value": {
+              "tag": "null"
+            }
+          }
+        },
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "json",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "c",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "0",
+          "workers": "1"
+        }
+      },
+      {
+        "bindings": {
+          "items": {
+            "kind": "collection",
+            "output_name": "result",
+            "task_path": "c"
+          }
+        },
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "json",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "d",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "0",
+          "workers": "1"
+        }
+      },
+      {
+        "bindings": {},
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "file",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "rows",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "4096",
+          "workers": "1"
+        }
+      },
+      {
+        "bindings": {
+          "chunk": {
+            "kind": "literal",
+            "value": {
+              "tag": "null"
+            }
+          }
+        },
+        "branch_contract_id": null,
+        "configuration": {
+          "entries": {},
+          "tag": "map"
+        },
+        "continuation_contract_id": null,
+        "control_rule": "all_success",
+        "dependency_contract": {
+          "code_ids": [
+            "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          ],
+          "context_fields": [],
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "mode": "OPAQUE_NONCACHEABLE",
+          "scope_observation_ids": []
+        },
+        "effect_contract": {
+          "adapter_id": null,
+          "dedup_contract_id": null,
+          "kind": "OPAQUE",
+          "scope_id": null
+        },
+        "execution_policy_id": "policy:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "implementation": {
+          "environment_id": "environment:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "python",
+          "module": "tasks",
+          "qualname": "run.__wrapped__",
+          "source_identity": "fingerprint:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "mapping_id": null,
+        "outputs": [
+          {
+            "codec": "json",
+            "codec_version": "1",
+            "managed": true,
+            "name": "result",
+            "optional": false,
+            "schema_id": null
+          }
+        ],
+        "partition_policy_id": null,
+        "path": "x",
+        "required_validator_ids": [],
+        "resources": {
+          "cpu_units": "1",
+          "external": {},
+          "log_bytes": "0",
+          "memory_bytes": "1024",
+          "staging_bytes": "0",
+          "workers": "1"
+        }
+      }
+    ]
+  },
+  "record_id": "definition:sha256:13c1215fef299056e9a8852c1a47c3ba632abfe5075563d8a0dd5b1c26c5f6f8",
+  "record_type": "definition",
+  "schema_version": 1
+}

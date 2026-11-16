@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "fixture_kind": "SYNTHETIC_ARCHIVE_INVENTORY_NOT_PRODUCT_DISTRIBUTION",
+  "definition": {
+    "variant": "NATIVE_SDK_WEB",
+    "browser_capability_required": true,
+    "browser_delivery": "BUNDLED_WEB_ASSETS",
+    "required_roles": [
+      "BUILD_MANIFEST",
+      "CAPABILITIES",
+      "NATIVE_BINARY",
+      "NOTICES",
+      "SCHEMAS",
+      "SDK",
+      "WEB_HTML",
+      "WEB_SCRIPT",
+      "WEB_STYLE",
+      "WORKER_BOOTSTRAP"
+    ],
+    "archive_profile": "FINITE_CLASSIC_ZIP_PASSIVE_REFERENCE_ONLY",
+    "archive_cap_bytes": 8388608,
+    "decoded_cap_bytes": 8388608,
+    "member_cap_bytes": 2097152,
+    "member_count_cap": 32,
+    "central_directory_cap_bytes": 16384,
+    "maximum_read_request_bytes": 65558,
+    "product_build": "NOT_AVAILABLE",
+    "install_qualification": "NOT_RUN",
+    "notice_permission_qualification": "NOT_RUN"
+  },
+  "source_files": [
+    {
+      "path": "benchmarks/distribution/reference.py",
+      "sha256": "320f10b9ca6d59fc6bfa589a515f17dd8a4080d934794a91b5e3c6c44796edea",
+      "size_bytes": 23123
+    },
+    {
+      "path": "benchmarks/fixtures/distribution-v1.md",
+      "sha256": "6c48555b29c8cde4d4a9d280e087712a0fea97520f3c52ef76c06bdf8d3f5a80",
+      "size_bytes": 3618
+    },
+    {
+      "path": "tools/prepare_distribution_fixture.py",
+      "sha256": "dae200592caf66c9633b6468c0fe28280605596016df55e1ebc5acce93f4616b",
+      "size_bytes": 2536
+    }
+  ],
+  "product_distribution_qualified": false,
+  "performance_qualified": false,
+  "license_approved": false,
+  "fixture_identity": "fixture:sha256:341d5b28940f80930e0a34b3c1e173dc90f00315aafb05af7846c166c1195698"
+}

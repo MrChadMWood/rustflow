@@ -1,0 +1,21 @@
+{
+  "shell_syntax": [
+    {
+      "block": 0,
+      "exit_code": 0,
+      "stderr": ""
+    },
+    {
+      "block": 1,
+      "exit_code": 0,
+      "stderr": ""
+    }
+  ],
+  "backup_fixture": {
+    "exit_code": 0,
+    "keeps_source": true,
+    "keeps_git_metadata": true,
+    "excludes_target": true,
+    "scope": "Synthetic temporary home only; not a backup of the live project"
+  }
+}

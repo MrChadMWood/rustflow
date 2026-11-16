@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:keyed-discovery:1",
+  "title": "Producer-bound keyed discovery, not child admission",
+  "type": "object",
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"const": "discovery"},
+    "record_id": {"type": "string", "pattern": "^discovery:sha256:[0-9a-f]{64}$"},
+    "payload": {
+      "type": "object",
+      "required": ["format_version", "producer", "input_names", "key_codec", "cardinality", "key_set_digest", "order_digest", "rows_digest"],
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {"const": 1},
+        "key_codec": {"const": "nfc-text:1"},
+        "cardinality": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+        "input_names": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "key_set_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "order_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "rows_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "producer": {
+          "type": "object",
+          "required": ["transport", "command_id", "output_name", "result_id", "blob_digest", "byte_count", "completion_sequence", "incarnation", "owner_generation", "profile_id"],
+          "additionalProperties": false,
+          "properties": {
+            "transport": {"const": "rustflow-keyed-rows-jsonl:1"},
+            "command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+            "output_name": {"type": "string"},
+            "result_id": {"type": "string", "pattern": "^result:sha256:[0-9a-f]{64}$"},
+            "blob_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "byte_count": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+            "completion_sequence": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+            "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+            "owner_generation": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+            "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"}
+          }
+        }
+      }
+    }
+  }
+}

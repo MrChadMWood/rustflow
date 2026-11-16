@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workspace workflow-keyed-expansion-seal:1 record (not standalone lf/1 expansion)",
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"const": "expansion"},
+    "record_id": {"type": "string", "pattern": "^expansion:sha256:[0-9a-f]{64}$"},
+    "payload": {"$ref": "#/$defs/Contract"}
+  },
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "additionalProperties": false,
+  "$defs": {
+    "Unsigned": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "ContractId": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+    "Workflow": {
+      "type": "object",
+      "properties": {
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+        "plan_id": {"type": "string", "pattern": "^plan:sha256:[0-9a-f]{64}$"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+        "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"}
+      },
+      "required": ["workflow_id", "run_id", "plan_id", "committed_sequence", "workspace_id", "incarnation", "owner_generation", "profile_id"],
+      "additionalProperties": false
+    },
+    "Construction": {
+      "type": "object",
+      "properties": {
+        "intent_id": {"$ref": "#/$defs/Command"},
+        "request_digest": {"$ref": "#/$defs/Digest"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "definition_id": {"type": "string", "pattern": "^definition:sha256:[0-9a-f]{64}$"},
+        "source_map_id": {"type": "string", "pattern": "^source_map:sha256:[0-9a-f]{64}$"}
+      },
+      "required": ["intent_id", "request_digest", "committed_sequence", "definition_id", "source_map_id"],
+      "additionalProperties": false
+    },
+    "Template": {
+      "type": "object",
+      "properties": {
+        "task_path": {"type": "string", "minLength": 1},
+        "command_id": {"$ref": "#/$defs/Command"},
+        "template_contract_id": {"$ref": "#/$defs/ContractId"},
+        "binding_contract_id": {"$ref": "#/$defs/ContractId"},
+        "discovery_intent": {"$ref": "#/$defs/Command"},
+        "discovery_id": {"type": "string", "pattern": "^discovery:sha256:[0-9a-f]{64}$"},
+        "discovery_sequence": {"$ref": "#/$defs/Positive"},
+        "candidate_count": {"$ref": "#/$defs/Unsigned"},
+        "candidates_digest": {"$ref": "#/$defs/Digest"},
+        "known_inputs_digest": {"$ref": "#/$defs/Digest"},
+        "fixed_bindings_digest": {"$ref": "#/$defs/Digest"},
+        "input_provenance_digest": {"$ref": "#/$defs/Digest"},
+        "deferred_bindings_digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["task_path", "command_id", "template_contract_id", "binding_contract_id", "discovery_intent", "discovery_id", "discovery_sequence", "candidate_count", "candidates_digest", "known_inputs_digest", "fixed_bindings_digest", "input_provenance_digest", "deferred_bindings_digest"],
+      "additionalProperties": false
+    },
+    "GraphEnvelope": {
+      "type": "object",
+      "properties": {
+        "nodes": {"$ref": "#/$defs/Positive"},
+        "edges": {"$ref": "#/$defs/Unsigned"}
+      },
+      "required": ["nodes", "edges"],
+      "additionalProperties": false
+    },
+    "Contract": {
+      "type": "object",
+      "properties": {
+        "format_version": {"const": 1},
+        "kind": {"const": "WORKFLOW_KEYED_EXPANSION"},
+        "workflow": {"$ref": "#/$defs/Workflow"},
+        "construction": {"$ref": "#/$defs/Construction"},
+        "environment_id": {"type": "string", "pattern": "^environment:sha256:[0-9a-f]{64}$"},
+        "templates": {"type": "array", "items": {"$ref": "#/$defs/Template"}},
+        "graph_envelope": {"$ref": "#/$defs/GraphEnvelope"},
+        "candidate_policy": {"const": "COMPLETE_TASKDEF_NFC_PATH:1"},
+        "graph_policy": {"const": "CONSERVATIVE_ORIGINAL_CANDIDATE_FAMILIES:1"},
+        "dispatch_policy": {"const": "DECLARED_PURE_OR_WORKFLOW_EXCLUSIVE:1"},
+        "resource_policy": {"const": "NATIVE_ACTIVE_RESERVATIONS:1"},
+        "binding_policy": {"const": "DEFER_CONTEXT_AND_SECRET:1"}
+      },
+      "required": ["format_version", "kind", "workflow", "construction", "environment_id", "templates", "graph_envelope", "candidate_policy", "graph_policy", "dispatch_policy", "resource_policy", "binding_policy"],
+      "additionalProperties": false
+    }
+  }
+}

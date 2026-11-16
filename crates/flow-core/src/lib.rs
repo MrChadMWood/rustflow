@@ -1,0 +1,14 @@
+//! Pure semantic operations; no clock, filesystem, process or writer authority.
+#![forbid(unsafe_code)]
+pub mod authoring_diagnostic;
+pub mod binding;
+pub mod check;
+pub mod config;
+pub mod contract_report;
+pub mod control;
+pub mod cycle_diagnostic;
+pub mod expansion;
+pub mod normalize;
+pub mod partition;
+pub mod reuse;
+pub mod task_config;

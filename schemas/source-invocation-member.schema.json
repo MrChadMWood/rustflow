@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped source-invocation-execution:1 child member",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "SOURCE_INVOCATION_MEMBER"},
+    "source_command_id": {"$ref": "#/$defs/Command"},
+    "source_sequence": {"$ref": "#/$defs/Positive"},
+    "source_request_digest": {"$ref": "#/$defs/Digest"},
+    "budget_digest": {"$ref": "#/$defs/Digest"},
+    "role": {"enum": ["launch", "approval"]},
+    "child_command_id": {"$ref": "#/$defs/Command"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "profile_id": {"type": "string", "minLength": 1},
+    "committed_sequence": {"$ref": "#/$defs/Positive"}
+  },
+  "required": ["kind", "source_command_id", "source_sequence", "source_request_digest", "budget_digest", "role", "child_command_id", "incarnation", "owner_generation", "profile_id", "committed_sequence"],
+  "additionalProperties": false,
+  "$defs": {
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Reference": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_INVOCATION_MEMBER:1"},
+        "source_command_id": {"$ref": "#/$defs/Command"},
+        "role": {"enum": ["launch", "approval"]},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "source_command_id", "role", "committed_sequence", "digest"],
+      "additionalProperties": false
+    }
+  }
+}

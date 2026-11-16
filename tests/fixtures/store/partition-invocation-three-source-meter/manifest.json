@@ -1,0 +1,97 @@
+{
+  "files": {
+    "format.json": {
+      "sha256": "bd13d99f12ee32e964bfdcade4ba0c502dcb601ff7df9b7b7ba159b190f8dcd7",
+      "size_bytes": 1163
+    },
+    "init-request.json": {
+      "sha256": "1b7d85e4b5b8502c329b80108d21b829420e587955d6483f07fdf16903e16e54",
+      "size_bytes": 1145
+    },
+    "metadata.sqlite": {
+      "sha256": "a409d06b190e136b50cbca2bc14aa918e9d1679587aeaa9590b607fff51a7f2c",
+      "size_bytes": 1310720
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-307b617d0117fe67493bdb7f1106caf0c3f876072c5dbde357090a8f62d0fb71.utf8": {
+      "sha256": "307b617d0117fe67493bdb7f1106caf0c3f876072c5dbde357090a8f62d0fb71",
+      "size_bytes": 250
+    },
+    "source-436b573c76c5201fb650aec832f2a40d76e00ac84fa21678ed3e1d497109add3.utf8": {
+      "sha256": "436b573c76c5201fb650aec832f2a40d76e00ac84fa21678ed3e1d497109add3",
+      "size_bytes": 5165
+    },
+    "source-4632e2aa0472785d39559b5e45591d39635ac3329ed49d590ce2524d5721994c.utf8": {
+      "sha256": "4632e2aa0472785d39559b5e45591d39635ac3329ed49d590ce2524d5721994c",
+      "size_bytes": 8241
+    }
+  },
+  "generator": "tools/prepare_mapped_store_fixtures.py",
+  "profile": "profiles/candidates/prepared-python-linux.json",
+  "provenance": "Fresh native invocation:3 execution; historical fixtures unchanged",
+  "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_SOURCE_FIXTURE",
+  "request": {
+    "source_command_id": "command:r128:00000000000000000000000000008d05",
+    "key": {
+      "namespace": "demo",
+      "path": [
+        "outside-pin"
+      ]
+    },
+    "target_binding_id": null
+  },
+  "replay_intent": "command:r128:00000000000000000000000000008dd6",
+  "targets": [
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "historic-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:9b43b78994e6b334215cbcad9d51e866451da858305b983a82544eac4422120c",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "historic"
+        ]
+      }
+    },
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "outside-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:67b2a4dcfdec7df88129f48aa4edfe19e18b7adafa4145b097b6d696c9572242",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "outside"
+        ]
+      }
+    }
+  ]
+}

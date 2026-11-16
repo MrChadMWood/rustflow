@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "schema": {"type": "object", "properties": {"count": {"type": "integer", "default": 7}, "nullable": {"type": ["null", "string"], "default": null}, "missing": {"type": "string"}}, "additionalProperties": false},
+  "schema_defaults": {"layer": "component", "source_id": "example:component-schema", "pointer": "/schema"},
+  "layers": [
+    {"layer": "engine", "source_id": "example:engine", "pointer": "/engine", "values": {"tag": "map", "entries": {"count": {"tag": "int", "decimal": "1"}}}},
+    {"layer": "component", "source_id": "example:component", "pointer": "/component", "values": {"tag": "map", "entries": {}}},
+    {"layer": "project", "source_id": "example:project", "pointer": "/project", "values": {"tag": "map", "entries": {}}},
+    {"layer": "dag", "source_id": "example:dag", "pointer": "/dag", "values": {"tag": "map", "entries": {}}},
+    {"layer": "task", "source_id": "example:task", "pointer": "/task", "values": {"tag": "map", "entries": {}}},
+    {"layer": "invocation", "source_id": "example:invocation", "pointer": "/invocation", "values": {"tag": "map", "entries": {}}}
+  ],
+  "invocation_overrides": []
+}

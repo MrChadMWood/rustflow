@@ -1,12 +1,27 @@
 //! One fenced metadata writer and passive read handles. No worker execution.
 #![forbid(unsafe_code)]
 
+mod ddl;
+pub mod expansion_spool;
 #[cfg(target_os = "linux")]
 mod owner;
 #[cfg(target_os = "linux")]
 mod path;
+pub mod publication_map;
 pub mod sqlite;
+pub mod storage_format;
 #[cfg(target_os = "linux")]
 mod workspace;
 #[cfg(target_os = "linux")]
-pub use workspace::{Initializer, OwnerStamp, Snapshot, Store, initialize, inspect};
+pub use workspace::{
+    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, CommittedPermit,
+    CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
+    ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
+    ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent, Initializer, InstalledBlob,
+    InvocationDeadline, KeyedExpansionRequest, LaunchIntent, OwnerStamp, PreparedKeyedDiscovery,
+    PreparedKeyedExpansion, PreparedKeyedExpansions, PreparedSourceCapture,
+    PreparedStageQuarantine, PreparedWorkflowKeyedExpansion, PreparedWorkflowKeyedExpansions,
+    PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage, Snapshot,
+    Store, TaskExecutionPermit, VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView,
+    initialize, inspect, prepare_stage_quarantine, source_capture_budget,
+};

@@ -1,0 +1,131 @@
+{
+  "files": {
+    "format.json": {
+      "sha256": "5dcecf9455c38f1c66627e064c6e7ce640b757cec9843fd7c2c8e356ebbb054b",
+      "size_bytes": 1244
+    },
+    "init-request.json": {
+      "sha256": "aa6afe9bb98d022cfcb5e00968669011be029be7fe4c56f94c2658b504b97ea3",
+      "size_bytes": 1226
+    },
+    "metadata.sqlite": {
+      "sha256": "4d351b4ad41f0cfc8409de233fff7fbd8ad9406485411efc0074ade4db3887fe",
+      "size_bytes": 1249280
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-6513cf86f00bb545f02c33a37f01a74e8e2c02e2f5368909b27242ba7eeeb3ae.utf8": {
+      "sha256": "6513cf86f00bb545f02c33a37f01a74e8e2c02e2f5368909b27242ba7eeeb3ae",
+      "size_bytes": 5165
+    },
+    "source-976a093199062f83cd2d7acdbff21d776eb4ba8f98778a31e8a9575e6820583d.utf8": {
+      "sha256": "976a093199062f83cd2d7acdbff21d776eb4ba8f98778a31e8a9575e6820583d",
+      "size_bytes": 250
+    },
+    "source-dcc4b4993f4f157bc240662aeb8f28185262d811e72219d026a993705d767aaf.utf8": {
+      "sha256": "dcc4b4993f4f157bc240662aeb8f28185262d811e72219d026a993705d767aaf",
+      "size_bytes": 8241
+    }
+  },
+  "generator": "tools/prepare_mapped_store_fixtures.py",
+  "profile": "profiles/candidates/prepared-python-linux.json",
+  "provenance": "Fresh native invocation:3 execution; historical fixtures unchanged",
+  "record_contracts": {
+    "manifest_version": 1,
+    "optional_contracts": {},
+    "record_identity_major": 1,
+    "required_contracts": {
+      "asset-authoring": 1,
+      "asset-graph": 3,
+      "asset-records": 2,
+      "builder-rejection": 1,
+      "construction-members": 1,
+      "core-records": 1,
+      "native-bootstrap": 2,
+      "native-checks": 3,
+      "output-slots": 1,
+      "partition-invocation": 3,
+      "partition-membership": 1,
+      "partition-predecessors": 1,
+      "partition-relations": 1,
+      "partition-time": 2,
+      "partition-window-inputs": 1,
+      "prepared-python": 2,
+      "provider-operation": 2,
+      "publication": 2,
+      "read-projections": 1,
+      "runtime-admission": 3,
+      "source-rejection": 1,
+      "stage-set": 1,
+      "task-completion": 3,
+      "task-context": 3,
+      "workflow-construction": 1,
+      "workflow-reuse": 1,
+      "workflow-selection": 1
+    }
+  },
+  "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_SOURCE_FIXTURE",
+  "request": {
+    "source_command_id": "command:r128:00000000000000000000000000008d05",
+    "key": {
+      "namespace": "demo",
+      "path": [
+        "outside-pin"
+      ]
+    },
+    "target_binding_id": null
+  },
+  "replay_intent": "command:r128:00000000000000000000000000008dd6",
+  "targets": [
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "historic-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:fe2b97640eaee5d3b4baf2625299b2c3e9c7735e2608c36061d909f4b3735ad9",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "historic"
+        ]
+      }
+    },
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "outside-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:d3991654e2c6eea24da2d913f2861e1f31eced70ce2d53becfa8f34b18774cb2",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "outside"
+        ]
+      }
+    }
+  ]
+}

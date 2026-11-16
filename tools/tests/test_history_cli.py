@@ -86,12 +86,13 @@ class NativeHistory(unittest.TestCase):
         result, _ = self.call()
         self.assertEqual(result.returncode, 2)
 
-    def test_capabilities_do_not_claim_unimplemented_execution(self):
+    def test_capabilities_limit_execution_claim_to_unapproved_builtin_candidate(self):
         result = subprocess.run([str(self.binary), 'capabilities', '--json'],
                                 cwd=self.temp.name, env={'PATH': '/nonexistent'}, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)['data']
-        self.assertEqual(data['workflow_execution'], 'UNAVAILABLE')
+        self.assertEqual(data['workflow_execution'], 'BUILTIN_ALL_SUCCESS_CANDIDATE')
+        self.assertEqual(data['approved_profiles'], [])
         self.assertEqual(data['passive_inspection'], 'IMPLEMENTED_CANDIDATE')
 
     def test_machine_results_validate_against_published_schema(self):

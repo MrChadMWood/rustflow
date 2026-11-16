@@ -202,6 +202,347 @@
             "operational_policy_id": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "keyed_expansions": {
+              "$ref": "#/$defs/KeyedExpansions"
+            },
+            "partition_predecessors": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/PartitionPredecessorGroup"
+              }
+            },
+            "assets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "object",
+                    "properties": {
+                      "namespace": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "path": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "namespace",
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "task_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "output_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "producer_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "account_scope": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "resource_scope": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "account_scope",
+                      "resource_scope"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "key",
+                  "task_path",
+                  "output_name",
+                  "producer_name",
+                  "scope"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "asset_graph": {
+              "type": "object",
+              "required": [
+                "external",
+                "aliases",
+                "reads"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "registered": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "key",
+                      "target_binding_id",
+                      "target_key",
+                      "scope"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "target_key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "target_binding_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "scope": {
+                        "$ref": "#/$defs/AssetGraphScope"
+                      }
+                    }
+                  }
+                },
+                "views": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "key",
+                      "inputs",
+                      "expression",
+                      "scope"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "inputs": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/AssetGraphKey"
+                        }
+                      },
+                      "expression": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "scope": {
+                        "$ref": "#/$defs/AssetGraphScope"
+                      }
+                    }
+                  }
+                },
+                "external": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "key",
+                      "reference",
+                      "scope",
+                      "partition"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "scope": {
+                        "$ref": "#/$defs/AssetGraphScope"
+                      },
+                      "partition": {
+                        "type": "null"
+                      },
+                      "reference": {
+                        "type": "object",
+                        "required": [
+                          "namespace",
+                          "account_scope",
+                          "resource_scope",
+                          "locator",
+                          "read_binding",
+                          "version_id",
+                          "native_result_id",
+                          "schema_id",
+                          "observed_at_ms",
+                          "expires_at_ms",
+                          "integrity_digest",
+                          "observation_ids",
+                          "read_contract_id"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "account_scope": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "resource_scope": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "locator": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "read_binding": {
+                            "enum": [
+                              "LOCATION_ONLY",
+                              "DECLARED_VERSION",
+                              "NATIVE_RESULT"
+                            ]
+                          },
+                          "version_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "native_result_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "schema_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "observed_at_ms": {
+                            "type": "string"
+                          },
+                          "expires_at_ms": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "integrity_digest": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "observation_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "read_contract_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "aliases": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "key",
+                      "target",
+                      "scope"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "target": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      },
+                      "scope": {
+                        "$ref": "#/$defs/AssetGraphScope"
+                      }
+                    }
+                  }
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "task_path",
+                      "input_name",
+                      "key"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "task_path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "input_name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "key": {
+                        "$ref": "#/$defs/AssetGraphKey"
+                      }
+                    }
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -991,7 +1332,8 @@
                 "GENESIS",
                 "PUBLISH",
                 "ROLLBACK",
-                "RESTORE_IMPORT"
+                "RESTORE_IMPORT",
+                "POLICY_ACTIVATION"
               ]
             },
             "committed_sequence": {
@@ -1195,61 +1537,71 @@
           "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
         },
         "payload": {
-          "type": "object",
-          "properties": {
-            "task_path": {
-              "type": "string"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "task_path": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "KEYED",
+                    "ZIP",
+                    "CROSS"
+                  ]
+                },
+                "construction_id": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                },
+                "observation_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                  }
+                },
+                "cardinality": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                },
+                "rows_blob": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "order_digest": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "key_set_digest": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "validated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "task_path",
+                "kind",
+                "construction_id",
+                "observation_ids",
+                "cardinality",
+                "rows_blob",
+                "order_digest",
+                "key_set_digest",
+                "validated"
+              ],
+              "additionalProperties": false
             },
-            "kind": {
-              "enum": [
-                "KEYED",
-                "ZIP",
-                "CROSS"
-              ]
+            {
+              "$ref": "#/$defs/WorkflowExpansionPayloadV1"
             },
-            "construction_id": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
-            },
-            "observation_ids": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
-              }
-            },
-            "cardinality": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,19})$"
-            },
-            "rows_blob": {
-              "type": "string",
-              "pattern": "^sha256:[0-9a-f]{64}$"
-            },
-            "order_digest": {
-              "type": "string",
-              "pattern": "^sha256:[0-9a-f]{64}$"
-            },
-            "key_set_digest": {
-              "type": "string",
-              "pattern": "^sha256:[0-9a-f]{64}$"
-            },
-            "validated": {
-              "type": "boolean"
+            {
+              "$ref": "#/$defs/WorkflowExpansionPayloadV2"
             }
-          },
-          "required": [
-            "task_path",
-            "kind",
-            "construction_id",
-            "observation_ids",
-            "cardinality",
-            "rows_blob",
-            "order_digest",
-            "key_set_digest",
-            "validated"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
@@ -1886,6 +2238,3749 @@
         "payload"
       ],
       "additionalProperties": false
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:asset-records:1",
+      "title": "Native asset records \u2014 structural contract",
+      "description": "Identity hashes, NFC, canonical set ordering, bounded values, exact partition membership and registered provenance require native validation. Registration is neither check acceptance nor publication.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "enum": [
+            "asset_key",
+            "asset_definition",
+            "producer_binding",
+            "asset_binding",
+            "materialization",
+            "external_data_ref",
+            "virtual_definition",
+            "partition_space"
+          ]
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "record_type": {
+              "const": "asset_key"
+            },
+            "record_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "payload": {
+              "$ref": "#/$defs/AssetKey"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "asset_definition"
+            },
+            "record_id": {
+              "$ref": "#/$defs/AssetDefinitionId"
+            },
+            "payload": {
+              "$ref": "#/$defs/AssetDefinition"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "producer_binding"
+            },
+            "record_id": {
+              "$ref": "#/$defs/ProducerBindingId"
+            },
+            "payload": {
+              "$ref": "#/$defs/ProducerBinding"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "asset_binding"
+            },
+            "record_id": {
+              "$ref": "#/$defs/AssetBindingId"
+            },
+            "payload": {
+              "$ref": "#/$defs/AssetBinding"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "materialization"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^materialization:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "#/$defs/Materialization"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "external_data_ref"
+            },
+            "record_id": {
+              "$ref": "#/$defs/ExternalDataRefId"
+            },
+            "payload": {
+              "$ref": "#/$defs/ExternalDataRef"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "virtual_definition"
+            },
+            "record_id": {
+              "$ref": "#/$defs/VirtualDefinitionId"
+            },
+            "payload": {
+              "$ref": "#/$defs/VirtualDefinition"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "partition_space"
+            },
+            "record_id": {
+              "$ref": "#/$defs/PartitionSpaceId"
+            },
+            "payload": {
+              "$ref": "#/$defs/PartitionSpace"
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "Identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "IdentifierSet": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "AssetKeyId": {
+          "type": "string",
+          "pattern": "^asset_key:sha256:[0-9a-f]{64}$"
+        },
+        "AssetDefinitionId": {
+          "type": "string",
+          "pattern": "^asset_definition:sha256:[0-9a-f]{64}$"
+        },
+        "ProducerBindingId": {
+          "type": "string",
+          "pattern": "^producer_binding:sha256:[0-9a-f]{64}$"
+        },
+        "AssetBindingId": {
+          "type": "string",
+          "pattern": "^asset_binding:sha256:[0-9a-f]{64}$"
+        },
+        "ExternalDataRefId": {
+          "type": "string",
+          "pattern": "^external_data_ref:sha256:[0-9a-f]{64}$"
+        },
+        "VirtualDefinitionId": {
+          "type": "string",
+          "pattern": "^virtual_definition:sha256:[0-9a-f]{64}$"
+        },
+        "PartitionSpaceId": {
+          "type": "string",
+          "pattern": "^partition_space:sha256:[0-9a-f]{64}$"
+        },
+        "DefinitionId": {
+          "type": "string",
+          "pattern": "^definition:sha256:[0-9a-f]{64}$"
+        },
+        "EnvironmentId": {
+          "type": "string",
+          "pattern": "^environment:sha256:[0-9a-f]{64}$"
+        },
+        "ResultId": {
+          "type": "string",
+          "pattern": "^result:sha256:[0-9a-f]{64}$"
+        },
+        "ContractId": {
+          "type": "string",
+          "pattern": "^contract:sha256:[0-9a-f]{64}$"
+        },
+        "PolicyId": {
+          "type": "string",
+          "pattern": "^policy:sha256:[0-9a-f]{64}$"
+        },
+        "Unsigned": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "AssetKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "path"
+          ],
+          "properties": {
+            "namespace": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "path": {
+              "$ref": "#/$defs/Path"
+            }
+          }
+        },
+        "DeploymentScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "account_scope",
+            "resource_scope"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Path"
+            },
+            "account_scope": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "resource_scope": {
+              "$ref": "#/$defs/Identifier"
+            }
+          }
+        },
+        "AssetInput": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "asset_key_id"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            }
+          }
+        },
+        "AssetDefinition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "revision",
+            "kind",
+            "description",
+            "owners",
+            "tags",
+            "partition_space_id",
+            "inputs",
+            "producer_names",
+            "check_contract_ids",
+            "automation_policy_id",
+            "publication_scope"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "revision": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "kind": {
+              "enum": [
+                "MANAGED",
+                "EXTERNAL",
+                "VIRTUAL"
+              ]
+            },
+            "description": {
+              "type": "string"
+            },
+            "owners": {
+              "$ref": "#/$defs/IdentifierSet"
+            },
+            "tags": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "partition_space_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PartitionSpaceId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AssetInput"
+              }
+            },
+            "producer_names": {
+              "$ref": "#/$defs/IdentifierSet"
+            },
+            "check_contract_ids": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/ContractId"
+              }
+            },
+            "automation_policy_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PolicyId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "publication_scope": {
+              "$ref": "#/$defs/Path"
+            }
+          },
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "MANAGED"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "producer_names": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "producer_names": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        "OutputUnit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "task_path",
+            "output_name"
+          ],
+          "properties": {
+            "task_path": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "output_name": {
+              "$ref": "#/$defs/Identifier"
+            }
+          }
+        },
+        "AssetOutput": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "asset_definition_id",
+            "output"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "asset_definition_id": {
+              "$ref": "#/$defs/AssetDefinitionId"
+            },
+            "output": {
+              "$ref": "#/$defs/OutputUnit"
+            }
+          }
+        },
+        "ProducerBinding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "producer_name",
+            "definition_id",
+            "environment_id",
+            "scope",
+            "outputs",
+            "subset_capability",
+            "execution_task_paths",
+            "execution_footprint",
+            "effect_scope_ids",
+            "unscoped_effects"
+          ],
+          "properties": {
+            "producer_name": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "definition_id": {
+              "$ref": "#/$defs/DefinitionId"
+            },
+            "environment_id": {
+              "$ref": "#/$defs/EnvironmentId"
+            },
+            "scope": {
+              "$ref": "#/$defs/DeploymentScope"
+            },
+            "outputs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/AssetOutput"
+              }
+            },
+            "subset_capability": {
+              "enum": [
+                "WHOLE_DEFINITION",
+                "TASK_ANCESTOR_CLOSED"
+              ]
+            },
+            "execution_task_paths": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/IdentifierSet"
+                }
+              ],
+              "minItems": 1
+            },
+            "execution_footprint": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/OutputUnit"
+              }
+            },
+            "effect_scope_ids": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:sha256:[0-9a-f]{64}$"
+              }
+            },
+            "unscoped_effects": {
+              "type": "boolean"
+            }
+          }
+        },
+        "CoordinateValues": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/Identifier"
+          },
+          "additionalProperties": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Value"
+              },
+              {
+                "properties": {
+                  "tag": {
+                    "enum": [
+                      "text",
+                      "int",
+                      "bool",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "PartitionSpace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "axes",
+            "members"
+          ],
+          "properties": {
+            "axes": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/IdentifierSet"
+                }
+              ],
+              "minItems": 1
+            },
+            "members": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/CoordinateValues"
+              }
+            },
+            "axis_definitions": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/AxisDefinition"
+              }
+            }
+          }
+        },
+        "AxisDefinition": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value_type",
+                "values"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "STATIC"
+                },
+                "value_type": {
+                  "enum": [
+                    "TEXT",
+                    "INT",
+                    "BOOL"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/Value"
+                      },
+                      {
+                        "properties": {
+                          "tag": {
+                            "enum": [
+                              "text",
+                              "int",
+                              "bool"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "membership_revision_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "DYNAMIC"
+                },
+                "membership_revision_id": {
+                  "type": "string",
+                  "pattern": "^partition_membership:sha256:[0-9a-f]{64}$"
+                }
+              }
+            }
+          ]
+        },
+        "PartitionCoordinate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "space_revision_id",
+            "values"
+          ],
+          "properties": {
+            "space_revision_id": {
+              "$ref": "#/$defs/PartitionSpaceId"
+            },
+            "values": {
+              "$ref": "#/$defs/CoordinateValues"
+            }
+          }
+        },
+        "OptionalPartition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartitionCoordinate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "AssetTarget": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "producer_binding_id",
+                "output"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "PRODUCED"
+                },
+                "producer_binding_id": {
+                  "$ref": "#/$defs/ProducerBindingId"
+                },
+                "output": {
+                  "$ref": "#/$defs/OutputUnit"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "external_data_ref_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "EXTERNAL"
+                },
+                "external_data_ref_id": {
+                  "$ref": "#/$defs/ExternalDataRefId"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "virtual_definition_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "VIRTUAL"
+                },
+                "virtual_definition_id": {
+                  "$ref": "#/$defs/VirtualDefinitionId"
+                }
+              }
+            }
+          ]
+        },
+        "AssetBinding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "asset_definition_id",
+            "scope",
+            "partition",
+            "target"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "asset_definition_id": {
+              "$ref": "#/$defs/AssetDefinitionId"
+            },
+            "scope": {
+              "$ref": "#/$defs/DeploymentScope"
+            },
+            "partition": {
+              "$ref": "#/$defs/OptionalPartition"
+            },
+            "target": {
+              "$ref": "#/$defs/AssetTarget"
+            }
+          }
+        },
+        "Materialization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "asset_definition_id",
+            "asset_binding_id",
+            "producer_binding_id",
+            "scope",
+            "partition",
+            "result_id",
+            "producer_command_id",
+            "producer_attempt_id",
+            "definition_id",
+            "environment_id",
+            "consumed_result_ids",
+            "metadata"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "asset_definition_id": {
+              "$ref": "#/$defs/AssetDefinitionId"
+            },
+            "asset_binding_id": {
+              "$ref": "#/$defs/AssetBindingId"
+            },
+            "producer_binding_id": {
+              "$ref": "#/$defs/ProducerBindingId"
+            },
+            "scope": {
+              "$ref": "#/$defs/DeploymentScope"
+            },
+            "partition": {
+              "$ref": "#/$defs/OptionalPartition"
+            },
+            "result_id": {
+              "$ref": "#/$defs/ResultId"
+            },
+            "producer_command_id": {
+              "type": "string",
+              "pattern": "^command:r128:[0-9a-f]{32}$"
+            },
+            "producer_attempt_id": {
+              "type": "string",
+              "pattern": "^attempt:r128:[0-9a-f]{32}$"
+            },
+            "definition_id": {
+              "$ref": "#/$defs/DefinitionId"
+            },
+            "environment_id": {
+              "$ref": "#/$defs/EnvironmentId"
+            },
+            "consumed_result_ids": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/ResultId"
+              }
+            },
+            "consumed_collections": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/CollectionConsumption"
+              }
+            },
+            "metadata": {
+              "$ref": "#/$defs/Value"
+            }
+          }
+        },
+        "CollectionConsumption": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "workflow_id",
+            "run_id",
+            "producer_task_path",
+            "reference"
+          ],
+          "properties": {
+            "workflow_id": {
+              "type": "string",
+              "pattern": "^command:r128:[0-9a-f]{32}$"
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^run:r128:[0-9a-f]{32}$"
+            },
+            "producer_task_path": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "reference": {
+              "$ref": "#/$defs/CollectionReference"
+            }
+          }
+        },
+        "CollectionReference": {
+          "description": "Existing compact collection DATA syntax; native authentication establishes family contents, column selection and ordered membership, including empty membership. No aggregate Result is implied.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "producer_command_id",
+            "output_name",
+            "seal_id",
+            "family_sequence",
+            "family_digest"
+          ],
+          "properties": {
+            "kind": {
+              "const": "WORKFLOW_EXPANSION_COLLECTION:1"
+            },
+            "producer_command_id": {
+              "type": "string",
+              "pattern": "^command:r128:[0-9a-f]{32}$"
+            },
+            "output_name": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "seal_id": {
+              "type": "string",
+              "pattern": "^expansion:sha256:[0-9a-f]{64}$"
+            },
+            "family_sequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,18}$"
+            },
+            "family_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "ExternalDataRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "account_scope",
+            "resource_scope",
+            "locator",
+            "read_binding",
+            "version_id",
+            "native_result_id",
+            "schema_id",
+            "observed_at_ms",
+            "expires_at_ms",
+            "integrity_digest",
+            "observation_ids",
+            "read_contract_id"
+          ],
+          "properties": {
+            "namespace": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "account_scope": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "resource_scope": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "locator": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\u0000-\u001f\u007f-\u009f]+$"
+            },
+            "read_binding": {
+              "enum": [
+                "LOCATION_ONLY",
+                "DECLARED_VERSION",
+                "NATIVE_RESULT"
+              ]
+            },
+            "version_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "native_result_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResultId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "schema_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContractId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at_ms": {
+              "$ref": "#/$defs/Unsigned"
+            },
+            "expires_at_ms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unsigned"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "integrity_digest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observation_ids": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^observation:sha256:[0-9a-f]{64}$"
+              }
+            },
+            "read_contract_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContractId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "read_binding": {
+                  "const": "LOCATION_ONLY"
+                },
+                "version_id": {
+                  "type": "null"
+                },
+                "native_result_id": {
+                  "type": "null"
+                },
+                "read_contract_id": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "read_binding": {
+                  "const": "DECLARED_VERSION"
+                },
+                "version_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "native_result_id": {
+                  "type": "null"
+                },
+                "read_contract_id": {
+                  "$ref": "#/$defs/ContractId"
+                }
+              }
+            },
+            {
+              "properties": {
+                "read_binding": {
+                  "const": "NATIVE_RESULT"
+                },
+                "version_id": {
+                  "type": "null"
+                },
+                "native_result_id": {
+                  "$ref": "#/$defs/ResultId"
+                },
+                "read_contract_id": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "VirtualMeaning": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "asset_binding_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "ALIAS"
+                },
+                "asset_binding_id": {
+                  "$ref": "#/$defs/AssetBindingId"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "input_binding_ids",
+                "expression"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "VIEW"
+                },
+                "input_binding_ids": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/AssetBindingId"
+                  }
+                },
+                "expression": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        },
+        "VirtualDefinition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "asset_definition_id",
+            "scope",
+            "meaning"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "$ref": "#/$defs/AssetKeyId"
+            },
+            "asset_definition_id": {
+              "$ref": "#/$defs/AssetDefinitionId"
+            },
+            "scope": {
+              "$ref": "#/$defs/DeploymentScope"
+            },
+            "meaning": {
+              "$ref": "#/$defs/VirtualMeaning"
+            }
+          }
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:partition-relations-v1",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "const": "partition_mapping"
+        },
+        "record_id": {
+          "type": "string",
+          "pattern": "^partition_mapping:sha256:[0-9a-f]{64}$"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "source_space_revision_id",
+            "target_space_revision_id",
+            "pairs"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "source_space_revision_id": {
+              "type": "string",
+              "pattern": "^partition_space:sha256:[0-9a-f]{64}$"
+            },
+            "target_space_revision_id": {
+              "type": "string",
+              "pattern": "^partition_space:sha256:[0-9a-f]{64}$"
+            },
+            "pairs": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          }
+        }
+      },
+      "$defs": {
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:partition-time:1",
+      "title": "Explicit finite TIME_INSTANTS axis binding",
+      "description": "Portable shape only. Native registration proves exact sparse space membership, TZif calendar support and finite UTC horizon. No inferred workflow consumption, grain, completeness or IANA-origin authentication.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "const": "partition_time_axis"
+        },
+        "record_id": {
+          "type": "string",
+          "pattern": "^partition_time_axis:sha256:[0-9a-f]{64}$"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "space_revision_id",
+            "axis",
+            "tzif_hex",
+            "start_utc",
+            "end_utc"
+          ],
+          "properties": {
+            "space_revision_id": {
+              "type": "string",
+              "pattern": "^partition_space:sha256:[0-9a-f]{64}$"
+            },
+            "axis": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tzif_hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            },
+            "start_utc": {
+              "$ref": "#/$defs/Seconds"
+            },
+            "end_utc": {
+              "$ref": "#/$defs/Seconds"
+            }
+          }
+        }
+      },
+      "$defs": {
+        "Seconds": {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]{0,18})$"
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:partition-membership:1",
+      "title": "Immutable typed dynamic axis membership revision",
+      "description": "Shape only. Native previous-revision continuity, exact registration/birth/cut, active/retired separation and typed sparse-space admission are independent. No mutable current head or completeness authority.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "const": "partition_membership"
+        },
+        "record_id": {
+          "$ref": "#/$defs/MembershipId"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "axis",
+            "value_type",
+            "previous_revision_id",
+            "active_values",
+            "retired_values"
+          ],
+          "properties": {
+            "axis": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value_type": {
+              "enum": [
+                "TEXT",
+                "INT",
+                "BOOL"
+              ]
+            },
+            "previous_revision_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MembershipId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "active_values": {
+              "$ref": "#/$defs/Values"
+            },
+            "retired_values": {
+              "$ref": "#/$defs/Values"
+            }
+          }
+        }
+      },
+      "$defs": {
+        "MembershipId": {
+          "type": "string",
+          "pattern": "^partition_membership:sha256:[0-9a-f]{64}$"
+        },
+        "Values": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Value"
+              },
+              {
+                "properties": {
+                  "tag": {
+                    "enum": [
+                      "text",
+                      "int",
+                      "bool"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:native-checks:1",
+      "title": "Independent full-value native checks \u2014 structural contract",
+      "description": "Exact identity, subject coverage, registered provenance, evaluator and context are checked natively. A check verdict is not publication authority.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "enum": [
+            "contract",
+            "check"
+          ]
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "record_type": {
+              "const": "contract"
+            },
+            "record_id": {
+              "$ref": "#/$defs/ContractId"
+            },
+            "payload": {
+              "$ref": "#/$defs/Contract"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "check"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^check:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "#/$defs/Evidence"
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "Identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ContractId": {
+          "type": "string",
+          "pattern": "^contract:sha256:[0-9a-f]{64}$"
+        },
+        "Predicate": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "subject",
+                "expected"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "VALUE_EQUALS"
+                },
+                "subject": {
+                  "$ref": "#/$defs/Identifier"
+                },
+                "expected": {
+                  "$ref": "#/$defs/Value"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "left",
+                "right"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "SUBJECTS_EQUAL"
+                },
+                "left": {
+                  "$ref": "#/$defs/Identifier"
+                },
+                "right": {
+                  "$ref": "#/$defs/Identifier"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "subject",
+                "tag"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "VALUE_TAG"
+                },
+                "subject": {
+                  "$ref": "#/$defs/Identifier"
+                },
+                "tag": {
+                  "enum": [
+                    "null",
+                    "bool",
+                    "int",
+                    "f64",
+                    "text",
+                    "bytes",
+                    "list",
+                    "map"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "Contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "revision",
+            "subjects",
+            "predicate"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NATIVE_CHECK_CONTRACT_V1"
+            },
+            "revision": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "subjects": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Identifier"
+              }
+            },
+            "predicate": {
+              "$ref": "#/$defs/Predicate"
+            }
+          }
+        },
+        "Subject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "materialization_id",
+            "result_id"
+          ],
+          "properties": {
+            "materialization_id": {
+              "type": "string",
+              "pattern": "^materialization:sha256:[0-9a-f]{64}$"
+            },
+            "result_id": {
+              "type": "string",
+              "pattern": "^result:sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "Context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile_id",
+            "read_cut",
+            "evaluated_at_ms"
+          ],
+          "properties": {
+            "profile_id": {
+              "type": "string",
+              "pattern": "^profile:sha256:[0-9a-f]{64}$"
+            },
+            "read_cut": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$"
+            },
+            "evaluated_at_ms": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "Evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "contract_id",
+            "implementation_id",
+            "subjects",
+            "context",
+            "sampling",
+            "verdict"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NATIVE_CHECK_EVIDENCE_V1"
+            },
+            "contract_id": {
+              "$ref": "#/$defs/ContractId"
+            },
+            "implementation_id": {
+              "type": "string",
+              "pattern": "^fingerprint:sha256:[0-9a-f]{64}$"
+            },
+            "subjects": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/Subject"
+              }
+            },
+            "context": {
+              "$ref": "#/$defs/Context"
+            },
+            "sampling": {
+              "const": "FULL"
+            },
+            "verdict": {
+              "enum": [
+                "PASS",
+                "FAIL",
+                "ERROR",
+                "NOT_RUN"
+              ]
+            }
+          }
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:native-check-contract:2",
+      "title": "Native check contract v2 \u2014 exact finite integer sum",
+      "description": "V2 adds INTEGER_SUM_AT_MOST over canonical typed integers under the existing digit budget, with no float conversion. V1 grammar and existing IDs remain unchanged. Evidence/acceptance context is a separate native gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "const": "contract"
+        },
+        "record_id": {
+          "type": "string",
+          "pattern": "^contract:sha256:[0-9a-f]{64}$"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "revision",
+            "subjects",
+            "predicate"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NATIVE_CHECK_CONTRACT_V2"
+            },
+            "revision": {
+              "type": "string",
+              "minLength": 1
+            },
+            "subjects": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "predicate": {
+              "oneOf": [
+                {
+                  "$ref": "urn:rustflow:native-checks:1#/$defs/Predicate"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "left",
+                    "right",
+                    "maximum"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "INTEGER_SUM_AT_MOST"
+                    },
+                    "left": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "right": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "maximum": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "$defs": {
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:publication-map:1",
+      "title": "Canonical asset publication map \u2014 candidate structural contract",
+      "description": "Native map validation supplies typed key encoding, canonical radix shape/counts and child identity. Registered provenance and policy/acceptance are separate writer gates; these records alone grant no publication.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "enum": [
+            "asset_coordinate",
+            "publication_node",
+            "publication_root"
+          ]
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "record_type": {
+              "const": "asset_coordinate"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "#/$defs/Coordinate"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "publication_node"
+            },
+            "record_id": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "payload": {
+              "$ref": "#/$defs/Node"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "publication_root"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^publication_root:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "#/$defs/Root"
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "Identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "NodeId": {
+          "type": "string",
+          "pattern": "^publication_node:sha256:[0-9a-f]{64}$"
+        },
+        "Scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "account_scope",
+            "resource_scope"
+          ],
+          "properties": {
+            "name": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/Identifier"
+              }
+            },
+            "account_scope": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "resource_scope": {
+              "$ref": "#/$defs/Identifier"
+            }
+          }
+        },
+        "Partition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "space_revision_id",
+            "values"
+          ],
+          "properties": {
+            "space_revision_id": {
+              "type": "string",
+              "pattern": "^partition_space:sha256:[0-9a-f]{64}$"
+            },
+            "values": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/Value"
+                  },
+                  {
+                    "properties": {
+                      "tag": {
+                        "enum": [
+                          "text",
+                          "int",
+                          "bool",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "Coordinate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_key_id",
+            "scope",
+            "partition"
+          ],
+          "properties": {
+            "asset_key_id": {
+              "type": "string",
+              "pattern": "^asset_key:sha256:[0-9a-f]{64}$"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            },
+            "partition": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/Partition"
+                }
+              ]
+            }
+          }
+        },
+        "Binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "coordinate",
+            "asset_binding_id",
+            "materialization_id",
+            "result_id"
+          ],
+          "properties": {
+            "coordinate": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "asset_binding_id": {
+              "type": "string",
+              "pattern": "^asset_binding:sha256:[0-9a-f]{64}$"
+            },
+            "materialization_id": {
+              "type": "string",
+              "pattern": "^materialization:sha256:[0-9a-f]{64}$"
+            },
+            "result_id": {
+              "type": "string",
+              "pattern": "^result:sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "Node": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "binding"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "LEAF_V1"
+                },
+                "binding": {
+                  "$ref": "#/$defs/Binding"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "bit",
+                "prefix_hex",
+                "zero",
+                "one",
+                "entries"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "BRANCH_V1"
+                },
+                "bit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "prefix_hex": {
+                  "type": "string",
+                  "pattern": "^([0-9a-f]{2})*$"
+                },
+                "zero": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "one": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "entries": {
+                  "type": "string",
+                  "pattern": "^([2-9]|[1-9][0-9]{1,19})$"
+                }
+              }
+            }
+          ]
+        },
+        "Root": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "node_id",
+            "entry_count"
+          ],
+          "properties": {
+            "format": {
+              "const": "ASSET_RADIX_V1"
+            },
+            "node_id": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/NodeId"
+                }
+              ]
+            },
+            "entry_count": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "node_id": {
+                  "type": "null"
+                },
+                "entry_count": {
+                  "const": "0"
+                }
+              }
+            },
+            {
+              "properties": {
+                "node_id": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "entry_count": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$"
+                }
+              }
+            }
+          ]
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:publication-policy:2",
+      "title": "Finite native publication policy declaration \u2014 no activation authority",
+      "description": "Policy registration is not activation. Ordinary eligibility requires independently authorized native source runs in the active workspace/incarnation; exact producer pins are explicit restrictions. Execution provenance, required role checks, complete membership and strict parent fencing remain exact.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "const": "policy"
+        },
+        "record_id": {
+          "type": "string",
+          "pattern": "^policy:sha256:[0-9a-f]{64}$"
+        },
+        "payload": {
+          "$ref": "#/$defs/Policy"
+        }
+      },
+      "$defs": {
+        "Identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "CoordinateId": {
+          "type": "string",
+          "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"
+        },
+        "CoordinateSet": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/CoordinateId"
+          }
+        },
+        "Producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset_definition_id",
+            "producer_binding_id"
+          ],
+          "properties": {
+            "asset_definition_id": {
+              "type": "string",
+              "pattern": "^asset_definition:sha256:[0-9a-f]{64}$"
+            },
+            "producer_binding_id": {
+              "type": "string",
+              "pattern": "^producer_binding:sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "Member": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "coordinate",
+            "producer_rule"
+          ],
+          "properties": {
+            "coordinate": {
+              "$ref": "urn:rustflow:publication-map:1#/$defs/Coordinate"
+            },
+            "producer_rule": {
+              "$ref": "#/$defs/ProducerRule"
+            }
+          }
+        },
+        "ProducerRule": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "AUTHORIZED_NATIVE_SOURCE_RUNS"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "allowed_producers"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "EXACT_PRODUCER_BINDINGS"
+                },
+                "allowed_producers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/Producer"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Requirement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "contract_id",
+            "applies_to",
+            "subjects"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "contract_id": {
+              "type": "string",
+              "pattern": "^contract:sha256:[0-9a-f]{64}$"
+            },
+            "applies_to": {
+              "$ref": "#/$defs/CoordinateSet"
+            },
+            "subjects": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/CoordinateId"
+              }
+            }
+          }
+        },
+        "Group": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "members"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "members": {
+              "$ref": "#/$defs/CoordinateSet"
+            }
+          }
+        },
+        "Policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "revision",
+            "mode",
+            "members",
+            "requirements",
+            "release_groups"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NATIVE_PUBLICATION_POLICY_V2"
+            },
+            "revision": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "mode": {
+              "const": "NATIVE_JSON_RESULTS_V1"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Member"
+              }
+            },
+            "requirements": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Requirement"
+              }
+            },
+            "release_groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Group"
+              }
+            }
+          }
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rustflow:publication-journal:1",
+      "title": "Native publication proposal and retained validation \u2014 no self-authorization",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_type",
+        "record_id",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "record_type": {
+          "enum": [
+            "candidate",
+            "publication_validation"
+          ]
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "record_type": {
+              "const": "candidate"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^candidate:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "urn:rustflow:publication-journal:1#/$defs/Candidate"
+            }
+          }
+        },
+        {
+          "properties": {
+            "record_type": {
+              "const": "publication_validation"
+            },
+            "record_id": {
+              "type": "string",
+              "pattern": "^publication_validation:sha256:[0-9a-f]{64}$"
+            },
+            "payload": {
+              "$ref": "urn:rustflow:publication-journal:1#/$defs/Validation"
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "RootId": {
+          "type": "string",
+          "pattern": "^publication_root:sha256:[0-9a-f]{64}$"
+        },
+        "PolicyId": {
+          "type": "string",
+          "pattern": "^policy:sha256:[0-9a-f]{64}$"
+        },
+        "ParentId": {
+          "type": "string",
+          "pattern": "^acceptance:r128:[0-9a-f]{32}$"
+        },
+        "Coordinates": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"
+          }
+        },
+        "Candidate": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "workspace_id",
+                "incarnation",
+                "parent_event",
+                "policy_id",
+                "root_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "NATIVE_POLICY_ACTIVATION_CANDIDATE_V1"
+                },
+                "workspace_id": {
+                  "type": "string",
+                  "pattern": "^workspace:r128:[0-9a-f]{32}$"
+                },
+                "incarnation": {
+                  "type": "string",
+                  "pattern": "^incarnation:r128:[0-9a-f]{32}$"
+                },
+                "parent_event": {
+                  "$ref": "#/$defs/ParentId"
+                },
+                "policy_id": {
+                  "$ref": "#/$defs/PolicyId"
+                },
+                "root_id": {
+                  "$ref": "#/$defs/RootId"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "workspace_id",
+                "incarnation",
+                "parent_event",
+                "policy_id",
+                "root_id",
+                "validation_id",
+                "put_materialization_ids",
+                "remove_coordinate_ids",
+                "write_coordinates"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "NATIVE_ASSET_PUBLICATION_CANDIDATE_V1"
+                },
+                "workspace_id": {
+                  "type": "string",
+                  "pattern": "^workspace:r128:[0-9a-f]{32}$"
+                },
+                "incarnation": {
+                  "type": "string",
+                  "pattern": "^incarnation:r128:[0-9a-f]{32}$"
+                },
+                "parent_event": {
+                  "$ref": "#/$defs/ParentId"
+                },
+                "policy_id": {
+                  "$ref": "#/$defs/PolicyId"
+                },
+                "root_id": {
+                  "$ref": "#/$defs/RootId"
+                },
+                "validation_id": {
+                  "type": "string",
+                  "pattern": "^publication_validation:sha256:[0-9a-f]{64}$"
+                },
+                "put_materialization_ids": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^materialization:sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "remove_coordinate_ids": {
+                  "$ref": "#/$defs/Coordinates"
+                },
+                "write_coordinates": {
+                  "$ref": "#/$defs/Coordinates"
+                }
+              }
+            }
+          ]
+        },
+        "Evaluation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "contract_id",
+            "subjects",
+            "check_id"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "contract_id": {
+              "type": "string",
+              "pattern": "^contract:sha256:[0-9a-f]{64}$"
+            },
+            "subjects": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "$ref": "urn:rustflow:native-checks:1#/$defs/Subject"
+              }
+            },
+            "check_id": {
+              "type": "string",
+              "pattern": "^check:sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "Validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "root_id",
+            "parent_event",
+            "policy_id",
+            "request_digest",
+            "implementation_id",
+            "context",
+            "requirements"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NATIVE_PUBLICATION_VALIDATION_V1"
+            },
+            "root_id": {
+              "$ref": "#/$defs/RootId"
+            },
+            "parent_event": {
+              "$ref": "#/$defs/ParentId"
+            },
+            "policy_id": {
+              "$ref": "#/$defs/PolicyId"
+            },
+            "request_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "implementation_id": {
+              "type": "string",
+              "pattern": "^fingerprint:sha256:[0-9a-f]{64}$"
+            },
+            "context": {
+              "$ref": "urn:rustflow:native-checks:1#/$defs/Context"
+            },
+            "requirements": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Evaluation"
+              }
+            }
+          }
+        },
+        "Value": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "urn:localflow:design:value:1",
+          "title": "Design-derived typed values",
+          "description": "Finite f64, canonical base64, integer digit limit, Unicode validity and depth/aggregate caps require semantic validation.",
+          "$ref": "#/$defs/Value",
+          "$defs": {
+            "Value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "null"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bool"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "int"
+                    },
+                    "decimal": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "decimal"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "f64"
+                    },
+                    "bits": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "bits"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "text"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "bytes"
+                    },
+                    "base64url": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]*$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "base64url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "list"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "const": "map"
+                    },
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/Value"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "entries"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -2086,7 +6181,14 @@
           "type": "string"
         },
         "output_name": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "mapped_key": {
           "anyOf": [
@@ -2207,7 +6309,8 @@
             "MANAGED",
             "OBSERVATION",
             "IDEMPOTENT_MUTATION",
-            "OPAQUE"
+            "OPAQUE",
+            "PURE"
           ]
         },
         "adapter_id": {
@@ -2301,6 +6404,26 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "collection"
+            },
+            "task_path": {
+              "type": "string"
+            },
+            "output_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_path",
+            "output_name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "literal"
             },
             "value": {
@@ -2323,6 +6446,9 @@
               "type": "string"
             },
             "output_name": {
+              "type": "string"
+            },
+            "mapping_relation_id": {
               "type": "string"
             }
           },
@@ -2389,6 +6515,50 @@
     },
     "Implementation": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "provider_operation"
+            },
+            "provider_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "resource_ref": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "contract_id": {
+              "type": "string",
+              "pattern": "^contract:sha256:[0-9a-f]{64}$"
+            },
+            "implementation_id": {
+              "type": "string",
+              "pattern": "^fingerprint:sha256:[0-9a-f]{64}$"
+            },
+            "environment_id": {
+              "type": "string",
+              "pattern": "^environment:sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "kind",
+            "provider_id",
+            "operation",
+            "contract_id",
+            "implementation_id",
+            "environment_id",
+            "resource_ref"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
@@ -2480,7 +6650,10 @@
             "all_done",
             "none_failed_min_one_success",
             "one_success",
-            "always"
+            "always",
+            "all_done_min_one_success",
+            "one_failed",
+            "one_done"
           ]
         },
         "effect_contract": {
@@ -2548,6 +6721,12 @@
           "items": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+          }
+        },
+        "input_windows": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/RequiredInputWindow"
           }
         }
       },
@@ -2968,6 +7147,725 @@
         "environment_reconstruction",
         "numerical_repeatability",
         "statistical_reproduction"
+      ],
+      "additionalProperties": false
+    },
+    "WorkflowExpansionPayloadV1": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "object",
+          "properties": {
+            "workflow_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "plan_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "workspace_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "incarnation": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "profile_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "committed_sequence": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "owner_generation": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "workflow_id",
+            "run_id",
+            "plan_id",
+            "workspace_id",
+            "incarnation",
+            "profile_id",
+            "committed_sequence",
+            "owner_generation"
+          ],
+          "additionalProperties": false
+        },
+        "construction": {
+          "type": "object",
+          "properties": {
+            "intent_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "request_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "committed_sequence": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "definition_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "source_map_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            }
+          },
+          "required": [
+            "intent_id",
+            "request_digest",
+            "committed_sequence",
+            "definition_id",
+            "source_map_id"
+          ],
+          "additionalProperties": false
+        },
+        "environment_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+        },
+        "templates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "task_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "command_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "template_contract_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "binding_contract_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_intent": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_sequence": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "candidate_count": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "candidates_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "known_inputs_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "fixed_bindings_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "input_provenance_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "deferred_bindings_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "task_path",
+              "command_id",
+              "template_contract_id",
+              "binding_contract_id",
+              "discovery_intent",
+              "discovery_id",
+              "discovery_sequence",
+              "candidate_count",
+              "candidates_digest",
+              "known_inputs_digest",
+              "fixed_bindings_digest",
+              "input_provenance_digest",
+              "deferred_bindings_digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "graph_envelope": {
+          "type": "object",
+          "properties": {
+            "nodes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "edges": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "nodes",
+            "edges"
+          ],
+          "additionalProperties": false
+        },
+        "candidate_policy": {
+          "const": "COMPLETE_TASKDEF_NFC_PATH:1"
+        },
+        "dispatch_policy": {
+          "const": "DECLARED_PURE_OR_WORKFLOW_EXCLUSIVE:1"
+        },
+        "resource_policy": {
+          "const": "NATIVE_ACTIVE_RESERVATIONS:1"
+        },
+        "binding_policy": {
+          "const": "DEFER_CONTEXT_AND_SECRET:1"
+        },
+        "format_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "kind": {
+          "const": "WORKFLOW_KEYED_EXPANSION"
+        },
+        "graph_policy": {
+          "const": "CONSERVATIVE_ORIGINAL_CANDIDATE_FAMILIES:1"
+        }
+      },
+      "required": [
+        "workflow",
+        "construction",
+        "environment_id",
+        "templates",
+        "graph_envelope",
+        "candidate_policy",
+        "dispatch_policy",
+        "resource_policy",
+        "binding_policy",
+        "format_version",
+        "kind",
+        "graph_policy"
+      ],
+      "additionalProperties": false
+    },
+    "WorkflowExpansionPayloadV2": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "object",
+          "properties": {
+            "workflow_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "plan_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "workspace_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "incarnation": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "profile_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "committed_sequence": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "owner_generation": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "workflow_id",
+            "run_id",
+            "plan_id",
+            "workspace_id",
+            "incarnation",
+            "profile_id",
+            "committed_sequence",
+            "owner_generation"
+          ],
+          "additionalProperties": false
+        },
+        "construction": {
+          "type": "object",
+          "properties": {
+            "intent_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "request_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "committed_sequence": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "definition_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            },
+            "source_map_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+            }
+          },
+          "required": [
+            "intent_id",
+            "request_digest",
+            "committed_sequence",
+            "definition_id",
+            "source_map_id"
+          ],
+          "additionalProperties": false
+        },
+        "environment_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+        },
+        "templates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "task_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "command_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "template_contract_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "binding_contract_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_intent": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+              },
+              "discovery_sequence": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "candidate_count": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "candidates_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "known_inputs_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "fixed_bindings_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "input_provenance_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "deferred_bindings_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "task_path",
+              "command_id",
+              "template_contract_id",
+              "binding_contract_id",
+              "discovery_intent",
+              "discovery_id",
+              "discovery_sequence",
+              "candidate_count",
+              "candidates_digest",
+              "known_inputs_digest",
+              "fixed_bindings_digest",
+              "input_provenance_digest",
+              "deferred_bindings_digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "graph_envelope": {
+          "type": "object",
+          "properties": {
+            "nodes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "edges": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "nodes",
+            "edges"
+          ],
+          "additionalProperties": false
+        },
+        "candidate_policy": {
+          "const": "COMPLETE_TASKDEF_NFC_PATH:1"
+        },
+        "dispatch_policy": {
+          "const": "DECLARED_PURE_OR_WORKFLOW_EXCLUSIVE:1"
+        },
+        "resource_policy": {
+          "const": "NATIVE_ACTIVE_RESERVATIONS:1"
+        },
+        "binding_policy": {
+          "const": "DEFER_CONTEXT_AND_SECRET:1"
+        },
+        "format_version": {
+          "type": "integer",
+          "const": 2
+        },
+        "kind": {
+          "const": "WORKFLOW_KEYED_EXPANSION_COHORT:2"
+        },
+        "graph_policy": {
+          "const": "CONSERVATIVE_CUMULATIVE_ORIGINAL_CANDIDATE_FAMILIES:2"
+        },
+        "generation": {
+          "type": "object",
+          "properties": {
+            "plan_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "index": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "prior_seals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,19})$"
+                  },
+                  "seal_id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                  },
+                  "seal_intent": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$"
+                  },
+                  "binding_sequence": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,19})$"
+                  }
+                },
+                "required": [
+                  "index",
+                  "seal_id",
+                  "seal_intent",
+                  "binding_sequence"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "plan_digest",
+            "index",
+            "prior_seals"
+          ],
+          "additionalProperties": false
+        },
+        "aggregate": {
+          "type": "object",
+          "properties": {
+            "candidate_count": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "row_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "candidate_count",
+            "row_bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "workflow",
+        "construction",
+        "environment_id",
+        "templates",
+        "graph_envelope",
+        "candidate_policy",
+        "dispatch_policy",
+        "resource_policy",
+        "binding_policy",
+        "format_version",
+        "kind",
+        "graph_policy",
+        "generation",
+        "aggregate"
+      ],
+      "additionalProperties": false
+    },
+    "KeyedExpansions": {
+      "type": "object",
+      "properties": {
+        "format_version": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "templates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "task_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "producer": {
+                "type": "object",
+                "properties": {
+                  "task_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "output_name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "task_path",
+                  "output_name"
+                ],
+                "additionalProperties": false
+              },
+              "input_names": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "task_path",
+              "producer",
+              "input_names"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "format_version",
+        "templates"
+      ],
+      "additionalProperties": false
+    },
+    "RequiredInputWindow": {
+      "type": "object",
+      "properties": {
+        "input_names": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "window": {
+          "type": "object",
+          "properties": {
+            "axis_binding_id": {
+              "type": "string"
+            },
+            "grain": {
+              "enum": [
+                "HOUR",
+                "DAY"
+              ]
+            },
+            "anchor_local_seconds": {
+              "type": "string"
+            },
+            "preceding_grains": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "axis_binding_id",
+            "grain",
+            "anchor_local_seconds",
+            "preceding_grains"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "input_names",
+        "window"
+      ],
+      "additionalProperties": false
+    },
+    "PartitionPredecessorGroup": {
+      "type": "object",
+      "properties": {
+        "axis_binding_id": {
+          "type": "string"
+        },
+        "mapping_relation_id": {
+          "type": "string"
+        },
+        "grain": {
+          "enum": [
+            "HOUR",
+            "DAY"
+          ]
+        },
+        "start_local_seconds": {
+          "type": "string"
+        },
+        "end_local_seconds": {
+          "type": "string"
+        },
+        "lag_grains": {
+          "type": "string"
+        },
+        "state_tasks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "state_output_name": {
+          "type": "string"
+        },
+        "predecessor_input_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "axis_binding_id",
+        "mapping_relation_id",
+        "grain",
+        "start_local_seconds",
+        "end_local_seconds",
+        "lag_grains",
+        "state_tasks",
+        "state_output_name",
+        "predecessor_input_name"
+      ],
+      "additionalProperties": false
+    },
+    "AssetGraphKey": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "namespace",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "AssetGraphScope": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "account_scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_scope": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "account_scope",
+        "resource_scope"
       ],
       "additionalProperties": false
     }

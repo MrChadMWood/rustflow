@@ -1,0 +1,7 @@
+from flow_sdk import DAG,task
+@task(reuse=True)
+def producer(seed): return seed*2
+@task(reuse=True)
+def consumer(value): return value+1
+with DAG('reuse_oracle') as workflow:
+    consumer(producer(7))

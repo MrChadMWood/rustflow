@@ -1,13 +1,54 @@
 //! Pure, bounded interchange and identity primitives. No execution authority.
 #![forbid(unsafe_code)]
 
+pub mod approval;
+pub mod binding;
+pub mod calendar;
+pub mod capture_policy;
+pub mod check;
+pub mod cleanup;
+#[cfg(test)]
+mod collection_encoding_controls;
+pub mod collection_input;
 pub mod command;
+pub mod control;
+pub mod credential_driver;
+pub mod credential_use;
 pub mod definition;
+pub mod discovery;
+pub mod dispatch;
+pub mod environment;
+pub mod execution_policy;
+pub mod expansion;
+pub mod expansion_safety;
+pub mod expansion_seal;
+pub mod expansion_template;
+pub mod file_output;
 pub mod identity;
+pub mod invocation_budget;
 pub mod json;
+pub mod keyed_expansions;
+pub mod partition;
+pub mod plan;
+pub mod plan_request;
+pub mod process_limits;
 pub mod profile;
+pub mod provider_operation;
+pub mod publication;
+pub mod publication_policy;
+pub mod release;
+pub mod runtime_admission;
+pub mod runtime_context;
+pub mod scalar_output;
+pub mod sdk_bundle;
+pub mod source;
+pub mod task_context;
+pub mod task_failure;
+pub mod task_output;
 pub mod value;
 pub mod worker;
+pub mod workflow;
+pub mod workflow_selection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
@@ -41,3 +82,8 @@ impl Limits {
         Ok(self)
     }
 }
+pub mod asset;
+pub mod asset_graph;
+pub mod external_ref;
+pub mod prepared_project;
+pub mod result_reporting;

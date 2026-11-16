@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -93,9 +99,31 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 name = "flow-cli"
 version = "0.0.0"
 dependencies = [
+ "flow-core",
+ "flow-frontends",
  "flow-inspect",
  "flow-model",
+ "flow-runtime",
  "flow-store",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "flow-core"
+version = "0.0.0"
+dependencies = [
+ "flow-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "flow-frontends"
+version = "0.0.0"
+dependencies = [
+ "flow-model",
+ "saphyr-parser",
  "serde_json",
 ]
 
@@ -121,7 +149,10 @@ dependencies = [
 name = "flow-runtime"
 version = "0.0.0"
 dependencies = [
+ "flow-core",
  "flow-model",
+ "flow-store",
+ "rustix",
  "serde_json",
 ]
 
@@ -129,9 +160,11 @@ dependencies = [
 name = "flow-store"
 version = "0.0.0"
 dependencies = [
+ "flow-core",
  "flow-model",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
 ]
 
@@ -230,12 +263,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr-parser"
+version = "0.2.2"
+dependencies = [
+ "arraydeque",
+ "thiserror",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -306,6 +348,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "thiserror"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -356,6 +418,11 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "flow-model",
+ "rustix",
+ "serde_json",
+]
 
 [[package]]
 name = "zmij"

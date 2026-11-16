@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 7,
   "content_domains": [
     "source_snapshot",
     "source_map",
@@ -15,6 +15,7 @@
     "effect_intent",
     "effect_observation",
     "expansion",
+    "discovery",
     "run",
     "attempt",
     "segment",
@@ -29,7 +30,22 @@
     "policy",
     "profile",
     "scope",
-    "contract"
+    "contract",
+    "asset_key",
+    "asset_definition",
+    "producer_binding",
+    "asset_binding",
+    "materialization",
+    "external_data_ref",
+    "virtual_definition",
+    "partition_space",
+    "asset_coordinate",
+    "publication_node",
+    "publication_root",
+    "publication_validation",
+    "partition_mapping",
+    "partition_time_axis",
+    "partition_membership"
   ],
   "event_domains": [
     "workspace",

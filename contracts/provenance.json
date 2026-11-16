@@ -1,7 +1,16 @@
 {
   "schemas/message-payload-contracts.json": {
     "source": "docs/baseline/schemas/message-payload-contracts.json",
-    "sha256": "333460260d0afc97ff0e771d7f3a2cb846e9e4e669d2621efa23567443de09aa"
+    "sha256": "1ef35672d438f7132f05cd5953a74b40912b32e17c5653d3ea971581768a4222",
+    "source_sha256": "333460260d0afc97ff0e771d7f3a2cb846e9e4e669d2621efa23567443de09aa",
+    "adaptation": "docs/decisions/RF-SDK-FIRST-002/PARTITION_INVOCATION.md",
+    "successor_adaptations": [
+      "docs/decisions/RF-SDK-FIRST-002/TASK_FAILURE_DIAGNOSTICS.md"
+    ],
+    "adaptation_inputs": {
+      "docs/decisions/RF-SDK-FIRST-002/TASK_FAILURE_DIAGNOSTICS.md": "274df64f78d251771299703397f1ff7769ebeaa59d120b27d680cc0e8133c17b",
+      "contracts/storage-contracts-v1.json": "b7603c234964a99cc9c4d3c36200c86300b959380a493606fe7e7fa3fc1bd620"
+    }
   },
   "schemas/worker-envelope.schema.json": {
     "source": "docs/baseline/schemas/worker-envelope.schema.json",
@@ -9,9 +18,55 @@
   },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "6469c33acb36ef1f30ff089bce1382559e4c56076d34ec68626b83e608192118",
+    "sha256": "17e937e10493d39f3b61f768fccaf22e5337e5ee8c52a384a0808d23a0237aa3",
+    "asset_records_adaptation_version": 2,
+    "all_done_min_one_success_adaptation_version": 1,
+    "one_failed_adaptation_version": 1,
+    "one_done_adaptation_version": 1,
+    "workflow_expansions_adaptation_version": 1,
+    "workflow_expansion_generations_adaptation_version": 1,
+    "cohort_contracts_adaptation_version": 1,
     "source_sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022",
-    "adaptation": "docs/decisions/genesis-candidate-null-context.md"
+    "adaptation": "docs/decisions/genesis-candidate-null-context.md",
+    "successor_adaptations": [
+      "docs/decisions/RF-DATAOPS-001/output-set-schema-adaptation.md",
+      "docs/decisions/RF-DATAOPS-001/PROVIDER_OPERATION_CORRECTION.md",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md",
+      "docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md",
+      "docs/decisions/RF-SDK-FIRST-002/PERSISTENT_PUBLICATION.md",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_AUTHORING.md",
+      "docs/decisions/RF-SDK-FIRST-002/PARTITION_RELATIONS.md",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md",
+      "docs/decisions/RF-SDK-FIRST-002/MAPPED_DATA_INPUTS.md",
+      "docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md",
+      "docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md",
+      "docs/formats/declared-expansion-generations-model-v2.md",
+      "docs/formats/expansion-cohort-contract-model-v3.md"
+    ],
+    "adaptation_inputs": {
+      "docs/formats/expansion-cohort-contract-model-v3.md": "d1a45d89bc828e84096af0ef226c68c6d720e5063b639a8025c944d785a27428",
+      "docs/formats/declared-expansion-generations-model-v2.md": "f2741c6a23961c4c1506c1d05595cd9aecdc8206c9c7128e75c8d1e9e57a193d",
+      "schemas/asset-records.schema.json": "4a1ad21f823372cabf791993b5ab33d7bc8fe8c04bcd3532c736afc09bca305c",
+      "docs/decisions/RF-SDK-FIRST-002/MAPPED_DATA_INPUTS.md": "030be662b6af7e41c291fe1db1810e39607ad166ca8dfe5622ae89fed41e557d",
+      "docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md": "56a701e9086e856b97deb498583f5c0d10f3514e47bb2d3b324111e94cbf143d",
+      "docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md": "5c171d293fe797c16a2da299339f5d2d729d5be71fc00660e4aff861bf0559f2",
+      "schemas/partition-relations.schema.json": "b3cea5f54f48bd65a53031cd3c172559a0323a96041e005da98fc81fc871d885",
+      "schemas/partition-time.schema.json": "5996c4ab0da0d234271e6b6a71aba1342ffadc83b38dd8e000c55cd4b6b75122",
+      "schemas/partition-membership.schema.json": "2088cf0464ab25c7030f2765511733d9b6412c0d961885999594fdf2ebbf2d5b",
+      "schemas/asset-declaration.schema.json": "5070b61265f85ce5c1852cc42a7964fd3c70626490a09eeee70fa3b55e71697f",
+      "schemas/asset-graph.schema.json": "6882084ddb3b02d3122c38b26dca503dfb006fda5005fb043e6c35453ac19715",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md": "8e74cf93c25871740a27a99ab646a996cb9fa44aa366f5fcf5293e5a89fcafac",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md": "12f3bd03ca0b903c75f1de3e9f2d50991d051318c27f361696e24b1c459e58da",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md": "7dd28be3c602d9ebc282ca666da48a5ad231765319a6702e609fcb6d14f4c19f",
+      "schemas/native-checks.schema.json": "c47fce420a2f16b92c51b2406f0ed6b4b9ca8ed30e6ef987fdea94d388efed1c",
+      "schemas/native-check-contract-v2.schema.json": "18c8973b6162208e62d1cd62766408519c9957b1ab332d0fa51fc25a4f788d44",
+      "schemas/publication-records.schema.json": "793789d8cf3268d88a42fa6f9a3c875d2735ab84045379e4990ffadc7d1b3610",
+      "schemas/publication-policy-v2.schema.json": "0a8cf648bbb49941b0f63664898b7b47004bccc44b080eb728c0d81909e3e56b",
+      "schemas/publication-journal.schema.json": "2e9a4c71b0fc425aa3d08553efe322d8387c9f936f763bf832e3ef168a76a4da",
+      "docs/baseline/schemas/value.schema.json": "fd503759ccc649c2fb513cd5f63ef41926e18d09fc4329184239e1e92dc2302b"
+    }
   },
   "schemas/value.schema.json": {
     "source": "docs/baseline/schemas/value.schema.json",
@@ -19,7 +74,14 @@
   },
   "schemas/record-domains.json": {
     "source": "docs/baseline/schemas/record-domains.json",
-    "sha256": "3e4d43d825e5896333666d5946e03782800b9c07ed3015b4745e4c65f6b1ff02"
+    "sha256": "3bd11932d206696f73cb7ec17183a3daa225151b2877f955c0fc439be0c088ba",
+    "workflow_expansions_adaptation_version": 1,
+    "source_sha256": "3e4d43d825e5896333666d5946e03782800b9c07ed3015b4745e4c65f6b1ff02",
+    "adaptation": "docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md",
+    "successor_adaptations": [
+      "docs/decisions/RF-SDK-FIRST-002/PERSISTENT_PUBLICATION.md",
+      "docs/decisions/RF-SDK-FIRST-002/PARTITION_RELATIONS.md"
+    ]
   },
   "schemas/operational-profile.schema.json": {
     "source": "docs/baseline/schemas/operational-profile.schema.json",

@@ -1,0 +1,38 @@
+{
+  "source": "qualified LF-T010 candidate semantic code; owned import with explicit single-backend/API/export adaptations",
+  "files": {
+    "yaml.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/policy.rs",
+      "candidate_sha256": "ab0fc6f4c1b21215976fea36a49e3c50a6ba3de7791e4be903bcfcff4c8e113f",
+      "import_sha256": "e57fe754d0b7511371654ac6bcbd4c58c3497f4e5a36d7eaa157c48dd44b4755"
+    },
+    "scalar_locations.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/scalar_locations.rs",
+      "candidate_sha256": "fdf351f5bc5cc99efa78e7e0a0780a5b7fbe0165ef2eeeac4b9e235bb151e867",
+      "import_sha256": "1d289c6da3aa15eda19f502471b2d026fe33234f836232b0b70add4c3c86ea0d"
+    },
+    "typed_scalar.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/typed_scalar.rs",
+      "candidate_sha256": "702d23e02c61fbb44276415754b586d70777bcaf54f76512df45cc6a8a8c9f7d",
+      "import_sha256": "702d23e02c61fbb44276415754b586d70777bcaf54f76512df45cc6a8a8c9f7d"
+    },
+    "document.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/document.rs",
+      "candidate_sha256": "aff518087082e18d3c0b646f910046eb8f4d44167a78538e7acf8c0d75cf42f5",
+      "import_sha256": "2613e3a49f1594022d0c302e4eb7e4f13f762d4cc69ebe40f17c03620b9dbd48"
+    },
+    "schema.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/portable_schema.rs",
+      "candidate_sha256": "f80221d29af945a0eb5508f68bd4872e474308eacdb6043f5dc0f2805c5e260a",
+      "import_sha256": "de4e6e46aa54b081e02682ceea20e256535e079981309f7bece3fa355fd047a9"
+    },
+    "schema_number.rs": {
+      "candidate_path": "qualification/candidates/yaml-typed-scalars/schema_number.rs",
+      "candidate_sha256": "a2c3be8d79e38c7cd3c24e23ca9eb69de9b48e302ebb6c2fa31e0cb77bc5a45e",
+      "import_sha256": "803b15abad287f3942125e5c52d25981f28626d1a4f40f47af16116bb2e740ac"
+    }
+  },
+  "external_provenance": "third_party/saphyr-parser.provenance.json",
+  "parser_selected": "saphyr-parser-0.2.2+rustflow-scalar-range-1",
+  "product_qualification": false
+}

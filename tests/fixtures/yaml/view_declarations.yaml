@@ -1,0 +1,30 @@
+schema_version: 1
+dag_id: assets
+aliases:
+  - key: {namespace: demo, path: [first]}
+    target: {namespace: demo, path: [upstream]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+  - key: {namespace: demo, path: [second]}
+    target: {namespace: demo, path: [upstream]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+  - key: {namespace: demo, path: [friendly]}
+    target: {namespace: demo, path: [catalog]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+views:
+  - key: {namespace: demo, path: [catalog]}
+    inputs:
+      - {namespace: demo, path: [first]}
+      - {namespace: demo, path: [second]}
+    expression: "__import__('pathlib').Path('view-canary').write_text('evaluated')  λ\n"
+    scope: {name: [local], account_scope: local, resource_scope: local}
+producers:
+  upstream:
+    callable: ops.upstream
+    assets:
+      result: {namespace: demo, path: [upstream]}
+  report:
+    callable: ops.report
+    inputs:
+      catalog: {asset: {namespace: demo, path: [friendly]}}
+    assets:
+      result: {namespace: demo, path: [report]}

@@ -51,7 +51,10 @@
         "input_bindings": "map",
         "environment_id": "id:environment"
       },
-      "sender": "PARENT"
+      "sender": "PARENT",
+      "optional_field_types": {
+        "partition_key": "map"
+      }
     },
     "OUTPUT_DECLARED": {
       "required": [
@@ -153,7 +156,10 @@
         "effect_intent_ids": "list:id:effect_intent",
         "diagnostic_id": "nullable_id"
       },
-      "sender": "WORKER"
+      "sender": "WORKER",
+      "optional_field_types": {
+        "failure": "map"
+      }
     },
     "COMMIT_ACK": {
       "required": [

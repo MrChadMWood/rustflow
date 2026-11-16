@@ -12,6 +12,18 @@
     "serde_core@1.0.229": {"build.rs": "7bc6b1eec8913ff4cd8e4b9b92cd04a82a4f38beb30a0b73a64c1e6e49f07b5f"},
     "serde_json@1.0.154": {"build.rs": "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"},
     "zmij@1.0.23": {"build.rs": "ad320bc635887879bdbbf1b9322da4a157ec2c5a4243bd7c2cf9b6884a3b2a41"},
-    "rustix@1.1.5": {"build.rs": "f7609b919173e7121493266d0f89db724a1e47bb105ebd05397f869639603eec"}
+    "rustix@1.1.5": {"build.rs": "f7609b919173e7121493266d0f89db724a1e47bb105ebd05397f869639603eec"},
+    "thiserror@2.0.21": {"build.rs": "ccc38283604f99237ad2333bbe395259e29fdf2ff4e04a60a95de9e4499c09a3"}
+  },
+  "external_paths": {
+    "saphyr-parser@0.2.2": {
+      "path": "third_party/saphyr-parser",
+      "provenance": "third_party/saphyr-parser.provenance.json",
+      "provenance_sha256": "128312d96a8245b6dfce066e4c0f67380841c01ee170bbb169deaede32a6173f",
+      "patch": "third_party/saphyr-parser-range.patch",
+      "patch_sha256": "44e4148d1ff976714ae43718b275405a346b9e9d84b1d44e0e65f5588e5bf51f",
+      "modified_files": ["src/scanner.rs"],
+      "review": "qualification/reviews/LF-T010/product-dependency-input-review.md"
+    }
   }
 }

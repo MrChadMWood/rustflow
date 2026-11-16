@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped workflow-task-unknown-reconciliation:1 metadata fact",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "WORKFLOW_TASK_UNKNOWN_RECONCILED"},
+    "mode": {"const": "METADATA_ONLY:1"},
+    "state": {"const": "UNKNOWN"},
+    "reason": {"const": "COMPLETION_PROPOSAL_UNAVAILABLE:1"},
+    "local_process": {"const": "QUIESCENT"},
+    "reservation": {"const": "HELD"},
+    "external_effects": {"const": "UNRESOLVED"},
+    "execution_authorized": {"const": false},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "workflow_request_digest": {"$ref": "#/$defs/Digest"},
+    "command_id": {"$ref": "#/$defs/Command"},
+    "task_path": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+    "attempt_id": {"type": "string", "pattern": "^attempt:r128:[0-9a-f]{32}$"},
+    "segment_id": {"type": "string", "pattern": "^segment:r128:[0-9a-f]{32}$"},
+    "admission": {"$ref": "#/$defs/Reference"},
+    "worker_permission": {"$ref": "#/$defs/Reference"},
+    "process_exit": {"$ref": "#/$defs/Reference"},
+    "previous_execution_segment": {"$ref": "#/$defs/ExecutionSegment"},
+    "previous_owner_generation": {"$ref": "#/$defs/Positive"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "profile_id": {"type": "string", "minLength": 1},
+    "evidence_cut": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"}
+  },
+  "required": ["kind", "mode", "state", "reason", "local_process", "reservation", "external_effects", "execution_authorized", "workflow_id", "workflow_request_digest", "command_id", "task_path", "run_id", "attempt_id", "segment_id", "admission", "worker_permission", "process_exit", "previous_execution_segment", "previous_owner_generation", "incarnation", "owner_generation", "profile_id", "evidence_cut", "committed_sequence"],
+  "additionalProperties": false,
+  "$defs": {
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "Reference": {
+      "type": "object",
+      "properties": {"committed_sequence": {"$ref": "#/$defs/Positive"}, "digest": {"$ref": "#/$defs/Digest"}},
+      "required": ["committed_sequence", "digest"],
+      "additionalProperties": false
+    },
+    "ExecutionSegment": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "INITIAL_INVOCATION_SEGMENT:1"},
+            "workflow_id": {"$ref": "#/$defs/Command"},
+            "workflow_sequence": {"$ref": "#/$defs/Positive"},
+            "owner_generation": {"$ref": "#/$defs/Positive"},
+            "segment_index": {"const": "1"},
+            "budget_digest": {"$ref": "#/$defs/Digest"}
+          },
+          "required": ["kind", "workflow_id", "workflow_sequence", "owner_generation", "segment_index", "budget_digest"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/SuccessorSegment"}
+      ]
+    },
+    "SuccessorSegment": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SUCCESSOR_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "committed_sequence", "owner_generation", "segment_index", "digest"],
+      "additionalProperties": false
+    }
+  }
+}

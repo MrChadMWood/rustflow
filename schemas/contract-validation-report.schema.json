@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:localflow:contract-validation-report:1",
+  "title": "Candidate derived declared-contract completeness report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "definition_id", "scope", "dimensions", "counts", "detail_status", "cause_codes", "bindings"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "definition_id": {"type": "string", "pattern": "^definition:sha256:[0-9a-f]{64}$"},
+    "scope": {"const": "DECLARED_SHAPE_AND_LINKS_ONLY"},
+    "dimensions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["graph_links", "input_type_compatibility", "output_schemas", "custom_validators"],
+      "properties": {
+        "graph_links": {"const": "PASS"},
+        "input_type_compatibility": {"enum": ["UNCHECKED", "NOT_APPLICABLE"]},
+        "output_schemas": {"enum": ["NOT_RUN", "NOT_APPLICABLE"]},
+        "custom_validators": {"enum": ["NOT_RUN", "NOT_APPLICABLE"]}
+      }
+    },
+    "counts": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bindings", "unchecked_bindings", "declared_output_schemas", "required_validator_references"],
+      "properties": {
+        "bindings": {"type": "integer", "minimum": 0},
+        "unchecked_bindings": {"type": "integer", "minimum": 0},
+        "declared_output_schemas": {"type": "integer", "minimum": 0},
+        "required_validator_references": {"type": "integer", "minimum": 0}
+      }
+    },
+    "detail_status": {"enum": ["AVAILABLE", "OMITTED_RESOURCE_LIMIT"]},
+    "cause_codes": {"type": "array", "maxItems": 1, "uniqueItems": true, "items": {"const": "CONTRACT_REPORT_RESOURCE_LIMIT"}},
+    "bindings": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/binding"}}
+  },
+  "$defs": {
+    "binding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["task_path", "input_name", "binding_kind", "compatibility", "reason_code", "producer", "literal_tag"],
+      "properties": {
+        "task_path": {"type": "string"}, "input_name": {"type": "string"},
+        "binding_kind": {"enum": ["literal", "output", "context", "parameter", "secret"]},
+        "compatibility": {"const": "UNCHECKED"},
+        "reason_code": {"const": "CONSUMER_INPUT_CONTRACT_UNDECLARED"},
+        "literal_tag": {"type": ["string", "null"]},
+        "producer": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/producer"}]}
+      }
+    },
+    "producer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["task_path", "output_name", "codec", "codec_version", "schema_id"],
+      "properties": {
+        "task_path": {"type": "string"}, "output_name": {"type": "string"},
+        "codec": {"type": "string"}, "codec_version": {"type": "string"},
+        "schema_id": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

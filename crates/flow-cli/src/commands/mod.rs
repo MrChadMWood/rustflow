@@ -1,5 +1,11 @@
 //! Command composition; no scheduling or persistent mutation authority.
+mod asset;
+mod check;
+mod config;
+mod frontend;
 mod init;
+mod publication;
+mod source;
 use flow_model::{Error, command, identity, json, value};
 use serde_json::{Value, json as object};
 use std::{ffi::OsString, fs::File, path::PathBuf};
@@ -20,28 +26,47 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("identifiers") => "identifiers",
         Some("history") => "history",
         Some("init") => "init",
+        Some("run") => "run",
+        Some("compile") => "compile",
+        Some("config") => "config",
+        Some("bindings") => "bindings",
+        Some("asset") => "asset",
+        Some("check") => "check",
+        Some("validate-yaml") => "validate-yaml",
+        Some("validate-schema") => "validate-schema",
         _ => "unknown",
     }
 }
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if operation == "asset" {
+        return asset::execute(&args[1..]);
+    }
+    if operation == "check" {
+        return check::execute(&args[1..]);
+    }
+    if matches!(operation, "validate-yaml" | "validate-schema") {
+        return frontend::execute(operation, &args[1..]);
+    }
+    if matches!(operation, "config" | "bindings") {
+        return config::execute(operation, &args[1..]);
+    }
+    if matches!(operation, "run" | "compile")
+        || (operation == "inspect" && crate::global_args::has_option(args, "--intent"))
+    {
+        return source::execute(operation, &args[1..]);
+    }
     if operation == "init"
-        || (operation == "inspect" && args.iter().any(|arg| arg == "--workspace"))
+        || (operation == "inspect" && crate::global_args::has_option(args, "--workspace"))
     {
         return init::execute(operation, &args[1..]);
     }
     let mut args = args.iter().skip(1);
     let simple = match operation {
-        "help" => Some(
-            object!({"text":"Rustflow development build\nflow inspect|history|identity|value|identifiers FILE --profile FILE --candidate-profile [--json]\nhistory requires --limit N; continuation requires --after SEQUENCE --cut DIGEST\nflow init --workspace DIR --profile FILE --candidate-profile --intent command:r128:HEX [--json]\nflow inspect --workspace DIR --profile FILE --candidate-profile [--json]\nWorkflow execution is unavailable."}),
-        ),
-        "version" => {
-            Some(object!({"text":"Rustflow development 0.0.0 (identity lf/1; unqualified)"}))
-        }
         "capabilities" => Some(
             object!({"passive_inspection":"IMPLEMENTED_CANDIDATE", "logical_history":"IMPLEMENTED_CANDIDATE", "metadata_workspace":"IMPLEMENTED_CANDIDATE",
-            "workflow_execution":"UNAVAILABLE", "browser_inspection":"UNAVAILABLE", "reusable_workers":"DISABLED",
+             "workflow_execution":"BUILTIN_ALL_SUCCESS_CANDIDATE", "browser_inspection":"UNAVAILABLE", "reusable_workers":"DISABLED",
             "legacy_import":"DISABLED", "public_format_freeze":"PENDING", "approved_profiles":[]}),
         ),
         "unknown" => return Err(Error("UNSUPPORTED_COMMAND")),

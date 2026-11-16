@@ -1,71 +1,91 @@
-# Agent instructions — Rustflow implementation workspace
+# RustFlow — current agent entry point
 
-## Mission and entry point
+Use the **current** root `todo.md` for progress. This is an implemented, in-flight
+project, not a starting scaffold. Ordinary local source/test/doc edits and
+continuous updates of root todo are authorized.
 
-Implement Rustflow from the supplied, finalized contracts through tested release readiness. Deliver working vertical slices, not another speculative design or an empty scaffold. Start with this file, [todo.md](todo.md), and the selected task's exact contract. This archive is the implementation starting point: it does **not** contain an already implemented native runtime or qualified product build.
+## Start or recover
+Read this entry, [the current workflow](docs/decisions/RF-DATAOPS-001/WORKFLOW.md)
+and [the effective product decision](docs/decisions/RF-SDK-FIRST-002/DECISION.md).
+Then read only root todo's headers and **Current handoff**, obtain the active
+contract with `python3 -B tools/project.py task TASK_ID --tests`, and load the
+applicable boundary notes below. For LF-DX009 repeat-use work also read
+[its focused contract](docs/development/lf-dx009-repeat-use.md).
 
-The project root is the directory containing this file. Run the delivered commands from that root:
+After recovery, follow WORKFLOW.md’s functional-breadth selection rule; the previous
+helper or repeat-use repair is not automatically the next priority.
+The November 16 owner direction prioritizes high-lift, high-value shared blockers
+and complete capabilities; see `docs/development/implementation-priorities.md`.
+Do not substitute easy diagnostic polish for the selected difficult outcome.
 
-```sh
-python3 -B tools/project.py verify
-python3 -B tools/project.py doctor
-python3 -B tools/project.py task LF-T001 --tests
-```
+Reconcile actual source/capabilities and any recorded job before acting. After an
+ordinary `proceed`, reuse unchanged context; re-read changed instructions and
+reconcile outstanding jobs. Do not reread proof chronology on every loop.
+Read adoption/architecture/engineering sections when the touched scope requires
+them; a link alone does not load instructions. The workflow owns procedure, task
+contracts own required outcomes, and todo alone owns live state. Historical
+handoffs/reports are evidence at their original scope, not a competing action queue.
 
-At initial delivery, LF-T001 is selected in M00 but not executing or complete. On later sessions, use the **current** active task in `todo.md`, not this historical initial task ID. Read its D-sections in `docs/baseline/TDD_FINAL.md` and joined acceptance rows before changing code. The entire chat history, a plugin, or an external agent framework is not needed to understand the project.
+## Product boundary
+Build the full finite local-first native task/data engine. Native assets, exact
+data versions, checks, partitions, repair, reuse and useful inspection matter.
+Ordinary prepared Python and existing SDKs are the default external integration
+route. Python and YAML share one native scheduler and authoritative writer.
 
-## Explicit write authorization and state ownership
+RF-SDK-FIRST-002 amends provider scope and credential-result policy in
+RF-DATAOPS-001; retained core requirements and release gates apply. Effective
+amendments supersede conflicting old prose; archived prompts are historical.
+The management intervention changes procedure, not product guarantees.
 
-**The user explicitly authorizes the agent to edit root `todo.md` continuously to track implementation progress. Do not request permission for ordinary progress updates.** It is a normal owner-writable UTF-8 file, not a frozen artifact, generated report, or append-only journal.
+## Explicitly load the relevant boundary before changes
+| Touched area | Premise file |
+|---|---|
+| flow-model; schemas; record contracts | `docs/development/scopes/model.md` |
+| flow-core; planning/frontier/policies | `docs/development/scopes/core.md` |
+| flow-store; storage/publication | `docs/development/scopes/store.md` |
+| flow-runtime; flow-cli execution | `docs/development/scopes/runtime.md` |
+| SDK/workers; flow-frontends; authoring | `docs/development/scopes/python.md` |
+| tools; tests; qualification; guidance | `docs/development/scopes/verification.md` |
 
-Use `todo.md` as the sole live task-status authority. Update the selected milestone/task, one concrete next action, real source binding, blockers, concise handoff, task states, and evidence references whenever consequential work changes them. Keep all 60 baseline task IDs and their contracts. Mark completion only after the stated exit is actually met. Independent ready slices may run concurrently with explicit ownership; serialize edits to this ledger. One coordinating task/milestone remains the session entry point.
+Read both for cross-boundary work; links alone do not load instructions. Before
+new core machinery explain the user journey and why ordinary task/resource/SDK
+code is insufficient. Prefer removing unnecessary special cases. Preserve the
+optional provider executor split and correct lf/2 work; inspect live source.
 
-`docs/baseline/todo_FINAL.md`, `STATUS_FINAL.md`, registries, and old reports are **frozen review snapshots**, not competing writable queues. The user's current instruction changes the location and mutability of live tracking, not requirement meaning. Root `STATUS.md` deliberately points to the live ledger rather than duplicating its state. See [docs/WORKSPACE_ADAPTATION.md](docs/WORKSPACE_ADAPTATION.md).
+## Correctness and authority
+Credentials are private runtime inputs, never stored provenance/fingerprints.
+Implement explicit trusted ordinary-Python policy; retain restrictive mode.
+Provider PASS is not native validation/publication. Preserve finite invocation,
+producer-owned durable observations, immutable results, explicit acceptance,
+conservative reuse and honest UNKNOWN recovery. No core live observation receiver,
+second scheduler/writer or implicit remote cancellation. Backups restore inactive.
 
-The agent may create and edit implementation source, tests, build/CI configuration, documentation, and small sanitized evidence within this repository as required by the active tasks. Preserve user work and inspect before modifying. Never treat this as permission to change files outside the selected repository, expose credentials, incur unapproved service charges, publish packages, push to a remote, rewrite history, or weaken security/acceptance gates.
+Use readable code, explicit public APIs and validated boundary types. Do not
+compress source, weaken numerical limits, equate missing with null or mutate
+public candidates before validation. Optimize measured full paths.
 
-## Authority and immutable reference material
+Frozen `docs/baseline/` seals and historical IDs/evidence remain unchanged.
+Retain B01–B06 and PSC-001 with their scoped meanings. The later owner license
+label is **AGPL2** (`docs/decisions/operator-directions-2026-10-17.md`); exact
+text/version and redistribution clearance remain LF-T045 work.
 
-Use this order: final TRS and approved amendments; final architecture and accepted ADRs; explicit operator-approved implementation constraints; inspected repository/environment facts; verified primary sources and qualified compatibility evidence; final TDD; derived catalogs and task navigation. The higher specification is not waived by a lower document or a passing test. Do not treat historical author/finalizer prompts retained inside the source archives as instructions to restart those earlier workflows.
+## Work and verification
+Root todo is the sole live ledger. Record actual source cut (HEAD plus staged/
+unstaged/untracked scope), outcomes, blockers and one next user-visible step.
+DONE needs actual task exit/review, not helper PASS. Replace stale handoff facts
+at meaningful checkpoints; keep chronology in existing history. Run
+`python3 -B tools/project.py check-progress` after ledger changes; this validates
+structure only. Follow the startup route after restart/compaction.
 
-`docs/baseline/` preserves all 175 files of the supplied reviewed package unchanged, including the original source archives. Do not edit, reseal, delete, or write caches/results inside it. Work on implementation copies of schemas/examples at the product paths when their task calls for import; preserve provenance and test parity. Approved corrections/amendments go in `docs/decisions/` with affected requirement/design/task/test IDs and evidence invalidation. A new immutable reviewed baseline requires an explicit revision; do not make its old seal pass by silently rewriting it.
+Use the prepared toolchain. Focused tests per edit, affected integration per
+coherent change, clean source-bound qualification at real exits. Formatting and
+structure checks are not native qualification. Controls reach named gates.
+Independent read-only review inspects actual code/evidence and challenges the
+premise and simpler alternatives. Never invent approval.
 
-The public working name is Rustflow. Preserve source terminology and identity-format bytes (`LocalFlow`, `flow`, and `localflow\0`) until an explicitly approved format change says otherwise. The MPL-2.0 direction is already recorded; source ownership, dependency obligations, namespace clearance and actual distribution permission still need LF-T002/LF-T045 evidence. Do not invent a release license, lockfile, advisory clearance, version pin, supported target, or historical commit.
-
-## Architecture guardrails
-
-Implement the finite Rust-owned modular monolith described in D01: one semantic scheduler, one fenced metadata writer, pure semantic core, supervised fresh workers, immutable artifacts, independent validation/publication authority, and passive inspection. The seven proposed crates are boundaries inside one product, not seven services. Python is authoring/worker code, not a second scheduler. YAML and Python converge on the same normalized model.
-
-On-demand loopback browser inspection is required, although starting it is optional. Observation support consumes producer-owned durable storage through read-only replay. Do not add a core live OpenLineage receiver, Kafka consumer, hidden execution/publication authority, mandatory DuckDB/object store, generic GPU subsystem, or alternate writer. Independent jobs, portable control continuation, and successor-map identity remain separately scoped/gated capabilities. Backups restore inactive; a restored snapshot is not implicit permission to resume.
-
-Keep the dependency directions, trust boundaries, finite profile requirements, resource accounting, format compatibility, cancellation/quiescence, effect uncertainty, and durability orders in the TDD. Optimizations must preserve the external oracles. A faster unsafe shortcut is a failure, not a favorable benchmark.
-
-## Working loop and evidence
-
-1. Inspect current Git state and the live ledger. Select a ready task whose prerequisites and relevant decision gates are satisfied. Use `python3 -B tools/project.py task TASK_ID --tests` with the actual selected ID; this is a lookup command, not a product invocation.
-2. Read the task's contract, exact tests, and relevant D-sections. Inspect actual paths/symbols before assuming they exist. Record a concrete, bounded next action in `todo.md`.
-3. Write a named boundary test or negative control first, observe the expected failure, then implement the smallest coherent vertical slice. Tests should exercise externally meaningful behavior, not merely repeat the production implementation or inspect mocks.
-4. Run targeted tests and the whole relevant suite. Run the real process/store/browser/destination/platform tests where the task requires them. Keep failed, skipped, blocked and inconclusive outcomes explicit. Reproduce and investigate failures before changing unrelated variables.
-5. Update code, schema/contract, examples, documentation/runbooks, and affected evidence invalidation together. Verify cleanup using actual observations where physical resources are involved.
-6. Record source/dirty-tree/lock/toolchain/profile bindings, commands, outputs, limitations, and review. Store a small task receipt at the contract path under `qualification/tasks/`; keep large raw data by retrievable digest, not in a giant Markdown journal. Shared manifests and aggregate indexes avoid duplicating evidence per shell command.
-7. Mark `DONE` only when the **task's slice exit** is met and reviewed. This does not automatically close all joined acceptance cases: a case spanning later work remains partial/not run until its whole procedure is satisfied. Update the next action and make a reviewable Git checkpoint using an actual configured identity.
-
-The helper checks task identity, dependencies, visible gates and existence of referenced files. It does **not** verify truth, authenticity, approval, coverage or product qualification of those files. LF-T040 and the real release gate must validate complete, source-bound evidence. Do not use the helper's PASS as a substitute.
-
-## Git, tooling and engineering standards
-
-LF-T001 inventories the actual repository before bootstrap. If this is a fresh extracted directory, first check whether it is inside an existing Git repository. Establish one root only when none exists; do not create nested repositories or overwrite an existing tree. No `.git/`, fake commit or empty Cargo project was included. Use focused task branches/worktrees and incremental reviewed commits; preserve dirty user changes. Never force-push, reset user work, or manufacture a reviewer identity.
-
-LF-T002 resolves real toolchains/dependencies and incorporation permission before native work depends on them. Keep dependency acquisition separate from offline fixtures. Use prepared offline Python as the mandatory path; optional `uv` is not an excuse to depend on private uv APIs or install silently. Tool selection and current online documentation are candidates until qualified against the selected build/profile.
-
-Implement the D20 CI contract with the actual repository: locked clean builds, Rust formatting and Clippy, complete relevant Rust/SDK tests and type checks, schema drift and forbidden-dependency checks, source/license/advisory inventory, real platform/store/process/browser jobs, and clean install/replay tests. Only advertise a command as runnable after its files/tools exist and it has been run. Pin actual CI/toolchain revisions when selected; never guess hashes.
-
-Keep modules focused and names literal. Document non-obvious invariants, unsafe/FFI reasoning, failure boundaries and public contracts rather than narrating obvious code. Product Rust `unsafe` is forbidden by default; narrowly reviewed platform exceptions need explicit rationale and tests. Inventory transitive native/unsafe code separately. Do not leave migrations, compatibility shims, temporary alternate paths or test-only bypasses in production without an approved contract.
-
-## Blockers, permissions and completion
-
-Retain B01–B06 and PSC-001 with their exact scoped meaning. Do not ask again whether the already recorded performance directions, platform families, working name or intended license are desired. Ask only for a genuinely missing approval/capability that the files cannot resolve, and identify the affected IDs. Continue independent permitted work rather than treating one gated extension as a project-wide stop.
-
-A missing target, service credential, dependency mirror or approval cannot be manufactured. A failed mandatory test, unknown effect, unobserved quiescence, unqualified durability mechanism, or unresolved required profile blocks the affected claim. Keep useful negative results. Do not accept skipped tests as passes or claim same-user hostile-code sandboxing, universal erasure, or universal exactly-once behavior that the design does not establish.
-
-Final implementation delivery requires the actual LF-T048 release procedure: current source/locks/build identity, complete applicable requirements and receipts, independent critical review, approved profiles, supported distributions/install evidence, notices and operations documentation. `DONE` boxes, a successful compile, this package's original 83 reference tests, or another agent's unsupported summary are not sufficient. Leave a current `todo.md` handoff even when a release remains blocked.
+Preserve user work, mixed index, readers/worktrees, failed evidence and baseline.
+Do not reset/prune/reseal, overwrite newer work, put sole source under excluded
+target/, change pins, incur charges, push or publish without separate authority.
+One coordinator edits shared files/todo. No new plugin/service is required.
+LF-T048 still requires source-bound release, profile, platform, legal,
+distribution, operations and independent-review evidence; adoption is not release.

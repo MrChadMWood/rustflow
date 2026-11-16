@@ -1,0 +1,5 @@
+# é
+from flow_sdk import task
+@task
+def value():raise RuntimeError('BODY')
+def build():return value()

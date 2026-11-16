@@ -1,0 +1,97 @@
+{
+  "scope": "CONTROLLED_NATIVE_REGISTERED_TARGET_FIXTURE",
+  "files": {
+    "format.json": {
+      "sha256": "b371398fb4250973e709e50fecd9da16ccaa1ccdfdbfeafc953d3a1b6c3f6592",
+      "size_bytes": 1119
+    },
+    "init-request.json": {
+      "sha256": "8f95ef512b2c3d5a76933535e03fad51e5981058172b300c07806da5b4ca625d",
+      "size_bytes": 1101
+    },
+    "metadata.sqlite": {
+      "sha256": "68df1e3c1630bd117d197f58f04e2b144983ad03d2ecf79490ac8d5280bd9958",
+      "size_bytes": 1327104
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-829778d4ce5a56bc22f2eba64552aa8854a572c5eee5dd4e315adb57917afbc9.utf8": {
+      "sha256": "829778d4ce5a56bc22f2eba64552aa8854a572c5eee5dd4e315adb57917afbc9",
+      "size_bytes": 8241
+    },
+    "source-b3cdce215aaf06ddeafccdb5d448c999b49e728502bb3b4748f3ffe3f06c0412.utf8": {
+      "sha256": "b3cdce215aaf06ddeafccdb5d448c999b49e728502bb3b4748f3ffe3f06c0412",
+      "size_bytes": 250
+    },
+    "source-e7f8cb51c61ca179deafce65d5112c96dc1f4a21d0ad7c44876c04fa9de0073a.utf8": {
+      "sha256": "e7f8cb51c61ca179deafce65d5112c96dc1f4a21d0ad7c44876c04fa9de0073a",
+      "size_bytes": 5165
+    }
+  },
+  "request": {
+    "source_command_id": "command:r128:00000000000000000000000000008d05",
+    "key": {
+      "namespace": "demo",
+      "path": [
+        "outside-pin"
+      ]
+    },
+    "target_binding_id": null
+  },
+  "replay_intent": "command:r128:00000000000000000000000000008dd6",
+  "targets": [
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "historic-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:2b8de5d67d849df99f4db8db1c9a516d9606024ad0aa07112d5e4f97207e8ecb",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "historic"
+        ]
+      }
+    },
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "outside-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:b5179fc4dd02c4b74338004bd6ba8fd1ea69591965864a0f8f39661be5b40dec",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "outside"
+        ]
+      }
+    }
+  ],
+  "generator": "qualification/progress/LF-DX007/registered-targets-v1/prepare_meter_fixture.py",
+  "profile": "profiles/candidates/prepared-python-linux.json",
+  "provenance": "Completed native composed pin workflow; copied only into test-owned isolated roots, never a public backup continuation"
+}

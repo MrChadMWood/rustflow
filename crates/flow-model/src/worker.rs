@@ -1,5 +1,5 @@
 //! Pure wire validation. Valid messages are proposals, never execution permits.
-use crate::{Error, Limits, identity, value};
+use crate::{Error, Limits, identity, json::FieldRead, value};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,13 @@ pub struct ValidatedMessage {
     pub canonical_digest: String,
 }
 
+/// Portable wire facts only; a valid message is not execution authority.
+#[derive(Clone, Debug)]
+pub struct MessageMetadata {
+    pub kind: String,
+    pub canonical_digest: String,
+}
+
 pub fn unsigned(text: &str) -> Result<u64, Error> {
     if text.is_empty()
         || (text.len() > 1 && text.starts_with('0'))
@@ -110,36 +117,62 @@ fn public_id(text: &str, domain: Option<&str>) -> bool {
     }
 }
 
-fn matches_type(item: &Value, kind: &str) -> bool {
+fn tag_is(item: FieldRead<'_>, expected: &str) -> Result<bool, Error> {
+    Ok(item.member("tag")?.is_some_and(|tag| {
+        tag.text(Error("INVALID_MESSAGE_PAYLOAD"))
+            .is_ok_and(|tag| tag == expected)
+    }))
+}
+
+fn matches_type(item: FieldRead<'_>, kind: &str) -> Result<bool, Error> {
     if let Some(child_kind) = kind.strip_prefix("list:") {
-        return item["tag"] == "list"
-            && item["items"]
-                .as_array()
-                .is_some_and(|items| items.iter().all(|item| matches_type(item, child_kind)));
+        if !tag_is(item, "list")? {
+            return Ok(false);
+        }
+        let Some(items) = item.member("items")? else {
+            return Ok(false);
+        };
+        if items.array_len()?.is_none() {
+            return Ok(false);
+        }
+        let mut valid = true;
+        items.visit_array(&mut |_, item| {
+            if valid {
+                valid = matches_type(item, child_kind)?;
+            }
+            Ok(())
+        })?;
+        return Ok(valid);
     }
-    match kind {
+    Ok(match kind {
         "value" => true,
         "uint" => {
-            item["tag"] == "int"
-                && item["decimal"]
-                    .as_str()
-                    .is_some_and(|text| unsigned(text).is_ok())
+            tag_is(item, "int")?
+                && item.member("decimal")?.is_some_and(|text| {
+                    text.text(Error("INVALID_MESSAGE_PAYLOAD"))
+                        .is_ok_and(|text| unsigned(&text).is_ok())
+                })
         }
-        "text" | "bytes" | "map" => item["tag"] == kind,
-        "nullable_id" if item["tag"] == "null" => true,
+        "text" | "bytes" | "map" => tag_is(item, kind)?,
+        "nullable_id" if tag_is(item, "null")? => true,
         "id" | "nullable_id" => {
-            item["tag"] == "text"
-                && item["value"]
-                    .as_str()
-                    .is_some_and(|text| public_id(text, None))
+            tag_is(item, "text")?
+                && item.member("value")?.is_some_and(|text| {
+                    text.text(Error("INVALID_MESSAGE_PAYLOAD"))
+                        .is_ok_and(|text| public_id(&text, None))
+                })
         }
-        _ => kind.strip_prefix("id:").is_some_and(|domain| {
-            item["tag"] == "text"
-                && item["value"]
-                    .as_str()
-                    .is_some_and(|text| public_id(text, Some(domain)))
-        }),
-    }
+        _ => {
+            let Some(domain) = kind.strip_prefix("id:") else {
+                return Ok(false);
+            };
+            tag_is(item, "text")?
+                && item.member("value")?.is_some_and(|text| {
+                    text.text(Error("INVALID_MESSAGE_PAYLOAD"))
+                        .is_ok_and(|text| public_id(&text, Some(domain)))
+                })
+        }
+    })
 }
 
 pub fn validate_payload(
@@ -148,8 +181,17 @@ pub fn validate_payload(
     payload: &Value,
     limits: Limits,
 ) -> Result<(), Error> {
-    value::validate(payload, limits)?;
-    if payload["tag"] != "map" {
+    validate_payload_read(kind, sender, FieldRead::Value(payload), limits)
+}
+
+pub fn validate_payload_read(
+    kind: &str,
+    sender: Sender,
+    payload: FieldRead<'_>,
+    limits: Limits,
+) -> Result<(), Error> {
+    value::validate_read(payload, limits)?;
+    if !tag_is(payload, "map")? {
         return Err(Error("INVALID_MESSAGE_PAYLOAD"));
     }
     // This catalog is a compiled local contract, never a worker-provided schema.
@@ -166,15 +208,38 @@ pub fn validate_payload(
     let fields = spec["field_types"]
         .as_object()
         .ok_or(Error("UNSUPPORTED_PROTOCOL"))?;
-    let entries = payload["entries"]
-        .as_object()
+    let entries = payload
+        .member("entries")?
         .ok_or(Error("INVALID_MESSAGE_PAYLOAD"))?;
-    if fields.len() != entries.len() {
+    if entries.object_len()?.is_none() {
+        return Err(Error("INVALID_MESSAGE_PAYLOAD"));
+    }
+    let empty = serde_json::Map::new();
+    let optional = match spec.get("optional_field_types") {
+        Some(value) => value.as_object().ok_or(Error("UNSUPPORTED_PROTOCOL"))?,
+        None => &empty,
+    };
+    entries.visit_object(&mut |name, _| {
+        if !fields.contains_key(name) && !optional.contains_key(name) {
+            return Err(Error("INVALID_MESSAGE_PAYLOAD"));
+        }
+        Ok(())
+    })?;
+    if fields.keys().any(|name| optional.contains_key(name)) {
         return Err(Error("INVALID_MESSAGE_PAYLOAD"));
     }
     for (name, kind) in fields {
-        let item = entries.get(name).ok_or(Error("INVALID_MESSAGE_PAYLOAD"))?;
-        if !matches_type(item, kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?) {
+        let item = entries
+            .member(name)?
+            .ok_or(Error("INVALID_MESSAGE_PAYLOAD"))?;
+        if !matches_type(item, kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?)? {
+            return Err(Error("INVALID_MESSAGE_PAYLOAD"));
+        }
+    }
+    for (name, kind) in optional {
+        if let Some(item) = entries.member(name)?
+            && !matches_type(item, kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?)?
+        {
             return Err(Error("INVALID_MESSAGE_PAYLOAD"));
         }
     }
@@ -188,27 +253,55 @@ pub fn validate(
     expected_sequence: u64,
     limits: Limits,
 ) -> Result<ValidatedMessage, Error> {
-    binding.validate(limits)?;
-    let fields = envelope.as_object().ok_or(Error("INVALID_FRAME"))?;
-    value::exact_fields(
-        fields,
-        &[
-            "major",
-            "minor",
-            "type",
-            "channel_id",
-            "incarnation",
-            "owner_generation",
-            "run_id",
-            "attempt_id",
-            "segment_id",
-            "task_path",
-            "message_id",
-            "sequence",
-            "payload",
-        ],
+    let metadata = validate_read(
+        FieldRead::Value(&envelope),
+        binding,
+        sender,
+        expected_sequence,
+        limits,
     )?;
-    if fields["major"] != 1 || fields["minor"] != 0 {
+    Ok(ValidatedMessage {
+        envelope,
+        canonical_digest: metadata.canonical_digest,
+    })
+}
+
+pub fn validate_read(
+    envelope: FieldRead<'_>,
+    binding: &Binding,
+    sender: Sender,
+    expected_sequence: u64,
+    limits: Limits,
+) -> Result<MessageMetadata, Error> {
+    binding.validate(limits)?;
+    const NAMES: [&str; 13] = [
+        "major",
+        "minor",
+        "type",
+        "channel_id",
+        "incarnation",
+        "owner_generation",
+        "run_id",
+        "attempt_id",
+        "segment_id",
+        "task_path",
+        "message_id",
+        "sequence",
+        "payload",
+    ];
+    let (count, fields) = envelope.members(NAMES)?;
+    let count = count.ok_or(Error("INVALID_FRAME"))?;
+    if count != NAMES.len() || fields.iter().any(Option::is_none) {
+        return Err(Error("INVALID_FIELDS"));
+    }
+    let field = |name| {
+        NAMES
+            .iter()
+            .position(|candidate| *candidate == name)
+            .and_then(|index| fields[index])
+            .ok_or(Error("INVALID_FIELDS"))
+    };
+    if !field("major")?.equals_value(&json!(1))? || !field("minor")?.equals_value(&json!(0))? {
         return Err(Error("UNSUPPORTED_PROTOCOL"));
     }
     for (name, expected) in [
@@ -219,39 +312,35 @@ pub fn validate(
         ("segment_id", &binding.segment_id),
         ("task_path", &binding.task_path),
     ] {
-        if fields[name].as_str() != Some(expected.as_str()) {
+        if field(name)?
+            .text(Error("CHANNEL_BINDING_MISMATCH"))?
+            .as_ref()
+            != expected.as_str()
+        {
             return Err(Error("CHANNEL_BINDING_MISMATCH"));
         }
     }
-    let generation = unsigned(
-        fields["owner_generation"]
-            .as_str()
-            .ok_or(Error("INVALID_COUNTER"))?,
-    )?;
+    let generation = unsigned(&field("owner_generation")?.text(Error("INVALID_COUNTER"))?)?;
     if generation != binding.owner_generation {
         return Err(Error("STALE_OWNER"));
     }
-    let sequence = unsigned(
-        fields["sequence"]
-            .as_str()
-            .ok_or(Error("INVALID_COUNTER"))?,
-    )?;
+    let sequence = unsigned(&field("sequence")?.text(Error("INVALID_COUNTER"))?)?;
     if sequence != expected_sequence {
         return Err(Error("PROTOCOL_CONFLICT"));
     }
     let expected_id = message_id(&binding.channel_id, sender, sequence, limits)?;
-    if fields["message_id"].as_str() != Some(expected_id.as_str()) {
+    if field("message_id")?
+        .text(Error("MESSAGE_IDENTITY_MISMATCH"))?
+        .as_ref()
+        != expected_id.as_str()
+    {
         return Err(Error("MESSAGE_IDENTITY_MISMATCH"));
     }
-    validate_payload(
-        fields["type"].as_str().ok_or(Error("INVALID_FRAME"))?,
-        sender,
-        &fields["payload"],
-        limits,
-    )?;
-    let canonical_digest = identity::blob_digest(&identity::canonical(&envelope, limits)?);
-    Ok(ValidatedMessage {
-        envelope,
+    let kind = field("type")?.text(Error("INVALID_FRAME"))?;
+    validate_payload_read(&kind, sender, field("payload")?, limits)?;
+    let canonical_digest = identity::blob_digest(&envelope.canonical_bytes(limits)?);
+    Ok(MessageMetadata {
+        kind: kind.into_owned(),
         canonical_digest,
     })
 }

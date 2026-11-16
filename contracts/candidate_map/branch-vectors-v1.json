@@ -1,0 +1,92 @@
+{
+  "format": "ASSET_RADIX_V1",
+  "derivation": "Independent Python bit-string radix reconstruction using json, struct and hashlib; byte-aligned, non-byte-aligned and variable-length scope splits",
+  "bindings": [
+    {
+      "coordinate": {
+        "asset_key_id": "asset_key:sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "scope": {"name": ["production"], "account_scope": "local", "resource_scope": "ab"},
+        "partition": null
+      },
+      "asset_binding_id": "asset_binding:sha256:0000000000000000000000000000000000000000000000000000000000000002",
+      "materialization_id": "materialization:sha256:0000000000000000000000000000000000000000000000000000000000000006",
+      "result_id": "result:sha256:0000000000000000000000000000000000000000000000000000000000000004"
+    },
+    {
+      "coordinate": {
+        "asset_key_id": "asset_key:sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "scope": {"name": ["production"], "account_scope": "local", "resource_scope": "ac"},
+        "partition": null
+      },
+      "asset_binding_id": "asset_binding:sha256:0000000000000000000000000000000000000000000000000000000000000003",
+      "materialization_id": "materialization:sha256:0000000000000000000000000000000000000000000000000000000000000007",
+      "result_id": "result:sha256:0000000000000000000000000000000000000000000000000000000000000004"
+    },
+    {
+      "coordinate": {
+        "asset_key_id": "asset_key:sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "scope": {"name": ["production"], "account_scope": "local", "resource_scope": "é"},
+        "partition": null
+      },
+      "asset_binding_id": "asset_binding:sha256:0000000000000000000000000000000000000000000000000000000000000004",
+      "materialization_id": "materialization:sha256:0000000000000000000000000000000000000000000000000000000000000008",
+      "result_id": "result:sha256:0000000000000000000000000000000000000000000000000000000000000004"
+    },
+    {
+      "coordinate": {
+        "asset_key_id": "asset_key:sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "scope": {"name": ["production"], "account_scope": "local", "resource_scope": "abcd"},
+        "partition": null
+      },
+      "asset_binding_id": "asset_binding:sha256:0000000000000000000000000000000000000000000000000000000000000005",
+      "materialization_id": "materialization:sha256:0000000000000000000000000000000000000000000000000000000000000009",
+      "result_id": "result:sha256:0000000000000000000000000000000000000000000000000000000000000004"
+    }
+  ],
+  "leaf_ids": [
+    "publication_node:sha256:d7ed1e0e810e7c30e2532123f99c0f188cc4c635cdf84b41e178752b3cb25892",
+    "publication_node:sha256:9d456a272346c4384e82b2ef815fd6134f66d2ea473a4dff2aa6ab1c66805f30",
+    "publication_node:sha256:ce97c7f97481eaf61dd5da49d6521235450ad4007d1f815975c9ddcfaa913c2e",
+    "publication_node:sha256:08177f72a8d94c8022e85dbca34a8909e815cbcf8628d49a6f633a1a51369797"
+  ],
+  "branches": [
+    {
+      "schema_version": 1, "record_type": "publication_node",
+      "record_id": "publication_node:sha256:a69c6a4c1b871d69a9650fe8b0232398cc2b3485eecc86daf0664b42babd306e",
+      "payload": {
+        "kind": "BRANCH_V1", "bit": 1319,
+        "prefix_hex": "01000000000000005161737365745f6b65793a7368613235363a3030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303100000000000000457b226163636f756e745f73636f7065223a226c6f63616c222c226e616d65223a5b2270726f64756374696f6e225d2c227265736f757263655f73636f7065223a226162",
+        "zero": "publication_node:sha256:d7ed1e0e810e7c30e2532123f99c0f188cc4c635cdf84b41e178752b3cb25892",
+        "one": "publication_node:sha256:9d456a272346c4384e82b2ef815fd6134f66d2ea473a4dff2aa6ab1c66805f30",
+        "entries": "2"
+      }
+    },
+    {
+      "schema_version": 1, "record_type": "publication_node",
+      "record_id": "publication_node:sha256:d0a476a9f97fde4a670ac5e3821ca9570b6d97b757479c29da4a546ee70e30b5",
+      "payload": {
+        "kind": "BRANCH_V1", "bit": 1304,
+        "prefix_hex": "01000000000000005161737365745f6b65793a7368613235363a3030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303100000000000000457b226163636f756e745f73636f7065223a226c6f63616c222c226e616d65223a5b2270726f64756374696f6e225d2c227265736f757263655f73636f7065223a22",
+        "zero": "publication_node:sha256:a69c6a4c1b871d69a9650fe8b0232398cc2b3485eecc86daf0664b42babd306e",
+        "one": "publication_node:sha256:ce97c7f97481eaf61dd5da49d6521235450ad4007d1f815975c9ddcfaa913c2e",
+        "entries": "3"
+      }
+    },
+    {
+      "schema_version": 1, "record_type": "publication_node",
+      "record_id": "publication_node:sha256:5fe0450233b7608510eef4b10ab1ff936fa920e7f8b95a045fb6513de2ac2b93",
+      "payload": {
+        "kind": "BRANCH_V1", "bit": 782,
+        "prefix_hex": "01000000000000005161737365745f6b65793a7368613235363a303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030310000000000000044",
+        "zero": "publication_node:sha256:d0a476a9f97fde4a670ac5e3821ca9570b6d97b757479c29da4a546ee70e30b5",
+        "one": "publication_node:sha256:08177f72a8d94c8022e85dbca34a8909e815cbcf8628d49a6f633a1a51369797",
+        "entries": "4"
+      }
+    }
+  ],
+  "root": {
+    "schema_version": 1, "record_type": "publication_root",
+    "record_id": "publication_root:sha256:d1074a9ed9576b24027d3c1bbbd14208ae77f8c7b69f582c9bfc1fe6d016a05f",
+    "payload": {"format": "ASSET_RADIX_V1", "node_id": "publication_node:sha256:5fe0450233b7608510eef4b10ab1ff936fa920e7f8b95a045fb6513de2ac2b93", "entry_count": "4"}
+  }
+}

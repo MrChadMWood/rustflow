@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped workflow-task-proposal-retention:1 fact",
+  "description": "Native worker-envelope, proposal, admission and process validation remains required in addition to this structural fact schema.",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "TASK_COMPLETION_PROPOSAL_RETAINED"},
+    "state": {"const": "RETAINED_NOT_COMPLETED:1"},
+    "command_id": {"$ref": "#/$defs/Command"},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "request_digest": {"$ref": "#/$defs/Digest"},
+    "admission_sequence": {"$ref": "#/$defs/Positive"},
+    "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+    "attempt_id": {"type": "string", "pattern": "^attempt:r128:[0-9a-f]{32}$"},
+    "segment_id": {"type": "string", "pattern": "^segment:r128:[0-9a-f]{32}$"},
+    "execution_segment": {"oneOf": [{"$ref": "#/$defs/InitialSegment"}, {"$ref": "#/$defs/SuccessorSegment"}]},
+    "completion_proposal": {"type": "object", "required": ["major", "minor", "type", "channel_id", "incarnation", "owner_generation", "run_id", "attempt_id", "segment_id", "task_path", "message_id", "sequence", "payload"], "properties": {"major": {"const": 1}, "minor": {"const": 0}, "type": {"const": "COMPLETION_PROPOSED"}}},
+    "completion_digest": {"$ref": "#/$defs/Digest"},
+    "process_receipt": {"type": "object", "required": ["launch_id", "state", "process", "observed_exit", "committed_sequence", "owner_generation", "incarnation"], "properties": {"state": {"const": "QUIESCENT"}}},
+    "reservation": {"const": "HELD"},
+    "external_effects": {"const": "NOT_RECONCILED"},
+    "execution_authorized": {"const": false},
+    "profile_id": {"type": "string", "minLength": 1},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"}
+  },
+  "required": ["kind", "state", "command_id", "workflow_id", "request_digest", "admission_sequence", "run_id", "attempt_id", "segment_id", "execution_segment", "completion_proposal", "completion_digest", "process_receipt", "reservation", "external_effects", "execution_authorized", "profile_id", "incarnation", "owner_generation", "committed_sequence"],
+  "additionalProperties": false,
+  "$defs": {
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "InitialSegment": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "INITIAL_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "workflow_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"const": "1"},
+        "budget_digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "workflow_sequence", "owner_generation", "segment_index", "budget_digest"],
+      "additionalProperties": false
+    },
+    "SuccessorSegment": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SUCCESSOR_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "committed_sequence", "owner_generation", "segment_index", "digest"],
+      "additionalProperties": false
+    }
+  }
+}

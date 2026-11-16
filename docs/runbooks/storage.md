@@ -29,6 +29,30 @@ and current UID. Managed files are mode 0600, regular, singly linked and opened
 without following links. No broad chmod, cleanup of an existing user tree or
 parent-directory creation is implicit.
 
+### SQLite lock-safe file inspection
+
+Database/WAL/SHM path checks use directory-relative `fstatat` with no-follow
+semantics and retain regular-file, single-link, UID and 0600-mode requirements.
+They must not open and close these inodes outside SQLite while a connection can
+be live: on POSIX, closing another descriptor for the same inode releases that
+process's record locks, including SQLite's SHM deadman lock. A different reader
+may then remove sidecars still used by a live writer, losing access to later WAL
+commits. Raw `Root::open_file` access to these three names is refused.
+
+WAL capacity inspection uses the same metadata-only path. Initialization creates
+and syncs a new database exclusively before SQLite opens it; an existing inode is
+inspected, not reopened for a raw sync. SQLite's VFS owns all subsequent database
+and sidecar descriptor lifetimes. No-follow metadata inspection does not establish
+a qualified concurrent path-replacement-resistant VFS or general platform support.
+
+The LF-DX009 retention held-reader control exposed this pre-existing descriptor
+close defect. Its failed logs and fixture remain retained. Corrected controls
+check actual writer WAL/SHM descriptors against named inodes across another
+reader's open/close, then verify committed data survives writer loss while an
+earlier Snapshot remains cut-bound. Prior packets do not qualify this previously
+unexercised live-writer/reader lifetime interaction; see root `todo.md` for the
+corrected source-bound evidence and its limits.
+
 ## Durable order and ownership
 
 1. Check exact linked SQLite source, version and compile options against
@@ -101,6 +125,93 @@ Never manually remove a live WAL/SHM file. Test cleanup waits/reaps its actual
 child processes before removing only their temporary directories.
 
 ## Qualification boundary
+
+### Terminal task completion increment
+
+The task writer now atomically commits a validated channel-bound completion and
+its observed-quiescence join with local reservation release. Original admission
+receipts remain immutable; the active index excludes only genuinely terminal work.
+Lost replies replay the receipt without imports or an interpreter, and passive
+snapshots expose completed execution at their captured cut. Required output handling
+remains NOT_RUN; no result artifact/publication is implied. The completion table
+and terminal/channel fields change the exact candidate schema without migration.
+See [task completion](../formats/task-completion.md).
+
+### Single-task admission increment
+
+The writer now atomically records a restricted run's plan, fresh run/attempt/segment,
+resource reservation and closed launch intent after construction, source,
+environment and policy checks. This creates no task process or execution permit.
+The candidate reserves one task slot and retains it across owner loss; release and
+takeover are not implemented. A typed nonsecret-source capture policy now supplies
+the capture prerequisite without claiming secret scanning or redaction. The new
+table/index changes the exact candidate schema without migration. See
+[runtime admission](../formats/runtime-admission.md).
+
+### Grouped construction increment
+
+Trusted construction now reserves its command before launch and atomically commits
+validated definition/map/fingerprint members with its outcome. Local process
+quiescence alone cannot clear an unresolved construction; lost terminal replies
+replay the original group without importing source. The new `constructions` table
+changes the exact candidate schema; old workspaces are not migrated. See
+[construction outcomes](../formats/construction-outcomes.md) for joins and tests.
+
+### Retained source increment
+
+Source captures now commit a request-bound intent before installing private,
+content-addressed UTF-8 files, and commit source references only after file and
+directory sync. Maps join those bytes to declared byte ranges and semantic pointers.
+The new intent table changes the exact candidate schema digest; existing older
+workspaces are not migrated. Capture policy and compiler truth are still separate
+gates. See [source capture](../formats/source-capture.md) for staging/replay behavior,
+actual process tests and the fault-model limits.
+
+### Environment registry increment
+
+The native store now also registers immutable environment records and resolves
+them against a caller-observed interpreter identity/digest/ABI and the selected
+profile. Registration and replay use the fenced definition-registration transaction
+path, with their own operation and fact kind. Existing environment payloads,
+creation facts and receipts must pass bounded integrity joins before reuse of a
+registration. This supplies metadata for future context joins, not a loaded-closure
+certificate or execution permission. See [environment records](../formats/environment-records.md)
+for the exact scope, errors and executed tests.
+
+### LF-T006 launch-store increment
+
+The internal store API now persists `INTENT → REGISTERED → PERMITTED`, with
+owner-generation checks, request-digest replay/collision detection, bounded
+transactions, facts and versioned projections. This candidate uses the command
+intent ID as its launch key (one launch per intent). `CommittedPermit` is opaque,
+nonserializable and borrows the live store; storage does not release a process
+gate. Registration accepts only trusted supervisor observations with PID,
+start ticks, boot identity, containment and channel binding. Its shape validation
+is not proof that those observations are true.
+
+Any unfinished row returns `UNFINISHED_LAUNCH` on owner reopening, before advancing
+the generation. New launches also reject while one is unfinished. This is a
+conservative invocation-wide barrier; scoped recovery/takeover is not implemented.
+Even when every indexed row claims QUIESCENT, bounded indexed head/fact joins
+validate the latest closure before advancing owner generation or a new launch. A projected
+state label, missing row, or merely recomputed digest is insufficient.
+The trusted supervisor now records local `QUIESCENT` only after observing namespace
+init death through its retained pidfd, reaping the launcher and draining logs.
+Its opaque `ObservedExit` commits against the registered identity; worker messages
+and log output cannot produce that observation. Error/timeout/owner-loss paths
+retain the barrier. Read-only inspection remains available. See
+[native-gate.md](native-gate.md) for executed boundaries and remaining limits.
+The original terminal receipt is recoverable by intent/request in an owned store
+session, preserving its original generation and committed sequence. Identical
+terminal observations are idempotent; conflicting observations reject. This
+local receipt does not promise durable log retention, artifacts or external effects.
+
+The new SQL table changes the exact schema digest. Prior candidate workspaces
+reject with `UNSUPPORTED_STORE_SCHEMA`; no migration is implicit. Earlier
+LF-T005/LF-T006 receipts remain evidence only for their recorded sources, not
+this changed schema/build. Native gate execution and actual owner-kill/tree
+boundaries now have development tests; full worker integration, profile
+qualification and LF-T006 task-exit evidence remain outstanding.
 
 The observed fault model is process death and local filesystem operations on
 the actual development host. These results do not establish sudden-power-loss

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:publication-map:1",
+  "title": "Canonical asset publication map — candidate structural contract",
+  "description": "Native map validation supplies typed key encoding, canonical radix shape/counts and child identity. Registered provenance and policy/acceptance are separate writer gates; these records alone grant no publication.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"enum": ["asset_coordinate", "publication_node", "publication_root"]},
+    "record_id": {"type": "string"}, "payload": {"type": "object"}
+  },
+  "oneOf": [
+    {"properties": {"record_type": {"const": "asset_coordinate"}, "record_id": {"type": "string", "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "#/$defs/Coordinate"}}},
+    {"properties": {"record_type": {"const": "publication_node"}, "record_id": {"$ref": "#/$defs/NodeId"}, "payload": {"$ref": "#/$defs/Node"}}},
+    {"properties": {"record_type": {"const": "publication_root"}, "record_id": {"type": "string", "pattern": "^publication_root:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "#/$defs/Root"}}}
+  ],
+  "$defs": {
+    "Identifier": {"type": "string", "minLength": 1},
+    "NodeId": {"type": "string", "pattern": "^publication_node:sha256:[0-9a-f]{64}$"},
+    "Scope": {
+      "type": "object", "additionalProperties": false, "required": ["name", "account_scope", "resource_scope"],
+      "properties": {
+        "name": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/Identifier"}},
+        "account_scope": {"$ref": "#/$defs/Identifier"}, "resource_scope": {"$ref": "#/$defs/Identifier"}
+      }
+    },
+    "Partition": {
+      "type": "object", "additionalProperties": false, "required": ["space_revision_id", "values"],
+      "properties": {
+        "space_revision_id": {"type": "string", "pattern": "^partition_space:sha256:[0-9a-f]{64}$"},
+        "values": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/Identifier"},
+          "additionalProperties": {"allOf": [{"$ref": "value.schema.json"}, {"properties": {"tag": {"enum": ["text", "int", "bool", "null"]}}}]}}
+      }
+    },
+    "Coordinate": {
+      "type": "object", "additionalProperties": false, "required": ["asset_key_id", "scope", "partition"],
+      "properties": {
+        "asset_key_id": {"type": "string", "pattern": "^asset_key:sha256:[0-9a-f]{64}$"},
+        "scope": {"$ref": "#/$defs/Scope"}, "partition": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/Partition"}]}
+      }
+    },
+    "Binding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["coordinate", "asset_binding_id", "materialization_id", "result_id"],
+      "properties": {
+        "coordinate": {"$ref": "#/$defs/Coordinate"},
+        "asset_binding_id": {"type": "string", "pattern": "^asset_binding:sha256:[0-9a-f]{64}$"},
+        "materialization_id": {"type": "string", "pattern": "^materialization:sha256:[0-9a-f]{64}$"},
+        "result_id": {"type": "string", "pattern": "^result:sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "Node": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "binding"],
+          "properties": {"kind": {"const": "LEAF_V1"}, "binding": {"$ref": "#/$defs/Binding"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "bit", "prefix_hex", "zero", "one", "entries"],
+          "properties": {
+            "kind": {"const": "BRANCH_V1"}, "bit": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "prefix_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+            "zero": {"$ref": "#/$defs/NodeId"}, "one": {"$ref": "#/$defs/NodeId"},
+            "entries": {"type": "string", "pattern": "^([2-9]|[1-9][0-9]{1,19})$"}
+          }}
+      ]
+    },
+    "Root": {
+      "type": "object", "additionalProperties": false, "required": ["format", "node_id", "entry_count"],
+      "properties": {
+        "format": {"const": "ASSET_RADIX_V1"}, "node_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/NodeId"}]},
+        "entry_count": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      },
+      "oneOf": [
+        {"properties": {"node_id": {"type": "null"}, "entry_count": {"const": "0"}}},
+        {"properties": {"node_id": {"$ref": "#/$defs/NodeId"}, "entry_count": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:native-checks:1",
+  "title": "Independent full-value native checks — structural contract",
+  "description": "Exact identity, subject coverage, registered provenance, evaluator and context are checked natively. A check verdict is not publication authority.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {
+    "schema_version": {"const": 1}, "record_type": {"enum": ["contract", "check"]},
+    "record_id": {"type": "string"}, "payload": {"type": "object"}
+  },
+  "oneOf": [
+    {"properties": {"record_type": {"const": "contract"}, "record_id": {"$ref": "#/$defs/ContractId"}, "payload": {"$ref": "#/$defs/Contract"}}},
+    {"properties": {"record_type": {"const": "check"}, "record_id": {"type": "string", "pattern": "^check:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "#/$defs/Evidence"}}}
+  ],
+  "$defs": {
+    "Identifier": {"type": "string", "minLength": 1},
+    "ContractId": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+    "Predicate": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "subject", "expected"],
+          "properties": {"kind": {"const": "VALUE_EQUALS"}, "subject": {"$ref": "#/$defs/Identifier"}, "expected": {"$ref": "value.schema.json"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "left", "right"],
+          "properties": {"kind": {"const": "SUBJECTS_EQUAL"}, "left": {"$ref": "#/$defs/Identifier"}, "right": {"$ref": "#/$defs/Identifier"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "subject", "tag"],
+          "properties": {"kind": {"const": "VALUE_TAG"}, "subject": {"$ref": "#/$defs/Identifier"}, "tag": {"enum": ["null", "bool", "int", "f64", "text", "bytes", "list", "map"]}}}
+      ]
+    },
+    "Contract": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "revision", "subjects", "predicate"],
+      "properties": {
+        "kind": {"const": "NATIVE_CHECK_CONTRACT_V1"}, "revision": {"$ref": "#/$defs/Identifier"},
+        "subjects": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/Identifier"}},
+        "predicate": {"$ref": "#/$defs/Predicate"}
+      }
+    },
+    "Subject": {
+      "type": "object", "additionalProperties": false, "required": ["materialization_id", "result_id"],
+      "properties": {
+        "materialization_id": {"type": "string", "pattern": "^materialization:sha256:[0-9a-f]{64}$"},
+        "result_id": {"type": "string", "pattern": "^result:sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "Context": {
+      "type": "object", "additionalProperties": false, "required": ["profile_id", "read_cut", "evaluated_at_ms"],
+      "properties": {
+        "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+        "read_cut": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+        "evaluated_at_ms": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      }
+    },
+    "Evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "contract_id", "implementation_id", "subjects", "context", "sampling", "verdict"],
+      "properties": {
+        "kind": {"const": "NATIVE_CHECK_EVIDENCE_V1"}, "contract_id": {"$ref": "#/$defs/ContractId"},
+        "implementation_id": {"type": "string", "pattern": "^fingerprint:sha256:[0-9a-f]{64}$"},
+        "subjects": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/Identifier"}, "additionalProperties": {"$ref": "#/$defs/Subject"}},
+        "context": {"$ref": "#/$defs/Context"}, "sampling": {"const": "FULL"},
+        "verdict": {"enum": ["PASS", "FAIL", "ERROR", "NOT_RUN"]}
+      }
+    }
+  }
+}

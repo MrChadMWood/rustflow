@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:candidate:binding-inspection:1",
+  "title": "Nonexecuting typed binding inspection candidate",
+  "type": "object",
+  "required": ["schema_version", "phase", "bindings", "parameters", "context"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "phase": {"enum": ["STATIC", "PLAN", "RUNTIME"]},
+    "bindings": {"type": "object", "additionalProperties": {"$ref": "urn:localflow:design:records:1#/$defs/Binding"}},
+    "parameters": {"type": "object", "required": ["tag", "entries"], "additionalProperties": false,
+      "properties": {"tag": {"const": "map"}, "entries": {"type": "object"}}},
+    "context": {"type": "object", "additionalProperties": {"oneOf": [
+      {"type": "object", "required": ["presence"], "additionalProperties": false, "properties": {"presence": {"const": "ABSENT"}}},
+      {"type": "object", "required": ["presence", "value"], "additionalProperties": false,
+        "properties": {"presence": {"const": "PRESENT"}, "value": {"type": "object"}}}
+    ]}}
+  },
+  "description": "Native validation additionally checks tagged values, phase availability, supported context fields, identifiers and resource budgets. This schema and inspection are not output/worker/secret resolution authority."
+}

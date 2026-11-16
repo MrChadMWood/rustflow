@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped source-workflow-intention-recovery:1 authority",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "SOURCE_WORKFLOW_INTENTION_RECOVERED"},
+    "mode": {"const": "INTENTION_ONLY:1"},
+    "source_command_id": {"$ref": "#/$defs/Command"},
+    "source_intended_sequence": {"$ref": "#/$defs/Positive"},
+    "source_intended_digest": {"$ref": "#/$defs/Digest"},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "workflow_request_digest": {"$ref": "#/$defs/Digest"},
+    "construction_id": {"$ref": "#/$defs/Command"},
+    "construction_request_digest": {"$ref": "#/$defs/Digest"},
+    "budget_digest": {"$ref": "#/$defs/Digest"},
+    "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+    "task_commands_digest": {"$ref": "#/$defs/Digest"},
+    "baseline": {"type": ["string", "null"]},
+    "producer_owner_generation": {"$ref": "#/$defs/Positive"},
+    "previous_owner_generation": {"$ref": "#/$defs/Positive"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "incarnation": {"type": "string", "minLength": 1},
+    "profile_id": {"type": "string", "minLength": 1},
+    "evidence_cut": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"},
+    "workflow_intended_sequence": {"$ref": "#/$defs/Positive"}
+  },
+  "required": ["kind", "mode", "source_command_id", "source_intended_sequence", "source_intended_digest", "workflow_id", "workflow_request_digest", "construction_id", "construction_request_digest", "budget_digest", "run_id", "task_commands_digest", "baseline", "producer_owner_generation", "previous_owner_generation", "owner_generation", "incarnation", "profile_id", "evidence_cut", "committed_sequence", "workflow_intended_sequence"],
+  "additionalProperties": false,
+  "$defs": {
+    "Reference": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_WORKFLOW_INTENTION_RECOVERY:1"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "committed_sequence", "digest"],
+      "additionalProperties": false
+    },
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+  }
+}

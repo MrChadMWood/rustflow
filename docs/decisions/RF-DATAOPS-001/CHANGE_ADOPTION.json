@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "change_id": "RF-DATAOPS-001",
+  "status": "ADOPTED_FOR_IMPLEMENTATION",
+  "activation": "This record becomes effective only when the project owner installs this kit or explicitly directs its adoption. It is not a signature, review receipt, performance approval, license clearance or product qualification.",
+  "authority": "ADOPTION.md",
+  "reference_report_sha256": "eff9e4d79194b1f0c9fcd3067a4f865e409213bd37285b8fc1832ef902ba1e89"
+}

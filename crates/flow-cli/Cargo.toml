@@ -11,9 +11,13 @@ path = "src/main.rs"
 
 [dependencies]
 flow-model = { path = "../flow-model" }
+flow-core = { path = "../flow-core" }
+flow-frontends = { path = "../flow-frontends" }
 flow-inspect = { path = "../flow-inspect" }
 flow-store = { path = "../flow-store" }
+flow-runtime = { path = "../flow-runtime" }
 serde_json.workspace = true
+rustix.workspace = true
 
 [lints]
 workspace = true

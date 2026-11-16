@@ -1,0 +1,104 @@
+# Supervised isolated trusted builder — internal single-source candidate
+
+`flow-runtime::python_builder`, `python/rustflow_worker/builder.py` and the
+`trusted_builder` example implement the D04/I03 authoring bridge for one retained
+Python source. It is a trusted authoring process, not a Python scheduler or task
+executor. Its `build_definition(context)` entry returns a candidate definition
+payload. Task callables are declared, not invoked by the bridge.
+
+## Two independent gates
+
+The fixture requires an explicit `--trust-project` action. It captures the selected
+non-secret source, registers the expected environment and records owner-scoped
+TRUSTED_COMPILE approval. Source/environment/approval/policy identities are bound
+into the durable native launch request. The native gate still requires its separate
+`CommittedPermit` after process registration; compile trust cannot release it.
+
+After native release, the pinned interpreter starts only the embedded, verified
+`-I -S` builder bootstrap. It disables bytecode-cache writes before stdlib imports.
+The private inherited control socket is separate from stdout/stderr. The parent
+checks HELLO's channel binding, challenge, bootstrap digest, interpreter version,
+ABI and qualified prefix/search-path values. No project source is sent yet.
+
+Immediately before BUILD, the parent obtains owned retained inputs from the live
+compile authorization, checks the selected environment against the actual
+interpreter image/ABI and consumes a fresh subject/owner/deadline/byte check. It
+sends those exact owned bytes, never a project pathname to reopen. Rewriting the
+original file after capture therefore cannot replace the consumed source.
+
+## Protocol, identity and validation
+
+The finite I03 authoring protocol uses length-prefixed strict JSON: initialization,
+BUILDER_HELLO, BUILD, pre-import CODE_IDENTITY, then CANDIDATE. It is separate from
+the closed twelve-message runtime-worker catalog. Length, cumulative traffic,
+JSON structure, binding and absolute deadlines are checked. Logs are drained with
+the private exchange so a full pipe cannot deadlock construction; their existing
+memory/spool budget still applies. Source printed to stdout is never control.
+
+The verified bootstrap parses the exact approved source into a Python AST and
+emits a location-free AST digest **before project code executes**. Rust computes
+the `fingerprint` ID from the `PYTHON_AST_V1` descriptor and selected interpreter
+identity. The same parsed AST is compiled/executed. This avoids using the raw
+source-snapshot ID as semantic implementation identity: comments/layout remain
+source-map provenance instead. This conservative module-level identity is a
+candidate codec, not the full LF-T013 language/closure identity freeze.
+
+Rust revalidates the returned shape, source/environment/module/implementation and
+resource bindings, and map byte ranges/pointers. It computes record IDs itself.
+The supported pilot uses ASCII semantic identifiers, independent Python tasks,
+literal inputs, no schedule/mapping/partition/branch/continuation/custom-validator
+features, and OPAQUE_NONCACHEABLE dependency treatment. Task and output declaration
+order is normalized. Other shapes reject rather than being quietly approximated.
+
+The environment is explicitly OPAQUE_NONCACHEABLE: actual image, ABI and bootstrap
+are bound, but full loaded library/dependency closure is not certified. Policy
+references and task semantics remain subject to later admission checks. Returned
+records are marked SHAPE_AND_BINDINGS_ONLY; they cannot authorize task execution.
+
+Only a valid proposal plus observed gate/descendant exit, launcher reap and log EOF
+can produce `BuilderOutput`. The writer commits local quiescence, then atomically
+records definition, source map, implementation fingerprint and a grouped receipt.
+The construction command is bound before launch; lost-reply replay returns its
+original outcome without rereading/importing source. Interrupted outcomes remain
+unresolved even after local quiescence. See
+[construction outcomes](construction-outcomes.md). There is no automatic source retry.
+
+## Interpreter location qualification
+
+Executing a pinned interpreter descriptor without a qualified argv[0] produced
+the observed CPython diagnostic `Could not find platform dependent libraries
+<exec_prefix>`. The implementation now preserves descriptor-pinned execution but
+sets argv[0] to the observed canonical prepared interpreter path. Identical binary
+copies under unqualified prefixes reject; mutable project aliases cannot choose
+the bootstrap's library prefix. HELLO checks actual prefix/search-path values.
+
+`python-bootstrap-location.json` and `python-builder-interpreter.json` record
+observations from the already prepared interpreter. They are host-local candidate
+inputs, not portable distribution contracts or a sealed stdlib-content claim.
+The environment remains unqualified for hostile same-user mutation and complete
+dependency-closure reuse. No interpreter installation occurs at launch.
+
+## Executed oracles
+
+```sh
+.venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_trusted_builder.py -v
+```
+
+Real processes exercise both gates, retained-source mutation, owner death during
+user import, observed builder/helper pidfd death, output budgets, a forced 4 KiB
+log pipe, protocol-looking stdout, forged other-attempt control data, invalid
+models, early exit without a proposal, unqualified interpreter prefixes and task
+body non-execution. Identity controls compare comment-only source changes and
+different returned task order. The initial red run found the missing driver;
+the log-pipe test exposed the interpreter-prefix issue before the location fix.
+
+This is not a hostile-code sandbox. Trusted compilation may execute source-level
+effects, as explicitly authorized for each fixture. It does not grant publication,
+profile/performance/distribution approval, task execution, complete source-map
+semantic truth or generic exactly-once behavior. Full SDK/YAML/blueprint support,
+environment closure, hard resource enforcement and independent review remain open.
+
+The pilot now registers a [finite fresh-task policy](execution-policy.md) and binds
+that ID into the launch, grouped outcome and returned definitions instead of the
+earlier genesis-only placeholder. Its task role/profile and creation provenance
+are checked; registration still grants no execution permission.

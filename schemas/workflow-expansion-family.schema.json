@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gated workflow-expansion-family-outcome:1 native fact/projection body",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "WORKFLOW_EXPANSION_FAMILY_COMPLETED"},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "command_id": {"$ref": "#/$defs/Command"},
+    "task_path": {"type": "string", "minLength": 1},
+    "seal_id": {"type": "string", "pattern": "^expansion:sha256:[0-9a-f]{64}$"},
+    "request_digest": {"$ref": "#/$defs/Digest"},
+    "candidate_count": {"$ref": "#/$defs/Unsigned"},
+    "children": {"type": "array", "items": {"$ref": "#/$defs/Child"}},
+    "execution": {"enum": ["SUCCEEDED", "FAILED"]},
+    "required_outputs": {"enum": ["COMPLETE", "MISSING"]},
+    "outputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Output"}},
+    "resources_released": {"const": true},
+    "shutdown": {"const": "QUIESCENT"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"},
+    "recovery": {"$ref": "#/$defs/RecoveryReference"},
+    "execution_segment": {"$ref": "#/$defs/ExecutionSegmentReference"}
+  },
+  "required": ["kind", "workflow_id", "command_id", "task_path", "seal_id", "request_digest", "candidate_count", "children", "execution", "required_outputs", "outputs", "resources_released", "shutdown", "incarnation", "owner_generation", "committed_sequence"],
+  "additionalProperties": false,
+  "not": {"required": ["recovery", "execution_segment"]},
+  "$defs": {
+    "ExecutionSegmentReference": {
+      "description": "Requires workflow-invocation-mapped-recovery:1 and an authenticated successor at the publication cut; shape alone grants no authority.",
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SUCCESSOR_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "committed_sequence", "owner_generation", "segment_index", "digest"],
+      "additionalProperties": false
+    },
+    "RecoveryReference": {
+      "description": "Requires separate workflow-finalization-recovery:1 native authority; not execution permission.",
+      "type": "object",
+      "properties": {"committed_sequence": {"$ref": "#/$defs/Positive"}, "digest": {"$ref": "#/$defs/Digest"}},
+      "required": ["committed_sequence", "digest"],
+      "additionalProperties": false
+    },
+    "Unsigned": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Child": {
+      "type": "object",
+      "properties": {
+        "ordinal": {"$ref": "#/$defs/Unsigned"},
+        "key": {"type": "string"},
+        "command_id": {"$ref": "#/$defs/Command"},
+        "request_digest": {"$ref": "#/$defs/Digest"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"}
+      },
+      "required": ["ordinal", "key", "command_id", "request_digest", "committed_sequence"],
+      "additionalProperties": false
+    },
+    "Output": {
+      "type": "object",
+      "properties": {
+        "presence": {"const": "PRESENT"},
+        "collection": {"type": "array", "items": {"$ref": "#/$defs/Slot"}}
+      },
+      "required": ["presence", "collection"],
+      "additionalProperties": false
+    },
+    "Slot": {
+      "type": "object",
+      "properties": {
+        "ordinal": {"$ref": "#/$defs/Unsigned"},
+        "key": {"type": "string"},
+        "command_id": {"$ref": "#/$defs/Command"},
+        "presence": {"enum": ["PRESENT", "ABSENT", "NOT_PRODUCED"]},
+        "result_id": {"type": ["string", "null"], "pattern": "^result:sha256:[0-9a-f]{64}$"}
+      },
+      "required": ["ordinal", "key", "command_id", "presence", "result_id"],
+      "additionalProperties": false,
+      "if": {"properties": {"presence": {"const": "PRESENT"}}},
+      "then": {"properties": {"result_id": {"type": "string"}}},
+      "else": {"properties": {"result_id": {"type": "null"}}}
+    }
+  }
+}

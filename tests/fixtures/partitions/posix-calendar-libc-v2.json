@@ -1,0 +1,1181 @@
+{
+  "scope": "PORTABLE_RULE_ORACLE_NOT_NATIVE_ACTIVATION",
+  "oracle": "libc tzset/localtime with supplied POSIX rule, no ambient timezone database; Python ZoneInfo.from_file comparison retained including disagreements",
+  "libc": [
+    "glibc",
+    "2.43"
+  ],
+  "day_number_specification": "https://man7.org/linux/man-pages/man3/tzset.3.html: Jn is one-based excluding leap day; n is zero-based including leap day",
+  "cases": [
+    {
+      "rule": "UTC0",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a555443300a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    },
+    {
+      "rule": "<+03>-3",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a3c2b30333e2d330a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 1104537600,
+          "offset_seconds": 10800
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 1104537600,
+          "offset_seconds": 10800
+        }
+      ]
+    },
+    {
+      "rule": "EST5EDT,M3.2.0,M11.1.0",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a455354354544542c4d332e322e302c4d31312e312e300a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 921394800,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 921394800,
+          "end_utc": 941954400,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 941954400,
+          "end_utc": 952844400,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 952844400,
+          "end_utc": 973404000,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 973404000,
+          "end_utc": 984294000,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 984294000,
+          "end_utc": 1004853600,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1004853600,
+          "end_utc": 1015743600,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1015743600,
+          "end_utc": 1036303200,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1036303200,
+          "end_utc": 1047193200,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1047193200,
+          "end_utc": 1067752800,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1067752800,
+          "end_utc": 1079247600,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1079247600,
+          "end_utc": 1099807200,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1099807200,
+          "end_utc": 1104537600,
+          "offset_seconds": -18000
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 921394800,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 921394800,
+          "end_utc": 941954400,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 941954400,
+          "end_utc": 952844400,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 952844400,
+          "end_utc": 973404000,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 973404000,
+          "end_utc": 984294000,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 984294000,
+          "end_utc": 1004853600,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1004853600,
+          "end_utc": 1015743600,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1015743600,
+          "end_utc": 1036303200,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1036303200,
+          "end_utc": 1047193200,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1047193200,
+          "end_utc": 1067752800,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1067752800,
+          "end_utc": 1079247600,
+          "offset_seconds": -18000
+        },
+        {
+          "start_utc": 1079247600,
+          "end_utc": 1099807200,
+          "offset_seconds": -14400
+        },
+        {
+          "start_utc": 1099807200,
+          "end_utc": 1104537600,
+          "offset_seconds": -18000
+        }
+      ]
+    },
+    {
+      "rule": "AEST-10AEDT-11,M10.1.0/2,M4.1.0/3",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a414553542d3130414544542d31312c4d31302e312e302f322c4d342e312e302f330a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 923155200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 923155200,
+          "end_utc": 938880000,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 938880000,
+          "end_utc": 954604800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 954604800,
+          "end_utc": 970329600,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 970329600,
+          "end_utc": 986054400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 986054400,
+          "end_utc": 1002384000,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1002384000,
+          "end_utc": 1018108800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1018108800,
+          "end_utc": 1033833600,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1033833600,
+          "end_utc": 1049558400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1049558400,
+          "end_utc": 1065283200,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1065283200,
+          "end_utc": 1081008000,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1081008000,
+          "end_utc": 1096732800,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1096732800,
+          "end_utc": 1104537600,
+          "offset_seconds": 39600
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 923155200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 923155200,
+          "end_utc": 938880000,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 938880000,
+          "end_utc": 954604800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 954604800,
+          "end_utc": 970329600,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 970329600,
+          "end_utc": 986054400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 986054400,
+          "end_utc": 1002384000,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1002384000,
+          "end_utc": 1018108800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1018108800,
+          "end_utc": 1033833600,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1033833600,
+          "end_utc": 1049558400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1049558400,
+          "end_utc": 1065283200,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1065283200,
+          "end_utc": 1081008000,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1081008000,
+          "end_utc": 1096732800,
+          "offset_seconds": 36000
+        },
+        {
+          "start_utc": 1096732800,
+          "end_utc": 1104537600,
+          "offset_seconds": 39600
+        }
+      ]
+    },
+    {
+      "rule": "IST-1GMT0,M10.5.0,M3.5.0/1",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a4953542d31474d54302c4d31302e352e302c4d332e352e302f310a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 922582800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 922582800,
+          "end_utc": 941331600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 941331600,
+          "end_utc": 954032400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 954032400,
+          "end_utc": 972781200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972781200,
+          "end_utc": 985482000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 985482000,
+          "end_utc": 1004230800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004230800,
+          "end_utc": 1017536400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1017536400,
+          "end_utc": 1035680400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035680400,
+          "end_utc": 1048986000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1048986000,
+          "end_utc": 1067130000,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067130000,
+          "end_utc": 1080435600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1080435600,
+          "end_utc": 1099184400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1099184400,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 922582800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 922582800,
+          "end_utc": 941331600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 941331600,
+          "end_utc": 954032400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 954032400,
+          "end_utc": 972781200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972781200,
+          "end_utc": 985482000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 985482000,
+          "end_utc": 1004230800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004230800,
+          "end_utc": 1017536400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1017536400,
+          "end_utc": 1035680400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035680400,
+          "end_utc": 1048986000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1048986000,
+          "end_utc": 1067130000,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067130000,
+          "end_utc": 1080435600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1080435600,
+          "end_utc": 1099184400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1099184400,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    },
+    {
+      "rule": "XST-10:30XDT-11,M10.1.0,M4.1.0/2",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a5853542d31303a33305844542d31312c4d31302e312e302c4d342e312e302f320a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 923151600,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 923151600,
+          "end_utc": 938878200,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 938878200,
+          "end_utc": 954601200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 954601200,
+          "end_utc": 970327800,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 970327800,
+          "end_utc": 986050800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 986050800,
+          "end_utc": 1002382200,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1002382200,
+          "end_utc": 1018105200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1018105200,
+          "end_utc": 1033831800,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1033831800,
+          "end_utc": 1049554800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1049554800,
+          "end_utc": 1065281400,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1065281400,
+          "end_utc": 1081004400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1081004400,
+          "end_utc": 1096731000,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1096731000,
+          "end_utc": 1104537600,
+          "offset_seconds": 39600
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 923151600,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 923151600,
+          "end_utc": 938878200,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 938878200,
+          "end_utc": 954601200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 954601200,
+          "end_utc": 970327800,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 970327800,
+          "end_utc": 986050800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 986050800,
+          "end_utc": 1002382200,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1002382200,
+          "end_utc": 1018105200,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1018105200,
+          "end_utc": 1033831800,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1033831800,
+          "end_utc": 1049554800,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1049554800,
+          "end_utc": 1065281400,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1065281400,
+          "end_utc": 1081004400,
+          "offset_seconds": 39600
+        },
+        {
+          "start_utc": 1081004400,
+          "end_utc": 1096731000,
+          "offset_seconds": 37800
+        },
+        {
+          "start_utc": 1096731000,
+          "end_utc": 1104537600,
+          "offset_seconds": 39600
+        }
+      ]
+    },
+    {
+      "rule": "AAA0BBB-1,J60/0,J300/0",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a414141304242422d312c4a36302f302c4a3330302f300a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920246400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920246400,
+          "end_utc": 940978800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 940978800,
+          "end_utc": 951868800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951868800,
+          "end_utc": 972601200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972601200,
+          "end_utc": 983404800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983404800,
+          "end_utc": 1004137200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004137200,
+          "end_utc": 1014940800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014940800,
+          "end_utc": 1035673200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035673200,
+          "end_utc": 1046476800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046476800,
+          "end_utc": 1067209200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067209200,
+          "end_utc": 1078099200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1078099200,
+          "end_utc": 1098831600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098831600,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920246400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920246400,
+          "end_utc": 940978800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 940978800,
+          "end_utc": 951868800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951868800,
+          "end_utc": 972601200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972601200,
+          "end_utc": 983404800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983404800,
+          "end_utc": 1004137200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004137200,
+          "end_utc": 1014940800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014940800,
+          "end_utc": 1035673200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035673200,
+          "end_utc": 1046476800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046476800,
+          "end_utc": 1067209200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067209200,
+          "end_utc": 1078099200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1078099200,
+          "end_utc": 1098831600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098831600,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    },
+    {
+      "rule": "AAA0BBB-1,J59/0,J300/0",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a414141304242422d312c4a35392f302c4a3330302f300a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920160000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920160000,
+          "end_utc": 940978800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 940978800,
+          "end_utc": 951696000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951696000,
+          "end_utc": 972601200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972601200,
+          "end_utc": 983318400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983318400,
+          "end_utc": 1004137200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004137200,
+          "end_utc": 1014854400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014854400,
+          "end_utc": 1035673200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035673200,
+          "end_utc": 1046390400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046390400,
+          "end_utc": 1067209200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067209200,
+          "end_utc": 1077926400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1077926400,
+          "end_utc": 1098831600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098831600,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": false,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920160000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920160000,
+          "end_utc": 940978800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 940978800,
+          "end_utc": 951782400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951782400,
+          "end_utc": 972601200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972601200,
+          "end_utc": 983318400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983318400,
+          "end_utc": 1004137200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004137200,
+          "end_utc": 1014854400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014854400,
+          "end_utc": 1035673200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035673200,
+          "end_utc": 1046390400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046390400,
+          "end_utc": 1067209200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067209200,
+          "end_utc": 1078012800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1078012800,
+          "end_utc": 1098831600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098831600,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    },
+    {
+      "rule": "AAA0BBB-1,59/0,300/0",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a414141304242422d312c35392f302c3330302f300a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920246400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920246400,
+          "end_utc": 941065200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 941065200,
+          "end_utc": 951782400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951782400,
+          "end_utc": 972601200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972601200,
+          "end_utc": 983404800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983404800,
+          "end_utc": 1004223600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004223600,
+          "end_utc": 1014940800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014940800,
+          "end_utc": 1035759600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035759600,
+          "end_utc": 1046476800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046476800,
+          "end_utc": 1067295600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067295600,
+          "end_utc": 1078012800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1078012800,
+          "end_utc": 1098831600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098831600,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": false,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 920160000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 920160000,
+          "end_utc": 940978800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 940978800,
+          "end_utc": 951696000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 951696000,
+          "end_utc": 972514800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972514800,
+          "end_utc": 983318400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 983318400,
+          "end_utc": 1004137200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004137200,
+          "end_utc": 1014854400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1014854400,
+          "end_utc": 1035673200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035673200,
+          "end_utc": 1046390400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1046390400,
+          "end_utc": 1067209200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067209200,
+          "end_utc": 1077926400,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1077926400,
+          "end_utc": 1098745200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1098745200,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    },
+    {
+      "rule": "AAA0BBB-1,M3.5.0/-2,M10.5.0/26",
+      "tzif_hex": "545a69663300000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300545a696633000000000000000000000000000000000000000000000000000000000000000000000100000004000000000000555443000a414141304242422d312c4d332e352e302f2d322c4d31302e352e302f32360a",
+      "start_utc": 915148800,
+      "end_utc": 1104537600,
+      "intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 922572000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 922572000,
+          "end_utc": 941418000,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 941418000,
+          "end_utc": 954021600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 954021600,
+          "end_utc": 972867600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972867600,
+          "end_utc": 985471200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 985471200,
+          "end_utc": 1004317200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004317200,
+          "end_utc": 1017525600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1017525600,
+          "end_utc": 1035766800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035766800,
+          "end_utc": 1048975200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1048975200,
+          "end_utc": 1067216400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067216400,
+          "end_utc": 1080424800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1080424800,
+          "end_utc": 1099270800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1099270800,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ],
+      "zoneinfo_agrees": true,
+      "zoneinfo_intervals": [
+        {
+          "start_utc": 915148800,
+          "end_utc": 922572000,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 922572000,
+          "end_utc": 941418000,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 941418000,
+          "end_utc": 954021600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 954021600,
+          "end_utc": 972867600,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 972867600,
+          "end_utc": 985471200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 985471200,
+          "end_utc": 1004317200,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1004317200,
+          "end_utc": 1017525600,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1017525600,
+          "end_utc": 1035766800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1035766800,
+          "end_utc": 1048975200,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1048975200,
+          "end_utc": 1067216400,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1067216400,
+          "end_utc": 1080424800,
+          "offset_seconds": 0
+        },
+        {
+          "start_utc": 1080424800,
+          "end_utc": 1099270800,
+          "offset_seconds": 3600
+        },
+        {
+          "start_utc": 1099270800,
+          "end_utc": 1104537600,
+          "offset_seconds": 0
+        }
+      ]
+    }
+  ]
+}

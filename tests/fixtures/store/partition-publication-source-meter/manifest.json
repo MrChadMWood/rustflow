@@ -1,0 +1,97 @@
+{
+  "scope": "CONTROLLED_NATIVE_PARTITION_PUBLICATION_SOURCE_FIXTURE",
+  "files": {
+    "format.json": {
+      "sha256": "22e4fd83691982a154ca97b7a40e125f1a34af3abba94e6d9590278ede06dc16",
+      "size_bytes": 1163
+    },
+    "init-request.json": {
+      "sha256": "ea8236e3cf749be1a43cbf48fa1084a7d6427c4c3b5d596ed07ae912f0e57115",
+      "size_bytes": 1145
+    },
+    "metadata.sqlite": {
+      "sha256": "f179770c48dfa9933d5fd12edc70a120aff9fb18887efcbd416db8d81a09e913",
+      "size_bytes": 1327104
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-1fd11968845fe4af496184690c44e8a161ad945f155358bc7ebc7ff78fc7db83.utf8": {
+      "sha256": "1fd11968845fe4af496184690c44e8a161ad945f155358bc7ebc7ff78fc7db83",
+      "size_bytes": 8241
+    },
+    "source-9dfb10b7749a63f142baf7b2b4bb117c2ba4041d5fe7c029cd00c545b74157f9.utf8": {
+      "sha256": "9dfb10b7749a63f142baf7b2b4bb117c2ba4041d5fe7c029cd00c545b74157f9",
+      "size_bytes": 250
+    },
+    "source-b81c3adeeeecd65537637edb76b016f77f50ce997f1a3434b23beddcd4634721.utf8": {
+      "sha256": "b81c3adeeeecd65537637edb76b016f77f50ce997f1a3434b23beddcd4634721",
+      "size_bytes": 5165
+    }
+  },
+  "request": {
+    "source_command_id": "command:r128:00000000000000000000000000008d05",
+    "key": {
+      "namespace": "demo",
+      "path": [
+        "outside-pin"
+      ]
+    },
+    "target_binding_id": null
+  },
+  "replay_intent": "command:r128:00000000000000000000000000008dd6",
+  "targets": [
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "historic-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:ed6659cfa3ae42f8989abd3a1a384e14a9b6fe3c15c74c9c49f3442e8a052a35",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "historic"
+        ]
+      }
+    },
+    {
+      "key": {
+        "namespace": "demo",
+        "path": [
+          "outside-pin"
+        ]
+      },
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "target_binding_id": "asset_binding:sha256:dad5a25f2f50bd8fb46bd111cb0e69fc658127c2940bca09a5a6e760db8cd9a6",
+      "target_key": {
+        "namespace": "demo",
+        "path": [
+          "outside"
+        ]
+      }
+    }
+  ],
+  "generator": "qualification/progress/LF-DX008/completeness-v1/prepare.py",
+  "profile": "profiles/candidates/prepared-python-linux.json",
+  "provenance": "Fresh native work under publication:2; old fixtures unchanged; test-owned copies only"
+}

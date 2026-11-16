@@ -1,0 +1,1149 @@
+{
+  "schema_version": 1,
+  "scope": "EXACT_PRODUCT_SCALAR_COMPONENT_ORACLE_NOT_PUBLIC_COMMAND",
+  "source_manifest": "tests/fixtures/yaml/public-conformance-v1.json",
+  "source_manifest_sha256": "bd9b6d3e2e5b46460607802af19236bf156477231b4554ffd4cfa7dafc8fb69a",
+  "scalars": [
+    {
+      "name": "null_''",
+      "style": "Plain",
+      "raw": "",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'~'",
+      "style": "Plain",
+      "raw": "~",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'null'",
+      "style": "Plain",
+      "raw": "null",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'Null'",
+      "style": "Plain",
+      "raw": "Null",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'NULL'",
+      "style": "Plain",
+      "raw": "NULL",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_true",
+      "style": "Plain",
+      "raw": "true",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_True",
+      "style": "Plain",
+      "raw": "True",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_TRUE",
+      "style": "Plain",
+      "raw": "TRUE",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_false",
+      "style": "Plain",
+      "raw": "false",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_False",
+      "style": "Plain",
+      "raw": "False",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_FALSE",
+      "style": "Plain",
+      "raw": "FALSE",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_1_0",
+      "style": "Plain",
+      "raw": "0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_-0",
+      "style": "Plain",
+      "raw": "-0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_+0",
+      "style": "Plain",
+      "raw": "+0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_1_1",
+      "style": "Plain",
+      "raw": "1",
+      "tag": "int",
+      "payload": "1",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_42",
+      "style": "Plain",
+      "raw": "42",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_3_+42",
+      "style": "Plain",
+      "raw": "+42",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_3_-42",
+      "style": "Plain",
+      "raw": "-42",
+      "tag": "int",
+      "payload": "-42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_16_900719925474",
+      "style": "Plain",
+      "raw": "9007199254740993",
+      "tag": "int",
+      "payload": "9007199254740993",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_20_184467440737",
+      "style": "Plain",
+      "raw": "18446744073709551616",
+      "tag": "int",
+      "payload": "18446744073709551616",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_400_999999999999",
+      "style": "Plain",
+      "raw": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "tag": "int",
+      "payload": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_4000_999999999999",
+      "style": "Plain",
+      "raw": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "tag": "int",
+      "payload": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0xff",
+      "style": "Plain",
+      "raw": "0xff",
+      "tag": "int",
+      "payload": "255",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0x2a",
+      "style": "Plain",
+      "raw": "0x2a",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0x000A",
+      "style": "Plain",
+      "raw": "0x000A",
+      "tag": "int",
+      "payload": "10",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0xffffffffffffff",
+      "style": "Plain",
+      "raw": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tag": "int",
+      "payload": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o77",
+      "style": "Plain",
+      "raw": "0o77",
+      "tag": "int",
+      "payload": "63",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o000",
+      "style": "Plain",
+      "raw": "0o000",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o77777777777",
+      "style": "Plain",
+      "raw": "0o77777777777",
+      "tag": "int",
+      "payload": "8589934591",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_0.0",
+      "style": "Plain",
+      "raw": "0.0",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-0.0",
+      "style": "Plain",
+      "raw": "-0.0",
+      "tag": "f64",
+      "payload": "8000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_+0.0",
+      "style": "Plain",
+      "raw": "+0.0",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1.0",
+      "style": "Plain",
+      "raw": "1.0",
+      "tag": "f64",
+      "payload": "3ff0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1.",
+      "style": "Plain",
+      "raw": "1.",
+      "tag": "f64",
+      "payload": "3ff0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_.5",
+      "style": "Plain",
+      "raw": ".5",
+      "tag": "f64",
+      "payload": "3fe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-.5",
+      "style": "Plain",
+      "raw": "-.5",
+      "tag": "f64",
+      "payload": "bfe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_+.5",
+      "style": "Plain",
+      "raw": "+.5",
+      "tag": "f64",
+      "payload": "3fe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e3",
+      "style": "Plain",
+      "raw": "1e3",
+      "tag": "f64",
+      "payload": "408f400000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1E-3",
+      "style": "Plain",
+      "raw": "1E-3",
+      "tag": "f64",
+      "payload": "3f50624dd2f1a9fc",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e+3",
+      "style": "Plain",
+      "raw": "1e+3",
+      "tag": "f64",
+      "payload": "408f400000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_2.2250738585072014e-308",
+      "style": "Plain",
+      "raw": "2.2250738585072014e-308",
+      "tag": "f64",
+      "payload": "0010000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_5e-324",
+      "style": "Plain",
+      "raw": "5e-324",
+      "tag": "f64",
+      "payload": "0000000000000001",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e-9999",
+      "style": "Plain",
+      "raw": "1e-9999",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-1e-9999",
+      "style": "Plain",
+      "raw": "-1e-9999",
+      "tag": "f64",
+      "payload": "8000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_01.2",
+      "style": "Plain",
+      "raw": "01.2",
+      "tag": "f64",
+      "payload": "3ff3333333333333",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'null'",
+      "style": "SingleQuoted",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'true'",
+      "style": "SingleQuoted",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'1'",
+      "style": "SingleQuoted",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'001'",
+      "style": "SingleQuoted",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'1e9999'",
+      "style": "SingleQuoted",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'2026-10-18'",
+      "style": "SingleQuoted",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'${secret.credential}'",
+      "style": "SingleQuoted",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_''",
+      "style": "SingleQuoted",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'null'",
+      "style": "DoubleQuoted",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'true'",
+      "style": "DoubleQuoted",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'1'",
+      "style": "DoubleQuoted",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'001'",
+      "style": "DoubleQuoted",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'1e9999'",
+      "style": "DoubleQuoted",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'2026-10-18'",
+      "style": "DoubleQuoted",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'${secret.credential}'",
+      "style": "DoubleQuoted",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_''",
+      "style": "DoubleQuoted",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'null'",
+      "style": "Literal",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'true'",
+      "style": "Literal",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'1'",
+      "style": "Literal",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'001'",
+      "style": "Literal",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'1e9999'",
+      "style": "Literal",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'2026-10-18'",
+      "style": "Literal",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'${secret.credential}'",
+      "style": "Literal",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_''",
+      "style": "Literal",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'null'",
+      "style": "Folded",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'true'",
+      "style": "Folded",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'1'",
+      "style": "Folded",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'001'",
+      "style": "Folded",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'1e9999'",
+      "style": "Folded",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'2026-10-18'",
+      "style": "Folded",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'${secret.credential}'",
+      "style": "Folded",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_''",
+      "style": "Folded",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_ordinary",
+      "style": "Plain",
+      "raw": "ordinary",
+      "tag": "text",
+      "payload": "6f7264696e617279",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_123abc",
+      "style": "Plain",
+      "raw": "123abc",
+      "tag": "text",
+      "payload": "313233616263",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_foo_bar",
+      "style": "Plain",
+      "raw": "foo_bar",
+      "tag": "text",
+      "payload": "666f6f5f626172",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_é",
+      "style": "Plain",
+      "raw": "é",
+      "tag": "text",
+      "payload": "65cc81",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_NaN",
+      "style": "Plain",
+      "raw": "NaN",
+      "tag": "text",
+      "payload": "4e614e",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_inf",
+      "style": "Plain",
+      "raw": "inf",
+      "tag": "text",
+      "payload": "696e66",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_-word",
+      "style": "Plain",
+      "raw": "-word",
+      "tag": "text",
+      "payload": "2d776f7264",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_two words",
+      "style": "Plain",
+      "raw": "two words",
+      "tag": "text",
+      "payload": "74776f20776f726473",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_yes",
+      "style": "Plain",
+      "raw": "yes",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_NO",
+      "style": "Plain",
+      "raw": "NO",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_on",
+      "style": "Plain",
+      "raw": "on",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_off",
+      "style": "Plain",
+      "raw": "off",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_y",
+      "style": "Plain",
+      "raw": "y",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_N",
+      "style": "Plain",
+      "raw": "N",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_TrUe",
+      "style": "Plain",
+      "raw": "TrUe",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_NulL",
+      "style": "Plain",
+      "raw": "NulL",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_2026-10-18",
+      "style": "Plain",
+      "raw": "2026-10-18",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_2026-10-18T12:00:00Z",
+      "style": "Plain",
+      "raw": "2026-10-18T12:00:00Z",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.nan",
+      "style": "Plain",
+      "raw": ".nan",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.NaN",
+      "style": "Plain",
+      "raw": ".NaN",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.inf",
+      "style": "Plain",
+      "raw": ".inf",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_-.Inf",
+      "style": "Plain",
+      "raw": "-.Inf",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_+.INF",
+      "style": "Plain",
+      "raw": "+.INF",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_1e9999",
+      "style": "Plain",
+      "raw": "1e9999",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_-1e9999",
+      "style": "Plain",
+      "raw": "-1e9999",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_01",
+      "style": "Plain",
+      "raw": "01",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_-01",
+      "style": "Plain",
+      "raw": "-01",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_00",
+      "style": "Plain",
+      "raw": "00",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0b101",
+      "style": "Plain",
+      "raw": "0b101",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_-0x1",
+      "style": "Plain",
+      "raw": "-0x1",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_+0o7",
+      "style": "Plain",
+      "raw": "+0o7",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0Xff",
+      "style": "Plain",
+      "raw": "0Xff",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0o8",
+      "style": "Plain",
+      "raw": "0o8",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0xg",
+      "style": "Plain",
+      "raw": "0xg",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0x1.fp2",
+      "style": "Plain",
+      "raw": "0x1.fp2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1_000",
+      "style": "Plain",
+      "raw": "1_000",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1:20",
+      "style": "Plain",
+      "raw": "1:20",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1e",
+      "style": "Plain",
+      "raw": "1e",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1e--2",
+      "style": "Plain",
+      "raw": "1e--2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1..2",
+      "style": "Plain",
+      "raw": "1..2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "digit_exact",
+      "style": "Plain",
+      "raw": "999",
+      "tag": "int",
+      "payload": "999",
+      "error": null,
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "digit_over",
+      "style": "Plain",
+      "raw": "1000",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "radix_growth_over",
+      "style": "Plain",
+      "raw": "0xffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "radix_output_over",
+      "style": "Plain",
+      "raw": "0xffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "bytes": 4
+      }
+    },
+    {
+      "name": "text_byte_exact",
+      "style": "DoubleQuoted",
+      "raw": "é",
+      "tag": "text",
+      "payload": "c3a9",
+      "error": null,
+      "limits": {
+        "bytes": 2
+      }
+    },
+    {
+      "name": "text_byte_over",
+      "style": "DoubleQuoted",
+      "raw": "é",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "bytes": 1
+      }
+    },
+    {
+      "name": "work_over",
+      "style": "Plain",
+      "raw": "123",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "work": 1
+      }
+    },
+    {
+      "name": "radix_work_over",
+      "style": "Plain",
+      "raw": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "work": 600
+      }
+    }
+  ]
+}

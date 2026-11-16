@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:asset-records:1",
+  "title": "Native asset records — structural contract",
+  "description": "Identity hashes, NFC, canonical set ordering, bounded values, exact partition membership and registered provenance require native validation. Registration is neither check acceptance nor publication.",
+  "type": "object",
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"enum": ["asset_key", "asset_definition", "producer_binding", "asset_binding", "materialization", "external_data_ref", "virtual_definition", "partition_space"]},
+    "record_id": {"type": "string"},
+    "payload": {"type": "object"}
+  },
+  "oneOf": [
+    {"properties": {"record_type": {"const": "asset_key"}, "record_id": {"$ref": "#/$defs/AssetKeyId"}, "payload": {"$ref": "#/$defs/AssetKey"}}},
+    {"properties": {"record_type": {"const": "asset_definition"}, "record_id": {"$ref": "#/$defs/AssetDefinitionId"}, "payload": {"$ref": "#/$defs/AssetDefinition"}}},
+    {"properties": {"record_type": {"const": "producer_binding"}, "record_id": {"$ref": "#/$defs/ProducerBindingId"}, "payload": {"$ref": "#/$defs/ProducerBinding"}}},
+    {"properties": {"record_type": {"const": "asset_binding"}, "record_id": {"$ref": "#/$defs/AssetBindingId"}, "payload": {"$ref": "#/$defs/AssetBinding"}}},
+    {"properties": {"record_type": {"const": "materialization"}, "record_id": {"type": "string", "pattern": "^materialization:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "#/$defs/Materialization"}}},
+    {"properties": {"record_type": {"const": "external_data_ref"}, "record_id": {"$ref": "#/$defs/ExternalDataRefId"}, "payload": {"$ref": "#/$defs/ExternalDataRef"}}},
+    {"properties": {"record_type": {"const": "virtual_definition"}, "record_id": {"$ref": "#/$defs/VirtualDefinitionId"}, "payload": {"$ref": "#/$defs/VirtualDefinition"}}},
+    {"properties": {"record_type": {"const": "partition_space"}, "record_id": {"$ref": "#/$defs/PartitionSpaceId"}, "payload": {"$ref": "#/$defs/PartitionSpace"}}}
+  ],
+  "$defs": {
+    "Identifier": {"type": "string", "minLength": 1},
+    "Path": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/Identifier"}},
+    "IdentifierSet": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/Identifier"}},
+    "AssetKeyId": {"type": "string", "pattern": "^asset_key:sha256:[0-9a-f]{64}$"},
+    "AssetDefinitionId": {"type": "string", "pattern": "^asset_definition:sha256:[0-9a-f]{64}$"},
+    "ProducerBindingId": {"type": "string", "pattern": "^producer_binding:sha256:[0-9a-f]{64}$"},
+    "AssetBindingId": {"type": "string", "pattern": "^asset_binding:sha256:[0-9a-f]{64}$"},
+    "ExternalDataRefId": {"type": "string", "pattern": "^external_data_ref:sha256:[0-9a-f]{64}$"},
+    "VirtualDefinitionId": {"type": "string", "pattern": "^virtual_definition:sha256:[0-9a-f]{64}$"},
+    "PartitionSpaceId": {"type": "string", "pattern": "^partition_space:sha256:[0-9a-f]{64}$"},
+    "DefinitionId": {"type": "string", "pattern": "^definition:sha256:[0-9a-f]{64}$"},
+    "EnvironmentId": {"type": "string", "pattern": "^environment:sha256:[0-9a-f]{64}$"},
+    "ResultId": {"type": "string", "pattern": "^result:sha256:[0-9a-f]{64}$"},
+    "ContractId": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+    "PolicyId": {"type": "string", "pattern": "^policy:sha256:[0-9a-f]{64}$"},
+    "Unsigned": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "AssetKey": {
+      "type": "object", "additionalProperties": false, "required": ["namespace", "path"],
+      "properties": {"namespace": {"$ref": "#/$defs/Identifier"}, "path": {"$ref": "#/$defs/Path"}}
+    },
+    "DeploymentScope": {
+      "type": "object", "additionalProperties": false, "required": ["name", "account_scope", "resource_scope"],
+      "properties": {"name": {"$ref": "#/$defs/Path"}, "account_scope": {"$ref": "#/$defs/Identifier"}, "resource_scope": {"$ref": "#/$defs/Identifier"}}
+    },
+    "AssetInput": {
+      "type": "object", "additionalProperties": false, "required": ["name", "asset_key_id"],
+      "properties": {"name": {"$ref": "#/$defs/Identifier"}, "asset_key_id": {"$ref": "#/$defs/AssetKeyId"}}
+    },
+    "AssetDefinition": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset_key_id", "revision", "kind", "description", "owners", "tags", "partition_space_id", "inputs", "producer_names", "check_contract_ids", "automation_policy_id", "publication_scope"],
+      "properties": {
+        "asset_key_id": {"$ref": "#/$defs/AssetKeyId"}, "revision": {"$ref": "#/$defs/Identifier"},
+        "kind": {"enum": ["MANAGED", "EXTERNAL", "VIRTUAL"]}, "description": {"type": "string"},
+        "owners": {"$ref": "#/$defs/IdentifierSet"},
+        "tags": {"type": "object", "propertyNames": {"$ref": "#/$defs/Identifier"}, "additionalProperties": {"type": "string"}},
+        "partition_space_id": {"anyOf": [{"$ref": "#/$defs/PartitionSpaceId"}, {"type": "null"}]},
+        "inputs": {"type": "array", "items": {"$ref": "#/$defs/AssetInput"}},
+        "producer_names": {"$ref": "#/$defs/IdentifierSet"},
+        "check_contract_ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/ContractId"}},
+        "automation_policy_id": {"anyOf": [{"$ref": "#/$defs/PolicyId"}, {"type": "null"}]},
+        "publication_scope": {"$ref": "#/$defs/Path"}
+      },
+      "if": {"properties": {"kind": {"const": "MANAGED"}}},
+      "then": {"properties": {"producer_names": {"minItems": 1}}},
+      "else": {"properties": {"producer_names": {"maxItems": 0}}}
+    },
+    "OutputUnit": {
+      "type": "object", "additionalProperties": false, "required": ["task_path", "output_name"],
+      "properties": {"task_path": {"$ref": "#/$defs/Identifier"}, "output_name": {"$ref": "#/$defs/Identifier"}}
+    },
+    "AssetOutput": {
+      "type": "object", "additionalProperties": false, "required": ["asset_key_id", "asset_definition_id", "output"],
+      "properties": {"asset_key_id": {"$ref": "#/$defs/AssetKeyId"}, "asset_definition_id": {"$ref": "#/$defs/AssetDefinitionId"}, "output": {"$ref": "#/$defs/OutputUnit"}}
+    },
+    "ProducerBinding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["producer_name", "definition_id", "environment_id", "scope", "outputs", "subset_capability", "execution_task_paths", "execution_footprint", "effect_scope_ids", "unscoped_effects"],
+      "properties": {
+        "producer_name": {"$ref": "#/$defs/Identifier"}, "definition_id": {"$ref": "#/$defs/DefinitionId"}, "environment_id": {"$ref": "#/$defs/EnvironmentId"},
+        "scope": {"$ref": "#/$defs/DeploymentScope"}, "outputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AssetOutput"}},
+        "subset_capability": {"enum": ["WHOLE_DEFINITION", "TASK_ANCESTOR_CLOSED"]},
+        "execution_task_paths": {"allOf": [{"$ref": "#/$defs/IdentifierSet"}], "minItems": 1},
+        "execution_footprint": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/OutputUnit"}},
+        "effect_scope_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^scope:sha256:[0-9a-f]{64}$"}},
+        "unscoped_effects": {"type": "boolean"}
+      }
+    },
+    "CoordinateValues": {
+      "type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/Identifier"},
+      "additionalProperties": {"allOf": [{"$ref": "value.schema.json"}, {"properties": {"tag": {"enum": ["text", "int", "bool", "null"]}}}]}
+    },
+    "PartitionSpace": {
+      "type": "object", "additionalProperties": false, "required": ["axes", "members"],
+      "properties": {
+        "axes": {"allOf": [{"$ref": "#/$defs/IdentifierSet"}], "minItems": 1},
+        "members": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/CoordinateValues"}},
+        "axis_definitions": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/Identifier"}, "additionalProperties": {"$ref": "#/$defs/AxisDefinition"}}
+      }
+    },
+    "AxisDefinition": {"oneOf": [
+      {"type": "object", "additionalProperties": false, "required": ["kind", "value_type", "values"],
+       "properties": {"kind": {"const": "STATIC"}, "value_type": {"enum": ["TEXT", "INT", "BOOL"]},
+         "values": {"type": "array", "uniqueItems": true, "items": {"allOf": [{"$ref": "value.schema.json"}, {"properties": {"tag": {"enum": ["text", "int", "bool"]}}}]}}}},
+      {"type": "object", "additionalProperties": false, "required": ["kind", "membership_revision_id"],
+       "properties": {"kind": {"const": "DYNAMIC"}, "membership_revision_id": {"type": "string", "pattern": "^partition_membership:sha256:[0-9a-f]{64}$"}}}
+    ]},
+    "PartitionCoordinate": {
+      "type": "object", "additionalProperties": false, "required": ["space_revision_id", "values"],
+      "properties": {"space_revision_id": {"$ref": "#/$defs/PartitionSpaceId"}, "values": {"$ref": "#/$defs/CoordinateValues"}}
+    },
+    "OptionalPartition": {"anyOf": [{"$ref": "#/$defs/PartitionCoordinate"}, {"type": "null"}]},
+    "AssetTarget": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "producer_binding_id", "output"], "properties": {"kind": {"const": "PRODUCED"}, "producer_binding_id": {"$ref": "#/$defs/ProducerBindingId"}, "output": {"$ref": "#/$defs/OutputUnit"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "external_data_ref_id"], "properties": {"kind": {"const": "EXTERNAL"}, "external_data_ref_id": {"$ref": "#/$defs/ExternalDataRefId"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "virtual_definition_id"], "properties": {"kind": {"const": "VIRTUAL"}, "virtual_definition_id": {"$ref": "#/$defs/VirtualDefinitionId"}}}
+      ]
+    },
+    "AssetBinding": {
+      "type": "object", "additionalProperties": false, "required": ["asset_key_id", "asset_definition_id", "scope", "partition", "target"],
+      "properties": {
+        "asset_key_id": {"$ref": "#/$defs/AssetKeyId"}, "asset_definition_id": {"$ref": "#/$defs/AssetDefinitionId"},
+        "scope": {"$ref": "#/$defs/DeploymentScope"}, "partition": {"$ref": "#/$defs/OptionalPartition"}, "target": {"$ref": "#/$defs/AssetTarget"}
+      }
+    },
+    "Materialization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset_key_id", "asset_definition_id", "asset_binding_id", "producer_binding_id", "scope", "partition", "result_id", "producer_command_id", "producer_attempt_id", "definition_id", "environment_id", "consumed_result_ids", "metadata"],
+      "properties": {
+        "asset_key_id": {"$ref": "#/$defs/AssetKeyId"}, "asset_definition_id": {"$ref": "#/$defs/AssetDefinitionId"},
+        "asset_binding_id": {"$ref": "#/$defs/AssetBindingId"}, "producer_binding_id": {"$ref": "#/$defs/ProducerBindingId"},
+        "scope": {"$ref": "#/$defs/DeploymentScope"}, "partition": {"$ref": "#/$defs/OptionalPartition"}, "result_id": {"$ref": "#/$defs/ResultId"},
+        "producer_command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "producer_attempt_id": {"type": "string", "pattern": "^attempt:r128:[0-9a-f]{32}$"},
+        "definition_id": {"$ref": "#/$defs/DefinitionId"}, "environment_id": {"$ref": "#/$defs/EnvironmentId"},
+        "consumed_result_ids": {"type": "object", "propertyNames": {"$ref": "#/$defs/Identifier"}, "additionalProperties": {"$ref": "#/$defs/ResultId"}},
+        "consumed_collections": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/Identifier"}, "additionalProperties": {"$ref": "#/$defs/CollectionConsumption"}},
+        "metadata": {"$ref": "value.schema.json"}
+      }
+    },
+    "CollectionConsumption": {
+      "type": "object", "additionalProperties": false,
+      "required": ["workflow_id", "run_id", "producer_task_path", "reference"],
+      "properties": {
+        "workflow_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+        "producer_task_path": {"$ref": "#/$defs/Identifier"},
+        "reference": {"$ref": "#/$defs/CollectionReference"}
+      }
+    },
+    "CollectionReference": {
+      "description": "Existing compact collection DATA syntax; native authentication establishes family contents, column selection and ordered membership, including empty membership. No aggregate Result is implied.",
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "producer_command_id", "output_name", "seal_id", "family_sequence", "family_digest"],
+      "properties": {
+        "kind": {"const": "WORKFLOW_EXPANSION_COLLECTION:1"},
+        "producer_command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "output_name": {"$ref": "#/$defs/Identifier"},
+        "seal_id": {"type": "string", "pattern": "^expansion:sha256:[0-9a-f]{64}$"},
+        "family_sequence": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"},
+        "family_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "ExternalDataRef": {
+      "type": "object", "additionalProperties": false,
+      "required": ["namespace", "account_scope", "resource_scope", "locator", "read_binding", "version_id", "native_result_id", "schema_id", "observed_at_ms", "expires_at_ms", "integrity_digest", "observation_ids", "read_contract_id"],
+      "properties": {
+        "namespace": {"$ref": "#/$defs/Identifier"}, "account_scope": {"$ref": "#/$defs/Identifier"}, "resource_scope": {"$ref": "#/$defs/Identifier"},
+        "locator": {"type": "string", "minLength": 1, "pattern": "^[^\u0000-\u001f\u007f-\u009f]+$"},
+        "read_binding": {"enum": ["LOCATION_ONLY", "DECLARED_VERSION", "NATIVE_RESULT"]},
+        "version_id": {"type": ["string", "null"]}, "native_result_id": {"anyOf": [{"$ref": "#/$defs/ResultId"}, {"type": "null"}]},
+        "schema_id": {"anyOf": [{"$ref": "#/$defs/ContractId"}, {"type": "null"}]}, "observed_at_ms": {"$ref": "#/$defs/Unsigned"},
+        "expires_at_ms": {"anyOf": [{"$ref": "#/$defs/Unsigned"}, {"type": "null"}]},
+        "integrity_digest": {"anyOf": [{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, {"type": "null"}]},
+        "observation_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^observation:sha256:[0-9a-f]{64}$"}},
+        "read_contract_id": {"anyOf": [{"$ref": "#/$defs/ContractId"}, {"type": "null"}]}
+      },
+      "oneOf": [
+        {"properties": {"read_binding": {"const": "LOCATION_ONLY"}, "version_id": {"type": "null"}, "native_result_id": {"type": "null"}, "read_contract_id": {"type": "null"}}},
+        {"properties": {"read_binding": {"const": "DECLARED_VERSION"}, "version_id": {"type": "string", "minLength": 1}, "native_result_id": {"type": "null"}, "read_contract_id": {"$ref": "#/$defs/ContractId"}}},
+        {"properties": {"read_binding": {"const": "NATIVE_RESULT"}, "version_id": {"type": "null"}, "native_result_id": {"$ref": "#/$defs/ResultId"}, "read_contract_id": {"type": "null"}}}
+      ]
+    },
+    "VirtualMeaning": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "asset_binding_id"], "properties": {"kind": {"const": "ALIAS"}, "asset_binding_id": {"$ref": "#/$defs/AssetBindingId"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "input_binding_ids", "expression"], "properties": {"kind": {"const": "VIEW"}, "input_binding_ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/AssetBindingId"}}, "expression": {"type": "string", "minLength": 1}}}
+      ]
+    },
+    "VirtualDefinition": {
+      "type": "object", "additionalProperties": false, "required": ["asset_key_id", "asset_definition_id", "scope", "meaning"],
+      "properties": {"asset_key_id": {"$ref": "#/$defs/AssetKeyId"}, "asset_definition_id": {"$ref": "#/$defs/AssetDefinitionId"}, "scope": {"$ref": "#/$defs/DeploymentScope"}, "meaning": {"$ref": "#/$defs/VirtualMeaning"}}
+    }
+  }
+}

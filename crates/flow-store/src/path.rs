@@ -23,6 +23,45 @@ fn path_error(error: Errno) -> Error {
 }
 
 impl Root {
+    /// Optional private child directory, acquired relative to the held root.
+    pub(crate) fn diagnostic_directory(&self, create: bool) -> Result<Option<Self>, Error> {
+        self.diagnostic_directory_version(1, create)
+    }
+
+    pub(crate) fn diagnostic_directory_version(
+        &self,
+        version: u8,
+        create: bool,
+    ) -> Result<Option<Self>, Error> {
+        let name = match version {
+            1 => "task-logs-v1",
+            2 => "task-logs-v2",
+            _ => return Err(Error("UNSUPPORTED_TASK_LOG_LAYOUT")),
+        };
+        if create {
+            match fs::mkdirat(&self.file, name, Mode::from_raw_mode(0o700)) {
+                Ok(()) => self.sync()?,
+                Err(Errno::EXIST) => (),
+                Err(e) => return Err(path_error(e)),
+            }
+        }
+        let file: File = match fs::openat(
+            &self.file,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd.into(),
+            Err(Errno::NOENT) if !create => return Ok(None),
+            Err(e) => return Err(path_error(e)),
+        };
+        let info = fs::fstat(&file).map_err(path_error)?;
+        if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
+            return Err(Error("UNSAFE_WORKSPACE_PATH"));
+        }
+        Ok(Some(Self { file }))
+    }
+
     pub fn open(path: &Path, create: bool) -> Result<Self, Error> {
         let path = std::path::absolute(path).map_err(|_| Error("UNSAFE_WORKSPACE_PATH"))?;
         let names: Vec<_> = path
@@ -100,6 +139,15 @@ impl Root {
     }
 
     pub fn open_file(&self, name: &str, write: bool, create: bool) -> Result<Option<File>, Error> {
+        // Closing even an unrelated descriptor for a database/SHM inode drops
+        // this process's POSIX locks, including SQLite's SHM deadman lock.
+        // Those files must be opened and closed only by SQLite's VFS.
+        if matches!(
+            name,
+            "metadata.sqlite" | "metadata.sqlite-wal" | "metadata.sqlite-shm"
+        ) {
+            return Err(Error("SQLITE_FILE_ACCESS_REQUIRES_VFS"));
+        }
         let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         flags |= if write { OFlags::RDWR } else { OFlags::RDONLY };
         if create {
@@ -173,14 +221,114 @@ impl Root {
         self.file.sync_all().map_err(|_| Error("STORAGE_IO"))
     }
 
+    /// One bounded reserved source staging slot. Never truncate an existing
+    /// object or discard an incomplete/different staged payload.
+    pub fn install_source(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        const PENDING: &str = "source.capture.pending";
+        if let Some(existing) = self.read(name, bytes.len())? {
+            if existing != bytes {
+                return Err(Error("CORRUPT_SOURCE_BYTES"));
+            }
+            self.open_file(name, false, false)?
+                .ok_or(Error("STORAGE_IO"))?
+                .sync_all()
+                .map_err(|_| Error("STORAGE_IO"))?;
+            self.sync()?;
+            // Cache reuse must not touch an unrelated interrupted capture.
+            return Ok(());
+        }
+        if let Some(staged) = self.read(PENDING, bytes.len())? {
+            if staged != bytes {
+                return Err(Error("INCOMPLETE_SOURCE_CAPTURE"));
+            }
+            self.open_file(PENDING, false, false)?
+                .ok_or(Error("STORAGE_IO"))?
+                .sync_all()
+                .map_err(|_| Error("STORAGE_IO"))?;
+        } else {
+            let mut file: File = fs::openat(
+                &self.file,
+                PENDING,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )
+            .map_err(path_error)?
+            .into();
+            file.write_all(bytes).map_err(|_| Error("STORAGE_IO"))?;
+            file.sync_all().map_err(|_| Error("STORAGE_IO"))?;
+        }
+        fs::renameat_with(
+            &self.file,
+            PENDING,
+            &self.file,
+            name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(path_error)?;
+        self.sync()
+    }
+
     pub fn validate_database_files(&self) -> Result<(), Error> {
         for name in [
             "metadata.sqlite",
             "metadata.sqlite-wal",
             "metadata.sqlite-shm",
         ] {
-            self.open_file(name, false, false)?;
+            self.database_file_size(name)?;
         }
         Ok(())
     }
+
+    /// No descriptor acquisition: fstatat cannot release SQLite's POSIX locks.
+    /// This preserves no-follow/type/link/owner/mode checks, not a claim of a
+    /// qualified concurrent path-replacement-resistant SQLite VFS.
+    pub fn database_file_size(&self, name: &str) -> Result<Option<u64>, Error> {
+        if !matches!(
+            name,
+            "metadata.sqlite" | "metadata.sqlite-wal" | "metadata.sqlite-shm"
+        ) {
+            return Err(Error("UNSAFE_WORKSPACE_PATH"));
+        }
+        let info = match fs::statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(info) => info,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(path_error(error)),
+        };
+        if fs::FileType::from_raw_mode(info.st_mode) != fs::FileType::RegularFile
+            || info.st_nlink != 1
+            || info.st_uid != rustix::process::geteuid().as_raw()
+            || info.st_mode & 0o777 != 0o600
+        {
+            return Err(Error("UNSAFE_WORKSPACE_PATH"));
+        }
+        Ok(Some(
+            u64::try_from(info.st_size).map_err(|_| Error("STORAGE_IO"))?,
+        ))
+    }
+
+    /// Sync a newly created database before SQLite opens it. Existing inodes
+    /// are inspected only: another connection in this process may hold locks.
+    pub fn prepare_database_file(&self) -> Result<(), Error> {
+        match fs::openat(
+            &self.file,
+            "metadata.sqlite",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(fd) => {
+                let file: File = fd.into();
+                file.sync_all().map_err(|_| Error("STORAGE_IO"))?;
+            }
+            Err(Errno::EXIST) => {
+                self.database_file_size("metadata.sqlite")?
+                    .ok_or(Error("STORAGE_IO"))?;
+            }
+            Err(error) => return Err(path_error(error)),
+        }
+        self.sync()
+    }
 }
+
+#[cfg(test)]
+#[path = "path_tests.rs"]
+mod tests;

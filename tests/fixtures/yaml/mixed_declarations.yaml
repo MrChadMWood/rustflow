@@ -1,0 +1,42 @@
+schema_version: 1
+dag_id: mixed
+external:
+  - key: {namespace: demo, path: [outside]}
+    reference:
+      namespace: python-sdk
+      account_scope: local
+      resource_scope: local
+      locator: external.txt
+      read_binding: LOCATION_ONLY
+      version_id: null
+      native_result_id: null
+      schema_id: null
+      observed_at_ms: "100"
+      expires_at_ms: null
+      integrity_digest: null
+      observation_ids: []
+      read_contract_id: null
+    scope: {name: [local], account_scope: local, resource_scope: local}
+    partition: null
+aliases:
+  - key: {namespace: demo, path: [source]}
+    target: {namespace: demo, path: [outside]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+  - key: {namespace: demo, path: [public]}
+    target: {namespace: demo, path: [managed]}
+    scope: {name: [local], account_scope: local, resource_scope: local}
+producers:
+  begin:
+    callable: tasks.begin
+  produce:
+    callable: tasks.produce
+    inputs:
+      source: {asset: {namespace: demo, path: [source]}}
+    after: [begin]
+    assets:
+      result: {namespace: demo, path: [managed]}
+  notify:
+    callable: tasks.notify
+    inputs:
+      value: {asset: {namespace: demo, path: [public]}}
+    after: [produce]

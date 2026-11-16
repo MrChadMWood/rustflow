@@ -1,0 +1,18 @@
+schema_version: 1
+dag_id: entry_control
+producers:
+  zz_gate:
+    callable: tasks.zz_gate
+  product/left:
+    callable: tasks.left
+    after: [zz_gate]
+  product/right:
+    callable: tasks.right
+    after: [zz_gate]
+  product/finish:
+    callable: tasks.finish
+    inputs:
+      left: {task: product/left, output: result}
+      right: {task: product/right, output: result}
+    assets:
+      result: {namespace: demo, path: [entry-controlled]}

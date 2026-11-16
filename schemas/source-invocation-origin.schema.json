@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped source-invocation-execution:1 workflow budget origin",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "SOURCE_INVOCATION_ORIGIN:1"},
+    "source_command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "source_sequence": {"$ref": "#/$defs/Positive"},
+    "source_request_digest": {"$ref": "#/$defs/Digest"},
+    "producer_owner_generation": {"$ref": "#/$defs/Positive"},
+    "budget_digest": {"$ref": "#/$defs/Digest"}
+  },
+  "required": ["kind", "source_command_id", "source_sequence", "source_request_digest", "producer_owner_generation", "budget_digest"],
+  "additionalProperties": false,
+  "$defs": {
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

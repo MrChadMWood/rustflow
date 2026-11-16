@@ -1,0 +1,4430 @@
+{
+  "schema_version": 1,
+  "scope": "INDEPENDENT_PUBLISHED_EXPECTATIONS_NOT_RUNTIME_QUALIFICATION",
+  "source_files": {
+    "qualification/candidates/yaml-parsers/typed_scalar_oracle.py": "62530cfbd8206a4dce3d94d48bc94fe3db5fd18abfd77a5083f2a8bb8836c30e",
+    "qualification/candidates/yaml-parsers/schema_oracle.py": "90fbad981b6eaa5d739a33c046b86425b6fea6fea59ecec8f61d8741ad397c0d",
+    "qualification/candidates/yaml-parsers/document_oracle.py": "69a752f9cd130af6820c437a4c79c3c2b8fd710d0c17009606fe1e3e9577b01d",
+    "qualification/candidates/yaml-parsers/lexical_oracle.py": "7169f506d3ee6e440aaea490f75606865b1f3ff8e347d6bba49b369f334fa8fd",
+    "qualification/candidates/yaml-parsers/span_oracle.py": "240335b2a1c1d3bef223a827a832be2894545ac9306ca73fd0c4fb16034beb8e"
+  },
+  "scalars": [
+    {
+      "name": "null_''",
+      "style": "Plain",
+      "raw": "",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'~'",
+      "style": "Plain",
+      "raw": "~",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'null'",
+      "style": "Plain",
+      "raw": "null",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'Null'",
+      "style": "Plain",
+      "raw": "Null",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "null_'NULL'",
+      "style": "Plain",
+      "raw": "NULL",
+      "tag": "null",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_true",
+      "style": "Plain",
+      "raw": "true",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_True",
+      "style": "Plain",
+      "raw": "True",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_TRUE",
+      "style": "Plain",
+      "raw": "TRUE",
+      "tag": "bool",
+      "payload": "true",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_false",
+      "style": "Plain",
+      "raw": "false",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_False",
+      "style": "Plain",
+      "raw": "False",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "bool_FALSE",
+      "style": "Plain",
+      "raw": "FALSE",
+      "tag": "bool",
+      "payload": "false",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_1_0",
+      "style": "Plain",
+      "raw": "0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_-0",
+      "style": "Plain",
+      "raw": "-0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_+0",
+      "style": "Plain",
+      "raw": "+0",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_1_1",
+      "style": "Plain",
+      "raw": "1",
+      "tag": "int",
+      "payload": "1",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_2_42",
+      "style": "Plain",
+      "raw": "42",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_3_+42",
+      "style": "Plain",
+      "raw": "+42",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_3_-42",
+      "style": "Plain",
+      "raw": "-42",
+      "tag": "int",
+      "payload": "-42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_16_900719925474",
+      "style": "Plain",
+      "raw": "9007199254740993",
+      "tag": "int",
+      "payload": "9007199254740993",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_20_184467440737",
+      "style": "Plain",
+      "raw": "18446744073709551616",
+      "tag": "int",
+      "payload": "18446744073709551616",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_400_999999999999",
+      "style": "Plain",
+      "raw": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "tag": "int",
+      "payload": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "decimal_4000_999999999999",
+      "style": "Plain",
+      "raw": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "tag": "int",
+      "payload": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0xff",
+      "style": "Plain",
+      "raw": "0xff",
+      "tag": "int",
+      "payload": "255",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0x2a",
+      "style": "Plain",
+      "raw": "0x2a",
+      "tag": "int",
+      "payload": "42",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0x000A",
+      "style": "Plain",
+      "raw": "0x000A",
+      "tag": "int",
+      "payload": "10",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0xffffffffffffff",
+      "style": "Plain",
+      "raw": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tag": "int",
+      "payload": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o77",
+      "style": "Plain",
+      "raw": "0o77",
+      "tag": "int",
+      "payload": "63",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o000",
+      "style": "Plain",
+      "raw": "0o000",
+      "tag": "int",
+      "payload": "0",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "radix_0o77777777777",
+      "style": "Plain",
+      "raw": "0o77777777777",
+      "tag": "int",
+      "payload": "8589934591",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_0.0",
+      "style": "Plain",
+      "raw": "0.0",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-0.0",
+      "style": "Plain",
+      "raw": "-0.0",
+      "tag": "f64",
+      "payload": "8000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_+0.0",
+      "style": "Plain",
+      "raw": "+0.0",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1.0",
+      "style": "Plain",
+      "raw": "1.0",
+      "tag": "f64",
+      "payload": "3ff0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1.",
+      "style": "Plain",
+      "raw": "1.",
+      "tag": "f64",
+      "payload": "3ff0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_.5",
+      "style": "Plain",
+      "raw": ".5",
+      "tag": "f64",
+      "payload": "3fe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-.5",
+      "style": "Plain",
+      "raw": "-.5",
+      "tag": "f64",
+      "payload": "bfe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_+.5",
+      "style": "Plain",
+      "raw": "+.5",
+      "tag": "f64",
+      "payload": "3fe0000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e3",
+      "style": "Plain",
+      "raw": "1e3",
+      "tag": "f64",
+      "payload": "408f400000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1E-3",
+      "style": "Plain",
+      "raw": "1E-3",
+      "tag": "f64",
+      "payload": "3f50624dd2f1a9fc",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e+3",
+      "style": "Plain",
+      "raw": "1e+3",
+      "tag": "f64",
+      "payload": "408f400000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_2.2250738585072014e-308",
+      "style": "Plain",
+      "raw": "2.2250738585072014e-308",
+      "tag": "f64",
+      "payload": "0010000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_5e-324",
+      "style": "Plain",
+      "raw": "5e-324",
+      "tag": "f64",
+      "payload": "0000000000000001",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_1e-9999",
+      "style": "Plain",
+      "raw": "1e-9999",
+      "tag": "f64",
+      "payload": "0000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_-1e-9999",
+      "style": "Plain",
+      "raw": "-1e-9999",
+      "tag": "f64",
+      "payload": "8000000000000000",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "float_01.2",
+      "style": "Plain",
+      "raw": "01.2",
+      "tag": "f64",
+      "payload": "3ff3333333333333",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'null'",
+      "style": "SingleQuoted",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'true'",
+      "style": "SingleQuoted",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'1'",
+      "style": "SingleQuoted",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'001'",
+      "style": "SingleQuoted",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'1e9999'",
+      "style": "SingleQuoted",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'2026-10-18'",
+      "style": "SingleQuoted",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_'${secret.credential}'",
+      "style": "SingleQuoted",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_SingleQuoted_''",
+      "style": "SingleQuoted",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'null'",
+      "style": "DoubleQuoted",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'true'",
+      "style": "DoubleQuoted",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'1'",
+      "style": "DoubleQuoted",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'001'",
+      "style": "DoubleQuoted",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'1e9999'",
+      "style": "DoubleQuoted",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'2026-10-18'",
+      "style": "DoubleQuoted",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_'${secret.credential}'",
+      "style": "DoubleQuoted",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_DoubleQuoted_''",
+      "style": "DoubleQuoted",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'null'",
+      "style": "Literal",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'true'",
+      "style": "Literal",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'1'",
+      "style": "Literal",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'001'",
+      "style": "Literal",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'1e9999'",
+      "style": "Literal",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'2026-10-18'",
+      "style": "Literal",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_'${secret.credential}'",
+      "style": "Literal",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Literal_''",
+      "style": "Literal",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'null'",
+      "style": "Folded",
+      "raw": "null",
+      "tag": "text",
+      "payload": "6e756c6c",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'true'",
+      "style": "Folded",
+      "raw": "true",
+      "tag": "text",
+      "payload": "74727565",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'1'",
+      "style": "Folded",
+      "raw": "1",
+      "tag": "text",
+      "payload": "31",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'001'",
+      "style": "Folded",
+      "raw": "001",
+      "tag": "text",
+      "payload": "303031",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'1e9999'",
+      "style": "Folded",
+      "raw": "1e9999",
+      "tag": "text",
+      "payload": "316539393939",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'2026-10-18'",
+      "style": "Folded",
+      "raw": "2026-10-18",
+      "tag": "text",
+      "payload": "323032362d31302d3138",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_'${secret.credential}'",
+      "style": "Folded",
+      "raw": "${secret.credential}",
+      "tag": "text",
+      "payload": "247b7365637265742e63726564656e7469616c7d",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "text_Folded_''",
+      "style": "Folded",
+      "raw": "",
+      "tag": "text",
+      "payload": "",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_ordinary",
+      "style": "Plain",
+      "raw": "ordinary",
+      "tag": "text",
+      "payload": "6f7264696e617279",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_123abc",
+      "style": "Plain",
+      "raw": "123abc",
+      "tag": "text",
+      "payload": "313233616263",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_foo_bar",
+      "style": "Plain",
+      "raw": "foo_bar",
+      "tag": "text",
+      "payload": "666f6f5f626172",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_é",
+      "style": "Plain",
+      "raw": "é",
+      "tag": "text",
+      "payload": "65cc81",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_NaN",
+      "style": "Plain",
+      "raw": "NaN",
+      "tag": "text",
+      "payload": "4e614e",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_inf",
+      "style": "Plain",
+      "raw": "inf",
+      "tag": "text",
+      "payload": "696e66",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_-word",
+      "style": "Plain",
+      "raw": "-word",
+      "tag": "text",
+      "payload": "2d776f7264",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "plain_text_two words",
+      "style": "Plain",
+      "raw": "two words",
+      "tag": "text",
+      "payload": "74776f20776f726473",
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_yes",
+      "style": "Plain",
+      "raw": "yes",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_NO",
+      "style": "Plain",
+      "raw": "NO",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_on",
+      "style": "Plain",
+      "raw": "on",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_off",
+      "style": "Plain",
+      "raw": "off",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_y",
+      "style": "Plain",
+      "raw": "y",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_N",
+      "style": "Plain",
+      "raw": "N",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_TrUe",
+      "style": "Plain",
+      "raw": "TrUe",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_NulL",
+      "style": "Plain",
+      "raw": "NulL",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_2026-10-18",
+      "style": "Plain",
+      "raw": "2026-10-18",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "ambiguous_2026-10-18T12:00:00Z",
+      "style": "Plain",
+      "raw": "2026-10-18T12:00:00Z",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.nan",
+      "style": "Plain",
+      "raw": ".nan",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.NaN",
+      "style": "Plain",
+      "raw": ".NaN",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_.inf",
+      "style": "Plain",
+      "raw": ".inf",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_-.Inf",
+      "style": "Plain",
+      "raw": "-.Inf",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_+.INF",
+      "style": "Plain",
+      "raw": "+.INF",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_1e9999",
+      "style": "Plain",
+      "raw": "1e9999",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "nonfinite_-1e9999",
+      "style": "Plain",
+      "raw": "-1e9999",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_NONFINITE_SCALAR",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_01",
+      "style": "Plain",
+      "raw": "01",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_-01",
+      "style": "Plain",
+      "raw": "-01",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_00",
+      "style": "Plain",
+      "raw": "00",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0b101",
+      "style": "Plain",
+      "raw": "0b101",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_-0x1",
+      "style": "Plain",
+      "raw": "-0x1",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_+0o7",
+      "style": "Plain",
+      "raw": "+0o7",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0Xff",
+      "style": "Plain",
+      "raw": "0Xff",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0o8",
+      "style": "Plain",
+      "raw": "0o8",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0xg",
+      "style": "Plain",
+      "raw": "0xg",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_0x1.fp2",
+      "style": "Plain",
+      "raw": "0x1.fp2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1_000",
+      "style": "Plain",
+      "raw": "1_000",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1:20",
+      "style": "Plain",
+      "raw": "1:20",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1e",
+      "style": "Plain",
+      "raw": "1e",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1e--2",
+      "style": "Plain",
+      "raw": "1e--2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "unsupported_1..2",
+      "style": "Plain",
+      "raw": "1..2",
+      "tag": null,
+      "payload": "",
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "digit_exact",
+      "style": "Plain",
+      "raw": "999",
+      "tag": "int",
+      "payload": "999",
+      "error": null,
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "digit_over",
+      "style": "Plain",
+      "raw": "1000",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "radix_growth_over",
+      "style": "Plain",
+      "raw": "0xffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "radix_output_over",
+      "style": "Plain",
+      "raw": "0xffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "bytes": 4
+      }
+    },
+    {
+      "name": "text_byte_exact",
+      "style": "DoubleQuoted",
+      "raw": "é",
+      "tag": "text",
+      "payload": "c3a9",
+      "error": null,
+      "limits": {
+        "bytes": 2
+      }
+    },
+    {
+      "name": "text_byte_over",
+      "style": "DoubleQuoted",
+      "raw": "é",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "bytes": 1
+      }
+    },
+    {
+      "name": "work_over",
+      "style": "Plain",
+      "raw": "123",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "work": 1
+      }
+    },
+    {
+      "name": "radix_work_over",
+      "style": "Plain",
+      "raw": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tag": null,
+      "payload": "",
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "work": 600
+      }
+    }
+  ],
+  "typed_documents": [
+    {
+      "name": "plain_null",
+      "source": "value: null\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "null",
+          ""
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "implicit_null",
+      "source": "value: \n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "null",
+          ""
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "quoted_null",
+      "source": "value: \"null\"\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "text",
+          "6e756c6c"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "boolean",
+      "source": "value: true\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "bool",
+          "true"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "negative_zero",
+      "source": "value: -0.0\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "f64",
+          "8000000000000000"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "hex_integer",
+      "source": "value: 0x2a\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "int",
+          "42"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "big_integer",
+      "source": "value: 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "int",
+          "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "very_big_integer",
+      "source": "value: 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "int",
+          "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "quoted_numeric",
+      "source": "value: \"001\"\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "text",
+          "303031"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "literal_text",
+      "source": "value: |-\n  null\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "text",
+          "6e756c6c"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "folded_text",
+      "source": "value: >-\n  first\n  second\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "text",
+          "6669727374207365636f6e64"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "literal_reference",
+      "source": "value: \"${parameter.x}\"\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "text",
+          "247b706172616d657465722e787d"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "two_fields",
+      "source": "first: true\nsecond: 0o77\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "6669727374"
+        ],
+        [
+          "VALUE",
+          "bool",
+          "true"
+        ],
+        [
+          "KEY",
+          "text",
+          "7365636f6e64"
+        ],
+        [
+          "VALUE",
+          "int",
+          "63"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "numeric_key_is_not_text",
+      "source": "0x10: safe\n",
+      "values": null,
+      "error": "YAML_STRING_KEY_REQUIRED",
+      "limits": {}
+    },
+    {
+      "name": "quoted_numeric_key_is_text",
+      "source": "\"0x10\": safe\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "30783130"
+        ],
+        [
+          "VALUE",
+          "text",
+          "73616665"
+        ]
+      ],
+      "error": null,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_atomic",
+      "source": "value: 1_000\n",
+      "values": null,
+      "error": "YAML_UNSUPPORTED_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "leading_zero_atomic",
+      "source": "value: 01\n",
+      "values": null,
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "limits": {}
+    },
+    {
+      "name": "shared_output_bytes",
+      "source": "a: ab\nb: cd\n",
+      "values": null,
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "typing_bytes": 5
+      }
+    },
+    {
+      "name": "exact_digit_bound",
+      "source": "value: 999\n",
+      "values": [
+        [
+          "KEY",
+          "text",
+          "76616c7565"
+        ],
+        [
+          "VALUE",
+          "int",
+          "999"
+        ]
+      ],
+      "error": null,
+      "limits": {
+        "integer_digits": 3
+      }
+    },
+    {
+      "name": "digit_over",
+      "source": "value: 1000\n",
+      "values": null,
+      "error": "RESOURCE_LIMIT",
+      "limits": {
+        "integer_digits": 3
+      }
+    }
+  ],
+  "schemas": [
+    {
+      "name": "true_schema",
+      "request": {
+        "schema": true,
+        "instance": {
+          "anything": [
+            1,
+            null
+          ]
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "false_schema",
+      "request": {
+        "schema": false,
+        "instance": 7
+      },
+      "error": "SCHEMA_FALSE",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_integer_valid",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_integer_invalid",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": "1"
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_boolean_valid",
+      "request": {
+        "schema": {
+          "type": "boolean"
+        },
+        "instance": true
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_boolean_invalid",
+      "request": {
+        "schema": {
+          "type": "boolean"
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_string_valid",
+      "request": {
+        "schema": {
+          "type": "string"
+        },
+        "instance": "data"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_string_invalid",
+      "request": {
+        "schema": {
+          "type": "string"
+        },
+        "instance": false
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_array_valid",
+      "request": {
+        "schema": {
+          "type": "array"
+        },
+        "instance": []
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_array_invalid",
+      "request": {
+        "schema": {
+          "type": "array"
+        },
+        "instance": {}
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_object_valid",
+      "request": {
+        "schema": {
+          "type": "object"
+        },
+        "instance": {}
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_object_invalid",
+      "request": {
+        "schema": {
+          "type": "object"
+        },
+        "instance": []
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_null_valid",
+      "request": {
+        "schema": {
+          "type": "null"
+        },
+        "instance": null
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "type_null_invalid",
+      "request": {
+        "schema": {
+          "type": "null"
+        },
+        "instance": "null"
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "nullable",
+      "request": {
+        "schema": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "instance": null
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "float_integer",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 1.0
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "fraction_is_not_integer",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 1.5
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "bool_is_not_number",
+      "request": {
+        "schema": {
+          "type": "number"
+        },
+        "instance": true
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "enum_valid",
+      "request": {
+        "schema": {
+          "enum": [
+            1,
+            "one",
+            null
+          ]
+        },
+        "instance": "one"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "enum_invalid",
+      "request": {
+        "schema": {
+          "enum": [
+            1
+          ]
+        },
+        "instance": 2
+      },
+      "error": "SCHEMA_ENUM_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "enum_numeric_equality",
+      "request": {
+        "schema": {
+          "enum": [
+            1
+          ]
+        },
+        "instance": 1.0
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "const_bool_not_integer",
+      "request": {
+        "schema": {
+          "const": true
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_CONST_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "const_nested_numeric",
+      "request": {
+        "schema": {
+          "const": {
+            "a": [
+              1,
+              0
+            ]
+          }
+        },
+        "instance": {
+          "a": [
+            1.0,
+            -0.0
+          ]
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "const_nested_difference",
+      "request": {
+        "schema": {
+          "const": {
+            "a": [
+              1,
+              0
+            ]
+          }
+        },
+        "instance": {
+          "a": [
+            1,
+            2
+          ]
+        }
+      },
+      "error": "SCHEMA_CONST_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "properties_and_required",
+      "request": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": false
+        },
+        "instance": {
+          "a": 3
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "missing_required",
+      "request": {
+        "schema": {
+          "required": [
+            "a"
+          ]
+        },
+        "instance": {}
+      },
+      "error": "SCHEMA_REQUIRED_FIELD",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "additional_false",
+      "request": {
+        "schema": {
+          "properties": {
+            "a": {}
+          },
+          "additionalProperties": false
+        },
+        "instance": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "error": "SCHEMA_FALSE",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "additional_schema",
+      "request": {
+        "schema": {
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "instance": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "additional_schema_invalid",
+      "request": {
+        "schema": {
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "instance": {
+          "a": "data"
+        }
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "additional_default_true",
+      "request": {
+        "schema": {
+          "properties": {
+            "a": {
+              "type": "integer"
+            }
+          }
+        },
+        "instance": {
+          "a": 1,
+          "b": null
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "array_items",
+      "request": {
+        "schema": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 3
+        },
+        "instance": [
+          1,
+          2
+        ]
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "array_item_invalid",
+      "request": {
+        "schema": {
+          "items": {
+            "type": "integer"
+          }
+        },
+        "instance": [
+          1,
+          "two"
+        ]
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "min_items",
+      "request": {
+        "schema": {
+          "minItems": 2
+        },
+        "instance": [
+          1
+        ]
+      },
+      "error": "SCHEMA_SIZE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "max_items",
+      "request": {
+        "schema": {
+          "maxItems": 1
+        },
+        "instance": [
+          1,
+          2
+        ]
+      },
+      "error": "SCHEMA_SIZE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "unicode_length",
+      "request": {
+        "schema": {
+          "minLength": 2,
+          "maxLength": 2
+        },
+        "instance": "é☃"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "unicode_not_bytes",
+      "request": {
+        "schema": {
+          "maxLength": 1
+        },
+        "instance": "é☃"
+      },
+      "error": "SCHEMA_SIZE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "unicode_data_not_normalized",
+      "request": {
+        "schema": {
+          "maxLength": 1
+        },
+        "instance": "é"
+      },
+      "error": "SCHEMA_SIZE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "huge_length_bound",
+      "request": {
+        "schema": {
+          "maxLength": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+        },
+        "instance": "data"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "integral_float_length_bound",
+      "request": {
+        "schema": {
+          "maxLength": 2.0
+        },
+        "instance": "ab"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "minimum_valid",
+      "request": {
+        "schema": {
+          "minimum": 1
+        },
+        "instance": 1
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "minimum_invalid",
+      "request": {
+        "schema": {
+          "minimum": 1
+        },
+        "instance": 0
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "maximum_valid",
+      "request": {
+        "schema": {
+          "maximum": 1
+        },
+        "instance": 1
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "maximum_invalid",
+      "request": {
+        "schema": {
+          "maximum": 1
+        },
+        "instance": 2
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exclusiveMinimum_valid",
+      "request": {
+        "schema": {
+          "exclusiveMinimum": 1
+        },
+        "instance": 2
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exclusiveMinimum_invalid",
+      "request": {
+        "schema": {
+          "exclusiveMinimum": 1
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exclusiveMaximum_valid",
+      "request": {
+        "schema": {
+          "exclusiveMaximum": 1
+        },
+        "instance": 0
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exclusiveMaximum_invalid",
+      "request": {
+        "schema": {
+          "exclusiveMaximum": 1
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exact_int_above_float_max",
+      "request": {
+        "schema": {
+          "maximum": 9007199254740992.0
+        },
+        "instance": 9007199254740993
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "exact_int_above_float_min",
+      "request": {
+        "schema": {
+          "minimum": 9007199254740992.0
+        },
+        "instance": 9007199254740993
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "float_below_exact_int_min",
+      "request": {
+        "schema": {
+          "minimum": 9007199254740993
+        },
+        "instance": 9007199254740992.0
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "huge_int_above_finite_float",
+      "request": {
+        "schema": {
+          "maximum": 1e+308
+        },
+        "instance": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "negative_fraction",
+      "request": {
+        "schema": {
+          "minimum": -0.5
+        },
+        "instance": -1
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "subnormal_above_zero",
+      "request": {
+        "schema": {
+          "minimum": 0
+        },
+        "instance": 5e-324
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "zero_below_subnormal",
+      "request": {
+        "schema": {
+          "minimum": 5e-324
+        },
+        "instance": 0
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "signed_zero_schema_equality",
+      "request": {
+        "schema": {
+          "const": 0
+        },
+        "instance": -0.0
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "zero_exclusive_bound",
+      "request": {
+        "schema": {
+          "exclusiveMinimum": -0.0
+        },
+        "instance": 0
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "inapplicable_keywords",
+      "request": {
+        "schema": {
+          "type": "string",
+          "minimum": 100,
+          "properties": {
+            "a": false
+          }
+        },
+        "instance": "data"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "local_ref",
+      "request": {
+        "schema": {
+          "$defs": {
+            "integer": {
+              "type": "integer"
+            }
+          },
+          "$ref": "#/$defs/integer"
+        },
+        "instance": 7
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "local_ref_invalid",
+      "request": {
+        "schema": {
+          "$defs": {
+            "integer": {
+              "type": "integer"
+            }
+          },
+          "$ref": "#/$defs/integer"
+        },
+        "instance": "7"
+      },
+      "error": "SCHEMA_TYPE_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "ref_sibling_assertion",
+      "request": {
+        "schema": {
+          "$defs": {
+            "number": {
+              "type": "number"
+            }
+          },
+          "$ref": "#/$defs/number",
+          "maximum": 3
+        },
+        "instance": 4
+      },
+      "error": "SCHEMA_NUMBER_MISMATCH",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "ref_pointer_escaping",
+      "request": {
+        "schema": {
+          "$defs": {
+            "a/b~c": {
+              "const": "safe"
+            }
+          },
+          "$ref": "#/$defs/a~1b~0c"
+        },
+        "instance": "safe"
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "acyclic_ref_chain",
+      "request": {
+        "schema": {
+          "$defs": {
+            "first": {
+              "$ref": "#/$defs/last"
+            },
+            "last": {
+              "type": "boolean"
+            }
+          },
+          "$ref": "#/$defs/first"
+        },
+        "instance": true
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "default_is_not_mutation",
+      "request": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "integer",
+              "default": 7
+            }
+          },
+          "required": [
+            "a"
+          ]
+        },
+        "instance": {}
+      },
+      "error": "SCHEMA_REQUIRED_FIELD",
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "annotations_are_data",
+      "request": {
+        "schema": {
+          "title": "Title",
+          "description": "Data",
+          "type": "integer",
+          "default": "not an assertion"
+        },
+        "instance": 3
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "editor_schema_annotations",
+      "request": {
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "Local",
+          "properties": {
+            "field": {
+              "type": "string",
+              "description": "Doc"
+            }
+          }
+        },
+        "instance": {
+          "field": "value"
+        }
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "custom_validator_not_run",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 7,
+        "required_validator_ids": [
+          "check:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "error": null,
+      "compare": true,
+      "limits": {}
+    },
+    {
+      "name": "unused_remote_ref",
+      "request": {
+        "schema": {
+          "$defs": {
+            "unused": {
+              "$ref": "https://invalid.example/schema"
+            }
+          },
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_REMOTE_REFERENCE_FORBIDDEN",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "file_ref",
+      "request": {
+        "schema": {
+          "$ref": "file:///private/canary"
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_REMOTE_REFERENCE_FORBIDDEN",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "self_cycle",
+      "request": {
+        "schema": {
+          "$ref": "#"
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_REFERENCE_CYCLE",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unused_defs_cycle",
+      "request": {
+        "schema": {
+          "$defs": {
+            "a": {
+              "$ref": "#/$defs/b"
+            },
+            "b": {
+              "$ref": "#/$defs/a"
+            }
+          },
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": "SCHEMA_REFERENCE_CYCLE",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "missing_ref",
+      "request": {
+        "schema": {
+          "$defs": {},
+          "$ref": "#/$defs/missing"
+        },
+        "instance": 1
+      },
+      "error": "INVALID_SCHEMA_REFERENCE",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "malformed_pointer",
+      "request": {
+        "schema": {
+          "$defs": {
+            "a": {}
+          },
+          "$ref": "#/$defs/a~2"
+        },
+        "instance": 1
+      },
+      "error": "INVALID_SCHEMA_REFERENCE",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_percent_fragment",
+      "request": {
+        "schema": {
+          "$defs": {
+            "a b": {}
+          },
+          "$ref": "#/$defs/a%20b"
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_REFERENCE",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_oneOf",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "oneOf": [
+            {}
+          ]
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_allOf",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "allOf": [
+            {}
+          ]
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_pattern",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "pattern": ".*"
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_format",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "format": "uri"
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_minProperties",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "minProperties": 1
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_$id",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "$id": "https://invalid.example/root"
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unsupported_unknownAssertion",
+      "request": {
+        "schema": {
+          "type": "integer",
+          "unknownAssertion": true
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "unused_unsupported_keyword",
+      "request": {
+        "schema": {
+          "$defs": {
+            "unused": {
+              "format": "uri"
+            }
+          },
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": "UNSUPPORTED_SCHEMA_KEYWORD",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "invalid_enum_duplicates",
+      "request": {
+        "schema": {
+          "enum": [
+            1,
+            1.0
+          ]
+        },
+        "instance": 1
+      },
+      "error": "INVALID_PORTABLE_SCHEMA",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "invalid_type_duplicates",
+      "request": {
+        "schema": {
+          "type": [
+            "string",
+            "string"
+          ]
+        },
+        "instance": "data"
+      },
+      "error": "INVALID_PORTABLE_SCHEMA",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "invalid_required_duplicates",
+      "request": {
+        "schema": {
+          "required": [
+            "a",
+            "a"
+          ]
+        },
+        "instance": {
+          "a": 1
+        }
+      },
+      "error": "INVALID_PORTABLE_SCHEMA",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "invalid_size_boolean",
+      "request": {
+        "schema": {
+          "minLength": true
+        },
+        "instance": "data"
+      },
+      "error": "INVALID_PORTABLE_SCHEMA",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "invalid_numeric_bound",
+      "request": {
+        "schema": {
+          "minimum": "one"
+        },
+        "instance": 1
+      },
+      "error": "INVALID_PORTABLE_SCHEMA",
+      "compare": false,
+      "limits": {}
+    },
+    {
+      "name": "work_refusal",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": "RESOURCE_LIMIT",
+      "compare": false,
+      "limits": {
+        "work": 3
+      }
+    },
+    {
+      "name": "response_refusal",
+      "request": {
+        "schema": {
+          "type": "integer"
+        },
+        "instance": 1
+      },
+      "error": "RESOURCE_LIMIT",
+      "compare": false,
+      "limits": {
+        "response": 32
+      }
+    }
+  ],
+  "documents": [
+    {
+      "name": "small_reference_example",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": null,
+      "pointer": null,
+      "mode": "yaml",
+      "value": {
+        "schema_version": 1,
+        "dag_id": "generate_report",
+        "steps": {
+          "report": {
+            "python": "reports.monthly:generate",
+            "inputs": {
+              "month": "2026-09"
+            }
+          }
+        }
+      },
+      "limits": {}
+    },
+    {
+      "name": "empty_steps",
+      "source": "schema_version: 1\ndag_id: empty\nsteps: {}\n",
+      "error": null,
+      "pointer": null,
+      "mode": "yaml",
+      "value": {
+        "schema_version": 1,
+        "dag_id": "empty",
+        "steps": {}
+      },
+      "limits": {}
+    },
+    {
+      "name": "unknown_version",
+      "source": "schema_version: 2\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "UNSUPPORTED_YAML_SCHEMA_VERSION",
+      "pointer": "/schema_version",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "quoted_version",
+      "source": "schema_version: \"1\"\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "UNSUPPORTED_YAML_SCHEMA_VERSION",
+      "pointer": "/schema_version",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "float_version",
+      "source": "schema_version: 1.0\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "UNSUPPORTED_YAML_SCHEMA_VERSION",
+      "pointer": "/schema_version",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "unknown_root_field",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\nsurprise: 7\n",
+      "error": "YAML_UNKNOWN_FIELD",
+      "pointer": "/surprise",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "unknown_step_field",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    surprise: 7\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "YAML_UNKNOWN_FIELD",
+      "pointer": "/steps/report/surprise",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "missing_dag_id",
+      "source": "schema_version: 1\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "YAML_REQUIRED_FIELD",
+      "pointer": "/dag_id",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "invalid_dag_type",
+      "source": "schema_version: 1\ndag_id: 7\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "YAML_EXPECTED_TEXT",
+      "pointer": "/dag_id",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "nul_identifier",
+      "source": "schema_version: 1\ndag_id: \"one\\0two\"\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "UNSUPPORTED_IDENTIFIER_PROFILE",
+      "pointer": "/dag_id",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "unicode_identifier",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  café:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "UNSUPPORTED_IDENTIFIER_PROFILE",
+      "pointer": "/steps/café",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "steps_must_be_mapping",
+      "source": "schema_version: 1\ndag_id: example\nsteps: []\n",
+      "error": "YAML_EXPECTED_MAPPING",
+      "pointer": "/steps",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "callable_is_data_not_code",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: __import__('os').system\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "YAML_INVALID_CALLABLE",
+      "pointer": "/steps/report/python",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "blueprint_is_explicitly_unsupported",
+      "source": "schema_version: 1\ndag_id: example\nsteps:\n  read:\n    blueprint: files.read_csv\n",
+      "error": "UNSUPPORTED_YAML_IMPLEMENTATION",
+      "pointer": "/steps/read/blueprint",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "schedule_not_invented",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\nschedule: daily\n",
+      "error": "UNSUPPORTED_YAML_SCHEDULE",
+      "pointer": "/schedule",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "operational_defaults_not_invented",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\ndefaults: {retries: 2}\n",
+      "error": "UNSUPPORTED_YAML_DEFAULTS",
+      "pointer": "/defaults",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "inputs_require_map",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs: [one, two]\n",
+      "error": "YAML_EXPECTED_MAPPING",
+      "pointer": "/steps/report/inputs",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "nested_typed_tree",
+      "source": "root: [null, true, 42, \"001\", {data: \"é\"}]\n",
+      "error": null,
+      "pointer": null,
+      "mode": "tree",
+      "value": {
+        "root": [
+          null,
+          true,
+          42,
+          "001",
+          {
+            "data": "é"
+          }
+        ]
+      },
+      "limits": {}
+    },
+    {
+      "name": "pointer_escaping",
+      "source": "\"a/b~c\": [null, \"text\"]\n",
+      "error": null,
+      "pointer": null,
+      "mode": "tree",
+      "value": {
+        "a/b~c": [
+          null,
+          "text"
+        ]
+      },
+      "limits": {}
+    },
+    {
+      "name": "empty_collections",
+      "source": "a: []\nb: {}\nc: \"\"\nd:\n",
+      "error": null,
+      "pointer": null,
+      "mode": "tree",
+      "value": {
+        "a": [],
+        "b": {},
+        "c": "",
+        "d": null
+      },
+      "limits": {}
+    },
+    {
+      "name": "text_escape_serialization",
+      "source": "a: \"first\\nsecond\\t\\0\"\n",
+      "error": null,
+      "pointer": null,
+      "mode": "tree",
+      "value": {
+        "a": "first\nsecond\t\u0000"
+      },
+      "limits": {}
+    },
+    {
+      "name": "bom_and_data",
+      "source": "﻿a: \"é\"\n",
+      "error": null,
+      "pointer": null,
+      "mode": "tree",
+      "value": {
+        "a": "é"
+      },
+      "limits": {}
+    },
+    {
+      "name": "typed_numeric_key_refuses",
+      "source": "0x10: safe\n",
+      "error": "YAML_STRING_KEY_REQUIRED",
+      "pointer": null,
+      "mode": "tree",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "duplicate_policy_still_enforced",
+      "source": "a: one\na: two\n",
+      "error": "YAML_DUPLICATE_KEY",
+      "pointer": null,
+      "mode": "tree",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "alias_policy_still_enforced",
+      "source": "a: &one [safe]\nb: *one\n",
+      "error": "YAML_REFERENCE_FORBIDDEN",
+      "pointer": null,
+      "mode": "tree",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "typing_refusal_is_atomic",
+      "source": "a: safe\nb: 01\n",
+      "error": "YAML_AMBIGUOUS_NUMERIC",
+      "pointer": null,
+      "mode": "tree",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "control_dependencies",
+      "source": "schema_version: 1\ndag_id: graph\nsteps:\n  first: {python: sample:first}\n  second: {python: sample:second, depends_on: [first]}\n",
+      "error": null,
+      "pointer": null,
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "unknown_dependency",
+      "source": "schema_version: 1\ndag_id: graph\nsteps:\n  first: {python: sample:first}\n  second: {python: sample:second, depends_on: [missing]}\n",
+      "error": "YAML_UNKNOWN_DEPENDENCY",
+      "pointer": "/steps/second/depends_on/0",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "duplicate_dependency",
+      "source": "schema_version: 1\ndag_id: graph\nsteps:\n  first: {python: sample:first}\n  second: {python: sample:second, depends_on: [first, first]}\n",
+      "error": "YAML_DUPLICATE_DEPENDENCY",
+      "pointer": "/steps/second/depends_on/1",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "control_cycle",
+      "source": "schema_version: 1\ndag_id: graph\nsteps:\n  first: {python: sample:first, depends_on: [second]}\n  second: {python: sample:second, depends_on: [first]}\n",
+      "error": "YAML_CONTROL_CYCLE",
+      "pointer": "/steps",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "required_validator_not_run",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n    required_validator_ids: [\"check:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]\n",
+      "error": null,
+      "pointer": null,
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "invalid_validator_label",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n    required_validator_ids: [\"module:callback\"]\n",
+      "error": "YAML_INVALID_VALIDATOR_REFERENCE",
+      "pointer": "/steps/report/required_validator_ids/0",
+      "mode": "yaml",
+      "value": null,
+      "limits": {}
+    },
+    {
+      "name": "response_cap_refuses_atomically",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "RESOURCE_LIMIT",
+      "pointer": null,
+      "mode": "yaml",
+      "value": null,
+      "limits": {
+        "response": 64
+      }
+    },
+    {
+      "name": "retained_tree_budget_refuses",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "RESOURCE_LIMIT",
+      "pointer": null,
+      "mode": "yaml",
+      "value": null,
+      "limits": {
+        "retained_bytes": 16
+      }
+    },
+    {
+      "name": "shared_work_refuses",
+      "source": "schema_version: 1\ndag_id: generate_report\nsteps:\n  report:\n    python: reports.monthly:generate\n    inputs:\n      month: \"2026-09\"\n",
+      "error": "RESOURCE_LIMIT",
+      "pointer": null,
+      "mode": "yaml",
+      "value": null,
+      "limits": {
+        "work": 3
+      }
+    }
+  ],
+  "lexical": [
+    {
+      "name": "unicode_before_scalar",
+      "source": "é: café\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "c3a9",
+          "style": "Plain",
+          "start": 0,
+          "end": 2,
+          "line": 1,
+          "column": 1,
+          "raw": "é",
+          "implicit": false
+        },
+        {
+          "value_hex": "636166c3a9",
+          "style": "Plain",
+          "start": 4,
+          "end": 9,
+          "line": 1,
+          "column": 4,
+          "raw": "café",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 10,
+          "end": 15,
+          "line": 2,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 17,
+          "end": 21,
+          "line": 2,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "double_quoted_escapes",
+      "source": "key: \"a\\n\\u2603\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "610ae29883",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 16,
+          "line": 1,
+          "column": 6,
+          "raw": "\"a\\n\\u2603\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "single_quoted_escape",
+      "source": "key: 'a''b'\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "612762",
+          "style": "SingleQuoted",
+          "start": 5,
+          "end": 11,
+          "line": 1,
+          "column": 6,
+          "raw": "'a''b'",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "quoted_numeric_text",
+      "source": "key: \"001\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "303031",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 10,
+          "line": 1,
+          "column": 6,
+          "raw": "\"001\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "literal_strip",
+      "source": "key: |-\n  é\n  beta\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "c3a90a62657461",
+          "style": "Literal",
+          "start": 5,
+          "end": 20,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n  é\n  beta\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 20,
+          "end": 25,
+          "line": 4,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 27,
+          "end": 31,
+          "line": 4,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "folded_strip",
+      "source": "key: >-\n  first\n  second\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374207365636f6e64",
+          "style": "Folded",
+          "start": 5,
+          "end": 25,
+          "line": 1,
+          "column": 6,
+          "raw": ">-\n  first\n  second\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 25,
+          "end": 30,
+          "line": 4,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 32,
+          "end": 36,
+          "line": 4,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "literal_keep",
+      "source": "key: |+\n  one\n\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e650a0a",
+          "style": "Literal",
+          "start": 5,
+          "end": 15,
+          "line": 1,
+          "column": 6,
+          "raw": "|+\n  one\n\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 15,
+          "end": 20,
+          "line": 4,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 22,
+          "end": 26,
+          "line": 4,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "quoted_multiline",
+      "source": "key: \"first\n  second\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374207365636f6e64",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 21,
+          "line": 1,
+          "column": 6,
+          "raw": "\"first\n  second\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "plain_multiline",
+      "source": "key: first\n  second\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374207365636f6e64",
+          "style": "Plain",
+          "start": 5,
+          "end": 19,
+          "line": 1,
+          "column": 6,
+          "raw": "first\n  second",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 20,
+          "end": 25,
+          "line": 3,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 27,
+          "end": 31,
+          "line": 3,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "unicode_comment",
+      "source": "# café ☃\nkey: tail # comment\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 12,
+          "end": 15,
+          "line": 2,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 17,
+          "end": 21,
+          "line": 2,
+          "column": 6,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "trailing_unicode_comment",
+      "source": "key: one # café ☃\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Plain",
+          "start": 5,
+          "end": 8,
+          "line": 1,
+          "column": 6,
+          "raw": "one",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 21,
+          "end": 26,
+          "line": 2,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 28,
+          "end": 32,
+          "line": 2,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "crlf",
+      "source": "key: \"é\"\r\nafter: tail\r\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "c3a9",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 9,
+          "line": 1,
+          "column": 6,
+          "raw": "\"é\"",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 11,
+          "end": 16,
+          "line": 2,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 18,
+          "end": 22,
+          "line": 2,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "cr_only",
+      "source": "key: one\rafter: tail\r",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Plain",
+          "start": 5,
+          "end": 8,
+          "line": 1,
+          "column": 6,
+          "raw": "one",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 9,
+          "end": 14,
+          "line": 2,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 16,
+          "end": 20,
+          "line": 2,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "bom",
+      "source": "﻿key: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 3,
+          "end": 6,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 8,
+          "end": 12,
+          "line": 1,
+          "column": 6,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "flow_collection",
+      "source": "key: [one, \"two\", {three: four}]\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Plain",
+          "start": 6,
+          "end": 9,
+          "line": 1,
+          "column": 7,
+          "raw": "one",
+          "implicit": false
+        },
+        {
+          "value_hex": "74776f",
+          "style": "DoubleQuoted",
+          "start": 11,
+          "end": 16,
+          "line": 1,
+          "column": 12,
+          "raw": "\"two\"",
+          "implicit": false
+        },
+        {
+          "value_hex": "7468726565",
+          "style": "Plain",
+          "start": 19,
+          "end": 24,
+          "line": 1,
+          "column": 20,
+          "raw": "three",
+          "implicit": false
+        },
+        {
+          "value_hex": "666f7572",
+          "style": "Plain",
+          "start": 26,
+          "end": 30,
+          "line": 1,
+          "column": 27,
+          "raw": "four",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "astral_escape",
+      "source": "key: \"\\U0001F680\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "f09f9a80",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 17,
+          "line": 1,
+          "column": 6,
+          "raw": "\"\\U0001F680\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "explicit_null",
+      "source": "key: ~\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "7e",
+          "style": "Plain",
+          "start": 5,
+          "end": 6,
+          "line": 1,
+          "column": 6,
+          "raw": "~",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "implicit_null",
+      "source": "key:\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "",
+          "style": "Plain",
+          "start": 4,
+          "end": 4,
+          "line": 1,
+          "column": 5,
+          "raw": "",
+          "implicit": true
+        }
+      ]
+    },
+    {
+      "name": "empty_quoted",
+      "source": "key: \"\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 7,
+          "line": 1,
+          "column": 6,
+          "raw": "\"\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "embedded_bom",
+      "source": "key: \"\\uFEFFtext\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "efbbbf74657874",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 17,
+          "line": 1,
+          "column": 6,
+          "raw": "\"\\uFEFFtext\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "empty_block",
+      "source": "key: |-\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "",
+          "style": "Literal",
+          "start": 5,
+          "end": 8,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "combining_unicode",
+      "source": "key: \"é\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "65cc81",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 10,
+          "line": 1,
+          "column": 6,
+          "raw": "\"é\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "quoted_tab",
+      "source": "key: \"a\tb\"\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "610962",
+          "style": "DoubleQuoted",
+          "start": 5,
+          "end": 10,
+          "line": 1,
+          "column": 6,
+          "raw": "\"a\tb\"",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "plain_eof",
+      "source": "key: tail",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 5,
+          "end": 9,
+          "line": 1,
+          "column": 6,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "bom_directive",
+      "source": "﻿%YAML 1.2\n---\nkey: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 17,
+          "end": 20,
+          "line": 3,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 22,
+          "end": 26,
+          "line": 3,
+          "column": 6,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "literal_crlf",
+      "source": "key: |-\r\n  é\r\n  beta\r\nafter: tail\r\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "c3a90a62657461",
+          "style": "Literal",
+          "start": 5,
+          "end": 23,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\r\n  é\r\n  beta\r\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 23,
+          "end": 28,
+          "line": 4,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 30,
+          "end": 34,
+          "line": 4,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_header_comment",
+      "source": "key: |- # header\n  first\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374",
+          "style": "Literal",
+          "start": 5,
+          "end": 25,
+          "line": 1,
+          "column": 6,
+          "raw": "|- # header\n  first\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_explicit_indent",
+      "source": "key: |2-\n  first\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374",
+          "style": "Literal",
+          "start": 5,
+          "end": 17,
+          "line": 1,
+          "column": 6,
+          "raw": "|2-\n  first\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_reversed_indicators",
+      "source": "key: |-2\n  first\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374",
+          "style": "Literal",
+          "start": 5,
+          "end": 17,
+          "line": 1,
+          "column": 6,
+          "raw": "|-2\n  first\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_eof_no_break",
+      "source": "key: |-\n  end",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "656e64",
+          "style": "Literal",
+          "start": 5,
+          "end": 13,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n  end",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_clip",
+      "source": "key: |\n  line\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6c696e650a",
+          "style": "Literal",
+          "start": 5,
+          "end": 14,
+          "line": 1,
+          "column": 6,
+          "raw": "|\n  line\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "folded_keep",
+      "source": "key: >+\n  first\n  second\n\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6669727374207365636f6e640a0a",
+          "style": "Folded",
+          "start": 5,
+          "end": 26,
+          "line": 1,
+          "column": 6,
+          "raw": ">+\n  first\n  second\n\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "leading_blank_block",
+      "source": "key: |-\n\n  line\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "0a6c696e65",
+          "style": "Literal",
+          "start": 5,
+          "end": 16,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n\n  line\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "empty_clip_block",
+      "source": "key: |\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "0a",
+          "style": "Literal",
+          "start": 5,
+          "end": 7,
+          "line": 1,
+          "column": 6,
+          "raw": "|\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "empty_folded_block",
+      "source": "key: >-\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "",
+          "style": "Folded",
+          "start": 5,
+          "end": 8,
+          "line": 1,
+          "column": 6,
+          "raw": ">-\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "empty_block_followed_by_field",
+      "source": "key: |-\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "",
+          "style": "Literal",
+          "start": 5,
+          "end": 8,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 8,
+          "end": 13,
+          "line": 2,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 15,
+          "end": 19,
+          "line": 2,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "nested_boundary_indent",
+      "source": "parent:\n  key: |-\n    one\n  after: tail\n",
+      "expected": [
+        {
+          "value_hex": "706172656e74",
+          "style": "Plain",
+          "start": 0,
+          "end": 6,
+          "line": 1,
+          "column": 1,
+          "raw": "parent",
+          "implicit": false
+        },
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 10,
+          "end": 13,
+          "line": 2,
+          "column": 3,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Literal",
+          "start": 15,
+          "end": 28,
+          "line": 2,
+          "column": 8,
+          "raw": "|-\n    one\n  ",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 28,
+          "end": 33,
+          "line": 4,
+          "column": 3,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 35,
+          "end": 39,
+          "line": 4,
+          "column": 10,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "sequence_block_values",
+      "source": "key:\n  - |-\n    one\n  - >-\n    two\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Literal",
+          "start": 9,
+          "end": 22,
+          "line": 2,
+          "column": 5,
+          "raw": "|-\n    one\n  ",
+          "implicit": false
+        },
+        {
+          "value_hex": "74776f",
+          "style": "Folded",
+          "start": 24,
+          "end": 35,
+          "line": 4,
+          "column": 5,
+          "raw": ">-\n    two\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_body_unicode_comment",
+      "source": "key: |- # café\n  ☃\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "e29883",
+          "style": "Literal",
+          "start": 5,
+          "end": 22,
+          "line": 1,
+          "column": 6,
+          "raw": "|- # café\n  ☃\n",
+          "implicit": false
+        }
+      ]
+    },
+    {
+      "name": "block_followed_by_comment",
+      "source": "key: |-\n  one\n# after\nafter: tail\n",
+      "expected": [
+        {
+          "value_hex": "6b6579",
+          "style": "Plain",
+          "start": 0,
+          "end": 3,
+          "line": 1,
+          "column": 1,
+          "raw": "key",
+          "implicit": false
+        },
+        {
+          "value_hex": "6f6e65",
+          "style": "Literal",
+          "start": 5,
+          "end": 14,
+          "line": 1,
+          "column": 6,
+          "raw": "|-\n  one\n",
+          "implicit": false
+        },
+        {
+          "value_hex": "6166746572",
+          "style": "Plain",
+          "start": 22,
+          "end": 27,
+          "line": 4,
+          "column": 1,
+          "raw": "after",
+          "implicit": false
+        },
+        {
+          "value_hex": "7461696c",
+          "style": "Plain",
+          "start": 29,
+          "end": 33,
+          "line": 4,
+          "column": 8,
+          "raw": "tail",
+          "implicit": false
+        }
+      ]
+    }
+  ],
+  "amendments": {
+    "unsupported_percent_fragment": {
+      "original_error": "UNSUPPORTED_SCHEMA_REFERENCE",
+      "product_error": null,
+      "compare": true,
+      "authority": "docs/formats/portable-schema-local-refs-candidate-2.md"
+    }
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unshipped source-closed-finalization-recovery:1 authority",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "SOURCE_FINALIZATION_ACQUIRED"},
+    "mode": {"const": "FINALIZATION_ONLY:1"},
+    "command_id": {"$ref": "#/$defs/Command"},
+    "request_digest": {"$ref": "#/$defs/Digest"},
+    "source_intended_sequence": {"$ref": "#/$defs/Positive"},
+    "source_intended_digest": {"$ref": "#/$defs/Digest"},
+    "definition_ref": {
+      "type": "object",
+      "properties": {
+        "construction_id": {"$ref": "#/$defs/Command"},
+        "construction_request_digest": {"$ref": "#/$defs/Digest"},
+        "definition_id": {"type": "string", "pattern": "^definition:sha256:[0-9a-f]{64}$"},
+        "source_id": {"type": "string", "minLength": 1},
+        "environment_id": {"type": "string", "minLength": 1},
+        "workspace": {"type": "string", "minLength": 1},
+        "incarnation": {"type": "string", "minLength": 1},
+        "profile_id": {"type": "string", "minLength": 1}
+      },
+      "required": ["construction_id", "construction_request_digest", "definition_id", "source_id", "environment_id", "workspace", "incarnation", "profile_id"],
+      "additionalProperties": false
+    },
+    "construction_sequence": {"$ref": "#/$defs/Positive"},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "workflow_sequence": {"$ref": "#/$defs/Positive"},
+    "producer_owner_generation": {"$ref": "#/$defs/Positive"},
+    "previous_owner_generation": {"$ref": "#/$defs/Positive"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "profile_id": {"type": "string", "minLength": 1},
+    "evidence_cut": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"},
+    "terminal_sequence": {"$ref": "#/$defs/Positive"},
+    "previous_source_execution": {"$ref": "#/$defs/SourceExecutionReference"}
+  },
+  "required": ["kind", "mode", "command_id", "request_digest", "source_intended_sequence", "source_intended_digest", "definition_ref", "construction_sequence", "workflow_id", "workflow_sequence", "producer_owner_generation", "previous_owner_generation", "owner_generation", "incarnation", "profile_id", "evidence_cut", "committed_sequence", "terminal_sequence"],
+  "additionalProperties": false,
+  "$defs": {
+    "SourceExecutionReference": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_WORKFLOW_SUCCESSOR:1"},
+        "source_scope": {"$ref": "#/$defs/SourceScope"},
+        "execution_segment": {"$ref": "#/$defs/SuccessorSegment"}
+      },
+      "required": ["kind", "source_scope", "execution_segment"],
+      "additionalProperties": false
+    },
+    "SourceScope": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_WORKFLOW_SCOPE:1"},
+        "source_command_id": {"$ref": "#/$defs/Command"},
+        "source_sequence": {"$ref": "#/$defs/Positive"},
+        "source_intended_digest": {"$ref": "#/$defs/Digest"},
+        "invocation_origin": {"$ref": "#/$defs/SourceOrigin"},
+        "source_intention_recovery": {"$ref": "#/$defs/SourceBirthReference"}
+      },
+      "required": ["kind", "source_command_id", "source_sequence", "source_intended_digest", "invocation_origin"],
+      "additionalProperties": false
+    },
+    "SourceOrigin": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_INVOCATION_ORIGIN:1"},
+        "source_command_id": {"$ref": "#/$defs/Command"},
+        "source_sequence": {"$ref": "#/$defs/Positive"},
+        "source_request_digest": {"$ref": "#/$defs/Digest"},
+        "producer_owner_generation": {"$ref": "#/$defs/Positive"},
+        "budget_digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "source_command_id", "source_sequence", "source_request_digest", "producer_owner_generation", "budget_digest"],
+      "additionalProperties": false
+    },
+    "SourceBirthReference": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SOURCE_WORKFLOW_INTENTION_RECOVERY:1"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "committed_sequence", "digest"],
+      "additionalProperties": false
+    },
+    "SuccessorSegment": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SUCCESSOR_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"type": "string", "pattern": "^(?:[2-9]|[1-9][0-9]+)$"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "committed_sequence", "owner_generation", "segment_index", "digest"],
+      "additionalProperties": false
+    },
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+  }
+}

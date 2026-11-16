@@ -1,0 +1,11 @@
+{
+  "scope": "INTERNAL_USER_PID_NAMESPACE_CANDIDATE",
+  "path": "/usr/bin/unshare",
+  "sha256": "69573e4bbd98981923cb38b72cbf83718c248feb84915bf04f9ffe07a3c8c6a7",
+  "version": "unshare from util-linux 2.42.2",
+  "license": "GPL-2.0-or-later",
+  "source_tag": "v2.42.2",
+  "source_revision": "f44509230b9f8224993b8c6157f85888359a64e1",
+  "review": "docs/dependencies/native-gate-review.md",
+  "distribution_clearance": "NOT_RUN"
+}

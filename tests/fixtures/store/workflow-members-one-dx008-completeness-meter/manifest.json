@@ -1,0 +1,120 @@
+{
+  "files": {
+    "format.json": {
+      "sha256": "c418236d2b848fd78470dee075274a2c31980e405016368fddf4a90692ff75ff",
+      "size_bytes": 1239
+    },
+    "init-request.json": {
+      "sha256": "23534f2a0e94620eb6f2b10d664c58c8ab2312ccd70005f97a0d9951b3158087",
+      "size_bytes": 1221
+    },
+    "metadata.sqlite": {
+      "sha256": "30acd3ac9efbdad0e80ee1d49edb4769def809ac7f33c192b44230248fa5401c",
+      "size_bytes": 1527808
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-d6bdc95c09867dbd7617828077e5549f4eebfc44d83652a852394580c36fac76.utf8": {
+      "sha256": "d6bdc95c09867dbd7617828077e5549f4eebfc44d83652a852394580c36fac76",
+      "size_bytes": 102
+    }
+  },
+  "generator": "tools/prepare_mapped_store_fixtures.py",
+  "profile": "profiles/candidates/prepared-python-linux-dx008.json",
+  "profile_sha256": "983608acca41f9bcfaa3a3f8b7f4d170c078c89fac248ee32cd311f0df9d5021",
+  "provenance": "Fresh native invocation:3 execution; historical fixtures unchanged",
+  "record_contracts": {
+    "manifest_version": 1,
+    "optional_contracts": {},
+    "record_identity_major": 1,
+    "required_contracts": {
+      "asset-authoring": 1,
+      "asset-graph": 3,
+      "asset-records": 2,
+      "builder-rejection": 1,
+      "construction-members": 1,
+      "core-records": 1,
+      "native-bootstrap": 2,
+      "native-checks": 3,
+      "output-slots": 1,
+      "partition-invocation": 3,
+      "partition-membership": 1,
+      "partition-predecessors": 1,
+      "partition-relations": 1,
+      "partition-time": 2,
+      "partition-window-inputs": 1,
+      "prepared-python": 2,
+      "provider-operation": 2,
+      "publication": 2,
+      "read-projections": 1,
+      "runtime-admission": 3,
+      "source-rejection": 1,
+      "stage-set": 1,
+      "task-completion": 3,
+      "task-context": 3,
+      "workflow-members": 1,
+      "workflow-reuse": 1,
+      "workflow-selection": 1
+    }
+  },
+  "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_COVERAGE_FIXTURE",
+  "executed_binary_sha256": "95b215ded2a90a9cd391ca65d56c67bb87d6dbac0bbc04d16c60d2b2b307d4cf",
+  "requests": {
+    "first": {
+      "expected_space_revision_id": "partition_space:sha256:8d5ce0b024a9684b966052f56dbf4e6b2a12d746a846e4cac6a78ec24e88fd2b",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:8ea1e852dbeb585ba94a2d783177c5e8"
+    },
+    "stale": {
+      "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:8ea1e852dbeb585ba94a2d783177c5e8"
+    },
+    "complete": {
+      "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
+      "asset_key_id": "asset_key:sha256:315b65156289a1e687c2a1855d32c5f01c2adcc6ccf8de92ade3d037bafe47db",
+      "scope": {
+        "account_scope": "local",
+        "name": [
+          "local"
+        ],
+        "resource_scope": "local"
+      },
+      "acceptance_event_id": "acceptance:r128:a588a990fa87e64430de0bc7f07b4d32"
+    }
+  },
+  "expected": {
+    "first": {
+      "status": "COMPLETE",
+      "assessment_id": "fingerprint:sha256:7c677a00f925c35b085bcf2e7c53eab5ce10013135c6f972feee87b8bc8596e9"
+    },
+    "stale": {
+      "status": "INCOMPLETE",
+      "assessment_id": "fingerprint:sha256:237440955d8cf791b78d1f2fe747010f6879df09add906e76c7882b077b357a1"
+    },
+    "complete": {
+      "status": "COMPLETE",
+      "assessment_id": "fingerprint:sha256:1b7d744eb4fb1f53533de1082c5da9dc286c598a00867f5f887e956bf756ea14"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+required-version = "==0.14.0"
+target-version = "py313"
+line-length = 88
+include = ["python/flow_sdk/*.py", "python/rustflow_worker/*.py", "tools/tests/test_prepared_projects.py", "tools/tests/test_storage_populated_history.py", "tools/tests/test_storage_format_layers.py"]
+extend-exclude = ["docs/baseline", "qualification", "target", "third_party"]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# These two standalone bootstraps must test -I/-S before stdlib imports.
+"python/rustflow_worker/bootstrap.py" = ["E402"]
+"python/rustflow_worker/builder.py" = ["E402"]

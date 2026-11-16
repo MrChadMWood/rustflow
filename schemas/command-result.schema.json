@@ -8,7 +8,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "command_id": {"anyOf": [{"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"}, {"type": "null"}]},
-    "operation": {"enum": ["help", "version", "capabilities", "inspect", "identity", "value", "identifiers", "history", "init", "unknown"]},
+    "operation": {"enum": ["help", "version", "capabilities", "inspect", "identity", "value", "identifiers", "history", "init", "compile", "run", "config", "bindings", "asset", "check", "validate-yaml", "validate-schema", "unknown"]},
     "operation_status": {"enum": ["OK", "INVALID", "UNSUPPORTED", "BLOCKED", "FAILED", "UNCERTAIN", "CONFLICT", "RESOURCE_LIMIT", "CANCELED", "IO", "CORRUPT"]},
     "error": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]},
     "outcomes": {"$ref": "#/$defs/outcomes"},
@@ -18,7 +18,23 @@
     {
       "if": {"properties": {"operation_status": {"const": "OK"}}},
       "then": {"properties": {"error": {"type": "null"}, "command_id": {"type": "string"}}},
-      "else": {"properties": {"error": {"$ref": "#/$defs/error"}, "data": {"type": "null"}}}
+      "else": {
+        "properties": {"error": {"$ref": "#/$defs/error"}},
+        "anyOf": [
+          {"properties": {"data": {"type": "null"}}},
+          {
+            "description": "A completed native run can fail execution while retaining its domain receipt. Successful inspection of that receipt remains operation_status OK.",
+            "properties": {
+              "operation": {"const": "run"},
+              "operation_status": {"const": "FAILED"},
+              "command_id": {"type": "string"},
+              "error": {"properties": {"code": {"const": "EXECUTION_FAILED"}, "category": {"const": "FAILED"}}},
+              "outcomes": {"properties": {"execution": {"const": "FAILED"}}},
+              "data": {"type": "object"}
+            }
+          }
+        ]
+      }
     }
   ],
   "$defs": {
@@ -30,11 +46,53 @@
         "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 128},
         "category": {"enum": ["INVALID", "UNSUPPORTED", "BLOCKED", "FAILED", "UNCERTAIN", "CONFLICT", "RESOURCE_LIMIT", "CANCELED", "IO", "CORRUPT"]},
         "message": {"type": "string", "maxLength": 256},
-        "source_spans": {"type": "array", "maxItems": 0},
+        "source_spans": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/passiveDiagnosticSpan"}},
+        "details": {"$ref": "#/$defs/passiveDiagnosticDetails"},
         "entity_ids": {"type": "array", "maxItems": 0},
         "retry_advice": {"const": "NO_AUTOMATIC_RETRY"},
-        "cause_codes": {"type": "array", "maxItems": 0},
+        "cause_codes": {"type": "array", "maxItems": 1, "uniqueItems": true, "items": {"enum": ["DIAGNOSTIC_RESOURCE_LIMIT"]}},
         "incident_id": {"type": "null"}
+      }
+    },
+    "passiveDiagnosticSpan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "start_byte", "end_byte", "line", "column", "coverage"],
+      "properties": {
+        "role": {"enum": ["ERROR", "FIRST_DEFINITION", "RELATED_TASK", "SCHEMA", "INSTANCE"]},
+        "start_byte": {"type": "integer", "minimum": 0},
+        "end_byte": {"type": ["integer", "null"], "minimum": 0},
+        "line": {"type": "integer", "minimum": 1},
+        "column": {"type": "integer", "minimum": 1},
+        "coverage": {"enum": ["CANDIDATE_RANGE", "POINT_ONLY", "KEY_ANCHOR"]},
+        "source_origin": {"$ref": "#/$defs/passiveDiagnosticOrigin"}
+      }
+    },
+    "passiveDiagnosticOrigin": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_id", "source_sha256", "module_paths"],
+      "properties": {
+        "source_id": {"type": "string", "pattern": "^source_snapshot:sha256:[0-9a-f]{64}$"},
+        "source_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "module_paths": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 4096}}
+      }
+    },
+    "passiveDiagnosticDetails": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_path", "source_sha256", "diagnostic_status", "source_location_status"],
+      "properties": {
+        "source_path": {"type": "string", "maxLength": 4096},
+        "source_id": {"type": "string", "pattern": "^source_snapshot:sha256:[0-9a-f]{64}$"},
+        "task_path": {"type": "string", "maxLength": 1024},
+        "related_task_path": {"type": "string", "maxLength": 1024},
+        "cycle_paths": {"type": "array", "minItems": 2, "maxItems": 1025, "items": {"type": "string", "maxLength": 1024}},
+        "input_index": {"type": "integer", "minimum": 0},
+        "source_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "diagnostic_status": {"enum": ["AVAILABLE", "OMITTED_RESOURCE_LIMIT"]},
+        "source_location_status": {"enum": ["PRESENT", "PARTIAL", "UNAVAILABLE"]},
+        "pointer": {"type": ["string", "null"], "maxLength": 65536},
+        "schema_pointer": {"type": "string", "maxLength": 65536},
+        "instance_pointer": {"type": ["string", "null"], "maxLength": 65536},
+        "admission_phase": {"type": ["string", "null"], "maxLength": 128}
       }
     },
     "outcomes": {

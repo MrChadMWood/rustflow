@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gated finalization authority with workflow-closed-finalization-recovery:1 extension",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "WORKFLOW_FINALIZATION_RECOVERED"},
+    "mode": {"const": "FINALIZATION_ONLY"},
+    "workflow_id": {"$ref": "#/$defs/Command"},
+    "request_digest": {"$ref": "#/$defs/Digest"},
+    "run_id": {"type": "string", "pattern": "^run:r128:[0-9a-f]{32}$"},
+    "seal_id": {"type": ["string", "null"], "pattern": "^expansion:sha256:[0-9a-f]{64}$"},
+    "closure_kind": {"enum": ["ORDINARY:1", "SEALED_EXPANSION:1"]},
+    "previous_execution_segment": {"$ref": "#/$defs/ExecutionSegmentReference"},
+    "previous_task_publication": {"$ref": "#/$defs/TaskPublicationReference"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "original_owner_generation": {"$ref": "#/$defs/Positive"},
+    "previous_owner_generation": {"$ref": "#/$defs/Positive"},
+    "owner_generation": {"$ref": "#/$defs/Positive"},
+    "evidence_cut": {"$ref": "#/$defs/Positive"},
+    "committed_sequence": {"$ref": "#/$defs/Positive"},
+    "terminal_sequence": {"$ref": "#/$defs/Positive"},
+    "family_publications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"command_id": {"$ref": "#/$defs/Command"}, "committed_sequence": {"$ref": "#/$defs/Positive"}},
+        "required": ["command_id", "committed_sequence"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["kind", "mode", "workflow_id", "request_digest", "run_id", "seal_id", "incarnation", "original_owner_generation", "previous_owner_generation", "owner_generation", "evidence_cut", "committed_sequence", "family_publications", "terminal_sequence"],
+  "additionalProperties": false,
+  "dependentRequired": {"previous_execution_segment": ["closure_kind"], "previous_task_publication": ["closure_kind"]},
+  "if": {"required": ["closure_kind"], "properties": {"closure_kind": {"const": "ORDINARY:1"}}},
+  "then": {"properties": {"seal_id": {"type": "null"}, "family_publications": {"maxItems": 0}}},
+  "else": {"properties": {"seal_id": {"type": "string"}}},
+  "$defs": {
+    "TaskPublicationReference": {
+      "type": "object",
+      "properties": {"kind": {"const": "RETAINED_TASK_PUBLICATION:1"}, "committed_sequence": {"$ref": "#/$defs/Positive"}, "digest": {"$ref": "#/$defs/Digest"}},
+      "required": ["kind", "committed_sequence", "digest"],
+      "additionalProperties": false
+    },
+    "ExecutionSegmentReference": {
+      "description": "Historical predecessor evidence under workflow-closed-finalization-recovery:1, never execution authority for this finalization owner.",
+      "type": "object",
+      "properties": {
+        "kind": {"const": "SUCCESSOR_INVOCATION_SEGMENT:1"},
+        "workflow_id": {"$ref": "#/$defs/Command"},
+        "committed_sequence": {"$ref": "#/$defs/Positive"},
+        "owner_generation": {"$ref": "#/$defs/Positive"},
+        "segment_index": {"$ref": "#/$defs/Positive"},
+        "digest": {"$ref": "#/$defs/Digest"}
+      },
+      "required": ["kind", "workflow_id", "committed_sequence", "owner_generation", "segment_index", "digest"],
+      "additionalProperties": false
+    },
+    "Positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "Command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

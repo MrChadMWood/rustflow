@@ -1,0 +1,232 @@
+//! Borrowed dispatch references, not producer proofs or execution capabilities.
+use crate::{Error, binding, identity, profile::OperationalProfile};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+struct Input<'a> {
+    producer_command_id: &'a str,
+    output_name: &'a str,
+    result_id: &'a str,
+}
+
+pub struct DispatchReferences<'a> {
+    pub command_id: &'a str,
+    pub run_id: &'a str,
+    inputs: BTreeMap<&'a str, Input<'a>>,
+    collections: BTreeMap<&'a str, Value>,
+}
+
+fn text(value: &Value) -> Result<&str, Error> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Error("CORRUPT_STORE"))
+}
+
+fn event<'a>(value: &'a Value, domain: &str) -> Result<&'a str, Error> {
+    let id = text(value)?;
+    if !identity::is_event_id(domain, id) {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(id)
+}
+
+fn progress_error(error: Error) -> Error {
+    if error == Error("RESOURCE_LIMIT") {
+        error
+    } else {
+        Error("CORRUPT_STORE")
+    }
+}
+
+pub struct InvocationReferences<'a> {
+    pub commands: &'a Value,
+    pub run_id: &'a Value,
+}
+
+impl<'a> DispatchReferences<'a> {
+    pub fn parse_with_lookup(
+        task: &'a Value,
+        invocation: InvocationReferences<'a>,
+        path: &str,
+        profile: &OperationalProfile,
+        max_work: usize,
+        completed_count: usize,
+        completed: impl FnMut(&str) -> Option<&'a Value>,
+    ) -> Result<Self, Error> {
+        // Runtime-local allowance, not the store operation's inherited meter.
+        // Canonical admission is bounded by the existing representation limits;
+        // charge the complete binding representation before per-binding parsing.
+        let mut remaining = max_work;
+        let mut spend = |amount| {
+            remaining = remaining
+                .checked_sub(amount)
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+            Ok::<_, Error>(())
+        };
+        Self::parse_with_meter(
+            task,
+            invocation,
+            path,
+            profile,
+            completed_count,
+            completed,
+            &mut spend,
+        )
+    }
+
+    /// Reference projection only. Native callers may supply their inherited
+    /// operation meter; exact result identity/scope still needs Store validation.
+    pub fn parse_with_meter(
+        task: &'a Value,
+        invocation: InvocationReferences<'a>,
+        path: &str,
+        profile: &OperationalProfile,
+        completed_count: usize,
+        mut completed: impl FnMut(&str) -> Option<&'a Value>,
+        spend: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        let commands = invocation
+            .commands
+            .as_object()
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let command_id = event(commands.get(path).ok_or(Error("CORRUPT_STORE"))?, "command")?;
+        let run_id = event(invocation.run_id, "run")?;
+        let bindings = task["bindings"].as_object().ok_or(Error("CORRUPT_STORE"))?;
+        spend(
+            identity::canonical(&task["bindings"], profile.limits)
+                .map_err(progress_error)?
+                .len()
+                .checked_mul(2)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        let mut inputs = BTreeMap::new();
+        let mut collections = BTreeMap::new();
+        for (name, declaration) in bindings {
+            let binding = binding::parse(declaration, profile.limits).map_err(progress_error)?;
+            if let binding::Binding::Collection {
+                task_path,
+                output_name,
+            } = binding
+            {
+                let producer_command_id = event(
+                    commands.get(task_path).ok_or(Error("CORRUPT_STORE"))?,
+                    "command",
+                )?;
+                let family = completed(task_path).ok_or(Error("CORRUPT_STORE"))?;
+                if family["kind"] != "WORKFLOW_EXPANSION_FAMILY_COMPLETED"
+                    || family["command_id"] != producer_command_id
+                    || family["task_path"] != task_path
+                    || family["execution"] != "SUCCEEDED"
+                    || family["required_outputs"] != "COMPLETE"
+                    || family["outputs"][output_name]["presence"] != "PRESENT"
+                    || !family["outputs"][output_name]["collection"].is_array()
+                {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+                crate::collection_input::reserve_encoding(family, profile.limits, spend)?;
+                let body = identity::canonical(family, profile.limits).map_err(progress_error)?;
+                let candidate = json!({"kind":"WORKFLOW_EXPANSION_COLLECTION:1",
+                    "producer_command_id":producer_command_id,"output_name":output_name,
+                    "seal_id":family["seal_id"],"family_sequence":family["committed_sequence"],
+                    "family_digest":identity::blob_digest(&body)});
+                crate::collection_input::CollectionReference::parse_with_meter(
+                    &candidate,
+                    profile.limits,
+                    spend,
+                )
+                .map_err(progress_error)?;
+                collections.insert(name.as_str(), candidate);
+                continue;
+            }
+            let binding::Binding::Output {
+                task_path,
+                output_name,
+                ..
+            } = binding
+            else {
+                continue;
+            };
+            spend(
+                task_path
+                    .len()
+                    .checked_add(output_name.len())
+                    .and_then(|n| n.checked_add(32))
+                    .ok_or(Error("RESOURCE_LIMIT"))?
+                    .checked_mul(2 + commands.len().max(completed_count).max(1).ilog2() as usize)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            let producer_command_id = event(
+                commands.get(task_path).ok_or(Error("CORRUPT_STORE"))?,
+                "command",
+            )?;
+            let producer = completed(task_path).ok_or(Error("CORRUPT_STORE"))?;
+            let outputs = producer["outputs"]
+                .as_object()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            spend(
+                output_name
+                    .len()
+                    .checked_add(16)
+                    .ok_or(Error("RESOURCE_LIMIT"))?
+                    .checked_mul(2 + outputs.len().max(1).ilog2() as usize)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            let slot = outputs.get(output_name).ok_or(Error("CORRUPT_STORE"))?;
+            if slot["presence"] != "PRESENT" {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            // Presence/nonempty reference only. Identifier grammar and exact
+            // Result identity/scope/commitment are still checked by the store.
+            let result_id = text(&slot["result"]["record_id"])?;
+            spend(
+                name.len()
+                    .checked_add(result_id.len())
+                    .and_then(|n| n.checked_add(64))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            inputs.insert(
+                name.as_str(),
+                Input {
+                    producer_command_id,
+                    output_name,
+                    result_id,
+                },
+            );
+        }
+        Ok(Self {
+            command_id,
+            run_id,
+            inputs,
+            collections,
+        })
+    }
+
+    pub fn input_results(&self) -> Value {
+        Value::Object(
+            self.inputs
+                .iter()
+                .map(|(name, input)| {
+                    (
+                        (*name).to_owned(),
+                        json!({
+                            "producer_command_id":input.producer_command_id,
+                            "output_name":input.output_name,"result_id":input.result_id
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Explicit family selections remain separate from singleton Result inputs.
+    /// Store authentication is required before materializing any member value.
+    pub fn input_collections(&self) -> Value {
+        Value::Object(
+            self.collections
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    }
+}

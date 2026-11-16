@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:partition-membership:1",
+  "title": "Immutable typed dynamic axis membership revision",
+  "description": "Shape only. Native previous-revision continuity, exact registration/birth/cut, active/retired separation and typed sparse-space admission are independent. No mutable current head or completeness authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_type": {"const": "partition_membership"},
+    "record_id": {"$ref": "#/$defs/MembershipId"},
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["axis", "value_type", "previous_revision_id", "active_values", "retired_values"],
+      "properties": {
+        "axis": {"type": "string", "minLength": 1},
+        "value_type": {"enum": ["TEXT", "INT", "BOOL"]},
+        "previous_revision_id": {"anyOf": [{"$ref": "#/$defs/MembershipId"}, {"type": "null"}]},
+        "active_values": {"$ref": "#/$defs/Values"},
+        "retired_values": {"$ref": "#/$defs/Values"}
+      }
+    }
+  },
+  "$defs": {
+    "MembershipId": {"type": "string", "pattern": "^partition_membership:sha256:[0-9a-f]{64}$"},
+    "Values": {"type": "array", "uniqueItems": true, "items": {"allOf": [{"$ref": "value.schema.json"}, {"properties": {"tag": {"enum": ["text", "int", "bool"]}}}]}}
+  }
+}

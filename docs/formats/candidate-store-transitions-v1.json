@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "scope": "LF-DX004 actual retained output and SDK candidate boundaries",
+  "current_ddl_source_sha256": "cd6272a0ecb9acf11d6ad6124033dca9c4b86f031446928872063082b71440f4",
+  "current_workspace_format": "lf/2",
+  "current_to_current": "READ_AND_WRITE_EXACT_PROFILE_AND_FORMAT",
+  "historical_to_current": "REFUSE_UNSUPPORTED_FORMAT_WITHOUT_MUTATION",
+  "historical_in_place_upgrade": "UNSUPPORTED",
+  "historical_inactive_import": "UNSUPPORTED_IN_THIS_CANDIDATE",
+  "restore_continuation": "NOT_AUTHORIZED",
+  "retained_candidates": [
+    {
+      "name": "named-multi-file-slots",
+      "schema_sha256": "894174c0e62dea62afa0fe94764a9db97afa0de8f32df017a2dca2aa297367af",
+      "sql_source": "tests/fixtures/store/pre-credential-driver-schema.sql",
+      "sql_reconstruction": "EXACT",
+      "reader_receipt": "qualification/progress/LF-T011/output-sets-clean-qualification/receipt.json"
+    },
+    {
+      "name": "optional-scalar",
+      "schema_sha256": "7b5257e47939b229c2178e8c9bb6d7ed72110008feb28b344ebaf3e651135000",
+      "sql_source": "tests/fixtures/store/pre-sdk-bundle-schema.sql",
+      "sql_reconstruction": "SINGLE_RESULT_CHECK",
+      "reader_receipt": "qualification/progress/LF-T011/optional-scalar-output-validated/receipt.json"
+    },
+    {
+      "name": "named-scalar",
+      "schema_sha256": "8e51c318e08cb65a3a8c2de435789e0beaf53999b179d6021fe79305d05dcb21",
+      "sql_source": "tests/fixtures/store/pre-sdk-bundle-schema.sql",
+      "sql_reconstruction": "EXACT",
+      "reader_receipt": "qualification/progress/LF-T011/named-scalar-stabilization/receipt.json"
+    },
+    {
+      "name": "sdk-bundle-single-port",
+      "schema_sha256": "94bddec413b87d5b1901b08a30cf915ef18bf440f73ac726c0ad43d6ec11b31d",
+      "sql_source": "tests/fixtures/store/pre-output-set-schema.sql",
+      "sql_reconstruction": "EXACT",
+      "reader_receipt": "qualification/progress/LF-T011/sdk-bundle-clean-qualification/receipt.json"
+    },
+    {
+      "name": "shared-slots-single-file",
+      "schema_sha256": "d55d9eeb3b5aa7dc6a0ff20bc52cd6c2cb3ed7d60731b9ce112e588761a0f9bf",
+      "sql_source": "tests/fixtures/store/pre-multi-file-schema.sql",
+      "sql_reconstruction": "EXACT",
+      "reader_receipt": "qualification/progress/LF-T011/output-sets-scalar-zero-validated/receipt.json"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+test_ordinary_executor_does_not_carry_provider_branches (test_provider_architecture.ProviderArchitecture.test_ordinary_executor_does_not_carry_provider_branches) ... ok
+test_pure_and_writer_layers_do_not_embed_or_dispatch_physical_providers (test_provider_architecture.ProviderArchitecture.test_pure_and_writer_layers_do_not_embed_or_dispatch_physical_providers) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.017s
+
+OK

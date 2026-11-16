@@ -83,18 +83,40 @@ pub fn category(error: Error) -> (&'static str, u8) {
         "READ_FAILED" | "WRITE_FAILED" | "ENCODE_FAILED" | "ENTROPY_FAILED" | "STORAGE_IO" => {
             ("IO", 10)
         }
-        "CORRUPT_STORE" | "IDENTITY_COLLISION" => ("CORRUPT", 10),
+        "CORRUPT_STORE" | "IDENTITY_COLLISION" | "CORRUPT_ARTIFACT" | "CORRUPT_SOURCE_BYTES" => {
+            ("CORRUPT", 10)
+        }
         "RESOURCE_LIMIT" => ("RESOURCE_LIMIT", 8),
         "CANCELED" | "DEADLINE_EXCEEDED" => ("CANCELED", 9),
-        "STALE_CURSOR" | "STALE_PLAN" | "INTENT_COLLISION" | "WORKSPACE_BUSY"
-        | "WORKSPACE_EXISTS" | "PROFILE_CONFLICT" | "STALE_OWNER" => ("CONFLICT", 7),
-        "PREREQUISITE_BLOCKED" | "APPROVAL_REQUIRED" | "WAIT" | "INCOMPLETE_WORKSPACE" => {
-            ("BLOCKED", 4)
-        }
-        "EXECUTION_FAILED" | "CHECK_FAILED" => ("FAILED", 5),
+        "STALE_PARENT_ACCEPTANCE"
+        | "STALE_CURSOR"
+        | "STALE_PLAN"
+        | "INTENT_COLLISION"
+        | "WORKSPACE_BUSY"
+        | "WORKSPACE_EXISTS"
+        | "PROFILE_CONFLICT"
+        | "STALE_OWNER" => ("CONFLICT", 7),
+        "PREREQUISITE_BLOCKED"
+        | "APPROVAL_REQUIRED"
+        | "WAIT"
+        | "INCOMPLETE_WORKSPACE"
+        | "SOURCE_RECOVERY_REQUIRED"
+        | "SOURCE_COMMAND_INCOMPLETE"
+        | "WORKFLOW_RECOVERY_REQUIRED"
+        | "UNFINISHED_ADMISSION"
+        | "UNFINISHED_LAUNCH"
+        | "UNAVAILABLE_CONTEXT_FIELD"
+        | "RUNTIME_CONTEXT_REQUIRED"
+        | "SECRET_NOT_AUTHORIZED"
+        | "SECRET_UNAVAILABLE"
+        | "TRUST_REQUIRED" => ("BLOCKED", 4),
+        "PUBLICATION_POLICY_REQUIRED" => ("BLOCKED", 4),
+        "EXECUTION_FAILED" | "CHECK_FAILED" | "REQUIRED_CHECK_NOT_PASS" => ("FAILED", 5),
         code if code.starts_with("UNSUPPORTED_")
             || code == "UNKNOWN_IDENTITY_DOMAIN"
-            || code == "UNVERIFIED_SQLITE_BUILD" =>
+            || code == "UNVERIFIED_SQLITE_BUILD"
+            || code == "UNREVIEWED_INTERPRETER"
+            || code == "INTERPRETER_LOCATION_MISMATCH" =>
         {
             ("UNSUPPORTED", 3)
         }

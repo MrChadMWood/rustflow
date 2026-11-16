@@ -215,6 +215,28 @@ class ProgressChecks(unittest.TestCase):
         self.write(text)
         self.assertTrue(self.check())
 
+    def test_bounded_contribution_reports_work_without_waiving_full_prerequisites(self):
+        source_tasks = tasks()
+        source_tasks[1]['bounded_contribution'] = {'coordinator': 'LF-T001', 'scope': 'local checks only'}
+        self.write(ledger().replace('NOT_STARTED', 'IN_PROGRESS', 1)
+                   + '| LOCAL:LF-T002 | LF-T001 | local checks only | input.json | evidence.json | IN_PROGRESS |\n')
+        for name in ('input.json', 'evidence.json'):
+            (self.root / name).write_text('{"scope":"fixture"}')
+        self.assertEqual(self.tool.check_progress(self.root, source_tasks), [])
+        for state in ('IN_PROGRESS', 'DONE'):
+            text = (self.root / 'todo.md').read_text()
+            self.write(text.replace('| LF-T002 | Qualify dependencies | M00 | NOT_STARTED |',
+                                    '| LF-T002 | Qualify dependencies | M00 | ' + state + ' |'))
+            errors = self.tool.check_progress(self.root, source_tasks)
+            self.assertIn('PROGRESS_PREREQUISITE: LF-T002/LF-T001', errors)
+            self.write(text)
+        for old, new in (('local checks only', 'unbounded'), ('input.json', 'absent.json'),
+                         ('LOCAL:LF-T002', 'LOCAL:LF-T999'), ('| IN_PROGRESS |\n', '| DONE |\n')):
+            text = (self.root / 'todo.md').read_text()
+            self.write(text.replace(old, new))
+            self.assertTrue(self.tool.check_progress(self.root, source_tasks))
+            self.write(text)
+
     def test_closed_gate_without_decision_evidence_is_rejected(self):
         self.write(ledger().replace('| B01 | OPEN | — |', '| B01 | CLOSED | — |'))
         self.assertTrue(self.check())

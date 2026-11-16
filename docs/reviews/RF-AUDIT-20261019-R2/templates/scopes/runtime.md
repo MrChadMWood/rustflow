@@ -1,0 +1,8 @@
+# Runtime boundary
+**Destination:** `docs/development/scopes/runtime.md`. Read with root AGENTS and RF-SDK-FIRST-002.
+
+Runtime owns processes, scoped permission, private credential delivery, prepared environments, bounded resources and physical execution. Native scheduling/acceptance meanings come from the common core/store, not a provider worker.
+
+Ordinary prepared Python/SDK code is the default integration route. Keep the existing optional provider_operation dispatcher coherent but do not expand the shipped provider list without a justified product/support decision. Bind actually selected artifacts and avoid unnecessary unrelated-provider environment invalidation. Resource description is not authorization.
+
+Maintain permission-before-execution, source/environment binding, correct selected executor, clean shutdown and honest remote uncertainty. Do not solve third-party imports with ambient startup hooks or network installs during execution. Match LSP/check tools to the prepared toolchain; editor processes are not a justification for a resident product service. Exercise actual partial-frame/EOF/deadline and cleanup gates, not an earlier rejection that masks them.

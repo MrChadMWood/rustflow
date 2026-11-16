@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:publication-journal:1",
+  "title": "Native publication proposal and retained validation — no self-authorization",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {"schema_version": {"const": 1}, "record_type": {"enum": ["candidate", "publication_validation"]}, "record_id": {"type": "string"}, "payload": {"type": "object"}},
+  "oneOf": [
+    {"properties": {"record_type": {"const": "candidate"}, "record_id": {"type": "string", "pattern": "^candidate:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "urn:rustflow:publication-journal:1#/$defs/Candidate"}}},
+    {"properties": {"record_type": {"const": "publication_validation"}, "record_id": {"type": "string", "pattern": "^publication_validation:sha256:[0-9a-f]{64}$"}, "payload": {"$ref": "urn:rustflow:publication-journal:1#/$defs/Validation"}}}
+  ],
+  "$defs": {
+    "RootId": {"type": "string", "pattern": "^publication_root:sha256:[0-9a-f]{64}$"},
+    "PolicyId": {"type": "string", "pattern": "^policy:sha256:[0-9a-f]{64}$"},
+    "ParentId": {"type": "string", "pattern": "^acceptance:r128:[0-9a-f]{32}$"},
+    "Coordinates": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"}},
+    "Candidate": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "workspace_id", "incarnation", "parent_event", "policy_id", "root_id"],
+          "properties": {
+            "kind": {"const": "NATIVE_POLICY_ACTIVATION_CANDIDATE_V1"},
+            "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+            "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+            "parent_event": {"$ref": "#/$defs/ParentId"}, "policy_id": {"$ref": "#/$defs/PolicyId"}, "root_id": {"$ref": "#/$defs/RootId"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "workspace_id", "incarnation", "parent_event", "policy_id", "root_id", "validation_id", "put_materialization_ids", "remove_coordinate_ids", "write_coordinates"],
+          "properties": {
+            "kind": {"const": "NATIVE_ASSET_PUBLICATION_CANDIDATE_V1"},
+            "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+            "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+            "parent_event": {"$ref": "#/$defs/ParentId"}, "policy_id": {"$ref": "#/$defs/PolicyId"}, "root_id": {"$ref": "#/$defs/RootId"},
+            "validation_id": {"type": "string", "pattern": "^publication_validation:sha256:[0-9a-f]{64}$"},
+            "put_materialization_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^materialization:sha256:[0-9a-f]{64}$"}},
+            "remove_coordinate_ids": {"$ref": "#/$defs/Coordinates"}, "write_coordinates": {"$ref": "#/$defs/Coordinates"}
+          }
+        }
+      ]
+    },
+    "Evaluation": {
+      "type": "object", "additionalProperties": false, "required": ["name", "contract_id", "subjects", "check_id"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1}, "contract_id": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+        "subjects": {"type": "object", "minProperties": 1, "propertyNames": {"type": "string", "minLength": 1},
+          "additionalProperties": {"$ref": "urn:rustflow:native-checks:1#/$defs/Subject"}},
+        "check_id": {"type": "string", "pattern": "^check:sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "Validation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "root_id", "parent_event", "policy_id", "request_digest", "implementation_id", "context", "requirements"],
+      "properties": {
+        "kind": {"const": "NATIVE_PUBLICATION_VALIDATION_V1"}, "root_id": {"$ref": "#/$defs/RootId"},
+        "parent_event": {"$ref": "#/$defs/ParentId"}, "policy_id": {"$ref": "#/$defs/PolicyId"},
+        "request_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "implementation_id": {"type": "string", "pattern": "^fingerprint:sha256:[0-9a-f]{64}$"},
+        "context": {"$ref": "urn:rustflow:native-checks:1#/$defs/Context"},
+        "requirements": {"type": "array", "items": {"$ref": "#/$defs/Evaluation"}}
+      }
+    }
+  }
+}

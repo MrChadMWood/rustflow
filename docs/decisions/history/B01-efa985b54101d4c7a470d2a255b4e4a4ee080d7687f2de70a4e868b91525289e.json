@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "gate": "B01",
+  "status": "DRAFT_NOT_APPROVED",
+  "synthetic": false,
+  "direction_source": {
+    "path": "Decisions.md",
+    "sha256": "b264d6a81c48f3300718bb319bdf895e1ab39da537bb83df2a2f99f6a52dce8f",
+    "size_bytes": 3499
+  },
+  "baseline_operator_sha256": "8b17a2d76a14909bafbfb2f96dd2381a2fe388c02a31e046b5a11729a3555682",
+  "amendment_register_sha256": "7434fb190912db37af0d86dc7bb5b299a1c8aa7d0b4b39825fa8a3e8fc587b88",
+  "budgets": [
+    {
+      "metric": "startup",
+      "family": "startup",
+      "release": 50,
+      "stretch": 25,
+      "unit": "ms"
+    },
+    {
+      "metric": "planning",
+      "family": "planning",
+      "release": 250,
+      "stretch": 100,
+      "unit": "ms"
+    },
+    {
+      "metric": "coordinator",
+      "family": "coordinator",
+      "release": 50,
+      "stretch": 32,
+      "unit": "MiB"
+    },
+    {
+      "metric": "handoff",
+      "family": "handoff",
+      "release": 16,
+      "stretch": 8,
+      "unit": "MiB"
+    },
+    {
+      "metric": "mapping",
+      "family": "mapping",
+      "release": 512,
+      "stretch": 256,
+      "unit": "MiB"
+    },
+    {
+      "metric": "distribution_native",
+      "family": "distribution",
+      "release": 40,
+      "stretch": 25,
+      "unit": "MiB"
+    },
+    {
+      "metric": "distribution_web",
+      "family": "distribution",
+      "release": 80,
+      "stretch": 50,
+      "unit": "MiB"
+    }
+  ],
+  "reuse_comparison": {
+    "tasks": 100,
+    "legitimately_reusable_percent": 80,
+    "minimum_speedup": 3,
+    "baseline": "SAME_ENGINE_FORCED_FULL_RECOMPUTATION",
+    "contracts": "MATCHED_ISOLATION_DURABILITY_OUTPUTS_CHECKS"
+  },
+  "protocol": {
+    "path": "benchmarks/protocols/performance-v8.json",
+    "sha256": "00bab9932382f452c6094ad378d23945d9ccb9d4d3c9f3bfccd53ff02af9118c",
+    "size_bytes": 5327
+  },
+  "approval": null
+}

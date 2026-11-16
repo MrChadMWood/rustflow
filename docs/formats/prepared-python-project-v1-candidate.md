@@ -1,0 +1,122 @@
+# Prepared ordinary Python projects — G1 candidate
+
+LF-T008/011 and LF-DX005/026 under RF-SDK-FIRST-002. This is a finite prepared
+Linux/Python 3.13 pure-Python closure, not a package manager or a provider API.
+
+## User journey
+
+Maintain a normal entry module and local task/package modules. Obtain declared
+wheels using established tooling during explicit preparation. Supply local wheel
+paths and their expected SHA256 values; no source distributions or online
+resolution are allowed in this preparation command:
+
+```sh
+PYTHONPATH=python .venv-dev/bin/python -m flow_sdk.prepare \
+  --entry project/main.py \
+  --module project_tasks project/project_tasks.py \
+  --dependency-wheel wheels/dependency-1.0-py3-none-any.whl EXPECTED_SHA256 \
+  --out prepared-workflow.py
+```
+
+The helper delegates dependency resolution/install to existing uv with offline,
+no-index, hash-required, binary-only selection into an owned temporary target.
+Every transitive required distribution must be explicitly available in that
+hashed input set. There is no solver implementation, service or runtime install.
+The output is created exclusively after validation; existing output is not
+overwritten. Required local modules/packages are explicit. For packages, declare
+their `__init__.py` and retained children, or supply a normally built project
+wheel. Missing parents, namespace-package assumptions, reserved module roots,
+collisions, syntax failures and wrong/missing wheel artifacts refuse preparation.
+Preparation records the executing Python implementation/version/ABI and resolves
+wheels with that same interpreter. A mismatched runtime refuses before
+construction. Wheel metadata is read from the same bytes whose hash was checked.
+
+The native CLI requires `--trust-project --prepared-project` for this artifact;
+the thin SDK client's run/compile request supports `prepared_project=True`.
+Credential grants and `--trusted-python-results` remain independent choices.
+An imported ordinary task needs no provider implementation. Native permission,
+output validation and the same fenced acceptance writer still govern execution.
+The opt-in `profiles/candidates/prepared-python-linux.json` selects the bounded
+1 MiB source candidate. It retains every other builder-profile bound and remains
+CANDIDATE_UNQUALIFIED for full support/release; G1 evidence is separately scoped.
+Existing plain construction-backed callables can also load their retained closure
+through the native task interface. SDK delivery for loading is independent of
+SDK-decorated output reporting: plain callables retain their existing void/
+no-managed-output semantics. The public workflow run path remains SDK-authoring
+based; this does not silently widen its supported contract.
+
+## Closure and identity
+
+The UTF-8 artifact has two leading comment lines containing a closed JSON
+manifest, then the unchanged entry text. Docstrings and future imports retain
+their ordinary meaning. Manifest source strings use JSON decoding consistently
+in Rust/Python, including non-BMP text. Local/wheel Python sources retain exact
+UTF-8 bytes; the format is not an original-file source-map equivalence claim.
+
+The manifest carries module names, package status, per-module digests, declared
+distribution name/version/wheel digest, retained resources/metadata and a
+deterministic stored ZIP archive. Native code validates bounded manifest/source
+and archive identities; the trusted worker verifies every archive member against
+the manifest and compiles every module before importing any user code. No
+unadvertised archive entries, bytecode, path traversal or runtime site hooks are
+accepted. Standard zipimport and importlib.metadata serve the retained closure.
+
+The complete artifact is captured by existing immutable source storage. Prepared
+code uses `PYTHON_PREPARED_AST_V1`: the AST digest also binds the retained manifest,
+so dependency/module/resource changes cannot disappear into comment-only AST
+identity. Legacy `PYTHON_AST_V1` behavior is unchanged. The environment records
+virtual module dependencies and a complete preparation digest. It remains
+OPAQUE_NONCACHEABLE; this does not certify whole-interpreter hermeticity or grant
+new reuse authority. Accepted source-command replay uses committed facts rather
+than recapturing changed inputs; a new invocation captures a new closure.
+
+## Transport, bounds and lifetime
+
+Source/executor/archive bytes reuse the existing Linux sealed-descriptor transport.
+The native gate expands a fixed bootstrap selector only after verifying the
+compiled-in source digest. Maintained bootstrap source is not copied into gate
+control JSON. Ordinary/provider implementation selection remains explicit.
+Control frame/partial/aggregate limits remain unchanged.
+
+The source artifact is capped at 1 MiB, at most 128 modules and 128 resources,
+and must also fit the explicitly selected profile's source limit. Development
+witnesses select finite 128 KiB and 1 MiB source profiles while retaining other
+builder limits; they do not enlarge the old default 4 KiB profile. Native payload
+admission charges descriptor counts and a conservative source-copy allowance
+against existing limits. This is not full aggregate RSS/platform qualification.
+
+The native parent prepares/seals import archives before producer file limits are
+applied. Workers read them via retained `/proc/self/fd` descriptors, not temporary
+disk archives. A task's small managed-output limit therefore remains intact.
+Descriptor/process lifetime handles forced termination as well as normal cleanup.
+Source and dependency bytes are never fetched from their original paths at run;
+passive inspection/replay needs neither original source, wheels nor Python.
+
+Native extensions, non-UTF-8 Python sources and namespace-package distribution
+support require separately qualified profiles; this candidate refuses unsupported
+files rather than searching ambient installations. Dependencies must support ZIP
+imports/resource APIs; libraries requiring real filesystem package paths need a
+separately qualified prepared-environment profile. Construction calls made inside
+retained helper modules currently retain honest whole-artifact fallback locations;
+entry call sites keep precise generated-artifact coordinates. Full multi-source
+diagnostic/parity and installed-distribution support remain G2 work.
+
+## Storage boundary and verification
+
+lf/2 now declares `native-bootstrap: 2` and `prepared-python: 1` in its required
+semantic manifest, independently of physical DDL and raw SQL provenance. Old
+unsupported semantic cuts refuse without migration; record transport lf/1 and
+matched historical lf/1 readers remain unchanged.
+
+`tools/tests/test_prepared_projects.py` exercises actual native positive/negative
+execution, an established prepared pathspec library, grants, changed/missing
+artifacts, Unicode/future/docstrings, small file outputs, finite forced exits and
+source-free/no-Python replay. Formatting/type policy and commands are recorded in
+`docs/development/python-maintenance.md`. G1 readiness requires clean affected
+qualification and independent review, not this document or a source-level probe.
+## Native dependency successor
+
+Pure `/1` remains supported with its recorded grammar and loading behavior.
+Explicit native dependencies use the separate
+[`/2` Linux/CPython candidate](prepared-native-python-v2-candidate.md); they do not
+silently activate installed site-packages or change the `/1` resource contract.

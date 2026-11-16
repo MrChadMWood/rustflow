@@ -1,0 +1,24 @@
+{
+  "evidence_class": "INDEPENDENT_BOUNDED_REFERENCE_MODELS_ONLY",
+  "product_runtime_tested": false,
+  "provider_contracts_tested": false,
+  "durable_crash_atomicity_tested": false,
+  "performance_measured": false,
+  "tests_run": 15,
+  "failures": 0,
+  "errors": 0,
+  "successful": true,
+  "enumerated_truth_triples": 27,
+  "enumerated_partition_truth_vectors": 81,
+  "vectors_where_any_per_asset_wrongly_satisfies_all_partitions": 24,
+  "reverse_window_cases": 4650,
+  "persistent_condition_evaluations": 1000,
+  "counterexamples": [
+    "Disjoint asset writes can violate a shared acceptance invariant.",
+    "Validating recorded members does not validate newly required members.",
+    "A separately advanced event cursor can lose a dispatch request.",
+    "A lost submit response cannot distinguish applied from not-applied.",
+    "One event per asset does not imply matching partition cohorts.",
+    "A logical asset self-edge need not be a cycle in partition instances."
+  ]
+}
