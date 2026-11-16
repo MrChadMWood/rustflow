@@ -447,6 +447,10 @@ class DeclarationAtomicity(unittest.TestCase):
             dict(graph._asset_exports),
             dict(graph._call_tokens),
             set(graph._symbolic_paths),
+            dict(graph._symbolic_assets),
+            dict(graph._declarations),
+            copy.deepcopy(graph._declared_reads),
+            copy.deepcopy(graph._keyed_expansions),
         )
 
     def test_graph_asset_late_refusals_restore_all_state_and_allow_normal_next_call(

@@ -249,7 +249,10 @@ class TaskRef:
         refs = other if type(other) in (list, tuple) else (other,)
         _require(len(refs) + len(self._dag._edges) <= self._dag._budget.edges, _LIMIT)
         _require(
-            all(isinstance(ref, (TaskRef, TaskGroupRef)) and ref._dag is self._dag for ref in refs)
+            all(
+                isinstance(ref, (TaskRef, TaskGroupRef)) and ref._dag is self._dag
+                for ref in refs
+            )
         )
         for ref in refs:
             ref._validate()
@@ -258,11 +261,27 @@ class TaskRef:
         for ref in refs:
             source, target = (ref, self) if reverse else (self, ref)
             if isinstance(source, TaskGroupRef) or isinstance(target, TaskGroupRef):
-                source_members = source.member_paths if isinstance(source, TaskGroupRef) else (source.task_path,)
-                target_members = target.member_paths if isinstance(target, TaskGroupRef) else (target.task_path,)
+                source_members = (
+                    source.member_paths
+                    if isinstance(source, TaskGroupRef)
+                    else (source.task_path,)
+                )
+                target_members = (
+                    target.member_paths
+                    if isinstance(target, TaskGroupRef)
+                    else (target.task_path,)
+                )
                 _require(not set(source_members).intersection(target_members))
-            sources = source._boundary(False) if isinstance(source, TaskGroupRef) else (source.task_path,)
-            targets = target._boundary(True) if isinstance(target, TaskGroupRef) else (target.task_path,)
+            sources = (
+                source._boundary(False)
+                if isinstance(source, TaskGroupRef)
+                else (source.task_path,)
+            )
+            targets = (
+                target._boundary(True)
+                if isinstance(target, TaskGroupRef)
+                else (target.task_path,)
+            )
             count += len(sources) * len(targets)
             _require(count <= self._dag._budget.edges, _LIMIT)
             endpoints.append((sources, targets))
@@ -2469,7 +2488,9 @@ def TaskGroup(group_id):
     try:
         yield reference
     finally:
-        reference._members = tuple(TaskRef(graph, member) for member, _, _ in graph._calls[start:])
+        reference._members = tuple(
+            TaskRef(graph, member) for member, _, _ in graph._calls[start:]
+        )
         reference._closed = True
         graph._group = previous
 
