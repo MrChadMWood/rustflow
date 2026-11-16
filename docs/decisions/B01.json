@@ -69,8 +69,8 @@
     "contracts": "MATCHED_ISOLATION_DURABILITY_OUTPUTS_CHECKS"
   },
   "protocol": {
-    "path": "benchmarks/protocols/performance-v20.json",
-    "sha256": "0cebb073f3623648d19457b7ffc6fb3e2f56a36d4771f3167ae55ad26f8b7306",
+    "path": "benchmarks/protocols/performance-v21.json",
+    "sha256": "3f4c9c35e68c68ec87b8fd5f603391c4e025f55aaaf8e507e4c76bd55beba150",
     "size_bytes": 5559
   },
   "approval": null
