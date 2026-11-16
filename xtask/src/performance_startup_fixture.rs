@@ -6,7 +6,7 @@ use crate::{
 use flow_model::{Error, Limits, identity};
 use serde_json::{Value, json};
 
-pub const ARTIFACT: &str = "benchmarks/fixtures/startup-v12.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/startup-v13.json";
 pub fn manifest() -> Value {
     let files: &[(&str, &[u8])] = &[
         (
@@ -28,6 +28,10 @@ pub fn manifest() -> Value {
         (
             "benchmarks/startup/measure.py",
             include_bytes!("../../benchmarks/startup/measure.py"),
+        ),
+        (
+            "benchmarks/startup/blocks.py",
+            include_bytes!("../../benchmarks/startup/blocks.py"),
         ),
         (
             "crates/flow-cli/src/bootstrap.rs",
@@ -61,7 +65,7 @@ pub fn manifest() -> Value {
             "cache_faults_and_slow_tails":"RETAIN_NO_RETROACTIVE_EXCLUSION",
             "cold_regime":"SEPARATE_REAL_CAPABILITY_REQUIRED_NO_GLOBAL_EVICTION",
             "full_pb01_prerequisites":["LF-T003","LF-T008","LF-T042"],
-            "implementation_scope":"BEHAVIOR_AND_EXPLORATORY_CACHE_PROBE_NOT_CONFIRMATION_DRIVER"},"source_files":sources});
+            "implementation_scope":"BOUNDED_SEEDED_EXPLORATORY_PRIMARY_BLOCKS_NOT_CONFIRMATION_DRIVER"},"source_files":sources});
     let bytes = identity::canonical(
         &data,
         Limits {

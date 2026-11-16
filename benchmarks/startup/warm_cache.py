@@ -29,7 +29,8 @@ def _api():
         'kernel':platform.release(),'page_size':page,'mapping':'PRIVATE_COPY_NOT_WRITTEN','residency_scope':'INSTANTANEOUS_NOT_LOCKED'}
 
 
-def prepare(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=128*1024*1024):
+def validate_entries(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=128*1024*1024):
+    """Validate the complete declaration before any cache or filesystem operation."""
     if not isinstance(entries,list) or not 1<=len(entries)<=32 or type(timeout) not in (int,float) or not 0<timeout<=10:
         raise ValueError('INVALID_CACHE_PROFILE')
     if any(type(value) is not int or not 0<value<=maximum for value,maximum in ((max_file_bytes,64*1024*1024),(total_bytes,128*1024*1024))):
@@ -44,6 +45,10 @@ def prepare(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=1
         if not isinstance(entry['sha256'],str) or not re.fullmatch('[0-9a-f]{64}',entry['sha256']):raise ValueError('INVALID_CACHE_DIGEST')
         paths.add(path);declared+=size
         if declared>total_bytes:raise ValueError('CACHE_TOTAL_LIMIT')
+
+
+def prepare(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=128*1024*1024):
+    validate_entries(entries, timeout=timeout, max_file_bytes=max_file_bytes, total_bytes=total_bytes)
     started=time.perf_counter_ns();deadline=started+round(timeout*1_000_000_000)
     libc,page,api=_api(); rows=[]; read_bytes=0; maps_open=maps_closed=fds_open=fds_closed=0; identities=set()
     def snapshot(fd,size,visible):
@@ -72,7 +77,8 @@ def prepare(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=1
             if not stat.S_ISREG(before.st_mode) or before.st_size!=entry['size_bytes']:raise ValueError('CACHE_FILE_TYPE_OR_SIZE_MISMATCH')
             if (before.st_dev,before.st_ino) in identities:raise ValueError('DUPLICATE_CACHE_INODE')
             identities.add((before.st_dev,before.st_ino));visible=before.st_uid==os.geteuid()
-            row.update(device=before.st_dev,inode=before.st_ino,owner_uid=before.st_uid,observer_uid=os.geteuid(),size_bytes=before.st_size)
+            row.update(device=before.st_dev,inode=before.st_ino,owner_uid=before.st_uid,observer_uid=os.geteuid(),size_bytes=before.st_size,
+                       mtime_ns=before.st_mtime_ns,ctime_ns=before.st_ctime_ns)
             row['before']=snapshot(descriptor,before.st_size,visible)
             digest=hashlib.sha256();offset=0
             while offset<before.st_size:
@@ -98,6 +104,75 @@ def prepare(entries, *, timeout=10.0, max_file_bytes=64*1024*1024, total_bytes=1
         'preparation_bytes_read':read_bytes,'preparation_wall_ns':time.perf_counter_ns()-started,'api':api,'files':rows,
         'cleanup':{'all_mappings_closed':maps_open==maps_closed,'all_descriptors_closed':fds_open==fds_closed},
         'caveat':'Snapshots can be stale immediately; ownership visibility and metadata checks do not prove immutable content or uninterrupted residency'}
+
+
+def observe(prepared, *, deadline_ns):
+    """Observe prepared identities without reading/hashing file contents or warming pages.
+
+    The caller owns a single absolute deadline across all observations. Metadata
+    equality is a change detector, not an immutable-content or continuous-cache proof.
+    """
+    files=prepared.get('files') if isinstance(prepared,dict) else None
+    if (type(deadline_ns) is not int or deadline_ns<=0 or not isinstance(files,list)
+            or not 1<=len(files)<=32):
+        raise ValueError('INVALID_CACHE_OBSERVATION')
+    entries=[]
+    for row in files:
+        if (row.get('status') not in ('OBSERVED','UNVERIFIABLE_PERMISSION_MASKING')
+                or row.get('metadata_unchanged') is not True
+                or row.get('observed_sha256')!=row.get('expected_sha256')):
+            raise ValueError('CACHE_PREPARATION_REQUIRED')
+        for key in ('device','inode','size_bytes','owner_uid','mtime_ns','ctime_ns'):
+            if type(row.get(key)) is not int:raise ValueError('INVALID_CACHE_OBSERVATION')
+        entries.append({'path':row['path'],'sha256':row['expected_sha256'],'size_bytes':row['size_bytes']})
+    validate_entries(entries)
+    started=time.perf_counter_ns()
+    libc,page,api=_api()
+    rows=[]
+    for original in files:
+        row={'path':original['path'],'status':'FAILED'}
+        fd=None
+        mapping=None
+        view=None
+        try:
+            if time.perf_counter_ns()>=deadline_ns:raise ValueError('CACHE_OBSERVATION_DEADLINE')
+            if os.path.realpath(original['path'])!=original['path']:raise ValueError('CACHE_PATH_NOT_CANONICAL')
+            fd=os.open(original['path'],os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_CLOEXEC)
+            before=os.fstat(fd)
+            keys=('device','inode','size_bytes','owner_uid','mtime_ns','ctime_ns')
+            def identity(info):
+                return (info.st_dev,info.st_ino,info.st_size,info.st_uid,info.st_mtime_ns,info.st_ctime_ns)
+            if not stat.S_ISREG(before.st_mode) or identity(before)!=tuple(original[key] for key in keys):
+                raise ValueError('CACHE_FILE_IDENTITY_MISMATCH')
+            mapping=mmap.mmap(fd,before.st_size,access=mmap.ACCESS_COPY)
+            view=ctypes.c_ubyte.from_buffer(mapping)
+            pages=(before.st_size+page-1)//page
+            vector=(ctypes.c_ubyte*pages)()
+            ctypes.set_errno(0)
+            if libc.mincore(ctypes.addressof(view),before.st_size,vector)==-1:
+                raise OSError(ctypes.get_errno(),'mincore')
+            if identity(os.fstat(fd))!=identity(before):raise ValueError('CACHE_FILE_IDENTITY_MISMATCH')
+            if time.perf_counter_ns()>=deadline_ns:raise ValueError('CACHE_OBSERVATION_DEADLINE')
+            visible=before.st_uid==os.geteuid()
+            resident=sum(bool(value&1) for value in vector)
+            row.update(status='OBSERVED' if visible else 'UNVERIFIABLE_PERMISSION_MASKING',
+                       total_pages=pages,raw_kernel_resident_pages=resident,
+                       observable_resident_pages=resident if visible else None,
+                       metadata_unchanged=True)
+        except (OSError,ValueError) as error:
+            row['error']=str(error) if isinstance(error,ValueError) else 'CACHE_OS_ERROR'
+            if isinstance(error,OSError):row['errno']=error.errno
+        finally:
+            del view
+            if mapping is not None:mapping.close()
+            if fd is not None:os.close(fd)
+        rows.append(row)
+    verified=all(row['status']=='OBSERVED' and row['observable_resident_pages']==row['total_pages'] for row in rows)
+    return {'status':'FAILED' if any(row['status']=='FAILED' for row in rows) else
+            ('OBSERVED_SELECTED_FILE_PAGES' if verified else 'UNVERIFIABLE_OR_INCOMPLETE_RESIDENCY'),
+            'files':rows,'selected_file_page_residency_verified':verified,
+            'file_content_bytes_read':0,'observation_wall_ns':time.perf_counter_ns()-started,
+            'api':api,'warm_regime_qualified':False,'cold_regime_qualified':False}
 
 
 def elf_interpreter(binary):

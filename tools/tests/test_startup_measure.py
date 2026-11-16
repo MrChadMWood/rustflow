@@ -18,7 +18,7 @@ class StartupMeasurement(unittest.TestCase):
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
             env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.binary=Path(os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY',str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
 
     @classmethod
     def tearDownClass(cls):

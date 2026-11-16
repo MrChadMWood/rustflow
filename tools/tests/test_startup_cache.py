@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
+import time
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -18,7 +20,7 @@ class StartupCache(unittest.TestCase):
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
             env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.binary=Path(os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY',str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -112,3 +114,36 @@ class StartupCache(unittest.TestCase):
         path=self.root/'not-elf';path.write_bytes(b'not an ELF executable')
         with self.assertRaisesRegex(ValueError,'UNSUPPORTED_STARTUP_ELF'):self.module().elf_interpreter(path)
         with self.assertRaisesRegex(ValueError,'UNQUALIFIED_TRACE_FOR_CACHE_DISCOVERY'):self.module().closure(self.binary,{'status':'FAILED'})
+
+    def test_nonwarming_snapshots_use_metadata_binding_without_content_reads(self):
+        module=self.module();path=self.root/'pages';path.write_bytes(b'x'*8193)
+        prepared=module.prepare([self.entry(path)])
+        before=set(Path('/proc/self/fd').iterdir())
+        with patch.object(module.os,'pread',side_effect=AssertionError('Snapshot must not warm by reading')):
+            result=module.observe(prepared,deadline_ns=time.perf_counter_ns()+1_000_000_000)
+        self.assertEqual(result['status'],'OBSERVED_SELECTED_FILE_PAGES',result)
+        self.assertEqual(result['file_content_bytes_read'],0)
+        self.assertEqual(set(Path('/proc/self/fd').iterdir()),before)
+        self.observations.append({'test':self.id(),**result})
+
+    def test_nonwarming_snapshot_rejects_changed_identity_fifo_and_expired_deadline(self):
+        module=self.module();path=self.root/'pages';path.write_bytes(b'x'*8193)
+        prepared=module.prepare([self.entry(path)])
+        path.write_bytes(b'y'*8193)
+        result=module.observe(prepared,deadline_ns=time.perf_counter_ns()+1_000_000_000)
+        self.assertEqual(result['files'][0]['error'],'CACHE_FILE_IDENTITY_MISMATCH')
+        path.unlink();os.mkfifo(path)
+        result=module.observe(prepared,deadline_ns=time.perf_counter_ns()+1_000_000_000)
+        self.assertEqual(result['files'][0]['error'],'CACHE_FILE_IDENTITY_MISMATCH')
+        result=module.observe(prepared,deadline_ns=time.perf_counter_ns()-1)
+        self.assertEqual(result['files'][0]['error'],'CACHE_OBSERVATION_DEADLINE')
+        self.observations.append({'test':self.id(),**result})
+
+    def test_nonwarming_snapshot_preserves_permission_mask_uncertainty(self):
+        module=self.module();library=Path('/lib64/libc.so.6').resolve(strict=True)
+        self.assertNotEqual(library.stat().st_uid,os.geteuid())
+        prepared=module.prepare([self.entry(library)])
+        result=module.observe(prepared,deadline_ns=time.perf_counter_ns()+1_000_000_000)
+        self.assertEqual(result['status'],'UNVERIFIABLE_OR_INCOMPLETE_RESIDENCY')
+        self.assertIsNone(result['files'][0]['observable_resident_pages'])
+        self.assertFalse(result['warm_regime_qualified'])

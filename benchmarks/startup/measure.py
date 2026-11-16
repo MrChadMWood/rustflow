@@ -236,6 +236,8 @@ def _sample(binary, operation, mode, env, deadline_ns, output_cap, capture_budge
     if eof_at is not None and launched is not None:row['launch_through_output_eof_ns']=eof_at-launched
     if usage is not None:
         row['wait4']={'user_seconds':str(usage.ru_utime),'system_seconds':str(usage.ru_stime),
+            'minor_faults':usage.ru_minflt,'major_faults':usage.ru_majflt,
+            'block_inputs':usage.ru_inblock,'block_outputs':usage.ru_oublock,
             'user_ns':int(Decimal(str(usage.ru_utime))*1_000_000_000),
             'system_ns':int(Decimal(str(usage.ru_stime))*1_000_000_000),
             'maxrss_kib_including_libc_spawn_setup':usage.ru_maxrss}
@@ -252,8 +254,25 @@ def _sample(binary, operation, mode, env, deadline_ns, output_cap, capture_budge
 
 def run(binary, scratch_parent, *, iterations=2, sample_timeout_ms=2000, run_timeout_ms=30000,
         output_cap=16384, total_output_cap=65536):
+    return _run(binary, scratch_parent, iterations=iterations,
+                sample_timeout_ms=sample_timeout_ms, run_timeout_ms=run_timeout_ms,
+                output_cap=output_cap, total_output_cap=total_output_cap)
+
+
+def _run(binary, scratch_parent, *, iterations=2, sample_timeout_ms=2000, run_timeout_ms=30000,
+         output_cap=16384, total_output_cap=65536, primary_plan=None, observer=None,
+         record_sample=None):
+    """Shared finite lifecycle; blocks.py supplies an already fixed primary plan."""
     values=((iterations,32),(sample_timeout_ms,5000),(run_timeout_ms,120000),(output_cap,16384),(total_output_cap,262144))
     if any(type(value) is not int or not 0<value<=maximum for value,maximum in values):raise ValueError('INVALID_PILOT_PROFILE')
+    if primary_plan is not None:
+        if (not isinstance(primary_plan,list) or len(primary_plan)!=2*iterations
+                or any(primary_plan[2*i:2*i+2] not in (
+                    [(i,'--help','plain'),(i,'--version','plain')],
+                    [(i,'--version','plain'),(i,'--help','plain')]) for i in range(iterations))):
+            raise ValueError('INVALID_PRIMARY_PLAN')
+    elif observer is not None:
+        raise ValueError('PRIMARY_OBSERVER_REQUIRES_PLAN')
     if any(len(os.fsencode(os.fspath(path)))>1024 for path in (binary,scratch_parent)):raise ValueError('PILOT_PATH_LIMIT')
     if platform.system()!='Linux' or signal.getsignal(signal.SIGCHLD)!=signal.SIG_DFL or len(list(Path('/proc/self/task').iterdir()))!=1:
         raise ValueError('UNSUPPORTED_MEASUREMENT_CONTEXT')
@@ -266,6 +285,8 @@ def run(binary, scratch_parent, *, iterations=2, sample_timeout_ms=2000, run_tim
     for iteration in range(iterations):
         rotated=base[iteration%len(base):]+base[:iteration%len(base)]
         plan.extend((iteration,operation,mode) for operation,mode in rotated)
+    if primary_plan is not None:
+        plan=list(primary_plan)
     report={'schema_version':1,'purpose':'EXPLORATORY_STARTUP_ONLY','started_at':datetime.now(timezone.utc).isoformat(),
         'profile':{'iterations':iterations,'sample_timeout_ms':sample_timeout_ms,'run_timeout_ms':run_timeout_ms,
             'output_cap_per_stream':output_cap,'total_output_cap':total_output_cap,'warmups':0,
@@ -278,6 +299,8 @@ def run(binary, scratch_parent, *, iterations=2, sample_timeout_ms=2000, run_tim
             'cache_regime':'EXECUTABLE_HASHED_BEFORE_FRESH_PROCESSES_OS_CACHE_UNCONTROLLED',
             'build_and_install_cost':'EXTERNAL_NOT_INCLUDED','perf_counter':_clock('perf_counter'),'monotonic':_clock('monotonic')},
         'hardware_before':_hardware(),'samples':[],'performance_qualified':False,'acceptance_verdict':'INCONCLUSIVE'}
+    if primary_plan is not None:
+        report['profile']['order_policy']='FIXED_SEEDED_PRIMARY_BLOCKS'
     reads=[]
     for _ in range(32):
         start=time.perf_counter_ns(); reads.append(time.perf_counter_ns()-start)
@@ -297,17 +320,28 @@ def run(binary, scratch_parent, *, iterations=2, sample_timeout_ms=2000, run_tim
                 sample={'status':'NOT_RUN','reason':blocked or ('RUN_DEADLINE' if remaining>0 else 'TOTAL_OUTPUT_CAP'),
                     'operation':operation,'mode':mode}
             else:
-                sample=_sample(binary,operation,mode,env,min(deadline,time.perf_counter_ns()+sample_timeout_ms*1_000_000),output_cap,remaining)
+                before=observer.before(deadline) if observer is not None else None
+                if before is not None and before['status']=='FAILED':
+                    sample={'status':'NOT_RUN','reason':'CACHE_OBSERVER_FAILED','operation':operation,'mode':mode}
+                    blocked='CACHE_OBSERVER_FAILED'
+                else:
+                    sample=_sample(binary,operation,mode,env,min(deadline,time.perf_counter_ns()+sample_timeout_ms*1_000_000),output_cap,remaining)
+                if observer is not None:
+                    sample['cache_before']=before
+                    sample['cache_after']=observer.after(deadline)
+                    if sample['cache_after']['status']=='FAILED':blocked='CACHE_OBSERVER_FAILED'
                 remaining-=sum(len(bytes.fromhex(sample.get(name+'_hex',''))) for name in ('stdout','stderr'))
                 if sample['status']=='SHUTDOWN_UNRESOLVED':blocked='SHUTDOWN_UNRESOLVED'
             report['samples'].append({'sequence':sequence,'iteration':iteration,**sample})
+            if record_sample is not None:
+                record_sample(report['samples'][-1])
     except BaseException:
         blocked='OBSERVER_ABORTED'
         raise
     finally:
         os.fchdir(cwd_fd); os.close(cwd_fd)
         cleanup_start=time.perf_counter_ns(); removed=False; reason=None
-        if blocked:reason=blocked
+        if blocked in ('SHUTDOWN_UNRESOLVED','OBSERVER_ABORTED'):reason=blocked
         else:
             descriptor=None
             try:
