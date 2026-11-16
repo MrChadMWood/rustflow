@@ -231,6 +231,17 @@ pub struct AdmittedTask {
     body: Value,
 }
 impl AdmittedTask {
+    // Private fixture re-entry only. This reconstructs the original owned DATA
+    // boundary, not a public admission, launch permission or recovery facility.
+    #[cfg(test)]
+    pub(in crate::workspace) fn original_writer_test_receipt(mut body: Value) -> Self {
+        if !body["context"]["workflow_scope"].is_null() {
+            for field in SHARED_WORKFLOW_RECORDS {
+                body[*field] = body["context"]["workflow_scope"][*field].clone();
+            }
+        }
+        Self { body }
+    }
     /// Diagnostic receipt only; gate release still needs separately committed registration/permission.
     pub fn receipt(&self) -> &Value {
         &self.body
