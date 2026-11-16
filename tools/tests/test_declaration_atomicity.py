@@ -155,6 +155,24 @@ class DeclarationAtomicity(unittest.TestCase):
                     action()
                 self.assertEqual(self.state(graph), before)
 
+    def test_group_cartesian_capacity_rejects_before_edge_construction(self):
+        graph = DAG("cartesian-cap")
+        with graph:
+            with TaskGroup("source") as source:
+                for _ in range(33):
+                    produce()
+            with TaskGroup("target") as target:
+                for _ in range(33):
+                    produce()
+        before = self.state(graph)
+        def forbidden(*args):
+            self.fail("over-cap product reached edge construction")
+        graph._edge = forbidden
+        with self.assertRaises(AuthoringError) as refused:
+            source >> target
+        self.assertEqual(refused.exception.code, "AUTHORING_RESOURCE_LIMIT")
+        self.assertEqual(self.state(graph), before)
+
     def test_group_boundaries_are_current_and_context_exception_keeps_declarations(self):
         graph = DAG("unwind")
         with graph:

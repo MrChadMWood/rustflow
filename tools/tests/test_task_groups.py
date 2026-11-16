@@ -66,6 +66,61 @@ with DAG('grouped') as workflow:
             self.assertEqual(first['bindings'], second['bindings'])
             self.assertEqual(first['outputs'], second['outputs'])
 
+    def test_verified_bundle_expands_to_identical_native_normalization_input(self):
+        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+@task
+def value():raise RuntimeError('body')
+def construct(grouped):
+    with DAG('equivalent') as graph:
+        start=value()
+        with TaskGroup('extract') as extract:
+            left=value()
+            right=value()
+        with TaskGroup('transform') as transform:
+            first=value()
+            second=value()
+        finish=value()
+        if grouped:
+            start >> extract >> transform >> finish
+        else:
+            start >> [left,right]
+            left >> [first,second]
+            right >> [first,second]
+            [first,second] >> finish
+    return graph
+def build_definition(context):
+    grouped=construct(True).definition(context)
+    explicit=construct(False).definition(context)
+    assert grouped==explicit
+    return grouped
+''')
+        self.assertEqual(len(data['definition']['payload']['edges']), 8)
+
+    def test_verified_bundle_rejects_invalid_group_batches_without_partial_mutation(self):
+        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+@task
+def value():raise RuntimeError('body')
+with DAG('atomic') as workflow:
+    start=value()
+    with TaskGroup('empty') as empty:pass
+    with TaskGroup('outer') as outer:
+        member=value()
+        try:start >> outer
+        except ValueError:pass
+        else:raise AssertionError('open group')
+        with TaskGroup('nested') as nested:value()
+    for action in (lambda:start >> [nested,None], lambda:outer >> nested,
+                   lambda:member >> outer, lambda:start >> empty, lambda:bool(outer)):
+        before=(list(workflow._calls),list(workflow._edges),dict(workflow._occurrences),
+                set(workflow._paths),dict(workflow._call_tokens),set(workflow._groups))
+        try:action()
+        except ValueError:pass
+        else:raise AssertionError('invalid group accepted')
+        assert before==(list(workflow._calls),list(workflow._edges),dict(workflow._occurrences),
+                        set(workflow._paths),dict(workflow._call_tokens),set(workflow._groups))
+''')
+        self.assertEqual(data['definition']['payload']['edges'], [])
+
     def test_public_group_handle_chain_runs_then_inspects_without_source_or_python(self):
         self.authoring_source((ROOT/'tests/fixtures/authoring/group_control.py').read_text())
         argv = [str(self.release_flow), 'run', str(self.source), '--workspace', str(self.workspace),
