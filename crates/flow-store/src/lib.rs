@@ -7,6 +7,8 @@ pub mod expansion_spool;
 mod owner;
 #[cfg(target_os = "linux")]
 mod path;
+#[cfg(target_os = "linux")]
+pub mod protected_publication;
 pub mod publication_map;
 pub mod sqlite;
 pub mod storage_format;

@@ -243,7 +243,7 @@ fn native_context_reply(
     }
 }
 
-fn event_id(domain: &str) -> Result<String, Error> {
+pub(crate) fn event_id(domain: &str) -> Result<String, Error> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))
