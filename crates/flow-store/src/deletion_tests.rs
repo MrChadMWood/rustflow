@@ -1,6 +1,8 @@
 //! All physical operations use new private fixtures created by this module.
 //! No historical workspace or repository payload is opened or removed.
 use super::*;
+#[path = "retention_composition_tests.rs"]
+mod composition;
 use std::{
     io::{BufRead, Write},
     path::PathBuf,

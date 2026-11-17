@@ -20,7 +20,7 @@ class ObserverAtomicity(native.NativeControls):
             tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         before = self.rows(tables)
         env = dict(os.environ, RUSTFLOW_EFFECT_FIXTURE=str(self.workspace), RUSTFLOW_EFFECT_PROFILE=str(self.profile), RUSTFLOW_EFFECT_COMMAND=data["admission"]["command_id"])
-        args = ["cargo", "test", "--locked", "--offline", "-p", "flow-store", "scoped_observer_acquisition_atomicity", "--", "--ignored", "--nocapture"]
+        args = ["cargo", "test", "--locked", "--offline", "-p", "flow-store", "--lib", "workspace::effects::recovery::controls::scoped_observer_acquisition_atomicity", "--", "--exact", "--ignored", "--nocapture"]
         for stage in ("owner", "role", "projection"):
             result = subprocess.run(args, cwd=fixtures.ROOT, env=dict(env, RUSTFLOW_OBSERVER_CRASH=stage), capture_output=True, text=True, timeout=600)
             self.transcript.append({"mode": "observer-crash-" + stage, "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})

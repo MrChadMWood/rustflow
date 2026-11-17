@@ -1147,6 +1147,7 @@ impl Store<'_> {
             .as_str()
             .and_then(|s| s.parse::<i64>().ok())
             .ok_or(Error("CORRUPT_STORE"))?;
+        read_operation::bind_root(&self.connection, self.profile, &self.root)?;
         let prepared = PreparedMaterialization::new(
             &self.connection,
             self.profile,

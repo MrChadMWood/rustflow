@@ -11,6 +11,14 @@ identity verification. Immutable `RETENTION_BLOB_STATE` facts and independently
 checked `retention-v1` versioned projections describe current availability.
 Historical task output `AVAILABLE_VERIFIED` observations remain immutable.
 
+The passive ordinary-workflow archive format has no retention-history decoder.
+Native export accepts installation-only availability history, but explicitly
+refuses `UNSUPPORTED_ARCHIVE_SCOPE` for pins, any deletion history at the saved
+cut (including after reinstallation), or unknown retention meanings. This
+conservative workspace-level restriction also applies when payloads are omitted;
+it never strips loss history or rewrites producer observations. Independent
+fact/projection inventory is checked under the existing finite read operation.
+
 One finite invocation confirms one selected digest. Preview holds the shared
 content guard, validates the retained roots at its metadata cut, reports reasons
 and lost capabilities, and changes no content. Apply takes the existing writer

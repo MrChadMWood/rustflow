@@ -202,6 +202,7 @@ impl<'p> Snapshot<'p> {
             return Err(Error("CORRUPT_STORE"));
         }
         ordinary(&initial)?;
+        retention_state::archive_scope(c, p, self.cut)?;
         // Account retained report representations together, before attaching
         // another task/terminal/record. This does not renew native reader work.
         let maximum = p.query_bytes.min(p.limit("parser_memory_bytes")? / 128);

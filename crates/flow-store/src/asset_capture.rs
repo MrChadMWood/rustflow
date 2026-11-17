@@ -34,6 +34,7 @@ impl Store<'_> {
             std::time::Instant::now(),
         )?;
         let selected = (|| {
+            read_operation::bind_root(&self.connection, self.profile, &self.root)?;
             let outcome = source_commands::execution_view(
                 &operation,
                 &self.connection,
@@ -86,6 +87,7 @@ impl Store<'_> {
             std::time::Instant::now(),
         )?;
         let derived = (|| {
+            read_operation::bind_root(&self.connection, self.profile, &self.root)?;
             let outcome = source_commands::execution_view(
                 &operation,
                 &self.connection,

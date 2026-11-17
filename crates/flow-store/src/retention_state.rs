@@ -79,6 +79,50 @@ pub(super) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Erro
     Ok(())
 }
 
+/// The portable ordinary-workflow format has no retention history decoder.
+/// Verified installation alone adds no loss semantics. Pins, deletion history,
+/// and unknown retention meanings must not silently disappear from an export.
+/// Inventory both sides independently, at the saved cut and in its operation.
+pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) -> Result<(), Error> {
+    let unsupported: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence<=?1 AND kind GLOB 'RETENTION_*' AND kind!='RETENTION_BLOB_STATE') OR EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from<=?1 AND projection_name GLOB 'retention*' AND (projection_name!='retention-v1' OR projection_version!='RETENTION_BLOB_STATE'))",
+        [cut], |r| r.get(0),
+    ).map_err(db_error)?;
+    if unsupported {
+        return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+    }
+    retention::visit_ids(
+        c,
+        p,
+        "SELECT id FROM (SELECT entity_id AS id FROM facts WHERE kind='RETENTION_BLOB_STATE' AND sequence<=?2 UNION SELECT entity_key AS id FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND valid_from<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
+        cut,
+        |id| {
+            require(c, p)?;
+            // Authenticate selected fact/projection before interpreting absence.
+            blob(c, p, id, cut)?.ok_or(Error("CORRUPT_STORE"))?;
+            let mut statement = c.prepare("SELECT sequence FROM facts WHERE kind='RETENTION_BLOB_STATE' AND entity_id=?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3").map_err(db_error)?;
+            let cap = i64::try_from(p.query_rows)
+                .map_err(|_| Error("RESOURCE_LIMIT"))?
+                .checked_add(1)
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+            let mut rows = statement.query(params![id, cut, cap]).map_err(db_error)?;
+            let mut count = 0;
+            while let Some(row) = rows.next().map_err(db_error)? {
+                count += 1;
+                if count > p.query_rows {
+                    return Err(Error("RESOURCE_LIMIT"));
+                }
+                let state =
+                    blob(c, p, id, row.get(0).map_err(db_error)?)?.ok_or(Error("CORRUPT_STORE"))?;
+                if state.availability != BlobAvailability::AvailableVerified {
+                    return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 /// Read the selected immutable fact and independently require exactly its index
 /// version. Missing projection is corruption, never an absent/unpinned object.
 pub(super) fn load(

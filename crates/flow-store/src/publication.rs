@@ -1359,6 +1359,7 @@ impl Store<'_> {
         )?;
         let derived = (|| {
             let at = cut(&self.connection)?;
+            read_operation::bind_root(&self.connection, self.profile, &self.root)?;
             let materialized = materialization(
                 &self.connection,
                 self.profile,
@@ -1445,6 +1446,7 @@ impl Store<'_> {
             if head(&self.connection, self.profile, cut(&self.connection)?)?.event != parent {
                 return Err(Error("STALE_PARENT_ACCEPTANCE"));
             }
+            read_operation::bind_root(&self.connection, self.profile, &self.root)?;
             validate_policy_references(
                 &self.connection,
                 self.profile,
@@ -1491,6 +1493,7 @@ impl Store<'_> {
         if current.event != parent {
             return Err(Error("STALE_PARENT_ACCEPTANCE"));
         }
+        read_operation::bind_root(&self.connection, self.profile, &self.root)?;
         validate_policy_references(
             &self.connection,
             self.profile,
@@ -1610,6 +1613,7 @@ impl Store<'_> {
         let policy_id = current.policy.ok_or(Error("PUBLICATION_POLICY_REQUIRED"))?;
         let effective = policy(&self.connection, self.profile, &self.stamp, at, &policy_id)?;
         validate_policy_references(&self.connection, self.profile, &self.stamp, at, &effective)?;
+        read_operation::bind_root(&self.connection, self.profile, &self.root)?;
         let (prepared, coordinates) = propose(
             &self.connection,
             self.profile,
@@ -1845,6 +1849,7 @@ impl Store<'_> {
             at,
             candidate.policy_id(),
         )?;
+        read_operation::bind_root(&self.connection, self.profile, &self.root)?;
         let (rebuilt, coordinates) = propose(
             &self.connection,
             self.profile,

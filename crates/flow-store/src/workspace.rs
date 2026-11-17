@@ -1644,6 +1644,7 @@ impl<'a> Store<'a> {
                 if record["payload"]["kind"] == flow_model::publication_policy::KIND {
                     let declaration =
                         flow_model::publication_policy::parse_record(record, self.profile.limits)?;
+                    read_operation::bind_root(&self.connection, self.profile, &self.root)?;
                     publication::validate_policy_references(
                         &self.connection,
                         self.profile,
@@ -1675,6 +1676,7 @@ impl<'a> Store<'a> {
                     .as_str()
                     .and_then(|s| s.parse::<i64>().ok())
                     .ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::bind_root(&self.connection, self.profile, &self.root)?;
                 if let Some(prepared) = prepared {
                     prepared.validate_closure(
                         &self.connection,
