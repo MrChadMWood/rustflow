@@ -103,8 +103,6 @@ fn definition_inner(
             serde_json::to_value(graph).map_err(|_| Error("INVALID_ASSET_DECLARATION"))?;
     }
     for field in [
-        "component_lock_ids",
-        "construction_observation_ids",
         "partition_policy_ids",
         "required_outputs",
     ] {
@@ -208,7 +206,6 @@ fn definition_inner(
             && !(task["dependency_contract"]["mode"] == "DECLARED_TRUSTED"
                 && task["dependency_contract"]["context_fields"] == object!(["runtime_context"])))
             || task["dependency_contract"]["scope_observation_ids"] != object!([])
-            || task["required_validator_ids"] != object!([])
         {
             return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
         }

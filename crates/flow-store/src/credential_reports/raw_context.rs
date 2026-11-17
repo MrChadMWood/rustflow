@@ -3,7 +3,7 @@ use super::*;
 use std::ops::Range;
 
 const REQUIRED: usize = task_context::CONTEXT_REQUIRED_FIELDS.len();
-const COUNT: usize = REQUIRED + 2;
+const COUNT: usize = REQUIRED + 3;
 
 fn names() -> [&'static str; COUNT] {
     std::array::from_fn(|index| {
@@ -11,8 +11,10 @@ fn names() -> [&'static str; COUNT] {
             task_context::CONTEXT_REQUIRED_FIELDS[index]
         } else if index == REQUIRED {
             "expansion_membership"
-        } else {
+        } else if index == REQUIRED + 1 {
             "cleanup_scope"
+        } else {
+            "blueprint_validation"
         }
     })
 }

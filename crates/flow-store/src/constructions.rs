@@ -793,6 +793,7 @@ fn verify_outputs_with_identity(
             return Err(Error("CORRUPT_STORE"));
         }
     }
+    blueprints::verify_receipt(connection, profile, receipt, sequence)?;
     Ok(positive)
 }
 
@@ -1046,6 +1047,12 @@ impl Store<'_> {
             self.profile,
         )?;
         definition::validate_graph(&proposal["definition"], self.profile)?;
+        blueprints::require_contract(&self.connection, self.profile, &proposal["definition"])?;
+        if proposal["definition"]["payload"].get("blueprint_provenance").is_some() {
+            let root = captures.iter().find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
+                .ok_or(Error("BLUEPRINT_SUBJECT_MISMATCH"))?;
+            blueprints::validate_captured(&proposal["definition"], &outcome["bindings"], root, self.profile)?;
+        }
         asset_pins::definition(
             &self.connection,
             self.profile,

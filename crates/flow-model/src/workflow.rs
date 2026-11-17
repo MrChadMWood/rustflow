@@ -223,7 +223,6 @@ fn validate_supported_task(task: &Value, profile: &OperationalProfile) -> Result
                 Some("OPAQUE" | "PURE")
             )
         }
-        || task["required_validator_ids"] != json!([])
         || task["resources"]["external"] != json!({})
     {
         return Err(Error("UNSUPPORTED_WORKFLOW_CONTRACT"));

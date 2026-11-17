@@ -158,6 +158,9 @@
                 "$ref": "#/$defs/Edge"
               }
             },
+            "blueprint_provenance": {
+              "type": "object"
+            },
             "component_lock_ids": {
               "type": "array",
               "items": {

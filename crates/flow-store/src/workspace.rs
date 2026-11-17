@@ -160,6 +160,8 @@ pub use file_outputs::FileOutputIntent;
 pub use workflows::{WorkflowInitialView, WorkflowProgressView};
 #[path = "builder_rejections.rs"]
 mod builder_rejections;
+#[path = "blueprints.rs"]
+mod blueprints;
 #[path = "compile_approvals.rs"]
 mod compile_approvals;
 #[path = "constructions.rs"]

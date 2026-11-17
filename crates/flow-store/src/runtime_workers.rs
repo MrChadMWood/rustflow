@@ -465,6 +465,7 @@ pub(super) fn on_permission(
     if body["state"] != "REGISTERED" {
         return Err(Error("INVALID_LAUNCH_TRANSITION"));
     }
+    blueprints::on_permission(connection, profile, owner, &admission)?;
     body["registration_sequence"] = body["committed_sequence"].clone();
     body["registration_body_digest"] = identity::blob_digest(&canonical(
         &body_without_registration_fields(&body),

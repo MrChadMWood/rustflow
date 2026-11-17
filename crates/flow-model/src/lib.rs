@@ -3,6 +3,7 @@
 
 pub mod approval;
 pub mod binding;
+pub mod blueprint;
 pub mod calendar;
 pub mod capture_policy;
 pub mod check;

@@ -512,7 +512,7 @@ pub fn validate_request<'a>(
 }
 
 /// Editor metadata uses the same checked schema; numeric JSON remains finite.
-fn plain(node: &Node, out: &mut Writer) -> Result<(), crate::document::Error> {
+pub(crate) fn plain(node: &Node, out: &mut Writer) -> Result<(), crate::document::Error> {
     match &node.kind {
         Kind::Scalar(Scalar::Null) => out.push("null"),
         Kind::Scalar(Scalar::Bool(v)) => out.push(if *v { "true" } else { "false" }),

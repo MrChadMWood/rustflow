@@ -9,6 +9,9 @@ use flow_model::{
 use serde_json::{Value, json};
 
 pub fn rejection_code(code: &str) -> Option<Error> {
+    if let Some(code) = flow_model::blueprint::AUTHORING_ERRORS.iter().find(|known| **known == code) {
+        return Some(Error(code));
+    }
     Some(Error(match code {
         "UNSUPPORTED_PYTHON_CALLABLE" => "UNSUPPORTED_PYTHON_CALLABLE",
         "UNSUPPORTED_AUTHORING_CODEC" => "UNSUPPORTED_AUTHORING_CODEC",

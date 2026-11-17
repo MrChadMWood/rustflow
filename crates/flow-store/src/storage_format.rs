@@ -39,11 +39,13 @@ pub const INVOCATION_RECOVERY: &str = "workflow-invocation-recovery";
 pub const INVOCATION_MAPPED_RECOVERY: &str = "workflow-invocation-mapped-recovery";
 pub const INVOCATION_CANCEL_RECOVERY: &str = "workflow-invocation-cancel-recovery";
 pub const BUILDER_CYCLE_DIAGNOSTIC: &str = "builder-cycle-diagnostic";
+pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
 pub fn manifest() -> Result<Value, Error> {
     // Explicit additive candidate successor. The retained base catalogue bytes
     // and existing workspace genesis/header digests are never rewritten.
     let mut manifest = json::parse(MANIFEST_SOURCE.as_bytes(), limits())?;
     manifest["required_contracts"][BUILDER_CYCLE_DIAGNOSTIC] = serde_json::json!(1);
+    manifest["required_contracts"][BLUEPRINT_PROVENANCE] = serde_json::json!(1);
     Ok(manifest)
 }
 

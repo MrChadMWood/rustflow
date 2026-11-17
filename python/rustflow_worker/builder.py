@@ -424,8 +424,19 @@ def evaluate_build(channel, initial, sdk_grant, grant, slot, verified_sdk):
 
 def build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=None):
     from flow_sdk.authoring import _construction_budget
+    from flow_sdk.blueprint import prepared_permission
+    from flow_sdk._prepared import PREFIX, NATIVE_PREFIX
 
-    with _construction_budget(grant["authoring_budget"]):
+    modules = {}
+    registry = None
+    prefix = next((item for item in (PREFIX, NATIVE_PREFIX) if grant["source_utf8"].startswith(item)), None)
+    if prefix is not None:
+        prepared = json.loads(grant["source_utf8"][len(prefix):].split("\n", 1)[0])
+        modules = {entry["name"]: entry["digest"] for entry in prepared["modules"]}
+        resources = [entry for entry in prepared["resources"] if entry["path"] == "rustflow-blueprints.json"]
+        if resources:
+            registry = json.loads(bytes.fromhex(resources[0]["hex"]), object_pairs_hook=pairs)
+    with _construction_budget(grant["authoring_budget"]), prepared_permission(modules, registry):
         _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources)
 
 
@@ -443,6 +454,9 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
             if "build_definition" in module.__dict__
             else sdk.definition_from_module(module, grant["context"])
         )
+        from flow_sdk.blueprint import validate_requests
+
+        validate_requests(definition)
     except sdk.AuthoringError as error:
         diagnostic = (
             locations.rejection[1]

@@ -124,6 +124,13 @@ fn metadata(node: &Node, budget: &mut Budget) -> Result<Value, Error> {
     }
 }
 
+fn blueprint_data(node: &Node, budget: &mut Budget) -> Result<Value, Error> {
+    let mut out = Writer::new(budget.bytes);
+    crate::schema::plain(node, &mut out)?;
+    budget.bytes = budget.bytes.checked_sub(out.text.len()).ok_or_else(|| fail(node, "RESOURCE_LIMIT"))?;
+    serde_json::from_str(&out.text).map_err(|_| fail(node, "INVALID_FRONTEND_REPORT"))
+}
+
 fn declaration_profile(
     node: &Node,
     key: &flow_model::asset::AssetKey,
@@ -165,6 +172,7 @@ pub fn report(
             "registered",
             "partition_predecessors",
             "keyed_expansions",
+            "blueprints",
         ],
         &["schema_version", "dag_id", "producers"],
     )?;
@@ -184,7 +192,22 @@ pub fn report(
     if producers.len() > 1024 {
         return Err(fail(node, "RESOURCE_LIMIT"));
     }
-    let paths: BTreeSet<_> = producers.keys().map(String::as_str).collect();
+    let mut paths: BTreeSet<_> = producers.keys().map(String::as_str).collect();
+    let mut blueprint_instances = Vec::new();
+    if let Some(entry) = root_fields.get("blueprints") {
+        let Kind::Map(instances) = &entry.node.kind else { return Err(fail(&entry.node, "YAML_EXPECTED_MAPPING")); };
+        for (path, entry) in instances {
+            identifier(&entry.node, path, true)?;
+            if !paths.insert(path) { return Err(fail(&entry.node, "YAML_DUPLICATE_KEY")); }
+            if paths.len() > 1024 { return Err(fail(&entry.node, "RESOURCE_LIMIT")); }
+            let properties = fields(&entry.node, &["component", "config", "inputs", "construction_inputs"],
+                &["component", "config", "inputs", "construction_inputs"])?;
+            blueprint_instances.push(json!({"path":path, "component":text(&properties["component"].node)?,
+                "config":blueprint_data(&properties["config"].node, budget)?,
+                "inputs":blueprint_data(&properties["inputs"].node, budget)?,
+                "construction_inputs":blueprint_data(&properties["construction_inputs"].node, budget)?}));
+        }
+    }
     let mut lowered = Vec::new();
     let mut logical_keys = BTreeSet::new();
     let mut external = Vec::new();
@@ -299,6 +322,7 @@ pub fn report(
         .and_then(|n| n.checked_add(aliases.len()))
         .and_then(|n| n.checked_add(views.len()))
         .and_then(|n| n.checked_add(registered.len()))
+        .and_then(|n| n.checked_add(blueprint_instances.len()))
         .is_none_or(|n| n == 0 || n > 1024)
     {
         return Err(fail(root, "RESOURCE_LIMIT"));
@@ -607,6 +631,7 @@ pub fn report(
         }
     }
     let mut manifest = json!({"dag_id":dag,"producers":lowered});
+    if !blueprint_instances.is_empty() { manifest["blueprints"] = json!(blueprint_instances); }
     if let Some(entry) = root_fields.get("keyed_expansions") {
         let properties = fields(
             &entry.node,

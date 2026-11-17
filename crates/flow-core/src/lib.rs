@@ -12,3 +12,4 @@ pub mod normalize;
 pub mod partition;
 pub mod reuse;
 pub mod task_config;
+pub mod blueprint;

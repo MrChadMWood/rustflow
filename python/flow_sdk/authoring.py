@@ -19,7 +19,14 @@ _CALLABLE = "UNSUPPORTED_PYTHON_CALLABLE"
 _CODEC = "UNSUPPORTED_AUTHORING_CODEC"
 _LIMIT = "AUTHORING_RESOURCE_LIMIT"
 ABSENT = Ellipsis
-ERROR_CODES = frozenset({_INVALID, _CALLABLE, _CODEC, _LIMIT})
+ERROR_CODES = frozenset({_INVALID, _CALLABLE, _CODEC, _LIMIT,
+    "INVALID_BLUEPRINT", "INVALID_BLUEPRINT_CALLABLE", "INVALID_BLUEPRINT_LOCK",
+    "INVALID_BLUEPRINT_REGISTRY", "BLUEPRINT_PATH_COLLISION", "BLUEPRINT_COLLISION",
+    "BLUEPRINT_NOT_FOUND", "BLUEPRINT_REQUIRES_DAG", "BLUEPRINT_RECURSION",
+    "BLUEPRINT_INPUT_MISMATCH", "BLUEPRINT_TRUST_REQUIRED", "BLUEPRINT_TASK_REQUIRED",
+    "BLUEPRINT_OUTPUT_MISMATCH", "BLUEPRINT_LOCK_MISMATCH", "INVALID_BLUEPRINT_BINDING",
+    "BLUEPRINT_CONFIG_MISSING", "BLUEPRINT_REGISTRY_NOT_CAPTURED",
+    "INVALID_BLUEPRINT_VALIDATION_RESULT", "BLUEPRINT_VALIDATOR_MUTATION"})
 _active: contextvars.ContextVar["DAG | None"] = contextvars.ContextVar(
     "flow_authoring_dag", default=None
 )
@@ -2274,6 +2281,8 @@ class DAG:
         }
         if requests:
             result["configuration_requests"] = requests
+        if hasattr(self, "_blueprint_instances"):
+            result["blueprint_requests"] = copy.deepcopy(self._blueprint_instances)
         if assets:
             result["assets"] = sorted(
                 assets, key=lambda item: (item["key"]["namespace"], item["key"]["path"])
@@ -2644,6 +2653,7 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
             "asset_graph",
             "partition_predecessors",
             "keyed_expansions",
+            "blueprints",
         }
     )
     keyed_expansions = (
@@ -2655,7 +2665,7 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
     _require(
         type(producers) is list
         and len(producers) <= _construction_limits.get().nodes
-        and (producers or manifest.get("asset_graph")),
+        and (producers or manifest.get("asset_graph") or manifest.get("blueprints")),
         _LIMIT,
     )
     paths = set()
@@ -2688,6 +2698,13 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
         _require(
             type(producer["bindings"]) is dict and type(producer["assets"]) is dict
         )
+    blueprints = manifest.get("blueprints", [])
+    _require(type(blueprints) is list and len(blueprints) + len(paths) <= _construction_limits.get().nodes, _LIMIT)
+    for instance in blueprints:
+        _require(type(instance) is dict and set(instance) == {"path", "component", "config", "inputs", "construction_inputs"})
+        path = _identifier(instance["path"], True)
+        _require(path not in paths)
+        paths.add(path)
     predecessor_groups = ABSENT
     if "partition_predecessors" in manifest:
         predecessor_groups = _predecessor_specs(manifest["partition_predecessors"])
@@ -2809,6 +2826,20 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
         for producer in producers
         for port, key in producer["assets"].items()
     }
+    if blueprints:
+        from .blueprint import Registry
+
+        registry = Registry.captured()
+        references = {}
+        with graph:
+            for instance in blueprints:
+                inputs = Registry._bindings(instance["inputs"], {}, {}, references)
+                outputs = registry.instantiate(instance["component"], instance_id=instance["path"],
+                    config=instance["config"], inputs=inputs, construction_inputs=instance["construction_inputs"])
+                references[instance["path"]] = outputs
+                graph._asset_exports[instance["path"]] = types.MappingProxyType({
+                    name: (reference.task_path, reference.output_name) for name, reference in outputs.items()
+                })
     for producer in sorted(producers, key=lambda item: item["path"]):
         module = importlib.import_module(producer["module"])
         original = getattr(module, producer["callable"], None)
