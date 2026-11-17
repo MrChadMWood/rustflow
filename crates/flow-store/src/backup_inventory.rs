@@ -193,6 +193,11 @@ fn collect_inner(
         }
     }
     publication::verify_backup_roots(c, p, s.cut)?;
+    // Saved review records remain roots even when stale for execution. Discover
+    // all three native witness lanes, including an orphan-only inventory, and
+    // authenticate the original construction/capture and exact retained closure.
+    saved_plans::verify_backup(s, operation)?;
+    saved_plan_validation::verify_backup(c, p, s.cut)?;
 
     let mut entries = BTreeMap::new();
     for state in retention_state::backup_states(c, p, s.cut)? {

@@ -133,11 +133,22 @@ reservation. Passive saved lookup and retention inventory retain their independe
 witness checks in both modes. It grants no exception for consuming a saved command
 on a capable store, nor protection against arbitrary raw SQL injected after opening.
 
-Future identity descriptors must join exact captured code/environment and fresh
-validator-subject comparisons; current legacy IDs are unchanged, not frozen.
-Backup context-registration and inactive-restore work, observation replay and
-pending-deletion owner-preopen successors are not imported by this composition.
-Backup inventories which have not adopted this required capability must refuse;
-historical metadata or a reviewed Plan is never execution permission. SOURCE
+The explicit fresh-workspace `flow init --bound-plans --module-identity-v1`
+selection composes saved plans with prepared module identity v1. Both selections
+remain off by default; neither upgrades an existing header. Prepared source still
+requires `semantic_code_binding=True`, and callable equality never removes exact
+captured source/environment/SDK/manifest or fresh-validator subject bindings.
+Legacy descriptor meanings remain unchanged, not frozen or reusable by default.
+
+Native online backup authenticates saved fact/receipt/projection witnesses at the
+completed copied cut, including orphan-only inventories, original construction
+and retained dependency closure. Historical validator receipts are checked under
+their original owner without running validators or renewing authority. Available
+payload inventory remains independent of saved/deletion-root selection.
+`flow plan-inspect` works through the inactive Snapshot route after restore; old
+apply, ordinary Store opening and initialization still refuse the inactive layout,
+even if its wrapper is removed or replaced. Continuation is not implemented.
+Observation replay is a separate join. Historical metadata or a reviewed Plan
+is never execution permission. SOURCE
 construction approval, task permission and per-effect intent approval remain
 separate. Mapped/control capabilities held by their existing contracts stay held.

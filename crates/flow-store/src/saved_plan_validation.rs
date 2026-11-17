@@ -163,6 +163,19 @@ pub(super) fn require_current(
         params![construction, owner.incarnation, owner.generation], |r| r.get(0),
     ).map_err(db_error)?;
     let sequence = sequence.ok_or(Error("STALE_BLUEPRINT_VALIDATION_AUTHORIZATION"))?;
+    validate_at(c, p, original, owner, sequence)
+}
+
+fn validate_at(
+    c: &Connection,
+    p: &OperationalProfile,
+    original: &Value,
+    owner: &OwnerStamp,
+    sequence: i64,
+) -> Result<(), Error> {
+    let construction = original["intent_id"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
     saved_plans::require(c, p)?;
     let body = file_outputs::read_fact(c, p, sequence, KIND, construction)?;
     exact_fields(body.as_object().ok_or(Error("CORRUPT_STORE"))?, FIELDS)?;
@@ -172,6 +185,8 @@ pub(super) fn require_current(
         || body["construction_id"] != construction
         || body["profile_id"] != p.profile_id
         || body["committed_sequence"] != sequence.to_string()
+        || body["incarnation"] != owner.incarnation
+        || body["owner_generation"] != owner.generation.to_string()
     {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -203,11 +218,70 @@ pub(super) fn require_current(
     }
     let bytes = canonical(&body, p)?;
     let matched: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND body=?3 AND body_digest=?4 AND tombstone=0)",
+        "SELECT count(*)=1 AND coalesce(sum(projection_name='metadata' AND projection_version='1' AND valid_from=?2 AND valid_to IS NULL AND body=?3 AND body_digest=?4 AND tombstone=0),0)=1 FROM read_projection_versions WHERE entity_key=?1",
         params![id, sequence, bytes, identity::blob_digest(&bytes)], |r| r.get(0),
     ).map_err(db_error)?;
     if !matched {
         return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(())
+}
+
+/// Authenticate every historical validation witness independently. Its original
+/// owner is testimony, not a current authorization for an inactive restore.
+pub(super) fn verify_backup(c: &Connection, p: &OperationalProfile, cut: i64) -> Result<(), Error> {
+    let sql = format!(
+        "SELECT sequence FROM facts WHERE kind='SAVED_PLAN_VALIDATED' \
+        UNION SELECT committed_sequence FROM intents WHERE operation='validate_saved_plan' \
+        UNION SELECT valid_from FROM read_projection_versions WHERE CASE WHEN length(body)<={limit} \
+        THEN CASE WHEN json_valid(CAST(body AS TEXT)) THEN \
+        json_type(CAST(body AS TEXT),'$.validation_construction_id') IS NOT NULL \
+        ELSE projection_name='metadata' END ELSE projection_name='metadata' END ORDER BY 1",
+        limit = p.limits.bytes
+    );
+    let mut query = c.prepare(&sql).map_err(db_error)?;
+    let mut rows = query.query([]).map_err(db_error)?;
+    let mut count = 0usize;
+    let current = stamp(c)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        count = count.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
+        if count > p.query_rows {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        if !(1..=cut).contains(&sequence) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let entity: String = c
+            .query_row(
+                "SELECT entity_id FROM facts WHERE sequence=?1 AND kind='SAVED_PLAN_VALIDATED'",
+                [sequence],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if entity.len() > 256 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let body = file_outputs::read_fact(c, p, sequence, KIND, &entity)?;
+        let generation = body["owner_generation"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|n| *n > 0 && *n <= current.generation)
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let owner = OwnerStamp {
+            incarnation: current.incarnation.clone(),
+            generation,
+        };
+        let original = constructions::read(c, p, &entity)?.ok_or(Error("CORRUPT_STORE"))?;
+        validate_at(c, p, &original, &owner, sequence)?;
+        // Every physical receipt/projection in this lane must belong to this
+        // exact fact, not borrow a neighbor's validated sequence.
+        let extra: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM intents WHERE operation='validate_saved_plan' AND committed_sequence=?1 AND intent_id!=?2) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from=?1 AND CASE WHEN length(body)<={limit} THEN CASE WHEN json_valid(CAST(body AS TEXT)) THEN json_type(CAST(body AS TEXT),'$.validation_construction_id') IS NOT NULL ELSE projection_name='metadata' END ELSE projection_name='metadata' END AND entity_key!=?2)", limit=p.limits.bytes),
+            params![sequence, body["intent_id"].as_str()], |r| r.get(0)).map_err(db_error)?;
+        if extra {
+            return Err(Error("CORRUPT_STORE"));
+        }
     }
     Ok(())
 }

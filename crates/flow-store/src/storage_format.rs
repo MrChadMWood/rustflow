@@ -272,6 +272,11 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
+    if required.contains_key(SAVED_WORKFLOW_PLANS)
+        && required.get(RETENTION_DELETION) != Some(&serde_json::json!(1))
+    {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
     if required.contains_key(DECLARED_EXPANSIONS)
         && required.get(EXPANSION_FAMILIES) != Some(&serde_json::json!(1))
     {

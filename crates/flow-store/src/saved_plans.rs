@@ -173,6 +173,16 @@ pub(super) fn read(
     if body["request_digest"] != digest {
         return Err(Error("CORRUPT_STORE"));
     }
+    let readiness = object!({"kind":"SAVED_WORKFLOW_READINESS_V1",
+        "request_digest":digest,"workspace_id":body["command"]["workspace"],
+        "incarnation":body["incarnation"],"profile_id":p.profile_id,
+        "baseline_acceptance_event":body["plan"]["payload"]["baseline_acceptance_event"],
+        "execution_authority":"FRESH_NATIVE_ADMISSION_REQUIRED"});
+    let expected = object!({"schema_version":1,"record_type":"policy",
+        "record_id":identity::content_id("policy", &readiness, p.limits)?,"payload":readiness});
+    if body["readiness_policy"] != expected {
+        return Err(Error("CORRUPT_STORE"));
+    }
     let bytes = canonical(&body, p)?;
     // Equality with the authenticated canonical fact proves the complete receipt
     // body without allocating a second owned Definition/Plan. Row identity and
@@ -350,6 +360,96 @@ impl Snapshot<'_> {
         let result = read(&self.connection, self.profile, workflow, self.cut);
         operation.finish(&self.connection, result)
     }
+}
+
+/// Historical authentication only. No owner acquisition, validator execution or
+/// readiness renewal occurs when copying or opening an inactive saved plan.
+pub(super) fn verify_backup(
+    s: &Snapshot<'_>,
+    operation: &read_operation::Operation,
+) -> Result<(), Error> {
+    let c = &s.connection;
+    let p = s.profile;
+    retention::visit_ids(
+        c,
+        p,
+        &format!(
+            "SELECT DISTINCT workflow FROM ({}) WHERE workflow>=?1 ORDER BY workflow LIMIT ?3",
+            witnesses(p, true)
+        ),
+        s.cut,
+        |id| {
+            valid_intent(id).map_err(|_| Error("CORRUPT_STORE"))?;
+            let saved = read(c, p, id, s.cut)?.ok_or(Error("CORRUPT_STORE"))?;
+            let cid = saved["command"]["arguments"]["construction_id"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let original = constructions::read(c, p, cid)?.ok_or(Error("CORRUPT_STORE"))?;
+            let birth = saved["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let construction_birth = original["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or(Error("CORRUPT_STORE"))?;
+            if original["state"] != "COMMITTED"
+                || construction_birth >= birth
+                || original["request_digest"]
+                    != saved["command"]["arguments"]["construction_request_digest"]
+                || original["incarnation"] != saved["incarnation"]
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            // Reconstruct with the existing planner at the ORIGINAL save cut,
+            // not today's head/reuse origin or an inactive container identity.
+            // Backup's closed scope already excludes partition/family records.
+            let prior = birth.checked_sub(1).ok_or(Error("CORRUPT_STORE"))?;
+            let decision = workflow_reuse::decide(c, p, &saved["command"], &original, prior)?;
+            let origin_id = decision
+                .as_ref()
+                .filter(|value| value["action"] == "REUSE")
+                .map(|value| {
+                    value["origin_workflow_id"]
+                        .as_str()
+                        .ok_or(Error("CORRUPT_STORE"))
+                })
+                .transpose()?;
+            let origin = origin_id
+                .map(|id| workflow_reuse::origin_proof(c, p, id, prior))
+                .transpose()?;
+            let records = flow_model::workflow::records_with_resolution(
+                &saved["command"],
+                &original,
+                saved["plan"]["payload"]["baseline_acceptance_event"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?,
+                "run:r128:00000000000000000000000000000000",
+                saved["owner_generation"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?,
+                p,
+                &mut |amount| read_operation::step(c, amount),
+                &mut |unit, charge| {
+                    if let Some(origin) = &origin {
+                        return flow_core::reuse::resolve_planned_unit(
+                            unit,
+                            origin_id.ok_or(Error("CORRUPT_STORE"))?,
+                            origin,
+                            charge,
+                        );
+                    }
+                    Ok(flow_model::workflow::UnitResolution::execute())
+                },
+            )?;
+            if records["plan"] != saved["plan"]
+                || records["readiness_policy"] != saved["readiness_policy"]
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            retention::validate_saved_plan_roots(operation, c, p, s.cut, &saved["plan"])
+        },
+    )
 }
 
 /// Owning typed visitor: retained plans hold their accepted baseline and any
