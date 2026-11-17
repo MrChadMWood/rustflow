@@ -604,6 +604,7 @@ fn recover(
         return Err(Error("CORRUPT_STORE"));
     }
     launch::reject_unfinished(c, p)?;
+    retention_state::reject_pending(c, p)?;
     file_outputs::ensure_free(c, p)?;
     source_commands::ensure_free(c, p)?;
     let unrelated:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE state='ADMITTED' AND command_id!=?1) OR EXISTS(SELECT 1 FROM workflows WHERE terminal_sequence IS NULL AND command_id!=?2)",params![id,workflow],|row|row.get(0)).map_err(db_error)?;

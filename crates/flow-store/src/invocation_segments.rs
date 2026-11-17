@@ -409,6 +409,7 @@ pub(super) fn acquire_scoped(
         return Err(Error("WORKFLOW_ALREADY_COMPLETED"));
     }
     launch::reject_unfinished(c, p)?;
+    retention_state::reject_pending(c, p)?;
     runtime_admissions::ensure_free(c, p)?;
     file_outputs::ensure_free(c, p)?;
     if let Some(scope) = source_scope {

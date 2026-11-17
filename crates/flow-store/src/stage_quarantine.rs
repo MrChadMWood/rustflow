@@ -456,6 +456,7 @@ pub fn prepare_stage_quarantine<'p>(
         return Ok(PreparedStageQuarantine(Work::Replay(body.clone())));
     }
     launch::reject_unfinished(&connection, profile)?;
+    retention_state::reject_pending(&connection, profile)?;
     runtime_admissions::ensure_free(&connection, profile)?;
     let (binding, producer_receipt) = file_outputs::quarantine_binding(
         &connection,

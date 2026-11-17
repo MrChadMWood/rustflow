@@ -440,6 +440,93 @@ pub(super) fn workflow_reservations(
     workflow_reservations_with_history(connection, profile, workflow, None)
 }
 
+/// Active native reservations retain their exact file input provenance. An
+/// uncertain effect or retained proposal is not a completion/release receipt.
+pub(super) fn visit_retained_blobs(
+    roots: &mut retention::ResultRoots<'_>,
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    visit: &mut impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    // One whole-lane absence proof, covering immutable facts and independent
+    // projections, including reconciliation-owner facts. A nonempty lane still
+    // takes its owning module's complete native reader below.
+    read_operation::step(c, 1)?;
+    let no_auxiliary: bool = c.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM facts WHERE sequence<=?1 AND (kind GLOB 'EXTERNAL_EFFECT_*' OR kind='TASK_COMPLETION_PROPOSAL_RETAINED')) AND NOT EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from<=?1 AND (entity_key GLOB 'effect*' OR entity_key GLOB 'task-proposal:*'))",
+        [cut],|row|row.get(0)).map_err(db_error)?;
+    if !no_auxiliary {
+        effects::validate_retention_inventory(c, p, cut)?;
+        task_proposals::validate_retention_inventory(c, p, cut)?;
+    }
+    retention::visit_ids(
+        c,
+        p,
+        "SELECT id FROM (SELECT command_id AS id FROM runtime_admissions WHERE committed_sequence<=?2 UNION SELECT entity_id AS id FROM facts WHERE kind='TASK_ADMITTED' AND sequence<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
+        cut,
+        |id| {
+            let complete = task_completions::read(c, p, id)?.as_ref().is_some_and(|v| {
+                v["committed_sequence"]
+                    .as_str()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .is_some_and(|n| n <= cut)
+            });
+            let proposal = if no_auxiliary {
+                None
+            } else {
+                task_proposals::load(c, p, id)?
+            };
+            let effect = if no_auxiliary {
+                None
+            } else {
+                effects::read(c, p, id, cut)?
+            };
+            let uncertain = effect.as_ref().is_some_and(|v| {
+                v["certainty"] != "CONFIRMED_APPLIED" && v["certainty"] != "CONFIRMED_NOT_APPLIED"
+            });
+            if !complete || uncertain || proposal.is_some() && !complete {
+                let admission = load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+                let inputs = admission["context"]["input_provenance"]
+                    .as_object()
+                    .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
+                for input in inputs.values() {
+                    let (result, producer) = retention::input_reference(input)?;
+                    retention::result_blob(
+                        roots,
+                        c,
+                        p,
+                        cut,
+                        result,
+                        producer,
+                        visit,
+                    )?;
+                }
+                // An installed but not completed output is still owned by this
+                // reservation, even when its producer process is QUIESCENT.
+                let launch = admission["launch_intent_id"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?;
+                retention::visit_ids(
+                    c,
+                    p,
+                    "SELECT entity_id FROM facts WHERE kind='RETENTION_BLOB_STATE' AND sequence<=?2 AND entity_id>=?1 GROUP BY entity_id ORDER BY entity_id LIMIT ?3",
+                    cut,
+                    |digest| {
+                        let state = retention_state::blob(c, p, digest, cut)?
+                            .ok_or(Error("CORRUPT_STORE"))?;
+                        if state.launch_id == launch {
+                            visit(digest)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok(())
+        },
+    )
+}
+
 pub(super) fn workflow_reservations_with_history(
     connection: &Connection,
     profile: &OperationalProfile,

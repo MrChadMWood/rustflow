@@ -17,6 +17,90 @@ const DISPATCH: &str = "EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1";
 const OBSERVED: &str = "EXTERNAL_EFFECT_OBSERVED_V1";
 const UNKNOWN: &str = "EXTERNAL_EFFECT_RECONCILIATION_UNKNOWN_V1";
 
+/// Retention cannot discover effect roots only through the admission index:
+/// independently visit immutable effects and projection keys, refusing orphan
+/// or unsupported entries before any caller may conclude absence/unreachability.
+pub(super) fn validate_retention_inventory(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<(), Error> {
+    // An observer role has a workspace projection, rather than an effect-key
+    // projection. Inventory that independent side too: a removed role fact
+    // cannot disappear merely because the effect fact scan no longer sees it.
+    let orphan_workspace_version: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM read_projection_versions v WHERE v.projection_name='metadata' AND v.projection_version='1' AND v.entity_key='workspace' AND v.valid_from<=?1 AND NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=v.valid_from))",
+        [cut], |r| r.get(0),
+    ).map_err(db_error)?;
+    if orphan_workspace_version {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut statement = c.prepare("SELECT sequence,kind,entity_id FROM facts WHERE kind GLOB 'EXTERNAL_EFFECT_*' AND sequence<=?1 ORDER BY sequence LIMIT ?2").map_err(db_error)?;
+    let cap = i64::try_from(p.query_rows)
+        .map_err(|_| Error("RESOURCE_LIMIT"))?
+        .checked_add(1)
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    let mut rows = statement.query(params![cut, cap]).map_err(db_error)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        count += 1;
+        if count > p.query_rows {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        let kind_value = row.get_ref(1).map_err(db_error)?;
+        let entity_value = row.get_ref(2).map_err(db_error)?;
+        let kind = kind_value.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+        let entity = entity_value.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+        if kind.len() > 128 || entity.len() > 256 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if ![
+            APPROVED,
+            DISPATCH,
+            OBSERVED,
+            UNKNOWN,
+            "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1",
+        ]
+        .contains(&kind)
+        {
+            return Err(Error("UNSUPPORTED_RETENTION_ROOT"));
+        }
+        let body = file_outputs::read_fact(c, p, sequence, kind, entity)?;
+        let command = body["command_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        valid_intent(command)?;
+        runtime_admissions::load(c, p, command)?.ok_or(Error("CORRUPT_STORE"))?;
+        read(c, p, command, cut)?.ok_or(Error("CORRUPT_STORE"))?;
+        if kind == "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1" {
+            recovery::validate_observer_role(c, p, command, sequence)?;
+        }
+    }
+    retention::visit_ids(
+        c,
+        p,
+        "SELECT DISTINCT entity_key FROM read_projection_versions WHERE entity_key GLOB 'effect*' AND entity_key>=?1 AND valid_from<=?2 ORDER BY entity_key LIMIT ?3",
+        cut,
+        |key| {
+            let foreign: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE entity_key=?1 AND valid_from<=?2 AND (projection_name!='metadata' OR projection_version!='1'))",
+                params![key,cut],|row|row.get(0)).map_err(db_error)?;
+            if foreign {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let (command, kind) = key
+                .strip_prefix("effect:")
+                .and_then(|key| key.rsplit_once(':'))
+                .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
+            if ![APPROVED, DISPATCH, OBSERVED, UNKNOWN].contains(&kind) {
+                return Err(Error("UNSUPPORTED_RETENTION_ROOT"));
+            }
+            valid_intent(command)?;
+            read(c, p, command, cut)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )
+}
+
 fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
     if !expansion_families::capability(c, p, crate::storage_format::EXTERNAL_EFFECTS)? {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));

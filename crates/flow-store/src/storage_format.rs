@@ -5,6 +5,7 @@ use serde_json::Value;
 #[path = "m7_compatibility_tests.rs"]
 mod m7_compatibility_tests;
 pub const HEADER_MAGIC: &[u8; 5] = b"lf/2\n";
+pub const RETENTION_DELETION: &str = "managed-blob-retention-deletion";
 pub const EXTERNAL_EFFECTS: &str = "external-effect-intents";
 pub const EFFECT_RECONCILIATION_PUBLICATION: &str = "external-effect-reconciliation-publication";
 pub const MANIFEST_SOURCE: &str = include_str!("../../../contracts/storage-contracts-v1.json");
@@ -133,6 +134,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
+    supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.
     supported["required_contracts"][EXPANSION_CHILDREN] = serde_json::json!(1);
@@ -182,6 +184,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         if matches!(
             name.as_str(),
             UNSTARTED_CANCEL
+                | RETENTION_DELETION
                 | EXTERNAL_EFFECTS
                 | EFFECT_RECONCILIATION_PUBLICATION
                 | CANCEL_OUTCOME

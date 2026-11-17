@@ -118,6 +118,74 @@ fn owner_body(view: &Value, prior: &OwnerStamp, cut: i64) -> Result<Value, Error
         "committed_sequence":cut.checked_add(2).ok_or(Error("RESOURCE_LIMIT"))?.to_string()}))
 }
 
+/// Authenticate observation ownership at its own evidence cut. This does not
+/// establish eligibility to publish a retained proposal or renew execution.
+pub(super) fn validate_observer_role(
+    c: &Connection,
+    p: &OperationalProfile,
+    command: &str,
+    sequence: i64,
+) -> Result<(), Error> {
+    require(c, p)?;
+    let cut = sequence
+        .checked_sub(2)
+        .filter(|cut| *cut > 0)
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let view = read(c, p, command, cut)?.ok_or(Error("CORRUPT_STORE"))?;
+    let admission = runtime_admissions::load(c, p, command)?.ok_or(Error("CORRUPT_STORE"))?;
+    let incarnation = admission["incarnation"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    if number(&admission["committed_sequence"])? > cut
+        || view["dispatch"]["binding"] != admission["binding"]
+        || view["dispatch"]["admission_digest"] != identity::blob_digest(&canonical(&admission, p)?)
+        || view["approval"]["incarnation"] != incarnation
+    {
+        return Err(Error("EFFECT_ADMISSION_MISMATCH"));
+    }
+    let owner_at = |at: i64| -> Result<(i64, OwnerStamp), Error> {
+        let (born, generation, same): (i64, i64, bool) = c.query_row(
+            "SELECT sequence,owner_generation,incarnation=?2 FROM facts WHERE kind='OWNER_ACQUIRED' AND sequence<=?1 ORDER BY sequence DESC LIMIT 1",
+            params![at, incarnation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).map_err(db_error)?;
+        if !same
+            || file_outputs::read_fact(c, p, born, "OWNER_ACQUIRED", incarnation)?
+                != object!({"generation":generation.to_string()})
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        Ok((
+            born,
+            OwnerStamp {
+                incarnation: incarnation.to_owned(),
+                generation,
+            },
+        ))
+    };
+    let (_, producer) = owner_at(number(&admission["committed_sequence"])?)?;
+    if producer.generation != number(&admission["owner_generation"])? {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let (_, prior) = owner_at(cut)?;
+    let expected = owner_body(&view, &prior, cut)?;
+    let (born, acquired) = owner_at(sequence)?;
+    let columns: bool = c
+        .query_row(
+            "SELECT owner_generation=?2 AND incarnation=?3 FROM facts WHERE sequence=?1",
+            params![sequence, acquired.generation, incarnation],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    if born != sequence - 1
+        || !columns
+        || acquired.generation != number(&expected["owner_generation"])?
+        || file_outputs::read_fact(c, p, sequence, OWNER_KIND, command)? != expected
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    owner_projection(c, p, sequence, &acquired)
+}
+
 // A generic owner event cannot distinguish observation from execution. Commit
 // this narrow role with acquisition, including on idempotent observation replay.
 fn acquire_observer(
@@ -339,6 +407,7 @@ impl Store<'_> {
             if evidence.as_object().is_none_or(|map| map.is_empty()) {
                 return Err(Error("INVALID_EFFECT_OBSERVATION"));
             }
+            retention_state::reject_pending(&connection, profile)?;
             Ok(view)
         })();
         let view = operation.finish(&connection, validated)?;

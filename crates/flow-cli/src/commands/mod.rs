@@ -2,6 +2,7 @@
 mod asset;
 mod archive;
 mod check;
+mod cleanup;
 mod config;
 mod frontend;
 mod init;
@@ -34,6 +35,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("asset") => "asset",
         Some("archive") => "archive",
         Some("check") => "check",
+        Some("cleanup") => "cleanup",
         Some("validate-yaml") => "validate-yaml",
         Some("validate-schema") => "validate-schema",
         _ => "unknown",
@@ -44,6 +46,9 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
     if operation == "archive" {
         return archive::execute(&args[1..]);
+    }
+    if operation == "cleanup" {
+        return cleanup::execute(&args[1..]);
     }
     if operation == "asset" {
         return asset::execute(&args[1..]);

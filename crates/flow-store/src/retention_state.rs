@@ -1,0 +1,316 @@
+//! Required successor semantics for managed blob availability and operator pins.
+//! Immutable facts are authority; the versioned index is checked independently.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
+
+pub(super) const BLOB: &str = "RETENTION_BLOB_STATE";
+pub(super) const PIN: &str = "RETENTION_PIN_STATE";
+const PROJECTION: &str = "retention-v1";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BlobAvailability {
+    AvailableVerified,
+    Deleting,
+    Erased,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FileIdentity {
+    pub device: u64,
+    pub inode: u64,
+    pub bytes: u64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+impl FileIdentity {
+    pub fn observe(file: &File) -> Result<Self, Error> {
+        let m = file.metadata().map_err(|_| Error("ARTIFACT_IO"))?;
+        if !m.is_file()
+            || m.nlink() != 1
+            || m.uid() != rustix::process::geteuid().as_raw()
+            || m.mode() & 0o777 != 0o600
+        {
+            return Err(Error("UNSAFE_ARTIFACT"));
+        }
+        Ok(Self {
+            device: m.dev(),
+            inode: m.ino(),
+            bytes: m.len(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            ctime: m.ctime(),
+            ctime_nsec: m.ctime_nsec(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BlobState {
+    pub digest: String,
+    pub availability: BlobAvailability,
+    pub file: FileIdentity,
+    pub launch_id: String,
+    pub deletion: Option<String>,
+}
+
+pub(super) fn enabled(c: &Connection, p: &OperationalProfile) -> Result<bool, Error> {
+    let workspace: String = c
+        .query_row(
+            "SELECT workspace_id FROM workspace_header WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let genesis = file_outputs::read_fact(c, p, 1, "WORKSPACE_INITIALIZED", &workspace)?;
+    Ok(genesis["record_contracts"]["required_contracts"]
+        .get(crate::storage_format::RETENTION_DELETION)
+        == Some(&object!(1)))
+}
+pub(super) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
+    if !enabled(c, p)? {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+/// Read the selected immutable fact and independently require exactly its index
+/// version. Missing projection is corruption, never an absent/unpinned object.
+pub(super) fn load(
+    c: &Connection,
+    p: &OperationalProfile,
+    kind: &str,
+    key: &str,
+    cut: i64,
+) -> Result<Option<Value>, Error> {
+    read_operation::step(c, key.len() + 1)?;
+    let sequence: Option<i64> = c
+        .query_row(
+            "SELECT max(sequence) FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence<=?3",
+            params![key, kind, cut],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let mut query = c.prepare("SELECT valid_from,length(body),body_digest FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from<=?4 AND (valid_to IS NULL OR valid_to>?4) ORDER BY valid_from LIMIT 2").map_err(db_error)?;
+    let mut rows = query
+        .query(params![PROJECTION, kind, key, cut])
+        .map_err(db_error)?;
+    let indexed = if let Some(row) = rows.next().map_err(db_error)? {
+        let n: i64 = row.get(1).map_err(db_error)?;
+        if n < 0 || n as u64 > p.limits.bytes as u64 {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        Some((
+            row.get::<_, i64>(0).map_err(db_error)?,
+            row.get::<_, String>(2).map_err(db_error)?,
+        ))
+    } else {
+        None
+    };
+    if rows.next().map_err(db_error)?.is_some() || sequence != indexed.as_ref().map(|v| v.0) {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let Some(sequence) = sequence else {
+        return Ok(None);
+    };
+    let body = file_outputs::read_fact(c, p, sequence, kind, key)?;
+    let encoded = canonical(&body, p)?;
+    let valid: bool = c.query_row("SELECT body=?4 AND body_digest=?5 AND tombstone=0 FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from=?6", params![PROJECTION,kind,key,encoded,identity::blob_digest(&encoded),sequence], |r| r.get(0)).map_err(db_error)?;
+    if !valid
+        || indexed.unwrap().1 != identity::blob_digest(&encoded)
+        || body["profile_id"] != p.profile_id
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let current = stamp(c)?;
+    if body["incarnation"] != current.incarnation
+        || body["owner_generation"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_none_or(|n| n < 1 || n > current.generation)
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    exact_fields(
+        body.as_object().ok_or(Error("CORRUPT_STORE"))?,
+        &[
+            "value",
+            "profile_id",
+            "incarnation",
+            "owner_generation",
+            "committed_sequence",
+        ],
+    )?;
+    Ok(Some(body))
+}
+
+pub(super) fn blob(
+    c: &Connection,
+    p: &OperationalProfile,
+    digest: &str,
+    cut: i64,
+) -> Result<Option<BlobState>, Error> {
+    artifacts::object_name(digest)?;
+    load(c, p, BLOB, digest, cut)?
+        .map(|body| {
+            exact_fields(
+                body["value"].as_object().ok_or(Error("CORRUPT_STORE"))?,
+                &["digest", "availability", "file", "launch_id", "deletion"],
+            )?;
+            let state: BlobState = serde_json::from_value(body["value"].clone())
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            valid_intent(&state.launch_id)?;
+            if let Some(confirmation) = &state.deletion {
+                artifacts::object_name(confirmation)?;
+            }
+            if state.digest != digest
+                || (state.availability == BlobAvailability::AvailableVerified)
+                    != state.deletion.is_none()
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            Ok(state)
+        })
+        .transpose()
+}
+
+pub(super) fn check_available(
+    c: &Connection,
+    p: &OperationalProfile,
+    digest: &str,
+) -> Result<(), Error> {
+    if !enabled(c, p)? {
+        return Ok(());
+    }
+    match blob(c, p, digest, publication::cut(c)?)? {
+        Some(state) if state.availability == BlobAvailability::AvailableVerified => Ok(()),
+        Some(_) => Err(Error("ARTIFACT_UNAVAILABLE")),
+        None => Err(Error("ARTIFACT_UNREGISTERED")),
+    }
+}
+
+/// One fact/index/workspace update under the already held native writer.
+pub(super) fn append(
+    c: &Connection,
+    root: &Root,
+    p: &OperationalProfile,
+    owner: &OwnerStamp,
+    kind: &str,
+    key: &str,
+    value: &Value,
+) -> Result<Value, Error> {
+    require(c, p)?;
+    admit_write(root, c, p)?;
+    let tx = c.unchecked_transaction().map_err(db_error)?;
+    if stamp(&tx)? != *owner {
+        return Err(Error("STALE_OWNER"));
+    }
+    let sequence = publication::cut(&tx)?
+        .checked_add(1)
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    let body = object!({"value":value,"profile_id":p.profile_id,"incarnation":owner.incarnation,"owner_generation":owner.generation.to_string(),"committed_sequence":sequence.to_string()});
+    let bytes = write_canonical(&body, p)?;
+    let mut current = state(&tx)?;
+    current["last_sequence"] = sequence.to_string().into();
+    let needed = bytes
+        .len()
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(canonical(&current, p).ok()?.len()))
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    if needed > p.limit("transaction_batch_bytes")? || p.limit("transaction_batch_events")? < 1 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    fact(&tx, sequence, owner, key, kind, &body, p)?;
+    tx.execute("UPDATE read_projection_versions SET valid_to=?4 WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_to IS NULL",params![PROJECTION,kind,key,sequence]).map_err(db_error)?;
+    tx.execute(
+        "INSERT INTO read_projection_versions VALUES(?1,?2,?3,?4,NULL,0,?5,?6)",
+        params![
+            PROJECTION,
+            kind,
+            key,
+            sequence,
+            bytes,
+            identity::blob_digest(&bytes)
+        ],
+    )
+    .map_err(db_error)?;
+    tx.execute(
+        "UPDATE workspace_header SET last_sequence=?1 WHERE singleton=1",
+        [sequence],
+    )
+    .map_err(db_error)?;
+    projection(&tx, "workspace", sequence, &current, p)?;
+    tx.commit().map_err(db_error)?;
+    Ok(body)
+}
+
+pub(super) fn installed(
+    store: &Store<'_>,
+    digest: &str,
+    file: &File,
+    launch: &str,
+) -> Result<(), Error> {
+    if !enabled(&store.connection, store.profile)? {
+        return Ok(());
+    }
+    if blob(
+        &store.connection,
+        store.profile,
+        digest,
+        publication::cut(&store.connection)?,
+    )?
+    .is_some_and(|s| s.availability == BlobAvailability::Deleting)
+    {
+        return Err(Error("DELETION_PENDING"));
+    }
+    store.artifact_owner()?;
+    let value = BlobState {
+        digest: digest.into(),
+        availability: BlobAvailability::AvailableVerified,
+        file: FileIdentity::observe(file)?,
+        launch_id: launch.into(),
+        deletion: None,
+    };
+    append(
+        &store.connection,
+        &store.root,
+        store.profile,
+        &store.stamp,
+        BLOB,
+        digest,
+        &serde_json::to_value(value).map_err(|_| Error("ENCODE_FAILED"))?,
+    )?;
+    Ok(())
+}
+
+/// A restarted ordinary writer cannot add new roots beneath an interrupted
+/// deleting intent. Only the explicitly confirmed recovery route can finish it.
+pub(super) fn reject_pending(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
+    if !enabled(c, p)? {
+        return Ok(());
+    }
+    let operation = read_operation::Operation::begin(c, p, std::time::Instant::now())?;
+    let cut = publication::cut(c)?;
+    let result = retention::visit_ids(
+        c,
+        p,
+        "SELECT id FROM (SELECT entity_id AS id FROM facts WHERE kind='RETENTION_BLOB_STATE' AND sequence<=?2 UNION SELECT entity_key AS id FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND valid_from<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
+        cut,
+        |id| {
+            if blob(c, p, id, cut)?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .availability
+                == BlobAvailability::Deleting
+            {
+                return Err(Error("DELETION_PENDING"));
+            }
+            Ok(())
+        },
+    );
+    operation.finish(c, result)
+}

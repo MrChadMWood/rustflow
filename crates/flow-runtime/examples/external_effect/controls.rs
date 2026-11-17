@@ -41,12 +41,36 @@ pub(super) fn retain(
         abi: payload["abi"].as_str().ok_or(Error("ARGUMENTS"))?,
         profile_id: &p.profile_id,
     };
-    let command = json!({"schema_version":1,"command_id":initial["task_commands"][path],
+    let mut command = json!({"schema_version":1,"command_id":initial["task_commands"][path],
         "workspace":input["command"]["workspace"],"operation":"run",
         "arguments":{"construction_id":input["command"]["arguments"]["construction_id"],
             "construction_request_digest":input["command"]["arguments"]["construction_request_digest"],
             "task_path":path,"workflow_id":id,"input_results":{}},
         "profile_id":p.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
+    let task = initial["construction"]["definition"]["payload"]["tasks"]
+        .as_array()
+        .ok_or(Error("ARGUMENTS"))?
+        .iter()
+        .find(|task| task["path"] == path)
+        .ok_or(Error("ARGUMENTS"))?;
+    let completed = progress["tasks"].as_object().ok_or(Error("ARGUMENTS"))?;
+    let references = flow_model::dispatch::DispatchReferences::parse_with_lookup(
+        task,
+        flow_model::dispatch::InvocationReferences {
+            commands: &initial["task_commands"],
+            run_id: &initial["records"]["run"]["record_id"],
+        },
+        path,
+        p,
+        p.limit("parser_work")?,
+        completed.len(),
+        |path| completed.get(path),
+    )?;
+    command["arguments"]["input_results"] = references.input_results();
+    let collections = references.input_collections();
+    if collections.as_object().is_some_and(|map| !map.is_empty()) {
+        command["arguments"]["input_collections"] = collections;
+    }
     let context = store.review_construction_task(
         &owner,
         &command,

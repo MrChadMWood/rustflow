@@ -4,6 +4,16 @@ use super::*;
 #[test]
 #[ignore = "requires tests/fake_service/test_observer_atomicity.py native fixture"]
 fn scoped_observer_acquisition_atomicity() {
+    scoped_observer_atomicity("UNCERTAIN");
+}
+
+#[test]
+#[ignore = "requires fresh native already-UNKNOWN observation fixture"]
+fn scoped_observer_acquisition_atomicity_after_unknown() {
+    scoped_observer_atomicity("UNKNOWN");
+}
+
+fn scoped_observer_atomicity(expected_certainty: &str) {
     let path = std::path::PathBuf::from(std::env::var_os("RUSTFLOW_EFFECT_FIXTURE").unwrap());
     let p = flow_model::profile::parse(
         &std::fs::read(std::env::var_os("RUSTFLOW_EFFECT_PROFILE").unwrap()).unwrap(),
@@ -19,6 +29,10 @@ fn scoped_observer_acquisition_atomicity() {
     let before = task_proposals::controls::image(&c);
     let prior = stamp(&c).unwrap();
     let cut = publication::cut(&c).unwrap();
+    assert_eq!(
+        read(&c, &p, &command, cut).unwrap().unwrap()["certainty"],
+        expected_certainty
+    );
     let call = |c: &mut Connection| {
         let op = read_operation::Operation::begin_at_root(c, &p, &root, std::time::Instant::now())
             .unwrap();
@@ -91,6 +105,6 @@ fn scoped_observer_acquisition_atomicity() {
     let op =
         read_operation::Operation::begin_at_root(&c, &p, &root, std::time::Instant::now()).unwrap();
     let view = read(&c, &p, &command, cut + 2).unwrap().unwrap();
-    assert_eq!(view["certainty"], "UNCERTAIN");
+    assert_eq!(view["certainty"], expected_certainty);
     op.finish(&c, Ok(())).unwrap();
 }

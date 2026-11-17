@@ -15,7 +15,7 @@ mod workspace;
 #[cfg(target_os = "linux")]
 pub use workspace::{
     ArchiveWorkflow, ArchivePayloadReader,
-    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, CommittedPermit,
+    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, BlobDeletion, DeletionPreview, RetentionPinAction, RetentionPinPreview, RetentionRoot, CommittedPermit,
     CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
     ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
     ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent, Initializer, InstalledBlob,

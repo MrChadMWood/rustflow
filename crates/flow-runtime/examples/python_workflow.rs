@@ -95,6 +95,34 @@ fn probe_admissions(
                 "construction_request_digest":input["command"]["arguments"]["construction_request_digest"],
                 "task_path":path,"workflow_id":id,"input_results":{}},
             "profile_id":profile.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
+        if mode == "admission-retained-after-first-task" {
+            // Use the ordinary dispatcher reference projection for this native
+            // control too. Store still verifies every exact producer/input.
+            let task = initial["construction"]["definition"]["payload"]["tasks"]
+                .as_array()
+                .ok_or(Error("ARGUMENTS"))?
+                .iter()
+                .find(|task| task["path"] == path.as_str())
+                .ok_or(Error("ARGUMENTS"))?;
+            let completed = progress["tasks"].as_object().ok_or(Error("ARGUMENTS"))?;
+            let references = flow_model::dispatch::DispatchReferences::parse_with_lookup(
+                task,
+                flow_model::dispatch::InvocationReferences {
+                    commands: &initial["task_commands"],
+                    run_id: &initial["records"]["run"]["record_id"],
+                },
+                path,
+                profile,
+                profile.limit("parser_work")?,
+                completed.len(),
+                |path| completed.get(path),
+            )?;
+            command["arguments"]["input_results"] = references.input_results();
+            let collections = references.input_collections();
+            if collections.as_object().is_some_and(|map| !map.is_empty()) {
+                command["arguments"]["input_collections"] = collections;
+            }
+        }
         if let Some(partition) = input["command"]["arguments"].get("partition") {
             command["arguments"]["partition"] = partition.clone();
         }
