@@ -111,6 +111,14 @@ authorization is required; **continuation execution is not implemented**. No
 old running/deferred/UNKNOWN state is relabeled terminated. This is an inactive
 inspection capability, not an authoritative portable continuation checkpoint.
 
+The composed read-only listener uses the same explicitly inactive native Snapshot
+route, never an ordinary writer fallback. Summary and managed availability queries
+can inspect restored history using the original native identity. Archive-derived
+workflow pages/downloads retain the ordinary archive's scope: retention loss or
+other unsupported history may explicitly refuse. A historical producer receipt is
+not permission to serve erased bytes. `restore --plan` separately lists erased
+payload capability losses; it does not claim complete continuation prerequisites.
+
 ## Publication, failure and recovery
 
 Archive and backup share `flow_store::protected_publication` destination policy.
