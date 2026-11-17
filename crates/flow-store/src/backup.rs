@@ -283,7 +283,7 @@ fn backup_with_copy_budget(
     root.validate_database_files()?;
     let source_connection = sqlite::connect(&root.sqlite_path()?, p, false, false)?;
     sqlite::validate_schema(&source_connection)?;
-    check_header(&source_connection, &header)?;
+    check_header(&source_connection, &header, p)?;
     let original_format = root
         .read("format.json", 4101)?
         .ok_or(Error("INCOMPLETE_WORKSPACE"))?;
@@ -322,7 +322,7 @@ fn backup_with_copy_budget(
         // The engine's completed destination is authoritative. No earlier source
         // inventory or cut is used, including after SQLite restarts its copy.
         sqlite::validate_schema(&copied)?;
-        check_header(&copied, &header)?;
+        check_header(&copied, &header, p)?;
         let cut = publication::cut(&copied)?;
         let snapshot = Snapshot {
             task_logs: task_logs::inventory(&root, p),

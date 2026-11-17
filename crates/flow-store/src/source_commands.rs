@@ -109,6 +109,12 @@ fn validate(command: &Value, p: &OperationalProfile) -> Result<(), Error> {
         }
     }
     let mut argument_fields = vec!["source", "interpreter", "cwd", "trust_project"];
+    if let Some(mode) = command["arguments"].get("plan_preparation") {
+        argument_fields.push("plan_preparation");
+        if command["operation"] != "compile_source" || mode != "BOUND_PLAN_V1" {
+            return Err(Error("INVALID_COMMAND_INTENT"));
+        }
+    }
     if command["arguments"].get("invocation_policy").is_some() {
         argument_fields.push("invocation_policy");
         source_invocations::validate(command, p)?;
@@ -157,7 +163,9 @@ fn validate(command: &Value, p: &OperationalProfile) -> Result<(), Error> {
     if let Some(policy) = command["arguments"].get("result_reporting") {
         argument_fields.push("result_reporting");
         flow_model::result_reporting::ResultReporting::parse(Some(policy))?;
-        if command["operation"] != "run_source" {
+        if command["operation"] != "run_source"
+            && command["arguments"]["plan_preparation"] != "BOUND_PLAN_V1"
+        {
             return Err(Error("INVALID_COMMAND_INTENT"));
         }
     }
@@ -167,7 +175,9 @@ fn validate(command: &Value, p: &OperationalProfile) -> Result<(), Error> {
     }
     if let Some(grants) = command["arguments"].get("secret_grants") {
         argument_fields.push("secret_grants");
-        if command["operation"] != "run_source" {
+        if command["operation"] != "run_source"
+            && command["arguments"]["plan_preparation"] != "BOUND_PLAN_V1"
+        {
             return Err(Error("INVALID_SECRET_GRANT"));
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -2471,6 +2481,9 @@ impl Store<'_> {
     ) -> Result<(), Error> {
         validate(command, self.profile)?;
         self.artifact_owner()?;
+        if command["arguments"].get("plan_preparation").is_some() {
+            saved_plans::require(&self.connection, self.profile)?;
+        }
         admit_write(&self.root, &self.connection, self.profile)?;
         let owner_deadline = self
             .owner_started
@@ -2528,7 +2541,7 @@ impl Store<'_> {
             }
         }
         for name in ids {
-            workflows::check_namespace(&tx, name, None)?;
+            workflows::check_namespace(&tx, self.profile, name, None)?;
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM launches WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM constructions WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM source_capture_intents WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM runtime_admissions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM workflows WHERE command_id=?1) OR EXISTS(SELECT 1 FROM file_outputs WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM source_commands WHERE command_id=?1)",[name],|r|r.get(0)).map_err(db_error)?;
             if used {
                 return Err(Error("INTENT_COLLISION"));

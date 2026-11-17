@@ -184,7 +184,7 @@ pub(super) fn configure(store: &mut Store<'_>) {
     let mut bytes = crate::storage_format::HEADER_MAGIC.to_vec();
     bytes.extend(canonical(&format, store.profile).unwrap());
     fs::write(path, bytes).unwrap();
-    check_header(&store.connection, &format).unwrap();
+    check_header(&store.connection, &format, store.profile).unwrap();
 }
 
 pub(super) fn definition(definition: &mut Value, p: &OperationalProfile) {

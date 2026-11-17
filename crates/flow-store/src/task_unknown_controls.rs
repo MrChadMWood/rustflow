@@ -499,7 +499,7 @@ fn enable_handlers(store: &Store<'_>) {
     let mut bytes = crate::storage_format::HEADER_MAGIC.to_vec();
     bytes.extend(canonical(&format, store.profile).unwrap());
     std::fs::write(path, bytes).unwrap();
-    check_header(&store.connection, &format).unwrap();
+    check_header(&store.connection, &format, store.profile).unwrap();
 }
 
 fn readiness(store: &Store<'_>, initial: &WorkflowInitialView, exhaust: bool) -> Result<(), Error> {

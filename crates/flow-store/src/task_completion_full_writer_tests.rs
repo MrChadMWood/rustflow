@@ -82,7 +82,7 @@ fn reconstructed_writer(control: WriterControl) {
     let guard = ContentGuard::shared(&root, false).unwrap();
     let connection = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&connection).unwrap();
-    check_header(&connection, &header(&root, &p).unwrap().unwrap()).unwrap();
+    check_header(&connection, &header(&root, &p).unwrap().unwrap(), &p).unwrap();
     let current = stamp(&connection).unwrap();
     let mut store = Store {
         connection,

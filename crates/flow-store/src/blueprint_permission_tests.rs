@@ -17,7 +17,7 @@ fn paired_blueprint_effect_permission_transaction_controls() {
     let root = Root::open(&path, false).unwrap();
     let mut c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&c).unwrap();
-    check_header(&c, &header(&root, &p).unwrap().unwrap()).unwrap();
+    check_header(&c, &header(&root, &p).unwrap().unwrap(), &p).unwrap();
     let owner = stamp(&c).unwrap();
     let snapshot = |c: &Connection| {
         let mut query = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
@@ -103,7 +103,7 @@ fn permission_rechecks_generation_of_exact_retained_validator_subject() {
     let descriptor = header(&root, &p).unwrap().unwrap();
     let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&c).unwrap();
-    check_header(&c, &descriptor).unwrap();
+    check_header(&c, &descriptor, &p).unwrap();
     let operation =
         read_operation::Operation::begin_at_root(&c, &p, &root, Instant::now()).unwrap();
     let id: String = c

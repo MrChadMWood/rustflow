@@ -98,7 +98,7 @@ fn enable(store: &Store<'_>) {
     let mut bytes = storage_format::HEADER_MAGIC.to_vec();
     bytes.extend(canonical(&format, store.profile).unwrap());
     std::fs::write(path, bytes).unwrap();
-    check_header(&store.connection, &format).unwrap();
+    check_header(&store.connection, &format, store.profile).unwrap();
 }
 
 pub(crate) fn intent<'p>(

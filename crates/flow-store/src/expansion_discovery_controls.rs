@@ -2376,7 +2376,7 @@ pub(super) fn enable_family_fixture(store: &mut Store<'_>, recovery: bool) {
     let mut bytes = crate::storage_format::HEADER_MAGIC.to_vec();
     bytes.extend(canonical(&format, store.profile).unwrap());
     fs::write(path, bytes).unwrap();
-    check_header(&store.connection, &format).unwrap();
+    check_header(&store.connection, &format, store.profile).unwrap();
 }
 
 // Reuse the genuine discovery/seal/allocation fixture. These are immutable read
@@ -2920,7 +2920,7 @@ fn legacy_seal_refusal(store: &mut Store<'_>, workflow: &str, discovery: &str, i
         )
         .unwrap();
     fs::write(&path, &bytes).unwrap();
-    check_header(&store.connection, &legacy).unwrap();
+    check_header(&store.connection, &legacy, store.profile).unwrap();
     let before = super::cancellation_controls::image(&store.connection);
     assert_eq!(
         store
@@ -3343,7 +3343,7 @@ fn legacy_publication_refusal(
         .unwrap();
     fs::write(&path, &bytes).unwrap();
     let before = state(&store.connection).unwrap();
-    check_header(&store.connection, &legacy).unwrap();
+    check_header(&store.connection, &legacy, store.profile).unwrap();
     assert_eq!(
         store
             .publish_keyed_discovery(&owner, intent, prepared)

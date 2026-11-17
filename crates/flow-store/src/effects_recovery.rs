@@ -383,7 +383,7 @@ impl Store<'_> {
         root.validate_database_files()?;
         let mut connection = sqlite::connect(&root.sqlite_path()?, profile, true, false)?;
         sqlite::validate_schema(&connection)?;
-        check_header(&connection, &header)?;
+        check_header(&connection, &header, profile)?;
         let operation = read_operation::Operation::begin_at_root(
             &connection,
             profile,

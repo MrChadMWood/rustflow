@@ -12,7 +12,7 @@ use std::{fs::File, io::Read, path::Path};
 
 #[path = "archive_inventory.rs"]
 mod archive_inventory;
-pub use archive_inventory::{ArchiveWorkflow, ArchivePayloadReader};
+pub use archive_inventory::{ArchivePayloadReader, ArchiveWorkflow};
 #[path = "backup.rs"]
 mod backup;
 #[path = "restore.rs"]
@@ -25,10 +25,14 @@ mod launch;
 pub use launch::{CommittedPermit, LaunchIntent};
 #[path = "artifacts.rs"]
 mod artifacts;
-#[path = "retention_state.rs"]
-mod retention_state;
 #[path = "retention.rs"]
 mod retention;
+#[path = "retention_state.rs"]
+mod retention_state;
+#[path = "saved_plan_validation.rs"]
+mod saved_plan_validation;
+#[path = "saved_plans.rs"]
+mod saved_plans;
 pub use retention::{RetentionPinAction, RetentionPinPreview, RetentionRoot};
 #[path = "deletion.rs"]
 mod deletion;
@@ -400,6 +404,8 @@ impl ReceiptOperation {
         match operation {
             "commit_construction" => Self::Construction,
             "admit_task" => Self::Fields(runtime_admissions::FIELDS),
+            "save_workflow_plan" => Self::Fields(saved_plans::FIELDS),
+            "validate_saved_plan" => Self::Fields(saved_plan_validation::FIELDS),
             "decide_workflow_branch" => Self::Fields(workflow_branches::DECISION_FIELDS),
             "skip_workflow_branch_task" => Self::Fields(workflow_branches::SKIP_FIELDS),
             "approve_trusted_compile" => Self::Fields(&[
@@ -1014,7 +1020,16 @@ fn prepare_receipt<'a>(
                 | "skip_workflow_branch_task"
         )
     {
-        workflows::check_namespace(connection, intent.id, None)?;
+        // Only the existing prepared workflow writer consumes a saved workflow
+        // reservation. It has compared the native saved Plan before this tail.
+        let saved_workflow = intent.operation == "run_workflow"
+            && body["command"]["arguments"]["saved_plan"] == "EXPLICIT_APPLY_V1";
+        workflows::check_namespace(
+            connection,
+            profile,
+            intent.id,
+            saved_workflow.then_some(intent.id),
+        )?;
     }
     let bytes = write_canonical(body, profile)?;
     let digest = identity::blob_digest(&bytes);
@@ -1064,7 +1079,22 @@ fn state(connection: &Connection) -> Result<Value, Error> {
     }).map_err(db_error)
 }
 
-fn check_header(connection: &Connection, header: &Value) -> Result<(), Error> {
+fn check_header(
+    connection: &Connection,
+    header: &Value,
+    profile: &OperationalProfile,
+) -> Result<(), Error> {
+    // One bounded native opening-coherence operation, before any generation or
+    // caller mutation. Nested callers inherit their existing meter. No proof is
+    // retained across connections, roots, incarnations or owner acquisitions.
+    let operation = read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
+    let result = check_header_inner(connection, header).and_then(|()| {
+        saved_plans::require_default_absence(connection, profile, &header["record_contracts"])
+    });
+    operation.finish(connection, result)
+}
+
+fn check_header_inner(connection: &Connection, header: &Value) -> Result<(), Error> {
     let actual = state(connection)?;
     for name in ["workspace_id", "incarnation", "profile_id"] {
         if actual[name] != header[name] {
@@ -1173,6 +1203,36 @@ impl<'a> Initializer<'a> {
         Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
 
+    /// Explicit new-workspace saved-plan contract; no existing header upgrade.
+    pub fn prepare_with_saved_plans(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        saved_plans: bool,
+    ) -> Result<Self, Error> {
+        Self::prepare_plan_contracts(path, intent, profile, saved_plans, false)
+    }
+
+    /// Select the two independent candidate contracts for a fresh workspace.
+    /// Semantic callable identity does not confer saved-plan execution authority.
+    pub fn prepare_plan_contracts(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        saved_plans: bool,
+        module_identity: bool,
+    ) -> Result<Self, Error> {
+        let mut contracts = crate::storage_format::manifest()?;
+        if saved_plans {
+            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] = object!(1);
+            contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
+        }
+        if module_identity {
+            contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] = object!(1);
+        }
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
+    }
+
     // Private selection seam for native conformance fixtures. Public/default
     // initialization still selects exactly storage_format::manifest().
     fn prepare_contracts(
@@ -1270,7 +1330,7 @@ impl<'a> Initializer<'a> {
         )?;
         if let Some(header) = existing_header {
             sqlite::validate_schema(&connection)?;
-            check_header(&connection, &header)?;
+            check_header(&connection, &header, profile)?;
         }
         Ok(Self {
             connection,
@@ -1435,6 +1495,9 @@ impl<'a> Initializer<'a> {
         let data = state(&self.connection)?;
         let expected = object!({"schema_version":2,"schema_digest":sqlite::physical_schema_digest()?,"record_contracts":self.request["record_contracts"],"record_contracts_digest":self.request["record_contracts_digest"],"ddl_source_digest":self.request["ddl_source_digest"],
             "selected_store":"SQLITE_WAL","workspace_id":data["workspace_id"],"incarnation":data["incarnation"],"profile_id":self.profile.profile_id});
+        // Also cover bootstrap replay without an installed format descriptor:
+        // no contradictory default witness can be sealed into a usable store.
+        check_header(&self.connection, &expected, self.profile)?;
         match header(&self.root, self.profile)? {
             Some(existing) if existing != expected => return Err(Error("CORRUPT_STORE")),
             Some(_) => (),
@@ -1538,7 +1601,7 @@ impl<'a> Store<'a> {
         root.validate_database_files()?;
         let mut connection = sqlite::connect(&root.sqlite_path()?, profile, true, false)?;
         sqlite::validate_schema(&connection)?;
-        check_header(&connection, &header)?;
+        check_header(&connection, &header, profile)?;
         launch::reject_unfinished(&connection, profile)?;
         retention_state::reject_pending(&connection, profile)?;
         // A completed mapped admission can require the complete native prefix
@@ -1985,7 +2048,7 @@ impl<'a> Snapshot<'a> {
         let mut connection = sqlite::connect(&root.sqlite_path()?, profile, false, false)?;
         sqlite::validate_schema(&connection)?;
         let tx = connection.transaction().map_err(db_error)?;
-        check_header(&tx, &header)?;
+        check_header(&tx, &header, profile)?;
         let cut = tx
             .query_row(
                 "SELECT last_sequence FROM workspace_header WHERE singleton=1",

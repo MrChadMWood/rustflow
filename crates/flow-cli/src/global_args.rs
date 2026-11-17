@@ -20,6 +20,8 @@ fn arity(flag: &OsStr) -> usize {
             | "--output"
             | "--workspace"
             | "--intent"
+            | "--plan-intent"
+            | "--save-intent"
             | "--interpreter"
             | "--cwd"
             | "--resources"
@@ -73,8 +75,8 @@ impl Positionals {
                     1
                 }
                 Some(
-                    "run" | "compile" | "identity" | "value" | "identifiers" | "history" | "config"
-                    | "bindings",
+                    "run" | "compile" | "plan" | "apply" | "plan-inspect" | "identity" | "value"
+                    | "identifiers" | "history" | "config" | "bindings",
                 ) => 1,
                 Some("inspect") if !self.inspect_options => 1,
                 _ => 0,
@@ -230,6 +232,53 @@ mod tests {
                     Some(OsStr::new("actual-profile"))
                 );
             }
+        }
+    }
+
+    #[test]
+    fn saved_plan_options_own_values_and_positionals_do_not_hide_profile() {
+        for flag in ["--plan-intent", "--save-intent"] {
+            for value in [
+                "--json",
+                "--startup-observation",
+                "--no-startup-timing",
+                "--profile",
+            ] {
+                let input = [
+                    "plan",
+                    "source.py",
+                    flag,
+                    value,
+                    "--profile",
+                    "actual-profile",
+                    "--json",
+                ];
+                let globals = extract(input.map(OsString::from).into());
+                assert_eq!(
+                    (globals.json, globals.observation, globals.no_timing),
+                    (1, 0, 0)
+                );
+                assert_eq!(option_value(&globals.args, flag), Some(OsStr::new(value)));
+                assert_eq!(
+                    option_value(&globals.args, "--profile"),
+                    Some(OsStr::new("actual-profile"))
+                );
+            }
+        }
+        for command in ["plan", "apply", "plan-inspect"] {
+            let input = [
+                command,
+                "--profile",
+                "--profile",
+                "actual-profile",
+                "--json",
+            ];
+            let globals = extract(input.map(OsString::from).into());
+            assert_eq!(globals.json, 1);
+            assert_eq!(
+                option_value(&globals.args, "--profile"),
+                Some(OsStr::new("actual-profile"))
+            );
         }
     }
 }

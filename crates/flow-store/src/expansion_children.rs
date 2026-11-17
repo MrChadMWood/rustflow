@@ -298,7 +298,7 @@ impl Store<'_> {
         if allocated {
             return Err(Error("EXPANSION_CHILD_ALREADY_ALLOCATED"));
         }
-        workflows::check_namespace(&self.connection, request.command_id, None)?;
+        workflows::check_namespace(&self.connection, self.profile, request.command_id, None)?;
         if occupied.is_some() {
             return Err(Error("INTENT_COLLISION"));
         }

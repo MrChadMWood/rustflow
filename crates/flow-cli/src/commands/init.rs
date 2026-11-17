@@ -10,6 +10,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     let mut profile = None;
     let mut intent = None;
     let mut candidate = false;
+    let mut saved_plans = false;
     while let Some(flag) = args.next() {
         if flag == "--workspace" && workspace.is_none() {
             workspace = Some(PathBuf::from(
@@ -25,6 +26,8 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
                     .and_then(|value| value.to_str())
                     .ok_or(Error("INVALID_ARGUMENTS"))?,
             );
+        } else if flag == "--bound-plans" && operation == "init" && !saved_plans {
+            saved_plans = true;
         } else if flag == "--candidate-profile" && !candidate {
             candidate = true;
         } else {
@@ -36,7 +39,16 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         candidate,
     )?;
     let workspace = workspace.ok_or(Error("WORKSPACE_REQUIRED"))?;
-    let data = if operation == "init" {
+    let data = if operation == "init" && saved_plans {
+        let mut initializer = flow_store::Initializer::prepare_with_saved_plans(
+            &workspace,
+            intent.ok_or(Error("INTENT_REQUIRED"))?,
+            &profile,
+            true,
+        )?;
+        initializer.commit()?;
+        initializer.finish()?
+    } else if operation == "init" {
         flow_store::initialize(
             &workspace,
             intent.ok_or(Error("INTENT_REQUIRED"))?,

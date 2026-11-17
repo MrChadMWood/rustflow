@@ -179,6 +179,7 @@ impl Store<'_> {
         let cleanup_scope = cleanup::review_task(&self.connection, profile, command)?;
         workflows::check_task_namespace(
             &self.connection,
+            profile,
             command["command_id"]
                 .as_str()
                 .ok_or(Error("INVALID_COMMAND_INTENT"))?,
@@ -389,7 +390,7 @@ impl Store<'_> {
         {
             return Err(Error("UNSUPPORTED_TASK_CONTEXT"));
         }
-        blueprints::require_current(&outcome, &self.stamp, profile)?;
+        blueprints::require_current_at(&self.connection, &outcome, &self.stamp, profile)?;
         let environment = context_records::read(
             &self.connection,
             profile,

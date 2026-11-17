@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:development:saved-workflow-plan:1",
+  "title": "Native WORKFLOW_PLAN_SAVED receipt (development, not permission)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["intent_id", "request_digest", "command", "plan", "readiness_policy", "incarnation", "profile_id", "owner_generation", "committed_sequence"],
+  "properties": {
+    "intent_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "request_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "command_id", "workspace", "operation", "arguments", "profile_id", "trust_grants", "expected_incarnation"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "command_id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "workspace": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+        "operation": {"const": "run_workflow"},
+        "arguments": {
+          "type": "object",
+          "required": ["construction_id", "construction_request_digest", "saved_plan"],
+          "properties": {"saved_plan": {"const": "EXPLICIT_APPLY_V1"}},
+          "description": "Other arguments must satisfy the current native workflow request contract. This schema does not grant support or authority."
+        },
+        "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+        "trust_grants": {"const": []},
+        "expected_incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"}
+      }
+    },
+    "plan": {"$ref": "records.schema.json"},
+    "readiness_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "record_type", "record_id", "payload"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "record_type": {"const": "policy"},
+        "record_id": {"type": "string", "pattern": "^policy:sha256:[0-9a-f]{64}$"},
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "request_digest", "workspace_id", "incarnation", "profile_id", "baseline_acceptance_event", "execution_authority"],
+          "properties": {
+            "kind": {"const": "SAVED_WORKFLOW_READINESS_V1"},
+            "request_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+            "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+            "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+            "baseline_acceptance_event": {"type": "string", "pattern": "^acceptance:r128:[0-9a-f]{32}$"},
+            "execution_authority": {"const": "FRESH_NATIVE_ADMISSION_REQUIRED"}
+          }
+        }
+      },
+      "description": "Separate bound-workflow-plans:1 readiness grammar; not a new meaning for the central records schema or an execution permit."
+    },
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+    "owner_generation": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "committed_sequence": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+  }
+}

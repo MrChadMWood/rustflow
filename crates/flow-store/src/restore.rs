@@ -160,7 +160,7 @@ fn historical<'p>(
     }
     let connection = sqlite::inactive(&root.historical_sqlite_path()?, p)?;
     sqlite::validate_schema(&connection)?;
-    check_header(&connection, &header)?;
+    check_header(&connection, &header, p)?;
     if publication::cut(&connection)? != manifest.cut {
         return Err(Error("BACKUP_INTEGRITY"));
     }
