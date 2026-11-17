@@ -5,3 +5,4 @@ pub mod header;
 pub mod profile;
 pub mod query;
 pub mod report;
+pub mod server;

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rustflow.local/schemas/inspection-query.schema.json",
+  "title": "Development read-only loopback query/1",
+  "oneOf": [
+    {
+      "type": "object", "additionalProperties": false, "required": ["query"],
+      "properties": {"query": {"const": "summary"}}
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["query", "id"],
+      "properties": {
+        "query": {"enum": ["workflow", "task", "source", "logs", "provenance"]},
+        "id": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"}
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["query", "id"],
+      "properties": {"query": {"const": "retention"}, "id": {"type": "string", "minLength": 1}}
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["query", "id"],
+      "properties": {"query": {"const": "capture"}, "id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["query", "workflow", "section", "limit", "cursor"],
+      "properties": {
+        "query": {"const": "page"},
+        "workflow": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "section": {"enum": ["tasks", "records", "payloads", "plan", "history"]},
+        "limit": {"type": "integer", "minimum": 1},
+        "cursor": {"type": ["string", "null"]}
+      }
+    }
+  ],
+  "$comment": "Finite native profile byte/depth/node/row bounds apply in addition to this grammar. Native record validation and capability/authentication are not supplied by a JSON schema. Endpoint is /query; session body is exactly {}; /artifact uses inspection-artifact.schema.json."
+}

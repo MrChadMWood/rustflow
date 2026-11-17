@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rustflow.local/schemas/inspection-artifact.schema.json",
+  "title": "Development read-only loopback artifact selection/1",
+  "type": "object", "additionalProperties": false,
+  "required": ["workflow", "record_id", "digest"],
+  "properties": {
+    "workflow": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+    "record_id": {"type": "string", "pattern": "^(result|source_snapshot):sha256:[0-9a-f]{64}$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "$comment": "Authenticated exact-Origin JSON POST /artifact only. Native selected workflow must contain this file result/source record and exact digest. Native content guard and deadline remain live through selected-byte reading/hash verification. Attachment response is capped at query_bytes; larger files explicitly refuse."
+}
