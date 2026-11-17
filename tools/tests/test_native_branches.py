@@ -278,6 +278,8 @@ def join(): return 3
             "INSERT INTO facts SELECT (SELECT max(sequence)+1 FROM facts),incarnation,owner_generation,entity_id,kind,canonical_body,body_digest,causal_sequence,wall_utc FROM facts WHERE kind='WORKFLOW_BRANCH_DECIDED'",
             "INSERT INTO facts SELECT (SELECT max(sequence)+1 FROM facts),incarnation,owner_generation,entity_id,kind,canonical_body,body_digest,causal_sequence,wall_utc FROM facts WHERE kind='WORKFLOW_BRANCH_TASK_SKIPPED'",
             "DELETE FROM task_completions WHERE command_id=(SELECT entity_id FROM facts WHERE kind='TASK_COMPLETED' ORDER BY sequence LIMIT 1)",
+            "INSERT INTO facts SELECT (SELECT max(sequence)+1 FROM facts),incarnation,owner_generation,(SELECT entity_id FROM facts WHERE kind='WORKFLOW_BRANCH_TASK_SKIPPED'),kind,canonical_body,body_digest,causal_sequence,wall_utc FROM facts WHERE kind='TASK_ADMITTED' LIMIT 1",
+            "INSERT INTO facts SELECT (SELECT max(sequence)+1 FROM facts),incarnation,owner_generation,(SELECT entity_id FROM facts WHERE kind='WORKFLOW_BRANCH_TASK_SKIPPED'),kind,canonical_body,body_digest,causal_sequence,wall_utc FROM facts WHERE kind='TASK_COMPLETED' LIMIT 1",
         ):
             with self.subTest(damage=damage):
                 self.setUp()
