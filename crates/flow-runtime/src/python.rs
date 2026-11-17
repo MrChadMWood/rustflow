@@ -370,6 +370,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                 {
                     self.declared_activation_pending = false;
                 }
+                self.store.resolve_workflow_branches(&id)?;
                 let progress = self.store.workflow_progress_view(&id)?;
                 if progress.has_unresolved_tasks() {
                     return Err(Error("WORKFLOW_TASK_UNCERTAIN"));

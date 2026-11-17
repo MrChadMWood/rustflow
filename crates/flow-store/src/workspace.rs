@@ -148,6 +148,8 @@ mod invocation_segments;
 mod mapped_invocation_authority;
 #[path = "output_slots.rs"]
 mod output_slots;
+#[path = "workflow_branches.rs"]
+mod workflow_branches;
 #[path = "workflow_cancellations.rs"]
 mod workflow_cancellations;
 #[path = "workflow_reuse.rs"]
@@ -372,6 +374,8 @@ impl ReceiptOperation {
         match operation {
             "commit_construction" => Self::Construction,
             "admit_task" => Self::Fields(runtime_admissions::FIELDS),
+            "decide_workflow_branch" => Self::Fields(workflow_branches::DECISION_FIELDS),
+            "skip_workflow_branch_task" => Self::Fields(workflow_branches::SKIP_FIELDS),
             "approve_trusted_compile" => Self::Fields(&[
                 "intent_id",
                 "record_id",
@@ -978,7 +982,10 @@ fn prepare_receipt<'a>(
     if !declared_role
         && !matches!(
             intent.operation,
-            "admit_task" | "cancel_unstarted_workflow_task" | "reserve_workflow_expansion_template"
+            "admit_task"
+                | "cancel_unstarted_workflow_task"
+                | "reserve_workflow_expansion_template"
+                | "skip_workflow_branch_task"
         )
     {
         workflows::check_namespace(connection, intent.id, None)?;

@@ -28,6 +28,7 @@ pub const TERMINAL_HANDLERS: &str = "workflow-terminal-handlers";
 pub const ALL_DONE_MIN_ONE_SUCCESS: &str = "workflow-all-done-min-one-success";
 pub const ONE_FAILED: &str = "workflow-one-failed";
 pub const EARLY_COMPLETION_JOINS: &str = "workflow-early-completion-joins";
+pub const WORKFLOW_BRANCHES: &str = "workflow-direct-path-branches";
 pub const DECLARED_EXPANSIONS: &str = "workflow-declared-keyed-expansions";
 pub const DECLARED_EXPANSION_GENERATIONS: &str = "workflow-declared-expansion-generations";
 pub const RESOURCE_SCOPE: &str = "workflow-resource-scope";
@@ -113,6 +114,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     supported["required_contracts"][ALL_DONE_MIN_ONE_SUCCESS] = serde_json::json!(1);
     supported["required_contracts"][ONE_FAILED] = serde_json::json!(1);
     supported["required_contracts"][EARLY_COMPLETION_JOINS] = serde_json::json!(1);
+    supported["required_contracts"][WORKFLOW_BRANCHES] = serde_json::json!(1);
     supported["required_contracts"][DECLARED_EXPANSIONS] = serde_json::json!(1);
     supported["required_contracts"][DECLARED_EXPANSION_GENERATIONS] = serde_json::json!(1);
     supported["required_contracts"][RESOURCE_SCOPE] = serde_json::json!(1);
@@ -160,6 +162,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | ALL_DONE_MIN_ONE_SUCCESS
                 | ONE_FAILED
                 | EARLY_COMPLETION_JOINS
+                | WORKFLOW_BRANCHES
                 | DECLARED_EXPANSIONS
                 | DECLARED_EXPANSION_GENERATIONS
                 | RESOURCE_SCOPE
@@ -242,7 +245,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
-    if required.contains_key(EARLY_COMPLETION_JOINS)
+    if (required.contains_key(EARLY_COMPLETION_JOINS) || required.contains_key(WORKFLOW_BRANCHES))
         && required.get(TERMINAL_HANDLERS) != Some(&serde_json::json!(1))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));

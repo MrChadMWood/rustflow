@@ -2384,9 +2384,20 @@ fn completion_header(
     } else {
         super::workflow_cancellations::references(c, p, value, Some(sequence))?
     };
+    let branch_states = workflow_branches::classifications(c, p, value, &canceled)?;
+    let skipped = branch_states
+        .iter()
+        .filter(|(_, state)| *state == workflow::NonExecutionState::Skipped)
+        .count();
     let classifications: Vec<_> = canceled
         .keys()
         .map(|path| (path.as_str(), workflow::NonExecutionState::Canceled))
+        .chain(
+            branch_states
+                .iter()
+                .filter(|(path, _)| !canceled.contains_key(path))
+                .map(|(path, state)| (path.as_str(), *state)),
+        )
         .collect();
     if let Some(authority) = authority {
         for reference in canceled.values() {
@@ -2405,6 +2416,7 @@ fn completion_header(
             .len()
             .checked_add(frontier.blocked().len())
             .and_then(|n| n.checked_add(canceled.len()))
+            .and_then(|n| n.checked_add(skipped))
             .ok_or(Error("RESOURCE_LIMIT"))?
             != value["task_commands"]
                 .as_object()
@@ -2439,6 +2451,19 @@ fn completion_header(
     }
     let (_, blocked) = frontier.into_parts();
     result["blocked_tasks"] = Value::Array(blocked.into_iter().map(Value::String).collect());
+    if !branch_states.is_empty()
+        || value["construction"]["definition"]["payload"]["tasks"]
+            .as_array()
+            .is_some_and(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| !task["branch_contract_id"].is_null())
+            })
+    {
+        result["branch_decisions"] =
+            serde_json::to_value(workflow_branches::decisions(c, p, value)?)
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+    }
     drop(classifications);
     if !canceled.is_empty() {
         result["canceled_tasks"] = Value::Object(canceled.into_iter().collect());

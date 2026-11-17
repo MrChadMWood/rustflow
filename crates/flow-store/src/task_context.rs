@@ -365,10 +365,10 @@ impl Store<'_> {
         {
             return Err(Error("TASK_CONTEXT_MISMATCH"));
         }
+        flow_model::workflow_branches::selector(task)?;
         for field in [
             "mapping_id",
             "partition_policy_id",
-            "branch_contract_id",
             "continuation_contract_id",
         ] {
             if !task[field].is_null() {

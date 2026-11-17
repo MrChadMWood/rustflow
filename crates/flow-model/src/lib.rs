@@ -48,6 +48,7 @@ pub mod task_output;
 pub mod value;
 pub mod worker;
 pub mod workflow;
+pub mod workflow_branches;
 pub mod workflow_selection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

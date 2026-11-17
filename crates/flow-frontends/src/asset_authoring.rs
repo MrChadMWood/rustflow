@@ -340,6 +340,7 @@ pub fn report(
                 "after",
                 "input_windows",
                 "trigger_rule",
+                "branch",
             ],
             &["callable"],
         )?;
@@ -357,6 +358,7 @@ pub fn report(
                         | "one_failed"
                         | "one_success"
                         | "one_done"
+                        | "none_failed_min_one_success"
                 ) {
                     return Err(fail(&entry.node, "INVALID_CONTROL_RULE"));
                 }
@@ -528,6 +530,12 @@ pub fn report(
         let mut producer = json!({"path":path,"module":module,"callable":function,"bindings":bindings,"assets":assets,"scope":scope,"after":after});
         if let Some(rule) = trigger_rule {
             producer["trigger_rule"] = rule.into();
+        }
+        if let Some(branch) = properties.get("branch") {
+            let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {
+                return Err(fail(&branch.node, "INVALID_BRANCH_CONTRACT"));
+            };
+            producer["branch"] = (*value).into();
         }
         if let Some(windows) = properties.get("input_windows") {
             let windows_value = metadata(&windows.node, budget)?;
