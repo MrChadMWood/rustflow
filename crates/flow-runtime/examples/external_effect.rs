@@ -29,6 +29,11 @@ fn run(args: &[String]) -> Result<Value, Error> {
             .external_effect(input["command_id"].as_str().ok_or(Error("ARGUMENTS"))?)?
             .unwrap_or(Value::Null));
     }
+    if args[1] == "inspect-completion" {
+        return Ok(Snapshot::open(Path::new(&args[2]), &p)?
+            .task_completion(input["command_id"].as_str().ok_or(Error("ARGUMENTS"))?)?
+            .unwrap_or(Value::Null));
+    }
     if args[1] == "reconcile" {
         return Store::reconcile_external_effect_at(
             Path::new(&args[2]),
@@ -57,13 +62,27 @@ fn run(args: &[String]) -> Result<Value, Error> {
         input["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
         &request,
     )?;
-    let outcome = (|| {
-        while workflow.step()?.is_some() {}
-        workflow.finish()
-    })();
-    Ok(
-        json!({"approval":approval,"outcome":match outcome { Ok(value)=>value,Err(error)=>json!({"error":error.0}) }}),
-    )
+    let mut failure = None;
+    loop {
+        match workflow.step() {
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    let finalized = match workflow.finish() {
+        Ok(value) => value,
+        Err(error) => json!({"error":error.0}),
+    };
+    Ok(match failure {
+        Some(error) => {
+            json!({"approval":approval,"outcome":{"error":error.0},"finalization_after_error":finalized})
+        }
+        None => json!({"approval":approval,"outcome":finalized}),
+    })
 }
 
 fn main() {

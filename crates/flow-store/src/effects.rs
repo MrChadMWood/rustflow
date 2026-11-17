@@ -55,10 +55,24 @@ fn subject(context: &Value, p: &OperationalProfile) -> Result<String, Error> {
 }
 
 fn number(v: &Value) -> Result<i64, Error> {
-    v.as_str()
-        .and_then(|s| s.parse().ok())
+    let value = flow_model::worker::unsigned(v.as_str().ok_or(Error("CORRUPT_STORE"))?)
+        .map_err(|_| Error("CORRUPT_STORE"))?;
+    i64::try_from(value)
+        .ok()
         .filter(|n| *n > 0)
         .ok_or(Error("CORRUPT_STORE"))
+}
+
+fn digest(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|text| text.strip_prefix("sha256:"))
+        .is_some_and(|text| {
+            text.len() == 64
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
 }
 
 fn event(
@@ -126,9 +140,18 @@ pub(super) fn read(
     command: &str,
     cut: i64,
 ) -> Result<Option<Value>, Error> {
-    if !expansion_families::capability(c, p, crate::storage_format::EXTERNAL_EFFECTS)? {
+    if !identity::is_event_id("command", command) {
+        return Err(Error("INVALID_COMMAND_INTENT"));
+    }
+    let present: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from<=?2) OR EXISTS(SELECT 1 FROM facts WHERE entity_id=?3 AND kind IN (?4,?5,?6) AND sequence<=?2)",
+        params![format!("effect:{command}:{APPROVED}"),cut,command,DISPATCH,OBSERVED,UNKNOWN],
+        |row| row.get(0),
+    ).map_err(db_error)?;
+    if !present {
         return Ok(None);
     }
+    require(c, p)?;
     let Some(approval) = event(c, p, command, APPROVED, cut)? else {
         if event(c, p, command, DISPATCH, cut)?.is_some()
             || event(c, p, command, OBSERVED, cut)?.is_some()
@@ -138,10 +161,16 @@ pub(super) fn read(
         }
         return Ok(None);
     };
-    require(c, p)?;
     let request =
         EffectRequest::parse(&approval["request"], p.limits).map_err(|_| Error("CORRUPT_STORE"))?;
     if approval["operation_id"] != request.operation_id() {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    if !digest(&approval["command_digest"])
+        || !digest(&approval["subject"])
+        || approval["approval_policy"] != "EXACT_EFFECT_OWNER_GENERATION_V1"
+        || approval["operator"].as_str().is_none_or(str::is_empty)
+    {
         return Err(Error("CORRUPT_STORE"));
     }
     let dispatch = event(c, p, command, DISPATCH, cut)?;
@@ -150,6 +179,46 @@ pub(super) fn read(
     let observation = terminal.as_ref().or(unknown.as_ref());
     let mut certainty = "INTENT_RECORDED";
     if let Some(dispatch) = &dispatch {
+        let binding = &dispatch["binding"];
+        flow_model::value::exact_fields(
+            binding.as_object().ok_or(Error("CORRUPT_STORE"))?,
+            &[
+                "channel_id",
+                "incarnation",
+                "owner_generation",
+                "run_id",
+                "attempt_id",
+                "segment_id",
+                "task_path",
+            ],
+        )
+        .map_err(|_| Error("CORRUPT_STORE"))?;
+        for (field, domain) in [
+            ("channel_id", "channel"),
+            ("incarnation", "incarnation"),
+            ("run_id", "run"),
+            ("attempt_id", "attempt"),
+            ("segment_id", "segment"),
+        ] {
+            if !binding[field]
+                .as_str()
+                .is_some_and(|id| identity::is_event_id(domain, id))
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
+        if binding["incarnation"] != approval["incarnation"]
+            || binding["owner_generation"] != approval["owner_generation"]
+            || dispatch["incarnation"] != approval["incarnation"]
+            || dispatch["owner_generation"] != approval["owner_generation"]
+            || binding["task_path"].as_str().is_none_or(str::is_empty)
+            || !digest(&dispatch["admission_digest"])
+            || !dispatch["launch_id"]
+                .as_str()
+                .is_some_and(|id| identity::is_event_id("command", id))
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
         if dispatch["approval_sequence"] != approval["committed_sequence"]
             || dispatch["operation_id"] != approval["operation_id"]
             || number(&dispatch["committed_sequence"])? <= number(&approval["committed_sequence"])?
@@ -159,6 +228,13 @@ pub(super) fn read(
         certainty = "UNCERTAIN";
     }
     for observation in unknown.iter().chain(terminal.iter()) {
+        if observation["authority"] != "TRUSTED_NATIVE_CONTROLLER_OBSERVATION_V1"
+            || observation["evidence"]
+                .as_object()
+                .is_none_or(|map| map.is_empty())
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
         let dispatch = dispatch.as_ref().ok_or(Error("CORRUPT_STORE"))?;
         if observation["dispatch_sequence"] != dispatch["committed_sequence"]
             || observation["operation_id"] != approval["operation_id"]
@@ -192,9 +268,13 @@ pub(super) fn require_resolved(
     c: &Connection,
     p: &OperationalProfile,
     command: &str,
+    attempt: &str,
     cut: i64,
 ) -> Result<(), Error> {
     if let Some(view) = read(c, p, command, cut)? {
+        if !view["dispatch"].is_null() && view["dispatch"]["binding"]["attempt_id"] != attempt {
+            return Err(Error("EFFECT_ADMISSION_MISMATCH"));
+        }
         if view["certainty"] != "CONFIRMED_APPLIED" && view["certainty"] != "CONFIRMED_NOT_APPLIED"
         {
             return Err(Error("EFFECT_UNCERTAIN"));
@@ -376,13 +456,30 @@ impl Store<'_> {
                 observation
                     .as_object()
                     .ok_or(Error("INVALID_EFFECT_OBSERVATION"))?,
-                &["effect_certainty", "operation_id", "evidence"],
+                &[
+                    "effect_certainty",
+                    "operation_id",
+                    "account_scope",
+                    "destination",
+                    "arguments",
+                    "evidence",
+                ],
             )?;
             if observation["effect_certainty"]["tag"] != "text"
                 || observation["operation_id"]["tag"] != "text"
+                || observation["account_scope"]["tag"] != "text"
+                || observation["destination"]["tag"] != "text"
+                || observation["arguments"]["tag"] != "map"
                 || observation["evidence"]["tag"] != "map"
             {
                 return Err(Error("INVALID_EFFECT_OBSERVATION"));
+            }
+            let declared = &view["approval"]["request"];
+            if observation["account_scope"]["value"] != declared["account_scope"]
+                || observation["destination"]["value"] != declared["destination"]
+                || observation["arguments"]["entries"] != declared["arguments"]
+            {
+                return Err(Error("EFFECT_OBSERVATION_BINDING_MISMATCH"));
             }
             let certainty = EffectCertainty::parse(
                 observation["effect_certainty"]["value"]
@@ -423,6 +520,12 @@ impl Store<'_> {
                 None,
             )?;
             let subject = subject(&context, self.profile)?;
+            if !matches!(
+                context["effect_contract"]["kind"].as_str(),
+                Some("OPAQUE" | "IDEMPOTENT_MUTATION")
+            ) {
+                return Err(Error("EFFECT_TASK_MUST_BE_NONCACHEABLE"));
+            }
             let port = request.declaration()["observation_output"]
                 .as_str()
                 .ok_or(Error("INVALID_EFFECT_REQUEST"))?;
@@ -473,9 +576,6 @@ impl Store<'_> {
                 .map_err(db_error)?;
             if collision {
                 return Err(Error("EFFECT_INTENT_COLLISION"));
-            }
-            if request.declaration()["arguments"] != context["input_bindings"] {
-                return Err(Error("EFFECT_ARGUMENT_BINDING_MISMATCH"));
             }
             if let Some(previous) = request.declaration()["previous_operation"].as_str() {
                 let exists: bool = self

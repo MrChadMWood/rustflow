@@ -53,6 +53,17 @@ class ServiceOracle(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM operations").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT count(*) FROM requests").fetchone()[0], 8)
 
+    def test_expiry_negative_control_exposes_unintended_duplicate(self):
+        body = {"account":"a","key":"expired","destination":"resource","arguments":{"amount":1},"mode":"lost"}
+        with self.assertRaises(Exception):
+            self.call(body)
+        self.assertEqual(self.call(body,"expire"),{"state":"EXPIRED"})
+        # Deliberately broken external caller, never the native runner. The
+        # independent append-only commit ledger must expose the duplicate.
+        self.call(dict(body,mode="success"))
+        with sqlite3.connect(self.ledger) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM commits WHERE account='a' AND key='expired'").fetchone()[0],2)
+
 
 if __name__ == "__main__":
     unittest.main()

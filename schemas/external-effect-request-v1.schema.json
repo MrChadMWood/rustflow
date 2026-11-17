@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Development external effect request v1 (not execution authority)",
+  "type": "object",
+  "required": ["version", "account_scope", "destination", "operation_key", "arguments", "contract", "dedup_expires_unix_ms", "previous_operation", "observation_output"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "account_scope": {"type": "string", "minLength": 1},
+    "destination": {"type": "string", "minLength": 1},
+    "operation_key": {"type": "string", "minLength": 1},
+    "arguments": {"type": "object", "additionalProperties": {"$ref": "value.schema.json"}},
+    "contract": {"type": "string", "minLength": 1},
+    "dedup_expires_unix_ms": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}]},
+    "previous_operation": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^effect_intent:sha256:[0-9a-f]{64}$"}]},
+    "observation_output": {"type": "string", "minLength": 1}
+  },
+  "$comment": "Native profile limits, non-control identifier text, u64 expiry bounds and prohibition of self-linking additionally apply. Credentials are private runtime inputs and must never be supplied here. Unknown/expired deduplication never grants replay. Native reader capability external-effect-intents:1 is required. Default initialization does not enable it."
+}

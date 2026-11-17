@@ -33,11 +33,15 @@ class ExternalEffects(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        fixtures.TrustedBuilder.setUpClass.__func__(cls)
-        build = subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "flow-runtime", "--example", "external_effect"], cwd=ROOT, capture_output=True, text=True)
+        cls.observations = []
+        build = subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "flow-runtime", "--example", "external_effect", "--example", "trusted_builder", "-p", "flow-store", "--example", "execution_policy", "-p", "flow-cli", "--bin", "flow"], cwd=ROOT, capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stderr)
-        cls.effect_driver = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/examples/external_effect"
+        target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
+        cls.effect_driver = target / "examples/external_effect"
+        cls.driver = target / "examples/trusted_builder"
+        cls.policy_driver = target / "examples/execution_policy"
+        cls.flow = target / "flow"
 
     def setUp(self):
         fixtures.TrustedBuilder.setUp(self)
@@ -65,7 +69,8 @@ class ExternalEffects(unittest.TestCase):
         path.write_bytes(b"lf/2\n" + encode(header))
 
     def journey(self, mode):
-        self.enable_effects()
+        if mode != "unsupported":
+            self.enable_effects()
         service = subprocess.Popen([sys.executable, "-u", str(ROOT / "tests/fake_service/service.py"), str(self.root / "remote.sqlite")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         def stop_service():
             if service.poll() is None:
@@ -76,20 +81,29 @@ class ExternalEffects(unittest.TestCase):
         import select
         self.assertTrue(select.select([service.stdout], [], [], 10)[0], "service readiness timeout")
         port = json.loads(service.stdout.readline())["port"]
+        self.service_port = port
         operation = operation_id("account-a", "key-one")
         self.authoring_source(f'''from flow_sdk import DAG, task
 import json
 import urllib.request
-@task
+import os
+from pathlib import Path
+@task(reuse={mode == 'pure'})
 def mutate(amount):
-    body = {{"account":"account-a","key":"key-one","destination":"resource-a","arguments":{{"amount":{{"tag":"int","decimal":str(amount)}}}},"mode":{mode!r}}}
+    if {mode!r} == "crash-before":
+        Path(TASK_MARKER).write_text("crash-before")
+        os._exit(37)
+    body = {{"account":"account-a","key":"key-one","destination":"resource-a","arguments":{{"amount":{{"tag":"int","decimal":str(amount)}}}},"mode":{('lost' if mode == 'unavailable' else mode)!r}}}
     try:
         request = urllib.request.Request("http://127.0.0.1:{port}/execute", json.dumps(body).encode(), {{"Content-Type":"application/json"}})
         with urllib.request.urlopen(request, timeout=2) as reply:
             state = json.load(reply)["state"]
     except Exception:
         return 7
-    return {{"operation_id":{operation!r},"effect_certainty":state,"evidence":{{"service":"local-fake-v1"}}}}
+    if {mode!r} == "crash-after":
+        Path(TASK_MARKER).write_text("crash-after")
+        os._exit(37)
+    return {{"operation_id":{operation!r},"account_scope":("account-b" if {mode!r} == "wrong-scope" else "account-a"),"destination":"resource-a","arguments":{{"amount":amount + (1 if {mode!r} == "wrong-arguments" else 0)}},"effect_certainty":state,"evidence":{{"service":"local-fake-v1"}}}}
 with DAG("effects") as workflow:
     mutate(1)
 ''')
@@ -105,6 +119,16 @@ with DAG("effects") as workflow:
         self.source.unlink()
         ran = subprocess.run([str(self.effect_driver), "run", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True, timeout=25)
         self.transcript.append({"mode": mode, "exit": ran.returncode, "stdout": ran.stdout, "stderr": ran.stderr})
+        if mode in ("unsupported", "pure"):
+            self.assertNotEqual(ran.returncode,0)
+            expected = "UNSUPPORTED_STORE_CONTRACT" if mode == "unsupported" else "EFFECT_TASK_MUST_BE_NONCACHEABLE"
+            self.assertIn(expected,ran.stderr)
+            with database(self.workspace / "metadata.sqlite") as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions").fetchone()[0],0)
+                self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='EXTERNAL_EFFECT_APPROVED_V1'").fetchone()[0],0)
+            with database(self.root / "remote.sqlite") as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM requests").fetchone()[0],0)
+            return
         self.assertEqual(ran.returncode, 0, ran.stderr)
         result = json.loads(ran.stdout)
         command_id = result["approval"]["command_id"]
@@ -115,27 +139,59 @@ with DAG("effects") as workflow:
         inspected = json.loads(cold.stdout)
         with database(self.root / "remote.sqlite") as connection:
             remote = connection.execute("SELECT state FROM operations").fetchall()
-            self.assertEqual(connection.execute("SELECT count(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT count(*) FROM requests").fetchone()[0], 0 if mode == "crash-before" else 1)
         self.assertEqual(inspected["operation_id"], operation)
         self.assertLess(int(inspected["approval"]["committed_sequence"]), int(inspected["dispatch"]["committed_sequence"]))
-        if mode == "lost":
+        if mode in ("wrong-scope","wrong-arguments"):
+            self.assertEqual(remote,[("CONFIRMED_APPLIED",)])
+            self.assertEqual(inspected["certainty"],"UNCERTAIN")
+            self.assertEqual(result["outcome"],{"error":"EFFECT_OBSERVATION_BINDING_MISMATCH"})
+            self.assertIn("error",result["finalization_after_error"])
+            with database(self.workspace / "metadata.sqlite") as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0],0)
+            return
+        if mode.startswith("crash-"):
+            self.assertEqual(self.task_marker.read_text(),mode)
+            self.assertEqual(remote, [] if mode == "crash-before" else [("CONFIRMED_APPLIED",)])
+            self.assertEqual(inspected["certainty"],"UNCERTAIN")
+            self.assertIn("error", result["outcome"])
+            cleanup = next(json.loads(line)["cleanup"] for line in ran.stderr.splitlines() if "cleanup" in json.loads(line))
+            self.assertEqual(cleanup["state"],"QUIESCENT")
+            self.assertTrue(cleanup["gate_exited"])
+            self.assertTrue(cleanup["launcher_reaped"])
+            self.assertFalse(cleanup["observation_failed"])
+            with database(self.workspace / "metadata.sqlite") as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0],0)
+            return
+        if mode in ("lost", "unavailable"):
             self.assertEqual(remote, [("CONFIRMED_APPLIED",)])
             self.assertEqual(inspected["certainty"], "UNCERTAIN")
             self.assertEqual(result["outcome"], {"error": "EFFECT_UNCERTAIN"})
+            self.assertIn("error",result["finalization_after_error"])
             with database(self.workspace / "metadata.sqlite") as connection:
                 self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0], 0)
+                unchanged = {table:connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in ("runtime_admissions","launches","workflows","workflow_tasks","records")}
             import urllib.request
             query = urllib.request.Request(f"http://127.0.0.1:{port}/reconcile", json.dumps({"account":"account-a","key":"key-one","destination":"resource-a","arguments":request["arguments"]}).encode(), {"Content-Type":"application/json"})
-            with urllib.request.urlopen(query, timeout=2) as response:
-                observed = json.load(response)
+            if mode == "unavailable":
+                service.terminate()
+                service.wait(timeout=10)
+                with self.assertRaises(urllib.error.URLError):
+                    urllib.request.urlopen(query, timeout=2)
+                observed = {"state":"UNKNOWN","reason":"service-unavailable"}
+            else:
+                with urllib.request.urlopen(query, timeout=2) as response:
+                    observed = json.load(response)
             input_path.write_text(json.dumps({"command_id":command_id,"operation_id":operation,"certainty":observed["state"],"evidence":{"source":"independent-local-service-query","response":observed}}))
             reconciled = subprocess.run([str(self.effect_driver), "reconcile", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True, timeout=15)
             self.transcript.append({"mode":"reconcile","exit":reconciled.returncode,"stdout":reconciled.stdout,"stderr":reconciled.stderr})
             self.assertEqual(reconciled.returncode,0,reconciled.stderr)
-            self.assertEqual(json.loads(reconciled.stdout)["certainty"],"CONFIRMED_APPLIED")
+            self.assertEqual(json.loads(reconciled.stdout)["certainty"],observed["state"])
             with database(self.workspace / "metadata.sqlite") as connection:
                 self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0],0)
                 self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='ADMITTED'").fetchone()[0],1)
+                for table, rows in unchanged.items():
+                    self.assertEqual(connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall(),rows,table)
         else:
             expected = "CONFIRMED_NOT_APPLIED" if mode == "failure" else "CONFIRMED_APPLIED"
             self.assertEqual(remote, [(expected,)])
@@ -150,6 +206,27 @@ with DAG("effects") as workflow:
 
     def test_commit_lost_reply_caught_exception_cannot_publish(self):
         self.journey("lost")
+
+    def test_crash_before_call_remains_uncertain(self):
+        self.journey("crash-before")
+
+    def test_crash_after_call_remains_uncertain(self):
+        self.journey("crash-after")
+
+    def test_unavailable_reconciliation_is_durable_unknown(self):
+        self.journey("unavailable")
+
+    def test_wrong_account_observation_cannot_publish(self):
+        self.journey("wrong-scope")
+
+    def test_wrong_arguments_observation_cannot_publish(self):
+        self.journey("wrong-arguments")
+
+    def test_default_store_cannot_authorize_external_intent(self):
+        self.journey("unsupported")
+
+    def test_computation_reuse_contract_cannot_authorize_a_mutation(self):
+        self.journey("pure")
 
 
 if __name__ == "__main__":

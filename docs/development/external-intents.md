@@ -28,7 +28,12 @@ Explicitly new operations use distinct keys and may link unresolved history.
 
 The approval selects a declared JSON output for trusted operation observations.
 An ordinary prepared Python task may return a map with `operation_id`,
-`effect_certainty` and nonsecret `evidence` through that output. The controller
+`account_scope`, `destination`, `arguments`, `effect_certainty` and nonsecret
+`evidence` through that output. Declared operation arguments use native tagged
+values; the ordinary Python observation uses their decoded Python values.
+Operation arguments are explicitly approved alongside the native input subject;
+Rust does not infer arbitrary SDK argument transformations from task inputs.
+The controller
 first validates the complete native proposal and local exit, then validates the
 exact operation identity and appends its scoped observation. This is explicitly
 trusted testimony; an arbitrary scalar success or caught exception is not such

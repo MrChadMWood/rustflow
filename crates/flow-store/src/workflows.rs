@@ -1968,7 +1968,9 @@ pub(super) fn require_task_ready<'a>(
     path: &str,
     completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
 ) -> Result<(), Error> {
-    if !control::enabled(c, p)? {
+    if !control::enabled(c, p)?
+        && !expansion_families::capability(c, p, crate::storage_format::EXTERNAL_EFFECTS)?
+    {
         if value["construction"]["definition"]["payload"]["keyed_expansions"]["format_version"] == 2
         {
             let frontier = classified_frontier(c, p, value, completed, &[])?;

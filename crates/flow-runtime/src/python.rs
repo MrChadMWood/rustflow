@@ -785,7 +785,11 @@ fn collect_flight(store: &mut Store<'_>, path: &str, flight: Flight) -> Result<V
     match worker.join().map_err(|_| Error("SHUTDOWN_INCOMPLETE"))? {
         Ok(observed) => {
             let local = observed.observe_local_exit(store, &task.launch)?;
-            store.observe_external_effect_completion(&task.admitted, local.proposal(), local.process_receipt())?;
+            store.observe_external_effect_completion(
+                &task.admitted,
+                local.proposal(),
+                local.process_receipt(),
+            )?;
             local.commit_outputs(store, &task.admitted, &task.launch, task.stages)
         }
         Err(failure) => Err(task_failure(store, path, &task, &failure)),

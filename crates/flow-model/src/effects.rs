@@ -45,6 +45,13 @@ impl EffectRequest {
         if !raw["arguments"].is_object() {
             return Err(Error("INVALID_EFFECT_REQUEST"));
         }
+        for argument in raw["arguments"]
+            .as_object()
+            .ok_or(Error("INVALID_EFFECT_REQUEST"))?
+            .values()
+        {
+            crate::value::validate(argument, limits)?;
+        }
         if !raw["dedup_expires_unix_ms"].is_null() {
             crate::worker::unsigned(
                 raw["dedup_expires_unix_ms"]
