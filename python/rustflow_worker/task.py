@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib
+import json
 import struct
 import sys
 from typing import TYPE_CHECKING, Any
@@ -141,20 +142,34 @@ def _execute_task(channel, binding, task, permission, resources):
     kind, ast_digest = code_digest(tree, task["source_utf8"])
     descriptor = task["implementation_descriptor"]
     if descriptor["kind"] == "PYTHON_PREPARED_MODULE_CLOSURE_V1":
-        exact(descriptor, {"kind", "version", "interpreter_identity", "closure_digest", "callables"})
+        exact(
+            descriptor,
+            {"kind", "version", "interpreter_identity", "closure_digest", "callables"},
+        )
         require(type(descriptor["version"]) is int and descriptor["version"] == 1)
         require(task["source_utf8"].startswith("# rustflow-prepared-python/1\n# "))
         manifest_line, entry = task["source_utf8"].split("\n", 2)[1:]
         require(entry.startswith("# rustflow-semantic-module-identity/1\n"))
         manifest = json.loads(manifest_line[2:])
-        require(descriptor["closure_digest"] == "sha256:" + hashlib.sha256(canonical(manifest)).hexdigest())
+        require(
+            descriptor["closure_digest"]
+            == "sha256:" + hashlib.sha256(canonical(manifest)).hexdigest()
+        )
         callables = []
         for member in manifest["modules"]:
             raw_module = member["source"].encode("utf-8")
-            require(member["digest"] == "sha256:" + hashlib.sha256(raw_module).hexdigest())
+            require(
+                member["digest"] == "sha256:" + hashlib.sha256(raw_module).hexdigest()
+            )
             module_tree = ast.parse(member["source"], mode="exec")
-            for name in sorted(node.name for node in module_tree.body if isinstance(node, ast.FunctionDef)):
-                callables.append({"module": member["name"], "qualname": name + ".__wrapped__"})
+            for name in sorted(
+                node.name
+                for node in module_tree.body
+                if isinstance(node, ast.FunctionDef)
+            ):
+                callables.append(
+                    {"module": member["name"], "qualname": name + ".__wrapped__"}
+                )
         require(descriptor["callables"] == callables and task["callable"] in callables)
     else:
         exact(descriptor, {"kind", "interpreter_identity", "ast_digest"})
