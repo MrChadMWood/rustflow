@@ -59,6 +59,16 @@ include the saved fact/receipt, command, Plan/readiness policy, exact constructi
 and captures, accepted event, and retained reuse producer authority—not treat
 this record as arbitrary user JSON.
 
+Lookup, command reservation and root inventory independently discover saved facts,
+`save_workflow_plan` intent receipts and saved metadata projections. The immutable
+binding requires exactly one corresponding witness in each lane. The receipt's
+intent/operation/request/incarnation/sequence and the metadata projection's complete
+key/name/version/birth/open interval/body/digest/non-tombstone identity must match.
+A surviving orphan is corruption, not absence. Saved metadata has no repeated-version
+or tombstone grammar. Genuine absence remains `None` even on an ordinary workspace
+without the optional saved-plan capability. Historical accepted root A remains held
+after newer acceptance B makes that plan stale for new execution.
+
 Remaining engineering/verification obligations are recorded in
 `ownlogs/management-20261111/bound-plan-apply01/WORK.md`. In particular this document
 does not assert arbitrary crash continuation, complete root-admission qualification
