@@ -69,10 +69,10 @@ malicious-same-UID sandbox.
 
 ## Native candidate surface
 
-`flow observation init-development/register/list/replay/inspect` uses the normal
+`flow observation init-development/register/list/replay/inspect/compare/intent` uses the normal
 native JSON envelope and explicit workspace/profile/intent arguments. Only fresh
 explicit development initialization adds required
-`observation-files-compat-single-event:1` plus managed retention semantics. Defaults
+`observation-files-compat-single-event:2` plus managed retention semantics. Defaults
 and existing headers are not upgraded. Old readers must reject the unknown
 required semantic meaning. Selected registration, schemas and capture policy are
 independent of workspace lf/2 layout and standalone record lf/1.
@@ -85,12 +85,15 @@ including late low-sorting names. Directory EOF is always UNKNOWN/INCOMPLETE,
 never permanent absence. The queue freezes candidate file witnesses, not mutable
 pathnames as authoritative objects.
 
-The shared finite Budget spans reads, manifests, parsing, hash/equality/copies,
-managed staging and journal proofs. One work unit conservatively covers 64
-byte-visits or one fixed metadata operation, with rounded-up charges. Memory
-reservations are monotone and cover 128 bytes per raw structural byte plus fixed
-buffers before AST growth; native SQL/deadline and transaction limits remain
-independent tighter gates. No OS-enforced hard wall-time guarantee follows from
+The composed invocation has nonrenewing source and native-store allowances.
+Source work units cover 64 byte-visits (rounded up) or one fixed metadata operation.
+Stored-record proof byte-visits charge directly to the existing native read-operation
+meter alongside SQLite VM work, preserving the declared traversal passes. Nested
+queries, records and frames create no fresh allowance. Memory reservations remain
+shared and monotone, including 128 bytes per raw structural byte plus fixed buffers.
+Native deadlines and transaction limits remain additional gates. This explicit
+accounting-model change requires independent review; numerical profiles are unchanged.
+No OS-enforced hard wall-time guarantee follows from
 synchronous local file IO. The initial numerical profiles are unchanged.
 
 Physical receipts qualify source/channel/scope revision, producer version,
@@ -99,6 +102,20 @@ distinct unkeyed physical occurrences retain multiplicity. A qualified key binds
 source/registration authority, producer, generation, event-ID and key contract;
 same key with different exact bytes conflicts, including JSON reformatting.
 Payload digest shares storage only. Producer-order claims are uninterpreted.
+
+Capability v2 adds immutable `OBSERVATION_KEY_V2` facts and `observation-key-v2`
+projections. Exact typed keys enumerate both sides independently; record/intent,
+primary fact/projection, key entity, body and birth must agree. A new replay intent
+for an existing physical occurrence commits an ALIAS with its scan/list/progress
+binding. Changed intent requests collide; original committed aliases resolve without
+source access. Empty sealed lists commit an OUTCOME retaining the empty seal.
+Unsafe/unavailable, changed and corrupt candidates can retain negative outcomes;
+quota/deadline failure does not renew an allowance to manufacture an outcome.
+
+Inspection is paged by immutable receipt birth at an incarnation/cut-bound cursor.
+Cross-page `compare` uses exact retained bytes plus schema digest, never digest-only
+logical equality. `intent` passively inspects native outcomes. Discovery and ingestion
+remain distinct from the null application cut; no generation closure is inferred.
 
 Receipt records retain the completed list, source registration, discovery cut,
 raw capture digest and explicit unapplied cut. Managed bytes are synced and
@@ -127,17 +144,17 @@ evidence that those checks passed.
 
 ## Current implementation hold
 
-The current development source passes the fresh single-event read-only journey,
-same-physical replay under another intent, original-intent retry with the producer
-offline, and source-free single-receipt inspection. Five wire tests pass. These
-are bounded development checks, not acceptance or independent review.
+Fresh unchanged 200k-profile development fixtures pass the five-occurrence journey,
+exact-byte conflicts, source-free original/alias retries, empty-list completion and
+unsafe-candidate progress. Original 100k failures remain failures. Native Store test
+processes exercise SIGKILL at stage, verified bytes, receipt precommit and postcommit,
+then native recovery/lost-ACK retry; an injected precommit error checks every SQL
+table against its pretransaction state. Test seams are absent from normal binaries.
 
-The multi-occurrence test still exhausts the unchanged invocation allowance on
-the second distinct occurrence. Full-history `inventory` remains in the writer
-and inspector; targeted independently authenticated lookups and bounded inspection
-pages are unfinished. Cold reads authenticate the native record/intent/fact/index
-and stage reference, but complete source/scan/seal/progress relationship checking
-is still missing. Key conflict inspection still compares digests rather than exact
-retained bytes. Empty-list original-intent replay, durable poison outcomes, full
-crash/rollback/retention/compatibility/credentialed-producer controls and review
-remain incomplete. This source must not be merged or treated as task completion.
+Retained build08 provides an actual matched-v1 positive and required-v2 rejection.
+Native retention controls protect observation roots and report UNAVAILABLE in an
+authenticated test-only DELETING recovery state while physical bytes still exist.
+These source-bound checks do not establish complete corruption/cross-reference,
+retention recovery, compatibility or credentialed-producer coverage. Independent
+review and whole-task acceptance remain outstanding. Preserve exact build/test
+bindings and failures in implementation-result; no merge/task completion is claimed.

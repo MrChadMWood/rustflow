@@ -134,7 +134,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
-    supported["required_contracts"][flow_model::observation::CAPABILITY] = serde_json::json!(1);
+    supported["required_contracts"][flow_model::observation::CAPABILITY] = serde_json::json!(flow_model::observation::CAPABILITY_VERSION);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.

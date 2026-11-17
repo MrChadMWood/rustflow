@@ -1,8 +1,11 @@
 """Fresh native CLI / ordinary Python producer integration, no positive SQL."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -10,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk.observations import publish_completed_event
+from flow_sdk.observations import publish_completed_event, publish_empty_list
 
 
 class LocalObservation(unittest.TestCase):
@@ -44,7 +47,7 @@ class LocalObservation(unittest.TestCase):
 
     def call(self, action, *, expect=0, **flags):
         args = [self.flow, "observation", action, "--workspace", str(self.workspace),
-                "--profile", str(ROOT / "profiles/candidates/builder-linux.json"),
+                "--profile", str(ROOT / "profiles/candidates" / os.environ.get("OBSERVATION_PROFILE", "builder-linux.json")),
                 "--candidate-profile", "--json"]
         for name, value in flags.items():
             args.extend(["--" + name.replace("_", "-"), str(value)])
@@ -71,6 +74,17 @@ class LocalObservation(unittest.TestCase):
                              directory=self.source, limit=128)
         return intent, response
 
+    def inspect_all(self):
+        receipts = []
+        cursor = None
+        while True:
+            page = self.call("inspect", **({"cursor": cursor} if cursor else {}))["data"]
+            receipts.extend(page["receipts"])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                self.assertTrue(page["complete_at_cut"])
+                return dict(receipts=receipts, applied_cut=page["applied_cut"])
+
     def test_complete_replay_multiplicity_key_conflict_and_cold_inspection(self):
         self.publish("a")
         self.initialize()
@@ -78,26 +92,29 @@ class LocalObservation(unittest.TestCase):
         first = self.intent()
         self.call("replay", intent=first, cursor=scan, index=0, directory=self.source)
         self.call("replay", intent=self.intent(), cursor=scan, index=0, directory=self.source)
-        data = self.call("inspect")["data"]
+        data = self.inspect_all()
         self.assertEqual(len(data["receipts"]), 1)
         self.assertIsNone(data["applied_cut"])
         self.publish("b")
         scan, _ = self.scan()
         self.call("replay", intent=self.intent(), cursor=scan, index=1, directory=self.source)
-        self.assertEqual(len(self.call("inspect")["data"]["receipts"]), 2)
+        self.assertEqual(len(self.inspect_all()["receipts"]), 2)
         self.publish("c", key="key")
         self.publish("d", key="key")
         self.publish("e", self.event.replace(b'"COMPLETE"', b'"FAIL"'), key="key")
         scan, _ = self.scan()
         for index in [2, 3, 4]:
             self.call("replay", intent=self.intent(), cursor=scan, index=index, directory=self.source)
-        data = self.call("inspect")["data"]
+        data = self.inspect_all()
         self.assertEqual(len(data["receipts"]), 5)
-        self.assertEqual(len(data["conflicting_logical_keys"]), 1)
+        keyed = [r for r in data["receipts"] if r["native"]["stage"]["record"]["payload"]["data"]["logical_key"] is not None]
+        ids = [r["native"]["receipt"]["intent_id"] for r in keyed]
+        self.assertEqual(self.call("compare", left=ids[0], right=ids[1])["data"]["status"], "SAME_LOGICAL_EVENT")
+        self.assertEqual(self.call("compare", left=ids[0], right=ids[2])["data"]["status"], "CONFLICT")
         moved = self.root / "producer-offline"
         self.source.rename(moved)
         self.call("replay", intent=first, cursor="command:r128:" + format(3, "032x"), index=0, directory=self.source)
-        data = self.call("inspect")["data"]
+        data = self.inspect_all()
         self.assertTrue(all(r["replay_capability"] == "ORIGINAL_RETAINED" for r in data["receipts"]))
 
     def test_readonly_single_receipt_original_intent_and_source_free_inspection(self):
@@ -121,13 +138,20 @@ class LocalObservation(unittest.TestCase):
         scan, _ = self.scan()
         original = self.intent()
         first = self.call("replay", intent=original, cursor=scan, index=0, directory=self.source)
-        duplicate = self.call("replay", intent=self.intent(), cursor=scan, index=0, directory=self.source)
+        alias = self.intent()
+        duplicate = self.call("replay", intent=alias, cursor=scan, index=0, directory=self.source)
         self.assertEqual(first["data"]["receipts"], duplicate["data"]["receipts"])
         self.assertEqual(before, source_state())
         self.source.rename(self.root / "producer-offline")
         retry = self.call("replay", intent=original, cursor=scan, index=0, directory=self.source)
         self.assertEqual(first["data"]["receipts"], retry["data"]["receipts"])
         self.assertEqual(retry["data"]["source_access"], "NOT_REQUIRED")
+        alias_retry = self.call("replay", intent=alias, cursor=scan, index=0, directory=self.source)
+        self.assertEqual(alias_retry["data"]["receipts"], first["data"]["receipts"])
+        self.assertEqual(alias_retry["data"]["source_access"], "NOT_REQUIRED")
+        collision = self.call("replay", intent=alias, cursor=scan, index=1,
+                              directory=self.source, expect=7)
+        self.assertEqual(collision["error"]["code"], "INTENT_COLLISION")
         inspected = self.call("inspect")["data"]
         self.assertEqual(len(inspected["receipts"]), 1)
         receipt = inspected["receipts"][0]
@@ -136,7 +160,106 @@ class LocalObservation(unittest.TestCase):
         self.assertIsNone(inspected["applied_cut"])
         native = receipt["native"]
         self.assertEqual(native["record"]["payload"]["data"],
-                         {"stage_intent": native["stage"]["receipt"]["intent_id"]})
+                          {"stage_intent": native["stage"]["receipt"]["intent_id"]})
+
+    def test_empty_list_durable_source_free_completion(self):
+        publish_empty_list(self.source, self.reg, list_locator="empty.rf-list.json")
+        self.initialize()
+        scan, _ = self.scan()
+        intent = self.intent()
+        result = self.call("replay", intent=intent, cursor=scan, index=0, directory=self.source)
+        self.assertEqual(result["data"]["receipts"], [])
+        self.source.rename(self.root / "producer-offline")
+        retry = self.call("replay", intent=intent, cursor=scan, index=0, directory=self.source)
+        self.assertEqual(retry["data"]["source_access"], "NOT_REQUIRED")
+        self.assertEqual(retry["data"]["list_outcome"]["record"]["payload"]["data"]["status"], "INGESTED_LIST")
+        self.assertEqual(self.inspect_all()["receipts"], [])
+
+    def test_unsafe_candidate_durable_outcome_and_later_progress(self):
+        (self.source / "a.rf-list.json").symlink_to(self.root / "absent")
+        self.publish("b")
+        self.initialize()
+        scan, _ = self.scan()
+        intent = self.intent()
+        failed = self.call("replay", intent=intent, cursor=scan, index=0,
+                           directory=self.source, expect=2)
+        self.assertEqual(failed["error"]["code"], "OBSERVATION_SOURCE_UNAVAILABLE")
+        outcome = self.call("intent", intent=intent)["data"]
+        self.assertEqual(outcome["record"]["payload"]["data"]["status"], "INCOMPLETE")
+        self.call("replay", intent=self.intent(), cursor=scan, index=1, directory=self.source)
+        self.source.rename(self.root / "producer-offline")
+        retry = self.call("replay", intent=intent, cursor=scan, index=0,
+                          directory=self.source, expect=2)
+        self.assertEqual(retry["error"]["code"], "OBSERVATION_SOURCE_UNAVAILABLE")
+        self.assertEqual(len(self.inspect_all()["receipts"]), 1)
+
+    def test_cold_lookup_corruption_refuses_owned_copies(self):
+        self.publish("a")
+        self.initialize()
+        scan, _ = self.scan()
+        intent = self.intent()
+        receipt = self.call("replay", intent=intent, cursor=scan, index=0,
+                            directory=self.source)["data"]["receipts"][0]
+        birth = int(receipt["receipt"]["committed_sequence"])
+        original = self.workspace
+        mutations = {
+            "missing-primary-fact": ("DELETE FROM facts WHERE sequence=?", (birth,)),
+            "missing-primary-projection": ("DELETE FROM read_projection_versions WHERE projection_name='observation-v1' AND entity_key=?", (intent,)),
+            "missing-key-fact": ("DELETE FROM facts WHERE sequence=?", (birth + 1,)),
+            "missing-key-projection": ("DELETE FROM read_projection_versions WHERE projection_name='observation-key-v2' AND valid_from=?", (birth + 1,)),
+            "wrong-key-entity": ("UPDATE facts SET entity_id='wrong' WHERE sequence=?", (birth + 1,)),
+            "wrong-key-birth": ("UPDATE facts SET causal_sequence=1 WHERE sequence=?", (birth + 1,)),
+            "wrong-key-body": ("UPDATE facts SET canonical_body=CAST('{}' AS BLOB) WHERE sequence=?", (birth + 1,)),
+            "orphan-record": ("DELETE FROM intents WHERE intent_id=?", (intent,)),
+            "missing-record": ("DELETE FROM records WHERE record_id=?", (receipt["receipt"]["record_id"],)),
+            "orphan-primary-projection": ("INSERT INTO read_projection_versions SELECT projection_name,projection_version,entity_key||'-orphan',valid_from,valid_to,tombstone,body,body_digest FROM read_projection_versions WHERE projection_name='observation-v1' AND entity_key=?", (intent,)),
+            "orphan-key-projection": ("INSERT INTO read_projection_versions SELECT projection_name,projection_version,entity_key||'-orphan',valid_from,valid_to,tombstone,body,body_digest FROM read_projection_versions WHERE projection_name='observation-key-v2' AND valid_from=?", (birth + 1,)),
+        }
+        for name, (sql, args) in mutations.items():
+            with self.subTest(name=name):
+                self.workspace = self.root / name
+                shutil.copytree(original, self.workspace)
+                # SQL is confined to fixture-owned negative copies. The native
+                # positive and its source remain intact and are rechecked below.
+                with closing(sqlite3.connect(self.workspace / "metadata.sqlite")) as connection:
+                    with connection:
+                        connection.execute(sql, args)
+                result = self.call("inspect", expect=10)
+                self.assertEqual(result["error"]["code"], "CORRUPT_STORE")
+        self.workspace = original
+        self.assertEqual(len(self.inspect_all()["receipts"]), 1)
+
+    def test_unqualified_event_ids_preserve_multiplicity(self):
+        self.reg["event_key_contract"] = None
+        self.registration.write_text(json.dumps(self.reg))
+        self.publish("a", key="same-unqualified-id")
+        self.publish("b", key="same-unqualified-id")
+        self.initialize()
+        scan, _ = self.scan()
+        ids = [self.intent(), self.intent()]
+        for index, intent in enumerate(ids):
+            self.call("replay", intent=intent, cursor=scan, index=index, directory=self.source)
+        receipts = self.inspect_all()["receipts"]
+        self.assertEqual(len(receipts), 2)
+        self.assertTrue(all(r["native"]["stage"]["record"]["payload"]["data"]["logical_key"] is None
+                            for r in receipts))
+        self.assertEqual(self.call("compare", left=ids[0], right=ids[1])["data"]["status"], "INCOMPARABLE")
+
+    def test_opaque_number_lexemes_remain_exact_conflicts(self):
+        event = json.loads(self.event)
+        event["run"]["facets"] = {"opaque": {"_producer": "urn:p", "_schemaURL": "urn:opaque", "value": "NUMBER"}}
+        template = json.dumps(event, separators=(",", ":")).encode()
+        first = template.replace(b'"NUMBER"', b'1.0000000000000000000000000000000000000001')
+        second = template.replace(b'"NUMBER"', b'1.0000000000000000000000000000000000000002')
+        self.publish("a", first, key="key")
+        self.publish("b", second, key="key")
+        self.initialize()
+        scan, _ = self.scan()
+        ids = [self.intent(), self.intent()]
+        for index, intent in enumerate(ids):
+            self.call("replay", intent=intent, cursor=scan, index=index, directory=self.source)
+        self.assertEqual(self.call("compare", left=ids[0], right=ids[1])["data"]["status"], "CONFLICT")
+        self.assertEqual([r["raw_event_utf8"].encode() for r in self.inspect_all()["receipts"]], [first, second])
 
 
 if __name__ == "__main__":

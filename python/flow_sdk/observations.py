@@ -84,11 +84,22 @@ def publish_completed_event(directory, registration, event_bytes, *, locator,
                  source_digest="sha256:" + hashlib.sha256(event_bytes).hexdigest(),
                  frame_count="1", event_id=event_id,
                  producer_order=None if producer_order is None else str(producer_order))
+    document, raw = _sealed_list(registration, [entry], maximum_bytes)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _publish(fd, locator, event_bytes)
+        _publish(fd, list_locator, raw)
+    finally:
+        os.close(fd)
+    return document
+
+
+def _sealed_list(registration, entries, maximum_bytes):
     payload = dict(kind="FILES_COMPAT_COMPLETED_LIST_V1", profile="FILES_COMPAT/1",
                    source_id=registration["source_id"], producer_id=registration["producer_id"],
                    generation_id=registration["generation_id"],
                    event_schema_bundle_digest=registration["event_schema_bundle_digest"],
-                   objects=[entry], seal=True)
+                   objects=entries, seal=True)
     canonical = _canonical(payload).encode("utf-8")
     preimage = b"localflow\0\0\1\0\10contract" + len(canonical).to_bytes(8, "big") + canonical
     document = dict(schema_version=1, wire=WIRE,
@@ -96,9 +107,19 @@ def publish_completed_event(directory, registration, event_bytes, *, locator,
     raw = _canonical(document).encode("utf-8")
     if len(raw) > maximum_bytes:
         raise ValueError("RESOURCE_LIMIT")
+    return document, raw
+
+
+def publish_empty_list(directory, registration, *, list_locator, maximum_bytes=1024):
+    """Seal one empty producer list; never assert directory/generation closure."""
+    if registration.get("capture_policy") != POLICY or registration.get("wire") != WIRE:
+        raise ValueError("OBSERVATION_CAPTURE_NOT_AUTHORIZED")
+    _basename(list_locator)
+    if not list_locator.endswith(".rf-list.json"):
+        raise ValueError("INVALID_OBSERVATION_LOCATOR")
+    document, raw = _sealed_list(registration, [], maximum_bytes)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        _publish(fd, locator, event_bytes)
         _publish(fd, list_locator, raw)
     finally:
         os.close(fd)

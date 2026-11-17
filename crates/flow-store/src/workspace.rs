@@ -431,7 +431,6 @@ impl ReceiptOperation {
             | "register_task_execution_policy"
             | "register_source_capture_policy"
             | "publish_keyed_discovery"
-            | "observation_v1"
             | "register_asset_record"
             | "register_native_check_contract"
             | "register_native_check_evidence"
@@ -490,6 +489,7 @@ impl ReceiptOperation {
                     "scope",
                 ])
             }
+            "observation_v1" => Self::Fields(&["intent_id","record_id","incarnation","owner_generation","committed_sequence","lookup_keys"]),
             _ => Self::Unknown,
         }
     }
@@ -1179,7 +1179,7 @@ impl<'a> Initializer<'a> {
         let existing_header = header(&root, profile)?;
         let mut contracts = crate::storage_format::manifest()?;
         if observations {
-            contracts["required_contracts"][flow_model::observation::CAPABILITY] = object!(1);
+            contracts["required_contracts"][flow_model::observation::CAPABILITY] = object!(flow_model::observation::CAPABILITY_VERSION);
             contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
         }
         let contracts_digest = crate::storage_format::digest(&contracts)?;
