@@ -32,6 +32,8 @@ retained logs, deletion previews and blob availability using the dedicated views
 For captured bytes, supply the selected workflow ID, native file-result or
 source-snapshot record ID and exact blob digest from its retained record. Bytes
 are delivered as an octet-stream attachment, never an application-origin document.
+Only attachment responses use `sandbox; default-src 'none'`; the public app and
+JSON retain the existing application CSP, including same-origin scripts/connects.
 
 Press Enter in the native terminal, close its stdin, or allow the finite session
 to expire. The listener closes, request-local readers drop, the in-memory cursor
