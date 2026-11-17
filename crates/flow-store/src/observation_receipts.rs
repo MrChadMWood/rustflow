@@ -31,8 +31,10 @@ fn validate_payload(payload: &Value, p: &OperationalProfile) -> Result<(), Error
             .as_str()
             .ok_or(Error("CORRUPT_STORE"))?,
     )?;
-    let d = &payload["data"];
-    match payload["kind"].as_str() {
+    validate_data(payload["kind"].as_str(), &payload["data"], p)
+}
+fn validate_data(kind: Option<&str>, d: &Value, p: &OperationalProfile) -> Result<(), Error> {
+    match kind {
         Some("SOURCE") => {
             model::fields(d, &["registration", "scope_id", "root"])?;
             let r = Registration::parse(&d["registration"], p.limits)?;
@@ -1304,10 +1306,8 @@ impl Store<'_> {
             return Err(Error("OBSERVATION_SOURCE_NOT_REGISTERED"));
         }
         let data = object!({"source_intent":source_intent,"epoch":intent,"candidates":page["candidates"],"completeness":"INCOMPLETE","directory_version":page["directory_version"],"next_offset":page["next_offset"],"previous_scan":previous,"page_limit":page_limit.to_string()});
-        validate_payload(
-            &object!({"kind":"SCAN","intent_id":intent,"data":data}),
-            self.profile,
-        )?;
+        valid_intent(intent)?;
+        validate_data(Some("SCAN"), &data, self.profile)?;
         let birth = publication::cut(&self.connection)?
             .checked_add(1)
             .ok_or(Error("RESOURCE_LIMIT"))?;
@@ -1387,10 +1387,8 @@ impl Store<'_> {
     ) -> Result<Value, Error> {
         require(&self.root, self.profile)?;
         self.artifact_owner()?;
-        validate_payload(
-            &object!({"kind":"STAGE","intent_id":intent,"data":data}),
-            self.profile,
-        )?;
+        valid_intent(intent)?;
+        validate_data(Some("STAGE"), &data, self.profile)?;
         let source_intent = model::text(&data["source_intent"])?;
         let source = read(&self.connection, self.profile, source_intent, b)?
             .ok_or(Error("OBSERVATION_SOURCE_NOT_REGISTERED"))?;
