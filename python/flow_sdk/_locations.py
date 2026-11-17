@@ -100,6 +100,34 @@ class CallLocations:
 
         sdk.Task.__call__, sdk.DAG.definition = call, definition
 
+        from .blueprint import Registry
+
+        original_instantiate = Registry.instantiate
+
+        def instantiate(registry, *args, **kwargs):
+            frame = sys._getframe(1)
+            geometry = self.geometries.get(frame.f_code.co_filename)
+            position = next(
+                islice(frame.f_code.co_positions(), frame.f_lasti // 2, None), None
+            )
+            span = geometry.span(position) if geometry is not None else None
+            try:
+                return original_instantiate(registry, *args, **kwargs)
+            except sdk.AuthoringError as error:
+                if span is not None and hasattr(error, "blueprint_origin"):
+                    self.rejection = (
+                        error,
+                        {
+                            "kind": "BLUEPRINT_EXPANSION_ERROR_V1",
+                            "origin": error.blueprint_origin,
+                            "instantiations": error.blueprint_sites,
+                            "site": span,
+                        },
+                    )
+                raise
+
+        Registry.instantiate = instantiate
+
     def entries(self, definition):
         if self.selected is None or self.selected[0] is not definition:
             return []

@@ -58,11 +58,10 @@ pub fn source_records<'a>(
             ))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    if let Some(resource) = manifest["resources"].as_array().and_then(|resources| {
-        resources
-            .iter()
-            .find(|resource| resource["path"] == YAML_SOURCE_PATH)
-    }) {
+    for (path, language) in [(YAML_SOURCE_PATH, "yaml"), (crate::blueprint::REGISTRY_RESOURCE, "json")] {
+        let Some(resource) = manifest["resources"].as_array().and_then(|resources| {
+            resources.iter().find(|resource| resource["path"] == path)
+        }) else { continue; };
         if records.len() >= 128 {
             return Err(Error("RESOURCE_LIMIT"));
         }
@@ -81,7 +80,7 @@ pub fn source_records<'a>(
             return Err(Error("PREPARED_RESOURCE_MISMATCH"));
         }
         let record =
-            crate::source::CapturedSource::snapshot_record(&bytes, "yaml", policy, limits)?;
+            crate::source::CapturedSource::snapshot_record(&bytes, language, policy, limits)?;
         let text = String::from_utf8(bytes).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
         records.push((Cow::Owned(text), record));
     }

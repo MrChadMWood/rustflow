@@ -159,7 +159,7 @@
               }
             },
             "blueprint_provenance": {
-              "type": "object"
+              "$ref": "#/$defs/BlueprintProvenance"
             },
             "component_lock_ids": {
               "type": "array",
@@ -5987,6 +5987,102 @@
     }
   ],
   "$defs": {
+    "BlueprintCallable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["module", "callable", "source_digest"],
+      "properties": {
+        "module": {"type": "string"}, "callable": {"type": "string"},
+        "source_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "BlueprintBinding": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["literal"], "properties": {"literal": {}}},
+        {"type": "object", "additionalProperties": false, "required": ["config"], "properties": {"config": {"type": "string"}}},
+        {"type": "object", "additionalProperties": false, "required": ["input"], "properties": {"input": {"type": "string"}}},
+        {"type": "object", "additionalProperties": false, "required": ["output"], "properties": {
+          "output": {"type": "array", "minItems": 2, "items": {"type": "string"}}
+        }}
+      ]
+    },
+    "BlueprintBindings": {"type": "object", "additionalProperties": {"$ref": "#/$defs/BlueprintBinding"}},
+    "BlueprintTask": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["id", "implementation", "bindings"],
+          "properties": {"id": {"type": "string"}, "implementation": {"$ref": "#/$defs/BlueprintCallable"}, "bindings": {"$ref": "#/$defs/BlueprintBindings"}}
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["id", "component", "config", "inputs", "construction_inputs"],
+          "properties": {
+            "id": {"type": "string"}, "component": {"type": "string"}, "config": {"type": "object"},
+            "inputs": {"$ref": "#/$defs/BlueprintBindings"}, "construction_inputs": {"type": "object"}
+          }
+        }
+      ]
+    },
+    "BlueprintBuilder": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "implementation"],
+          "properties": {"kind": {"const": "python"}, "implementation": {"$ref": "#/$defs/BlueprintCallable"}}
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "tasks", "outputs"],
+          "properties": {"kind": {"const": "declarative"}, "tasks": {"type": "array", "items": {"$ref": "#/$defs/BlueprintTask"}}, "outputs": {"$ref": "#/$defs/BlueprintBindings"}}
+        }
+      ]
+    },
+    "BlueprintManifest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["namespace", "name", "version", "interface_version", "documentation", "config_schema", "inputs", "outputs", "construction_inputs", "builder", "validators", "input_contracts", "output_contracts"],
+      "properties": {
+        "namespace": {"type": "string"}, "name": {"type": "string"}, "version": {"type": "string"},
+        "interface_version": {"const": 1}, "documentation": {"type": "string"},
+        "config_schema": {"anyOf": [{"type": "object"}, {"type": "boolean"}]},
+        "inputs": {"type": "array", "items": {"type": "string"}},
+        "outputs": {"type": "array", "items": {"type": "string"}},
+        "construction_inputs": {"type": "array", "items": {"type": "string"}},
+        "builder": {"$ref": "#/$defs/BlueprintBuilder"}, "validators": {"type": "array", "items": {"$ref": "#/$defs/BlueprintCallable"}},
+        "input_contracts": {"type": "array", "items": {"$ref": "#/$defs/OutputContract"}},
+        "output_contracts": {"type": "array", "items": {"$ref": "#/$defs/OutputContract"}}
+      }
+    },
+    "BlueprintOutputReference": {
+      "type": "object", "additionalProperties": false, "required": ["task_path", "output_name"],
+      "properties": {"task_path": {"type": "string"}, "output_name": {"type": "string"}}
+    },
+    "BlueprintInput": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "value"], "properties": {"kind": {"const": "literal"}, "value": {"$ref": "#/$defs/Value"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "task_path", "output_name"], "properties": {
+          "kind": {"const": "output"}, "task_path": {"type": "string"}, "output_name": {"type": "string"}
+        }}
+      ]
+    },
+    "BlueprintInstance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["coordinate", "path", "manifest", "config", "inputs", "exports", "construction_inputs", "task_paths", "validation_results"],
+      "properties": {
+        "coordinate": {"type": "string"}, "path": {"type": "string"}, "manifest": {"$ref": "#/$defs/BlueprintManifest"},
+        "config": {"type": "object"}, "construction_inputs": {"type": "object"},
+        "inputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/BlueprintInput"}},
+        "exports": {"type": "object", "additionalProperties": {"$ref": "#/$defs/BlueprintOutputReference"}},
+        "task_paths": {"type": "array", "items": {"type": "string"}},
+        "validation_results": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["validator", "status"],
+          "properties": {"validator": {"$ref": "#/$defs/BlueprintCallable"}, "status": {"enum": ["NOT_RUN", "PASS", "FAIL"]}}
+        }}
+      }
+    },
+    "BlueprintProvenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format_version", "source_id", "environment_id", "approval_id", "instances"],
+      "properties": {
+        "format_version": {"const": 1}, "source_id": {"type": "string"}, "environment_id": {"type": "string"},
+        "approval_id": {"type": "string"}, "instances": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/BlueprintInstance"}}
+      }
+    },
     "Value": {
       "oneOf": [
         {

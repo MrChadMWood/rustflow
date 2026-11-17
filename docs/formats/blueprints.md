@@ -9,7 +9,10 @@ does not designate a supported release profile.
 `flow_sdk.blueprint.Registry` accepts a finite list of local manifests. A manifest
 declares `namespace`, `name`, `version`, `interface_version` (1), `documentation`,
 `config_schema`, named `inputs`, named `outputs`, named `construction_inputs`,
-`builder`, and `validators`. Unknown fields reject. Registrations are atomic;
+`builder`, `validators`, `input_contracts`, and `output_contracts`. Each named port
+contract specifies `name`, `optional`, `codec` (`json` or `file`), `codec_version`
+(`"1"`), `schema_id` (null), and `managed` (true), matching native task ports.
+Unknown fields reject. Registrations are atomic;
 duplicate coordinates reject even when their content agrees. Inspection returns
 detached data, `builder: NOT_RUN`, and `NOT_RUN` for each custom validator, without
 importing project modules.
@@ -76,21 +79,46 @@ Configuration parsing uses the existing parser allowance. Schema validation
 continues with `min(parser_remaining, schema_work)`, matching the existing
 frontend phase model. Across configuration instances, conservative equal shares
 bound the sum of these allowances; unused work is not renewed or transferred.
-This covers the configuration-validation loop, not every surrounding capture,
-normalization, historical reader, or SDK operation. Whole-path blueprint
-work/depth coverage is still an outstanding implementation obligation.
+This covers the configuration-validation loop. Native-selected blueprint work
+and depth also bound SDK expansion; failed expansions roll back graph state but
+do not refund work. Native proof-shape and path-depth validation are separate
+bounded checks. These are scoped bounds, not a whole-process memory measurement.
 
 Stores containing this meaning require `blueprint-provenance:1`. Older readers
 must refuse unsupported semantic capabilities. Existing empty-reference
 definitions do not acquire blueprint validation authority.
 
+## Inspection, diagnostics and invalidation
+
+Use `flow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile
+--intent SOURCE_COMMAND_ID --json --blueprint-provenance` for retained manifests,
+subjects, exported task ports and validator results. This works after project
+source removal. The report explicitly says `execution_authorized: false` and
+`authorization_scope: HISTORICAL_CONSTRUCTION_ONLY`.
+
+Nested binding failures retain the original captured registry field pointer and
+instantiation chain. YAML call-site spans require preparation with
+`source_locations=True`. Native readers regenerate the diagnostic from captured
+bytes; inspection does not import the project or rerun validators.
+
+Changed implementation bytes under unchanged coordinates refuse with
+`BLUEPRINT_LOCK_MISMATCH`. Required validation failure refuses with
+`BLUEPRINT_REQUIRED_VALIDATION_BLOCKED`; expired generation authorization refuses
+with `STALE_BLUEPRINT_VALIDATION_AUTHORIZATION`. Prepare changed bytes and obtain
+new explicit construction authorization and successful validation before use.
+Old historical PASS remains historical evidence, not renewed execution authority.
+
 ## Current evidence and remaining contract work
 
 `ownlogs/management-20261111/blueprint-locks01/` retains development runs and failed
-controls. `functional09.log` records 52 passing tests, including both forms from
-both frontends, mixed assembly, four-task native execution, source-free cold
-inspection, changed-code lock refusal and the failed-validator construction gate.
-It also covers affected branch/handler/authoring-budget regressions.
-Complete parity, nested diagnostic spans, strengthened declarative graph joins,
-native stale/missing/forged evidence controls and independent review remain due.
+controls. `functional16.log` records 108 passing tests, including both frontends
+and forms, mixed/nested assembly, exact native outputs 2/3/4/5, cold inspection,
+diagnostic replay, lock/validator/port refusals, stale-generation admission and
+permission-delegate controls, ordinary SOURCE and branch/handler/budget regressions.
+`parity01.log` compares graph behavior across all four combinations while asserting
+that exact capture locks, observations and validator identities remain distinct.
+This is not whole semantic-identity equality or full frontend qualification.
+Independent coordinator review and composed effects-permission integration remain
+due. The broader frontend run retains one explicitly filtered inherited expectation;
+see `frontends01.log` (failure) and `frontends02.log` (filtered successor).
 LF-T012 and Q07/Q08/Q10 are not complete.

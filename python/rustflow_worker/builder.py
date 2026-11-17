@@ -464,6 +464,19 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
             if locations.rejection is not None and locations.rejection[0] is error
             else None
         )
+        if diagnostic is None and hasattr(error, "blueprint_origin"):
+            origins = module.__dict__.get("_RUSTFLOW_YAML_ORIGINS", {})
+            origin = origins.get("paths", {}).get(getattr(error, "blueprint_instance", None))
+            if origin is not None:
+                from flow_sdk._prepared import _source_id
+
+                yaml_raw = module.__dict__["_RUSTFLOW_YAML_SOURCE"].encode("utf-8")
+                diagnostic = {
+                    "kind": "BLUEPRINT_EXPANSION_ERROR_V1",
+                    "origin": error.blueprint_origin,
+                    "instantiations": error.blueprint_sites,
+                    "site": dict(origin, source_id=_source_id(yaml_raw, grant["capture_policy_id"], "yaml"), expansion_sites=[]),
+                }
         reject_authoring(channel, initial, grant, error.code, diagnostic)
         return
     mapping = {

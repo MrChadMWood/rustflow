@@ -332,9 +332,13 @@ class Registry:
                 construction_inputs,
                 _expanding.get(),
             )
-        except BaseException:
+        except BaseException as error:
             graph.__dict__.clear()
             graph.__dict__.update(saved)
+            if isinstance(error, a.AuthoringError) and hasattr(
+                error, "blueprint_origin"
+            ):
+                error.blueprint_instance = instance_id
             raise
 
     def _expand(
@@ -388,32 +392,56 @@ class Registry:
                     _expanding.reset(token)
             else:
                 references = {}
-                for declaration in builder["tasks"]:
+                for index, declaration in enumerate(builder["tasks"]):
                     _charge(1)
                     if "component" in declaration:
-                        outputs = self._expand(
-                            graph,
-                            declaration["component"],
-                            declaration["id"],
-                            declaration["config"],
-                            self._bindings(
-                                declaration["inputs"], config, inputs, references
-                            ),
-                            declaration["construction_inputs"],
-                            (*stack, coordinate),
-                        )
+                        try:
+                            outputs = self._expand(
+                                graph,
+                                declaration["component"],
+                                declaration["id"],
+                                declaration["config"],
+                                self._bindings(
+                                    declaration["inputs"],
+                                    config,
+                                    inputs,
+                                    references,
+                                    (coordinate, f"/builder/tasks/{index}/inputs"),
+                                ),
+                                declaration["construction_inputs"],
+                                (*stack, coordinate),
+                            )
+                        except a.AuthoringError as error:
+                            if hasattr(error, "blueprint_origin"):
+                                error.blueprint_sites.append(
+                                    dict(
+                                        coordinate=coordinate,
+                                        field=f"/builder/tasks/{index}/component",
+                                    )
+                                )
+                            raise
                     else:
                         task = self._function(declaration["implementation"])
                         a._require(type(task) is a.Task, "BLUEPRINT_TASK_REQUIRED")
                         bindings = self._bindings(
-                            declaration["bindings"], config, inputs, references
+                            declaration["bindings"],
+                            config,
+                            inputs,
+                            references,
+                            (coordinate, f"/builder/tasks/{index}/bindings"),
                         )
                         task = copy.copy(task)
                         task.task_id = declaration["id"]
                         result = task(**bindings)
                         outputs = {name: result.output(name) for name in task.outputs}
                     references[declaration["id"]] = outputs
-                outputs = self._bindings(builder["outputs"], config, inputs, references)
+                outputs = self._bindings(
+                    builder["outputs"],
+                    config,
+                    inputs,
+                    references,
+                    (coordinate, "/builder/outputs"),
+                )
             a._require(
                 isinstance(outputs, Mapping)
                 and set(outputs) == set(manifest["outputs"]),
@@ -466,31 +494,52 @@ class Registry:
         )
 
     @staticmethod
-    def _bindings(bindings, config, inputs, references):
+    def _bindings(bindings, config, inputs, references, origin=None):
         a._require(type(bindings) is dict)
         result = {}
         for name, binding in bindings.items():
-            a._require(
-                type(binding) is dict and len(binding) == 1, "INVALID_BLUEPRINT_BINDING"
-            )
-            if "literal" in binding:
-                result[name] = copy.deepcopy(binding["literal"])
-            elif "config" in binding:
-                a._require(binding["config"] in config, "BLUEPRINT_CONFIG_MISSING")
-                result[name] = config[binding["config"]]
-            elif "input" in binding:
-                a._require(binding["input"] in inputs, "BLUEPRINT_INPUT_MISMATCH")
-                result[name] = inputs[binding["input"]]
-            else:
-                a._require(
-                    "output" in binding
-                    and type(binding["output"]) is list
-                    and len(binding["output"]) == 2
-                )
-                task, port = binding["output"]
-                a._require(
-                    task in references and port in references[task],
-                    "BLUEPRINT_OUTPUT_MISMATCH",
-                )
-                result[name] = references[task][port]
+            try:
+                result[name] = Registry._binding(binding, config, inputs, references)
+            except a.AuthoringError as error:
+                if origin is not None and type(binding) is dict and len(binding) == 1:
+
+                    def escape(text):
+                        return text.replace("~", "~0").replace("/", "~1")
+
+                    error.blueprint_origin = dict(
+                        coordinate=origin[0],
+                        field=origin[1]
+                        + "/"
+                        + escape(name)
+                        + "/"
+                        + escape(next(iter(binding))),
+                    )
+                    error.blueprint_sites = []
+                raise
         return result
+
+    @staticmethod
+    def _binding(binding, config, inputs, references):
+        a._require(
+            type(binding) is dict and len(binding) == 1, "INVALID_BLUEPRINT_BINDING"
+        )
+        if "literal" in binding:
+            return copy.deepcopy(binding["literal"])
+        elif "config" in binding:
+            a._require(binding["config"] in config, "BLUEPRINT_CONFIG_MISSING")
+            return config[binding["config"]]
+        elif "input" in binding:
+            a._require(binding["input"] in inputs, "BLUEPRINT_INPUT_MISMATCH")
+            return inputs[binding["input"]]
+        else:
+            a._require(
+                "output" in binding
+                and type(binding["output"]) is list
+                and len(binding["output"]) == 2
+            )
+            task, port = binding["output"]
+            a._require(
+                task in references and port in references[task],
+                "BLUEPRINT_OUTPUT_MISMATCH",
+            )
+            return references[task][port]

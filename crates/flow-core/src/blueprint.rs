@@ -2,6 +2,10 @@
 use flow_model::{Error, blueprint::Provenance, profile::OperationalProfile};
 use serde_json::{Value, json};
 
+#[path = "blueprint_diagnostic.rs"]
+mod diagnostic;
+pub use diagnostic::validate as validate_diagnostic;
+
 pub fn bind(
     mut payload: Value,
     source: &str,

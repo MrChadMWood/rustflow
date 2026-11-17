@@ -1,6 +1,8 @@
 """Adversarial construction controls independent of native process fixtures."""
 
 import copy
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +25,32 @@ def state(graph):
 
 
 class BlueprintBoundaries(unittest.TestCase):
+    def test_public_registry_schema_closes_nested_manifests_and_port_contracts(self):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads(
+            (
+                Path(__file__).resolve().parents[2] / "schemas/blueprint.schema.json"
+            ).read_text()
+        )
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        original = manifests("sha256:" + "1" * 64)
+        validator.validate(original)
+        for location, field in (
+            ([], "input_contracts"),
+            (["builder", "tasks", 0], "bindings"),
+        ):
+            changed = copy.deepcopy(original)
+            selected = changed[0]
+            for segment in location:
+                selected = selected[segment]
+            del selected[field]
+            self.assertFalse(validator.is_valid(changed))
+        changed = copy.deepcopy(original)
+        changed[0]["output_contracts"][0]["unknown"] = True
+        self.assertFalse(validator.is_valid(changed))
+
     def test_python_builder_reentry_cannot_reset_recursion_stack(self):
         registry = Registry([manifests("sha256:" + "1" * 64)[1]])
 

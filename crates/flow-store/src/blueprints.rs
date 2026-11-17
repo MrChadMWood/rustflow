@@ -1,6 +1,75 @@
 //! Native joins for immutable blueprint construction and current validator trust.
 use super::*;
 
+#[cfg(test)]
+#[path = "blueprint_permission_tests.rs"]
+mod permission_tests;
+
+pub(super) fn verify_diagnostic(
+    c: &Connection,
+    p: &OperationalProfile,
+    start: &Value,
+    sequence: i64,
+    report: &Value,
+) -> Result<(), Error> {
+    if !expansion_families::capability(c, p, crate::storage_format::BLUEPRINT_PROVENANCE)? {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    let owner = OwnerStamp {
+        incarnation: start["incarnation"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .to_owned(),
+        generation: start["owner_generation"]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .ok_or(Error("CORRUPT_STORE"))?,
+    };
+    let record = context_records::read(
+        c,
+        p,
+        &owner,
+        sequence,
+        start["source_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,
+        context_records::Kind::SourceSnapshot,
+    )?;
+    let root = read_operation::operation_root(c)?;
+    let capture =
+        source_capture::read_bytes(&root, record.into_owned(c)?, p, source_capture_budget(p)?)?;
+    let code = report["code"]
+        .as_str()
+        .and_then(flow_core::authoring_diagnostic::rejection_code)
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let (expected, modules) = flow_core::blueprint::validate_diagnostic(
+        code,
+        &report["details"]["blueprint_diagnostic"],
+        &capture,
+        p,
+    )?;
+    let mut expected = expected.ok_or(Error("CORRUPT_STORE"))?;
+    expected["details"]["source_path"] = start["command"]["arguments"]["source"].clone();
+    if expected != *report {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    for module in modules {
+        let stored = context_records::read(
+            c,
+            p,
+            &owner,
+            sequence,
+            module.record()["record_id"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?,
+            context_records::Kind::SourceSnapshot,
+        )?;
+        if &*stored != module.record() {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        source_capture::read_bytes(&root, stored.into_owned(c)?, p, source_capture_budget(p)?)?;
+    }
+    Ok(())
+}
+
 impl Snapshot<'_> {
     /// Passive exact retained construction evidence, never current execution trust.
     pub fn blueprint_provenance(&self, source_command_id: &str) -> Result<Value, Error> {

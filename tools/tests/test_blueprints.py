@@ -206,7 +206,9 @@ class NativeBlueprints(unittest.TestCase):
         self.registry = self.root / "registry.json"
         self.registry.write_text(json.dumps(manifests(digest)))
 
-    def prepare(self, form="four", seed=1, yaml=False, mixed=False):
+    def prepare(
+        self, form="four", seed=1, yaml=False, mixed=False, source_locations=False
+    ):
         if yaml:
             source = self.root / "workflow.yaml"
             source.write_text(
@@ -228,6 +230,7 @@ class NativeBlueprints(unittest.TestCase):
                 profile=self.profile,
                 candidate_profile=True,
                 blueprint_registry=self.registry,
+                source_locations=source_locations,
             )
         else:
             entry = self.root / "entry.py"
@@ -424,6 +427,77 @@ class NativeBlueprints(unittest.TestCase):
         )
         self.assertFalse(self.marker.exists())
 
+    def nested_failure(self, yaml):
+        registry = json.loads(self.registry.read_text())
+        registry[0]["documentation"] = "Original é field"
+        registry[0]["builder"]["tasks"][0]["bindings"]["x"] = {"config": "missing"}
+        outer = copy.deepcopy(registry[0])
+        outer["name"] = "outer"
+        outer["builder"] = {
+            "kind": "declarative",
+            "tasks": [
+                {
+                    "id": "nested",
+                    "component": "local.four@v1",
+                    "config": {"seed": 1},
+                    "inputs": {},
+                    "construction_inputs": {},
+                }
+            ],
+            "outputs": {"result": {"output": ["nested", "result"]}},
+        }
+        self.registry.write_text(
+            json.dumps([*registry, outer], ensure_ascii=False, indent=2)
+        )
+        registry_raw = self.registry.read_bytes()
+        self.prepare("outer", yaml=yaml, source_locations=yaml)
+        entry_raw = (
+            (self.root / "workflow.yaml").read_bytes()
+            if yaml
+            else self.source.read_bytes()
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        response = json.loads(result.stdout)
+        self.assertEqual(
+            response["error"]["code"],
+            "BLUEPRINT_CONFIG_MISSING",
+            result.stdout + result.stderr,
+        )
+        spans = response["error"]["source_spans"]
+        self.assertEqual(
+            [span["role"] for span in spans],
+            ["ERROR", "INSTANTIATION", "INSTANTIATION"],
+        )
+        self.assertEqual(spans[0]["pointer"], "/0/builder/tasks/0/bindings/x/config")
+        for span, raw in zip(spans, [registry_raw, registry_raw, entry_raw]):
+            start, end = span["start_byte"], span["end_byte"]
+            self.assertTrue(0 <= start < end <= len(raw))
+            self.assertEqual(span["line"], raw[:start].count(b"\n") + 1)
+            self.assertEqual(
+                span["column"],
+                len(raw[raw.rfind(b"\n", 0, start) + 1 : start].decode("utf-8")) + 1,
+            )
+        self.assertIn(
+            b"missing", registry_raw[spans[0]["start_byte"] : spans[0]["end_byte"]]
+        )
+        self.assertIn(
+            b"local.four@v1",
+            registry_raw[spans[1]["start_byte"] : spans[1]["end_byte"]],
+        )
+        self.source.unlink()
+        self.tasks.unlink()
+        self.registry.unlink()
+        inspected = self.call("inspect")
+        self.assertEqual(json.loads(inspected.stdout)["error"]["source_spans"], spans)
+        self.assertFalse(self.marker.exists())
+
+    def test_nested_python_error_retains_original_field_and_instantiation_spans(self):
+        self.nested_failure(False)
+
+    def test_nested_yaml_error_retains_original_field_and_instantiation_spans(self):
+        self.nested_failure(True)
+
     def test_mixed_ordinary_task_and_component_share_native_graph(self):
         for index, yaml in enumerate((False, True)):
             with self.subTest(yaml=yaml):
@@ -445,8 +519,80 @@ class NativeBlueprints(unittest.TestCase):
 
     def test_four_tasks_execute_and_inspect_without_project_source(self):
         self.prepare()
+        self.execute_and_inspect()
+
+    def test_yaml_python_builder_executes_exact_outputs_and_cold_inspects(self):
+        self.prepare("python_four", yaml=True)
+        self.execute_and_inspect()
+
+    def test_four_forms_share_task_graph_but_preserve_distinct_capture_locks(self):
+        definitions = []
+        for index, (form, yaml) in enumerate(
+            (
+                ("four", False),
+                ("four", True),
+                ("python_four", False),
+                ("python_four", True),
+            )
+        ):
+            self.prepare(form, yaml=yaml)
+            result = self.call("compile", intent="command:r128:" + str(index + 3) * 32)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            definitions.append(self.check_provenance(result))
+            self.source.unlink()
+        first = definitions[0]
+        for definition in definitions[1:]:
+            self.assertEqual(definition["edges"], first["edges"])
+            for task, expected in zip(definition["tasks"], first["tasks"]):
+                # Graph behavior comparison is deliberately narrower than whole
+                # semantic identity: exact captured entry bytes differ below.
+                for field in (
+                    "path",
+                    "bindings",
+                    "outputs",
+                    "control_rule",
+                    "effect_contract",
+                    "configuration",
+                    "resources",
+                    "mapping_id",
+                    "partition_policy_id",
+                    "branch_contract_id",
+                    "continuation_contract_id",
+                ):
+                    self.assertEqual(task[field], expected[field], field)
+                for field in ("kind", "module", "qualname"):
+                    self.assertEqual(
+                        task["implementation"][field], expected["implementation"][field]
+                    )
+            self.assertNotEqual(
+                definition["blueprint_provenance"]["source_id"],
+                first["blueprint_provenance"]["source_id"],
+            )
+            self.assertNotEqual(
+                definition["component_lock_ids"], first["component_lock_ids"]
+            )
+            self.assertNotEqual(
+                definition["construction_observation_ids"],
+                first["construction_observation_ids"],
+            )
+            self.assertNotEqual(
+                definition["tasks"][0]["required_validator_ids"],
+                first["tasks"][0]["required_validator_ids"],
+            )
+        self.assertFalse(self.marker.exists())
+
+    def execute_and_inspect(self):
         result = self.call()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tasks = json.loads(result.stdout)["data"]["workflow"]["tasks"]
+        for path, expected in zip(
+            ("component/inc", "component/inc_2", "component/inc_3", "component/inc_4"),
+            (2, 3, 4, 5),
+        ):
+            self.assertEqual(
+                tasks[path]["outputs"]["result"]["result"]["payload"]["value"],
+                {"tag": "int", "decimal": str(expected)},
+            )
         self.assertEqual(self.marker.read_text().splitlines(), ["task"] * 4)
         self.check_provenance(result)
         self.source.unlink()
@@ -460,6 +606,38 @@ class NativeBlueprints(unittest.TestCase):
         self.assertEqual(self.marker.read_text().splitlines(), ["task"] * 4)
 
         self.inspect_provenance()
+
+    def test_native_permission_delegate_rechecks_retained_validator_authorization(self):
+        self.prepare()
+        result = self.call()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before = self.marker.read_text()
+        checked = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--offline",
+                "-p",
+                "flow-store",
+                "--lib",
+                "blueprints::permission_tests::permission_rechecks_generation_of_exact_retained_validator_subject",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ],
+            cwd=native.ROOT,
+            env=dict(
+                os.environ,
+                RUSTFLOW_BLUEPRINT_PERMISSION_FIXTURE=str(self.workspace),
+                RUSTFLOW_BLUEPRINT_PERMISSION_PROFILE=str(self.profile),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn("1 passed", checked.stdout)
+        self.assertEqual(self.marker.read_text(), before)
 
     def check_provenance(self, result, count=4):
         reference = json.loads(result.stdout)["data"]["definition_ref"]
