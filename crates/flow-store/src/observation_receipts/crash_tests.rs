@@ -6,6 +6,41 @@ use std::collections::BTreeMap;
 
 type Tables = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
+#[test]
+fn source_and_sql_use_the_same_nonrenewing_operation() {
+    let profile = flow_model::profile::parse(
+        include_bytes!("../../../../profiles/candidates/builder-linux-dx008.json"),
+        true,
+    )
+    .unwrap();
+    let connection = Connection::open_in_memory().unwrap();
+    let operation =
+        read_operation::Operation::begin(&connection, &profile, std::time::Instant::now()).unwrap();
+    let mut source = Budget::with_shared_work(
+        &profile,
+        read_operation::scratch_meter(&connection).unwrap(),
+    )
+    .unwrap();
+    let before = read_operation::remaining_work(&connection);
+    source.bytes(65, 1).unwrap();
+    assert_eq!(before - read_operation::remaining_work(&connection), 128);
+    connection.query_row("SELECT 1", [], |_| Ok(())).unwrap();
+    assert!(read_operation::remaining_work(&connection) < before - 128);
+    let remaining = read_operation::remaining_work(&connection);
+    read_operation::step(&connection, remaining - 63).unwrap();
+    let nested =
+        read_operation::Operation::begin(&connection, &profile, std::time::Instant::now()).unwrap();
+    assert_eq!(source.work(1).unwrap_err().0, "RESOURCE_LIMIT");
+    assert_eq!(
+        nested.finish(&connection, Ok(())).unwrap_err().0,
+        "RESOURCE_LIMIT"
+    );
+    assert_eq!(
+        operation.finish(&connection, Ok(())).unwrap_err().0,
+        "RESOURCE_LIMIT"
+    );
+}
+
 struct Control {
     phase: String,
     marker: std::path::PathBuf,

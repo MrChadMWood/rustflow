@@ -14,13 +14,13 @@ pub fn bundle_digest() -> String {
     identity::blob_digest(BUNDLE)
 }
 
-/// Shared finite source/owned-memory admission. One source work unit bounds 64
-/// byte-visits (rounded UP) or one fixed filesystem/metadata operation. Store
-/// record proofs charge byte-visits directly to the enclosing native operation's
-/// existing parser_work/deadline meter together with SQLite VM instructions.
-/// Neither allowance is renewed per record, frame, query or nested proof.
+/// Source ceilings and monotone owned-memory admission. In a native invocation,
+/// every source work unit additionally debits 64 units from the caller's existing
+/// SQL/store-proof meter. Thus source work is a sublimit, not a second entitlement.
+/// Standalone model tests can use `new`; native consumers use `with_shared_work`.
 pub struct Budget {
     remaining: usize,
+    shared_work: Option<std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>>,
     memory: usize,
     staged: usize,
     descriptors: usize,
@@ -31,6 +31,7 @@ impl Budget {
     pub fn new(p: &OperationalProfile) -> Result<Self, Error> {
         Ok(Self {
             remaining: p.limit("observation_invocation_work")?,
+            shared_work: None,
             memory: p.limit("parser_memory_bytes")?,
             staged: p.limit("observation_staging_bytes")?,
             descriptors: p.limit("live_descriptors")?,
@@ -40,7 +41,18 @@ impl Budget {
             limits: p.limits,
         })
     }
+    pub fn with_shared_work(
+        p: &OperationalProfile,
+        meter: std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>,
+    ) -> Result<Self, Error> {
+        let mut budget = Self::new(p)?;
+        budget.shared_work = Some(meter);
+        Ok(budget)
+    }
     pub fn work(&mut self, units: usize) -> Result<(), Error> {
+        if let Some(meter) = &self.shared_work {
+            meter(units.checked_mul(64).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        }
         let next = self.remaining.checked_sub(units);
         self.remaining = next.unwrap_or(0);
         next.map(|_| ()).ok_or(Error("RESOURCE_LIMIT"))

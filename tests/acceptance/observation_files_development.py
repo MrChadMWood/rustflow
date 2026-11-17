@@ -214,6 +214,10 @@ class LocalObservation(unittest.TestCase):
             "missing-record": ("DELETE FROM records WHERE record_id=?", (receipt["receipt"]["record_id"],)),
             "orphan-primary-projection": ("INSERT INTO read_projection_versions SELECT projection_name,projection_version,entity_key||'-orphan',valid_from,valid_to,tombstone,body,body_digest FROM read_projection_versions WHERE projection_name='observation-v1' AND entity_key=?", (intent,)),
             "orphan-key-projection": ("INSERT INTO read_projection_versions SELECT projection_name,projection_version,entity_key||'-orphan',valid_from,valid_to,tombstone,body,body_digest FROM read_projection_versions WHERE projection_name='observation-key-v2' AND valid_from=?", (birth + 1,)),
+            "superseded-key-projection": ("UPDATE read_projection_versions SET valid_to=valid_from+1 WHERE projection_name='observation-key-v2' AND valid_from=?", (birth + 1,)),
+            "wrong-key-projection-version": ("UPDATE read_projection_versions SET projection_version='1' WHERE projection_name='observation-key-v2' AND valid_from=?", (birth + 1,)),
+            "malformed-primary-json": ("UPDATE facts SET canonical_body=CAST('{bad' AS BLOB) WHERE sequence=?", (birth,)),
+            "extra-key-fact": ("INSERT INTO facts SELECT sequence+1000,incarnation,owner_generation,entity_id,kind,canonical_body,body_digest,causal_sequence,wall_utc FROM facts WHERE sequence=?", (birth + 1,)),
         }
         for name, (sql, args) in mutations.items():
             with self.subTest(name=name):
@@ -226,6 +230,8 @@ class LocalObservation(unittest.TestCase):
                         connection.execute(sql, args)
                 result = self.call("inspect", expect=10)
                 self.assertEqual(result["error"]["code"], "CORRUPT_STORE")
+                missing = self.call("intent", intent="command:r128:" + "f" * 32, expect=10)
+                self.assertEqual(missing["error"]["code"], "CORRUPT_STORE")
         self.workspace = original
         self.assertEqual(len(self.inspect_all()["receipts"]), 1)
 
@@ -260,6 +266,55 @@ class LocalObservation(unittest.TestCase):
             self.call("replay", intent=intent, cursor=scan, index=index, directory=self.source)
         self.assertEqual(self.call("compare", left=ids[0], right=ids[1])["data"]["status"], "CONFLICT")
         self.assertEqual([r["raw_event_utf8"].encode() for r in self.inspect_all()["receipts"]], [first, second])
+
+    def test_malformed_changed_and_unknown_schema_durable_outcomes(self):
+        # Separate fresh invocations/fixtures retain each failed producer version;
+        # a valid later candidate must remain usable in the same frozen scan.
+        for mode in ("malformed-list", "malformed-event", "unknown-schema", "changed-list"):
+            with self.subTest(mode=mode):
+                case = LocalObservation()
+                case.setUp()
+                if mode == "malformed-list":
+                    (case.source / "a.rf-list.json").write_bytes(b'{"invalid":')
+                else:
+                    event = b'{"invalid":' if mode == "malformed-event" else case.event
+                    if mode == "unknown-schema":
+                        event = event.replace(b"urn:rustflow:openlineage:run-event-dev:1", b"urn:unknown")
+                    case.publish("a", event)
+                case.publish("b")
+                case.initialize()
+                scan, _ = case.scan()
+                if mode == "changed-list":
+                    path = case.source / "a.rf-list.json"
+                    path.write_bytes(path.read_bytes() + b"\n")
+                intent = case.intent()
+                result = case.call("replay", intent=intent, cursor=scan, index=0,
+                                   directory=case.source, expect=2)
+                expected = "CHANGED" if mode == "changed-list" else "CORRUPT"
+                self.assertEqual(result["error"]["code"], "OBSERVATION_SOURCE_" + expected)
+                outcome = case.call("intent", intent=intent)["data"]["record"]["payload"]["data"]
+                self.assertEqual(outcome["status"], expected)
+                self.assertIsNone(outcome["empty_list"])
+                self.assertEqual(outcome["receipt_intents"], [])
+                case.call("replay", intent=case.intent(), cursor=scan, index=1, directory=case.source)
+                case.source.rename(case.root / "source-offline")
+                retry = case.call("replay", intent=intent, cursor=scan, index=0,
+                                  directory=case.source, expect=2)
+                self.assertEqual(retry["error"]["code"], result["error"]["code"])
+                self.assertEqual(len(case.inspect_all()["receipts"]), 1)
+
+    def test_oversized_candidate_does_not_renew_budget_or_store_raw_outcome(self):
+        (self.source / "a.rf-list.json").write_bytes(b"x" * 1025)
+        self.publish("b")
+        self.initialize()
+        scan, _ = self.scan()
+        intent = self.intent()
+        result = self.call("replay", intent=intent, cursor=scan, index=0, directory=self.source, expect=8)
+        self.assertEqual(result["error"]["code"], "RESOURCE_LIMIT")
+        missing = self.call("intent", intent=intent, expect=2)
+        self.assertEqual(missing["error"]["code"], "OBSERVATION_INTENT_MISSING")
+        self.call("replay", intent=self.intent(), cursor=scan, index=1, directory=self.source)
+        self.assertEqual(len(self.inspect_all()["receipts"]), 1)
 
 
 if __name__ == "__main__":

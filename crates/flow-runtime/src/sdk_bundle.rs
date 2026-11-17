@@ -45,12 +45,12 @@ const SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../../../python/flow_sdk/client.py"),
     ),
     (
-        "flow_sdk/prepare.py",
-        include_bytes!("../../../python/flow_sdk/prepare.py"),
-    ),
-    (
         "flow_sdk/observations.py",
         include_bytes!("../../../python/flow_sdk/observations.py"),
+    ),
+    (
+        "flow_sdk/prepare.py",
+        include_bytes!("../../../python/flow_sdk/prepare.py"),
     ),
 ];
 

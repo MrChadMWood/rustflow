@@ -85,14 +85,29 @@ including late low-sorting names. Directory EOF is always UNKNOWN/INCOMPLETE,
 never permanent absence. The queue freezes candidate file witnesses, not mutable
 pathnames as authoritative objects.
 
-The composed invocation has nonrenewing source and native-store allowances.
-Source work units cover 64 byte-visits (rounded up) or one fixed metadata operation.
-Stored-record proof byte-visits charge directly to the existing native read-operation
-meter alongside SQLite VM work, preserving the declared traversal passes. Nested
-queries, records and frames create no fresh allowance. Memory reservations remain
-shared and monotone, including 128 bytes per raw structural byte plus fixed buffers.
-Native deadlines and transaction limits remain additional gates. This explicit
-accounting-model change requires independent review; numerical profiles are unchanged.
+The invocation uses one existing native read-operation work/deadline authority.
+Source work has an additional `observation_invocation_work` sublimit: each source
+unit debits **64 units from the same native meter**, through its existing shared
+callback. Byte visits round up to source units; each fixed filesystem operation is
+conservatively also charged 64 native units. Stored proofs charge byte visits directly
+and each SQLite VM step charges one native unit. With W=`parser_work` and S equal to
+the sum of rounded source units, the admitted bound is `64*S + native visits + SQL
+steps + existing native-reader charges <= W`; additionally S cannot exceed its source
+sublimit. A nested operation inherits remaining work and its failure latch. Neither
+queries, frames nor captures create or renew W. Separate parser per-document limits
+are subordinate structural ceilings, not extra work entitlements.
+
+Owned-memory reservations are monotone across source capture, parser trees, retained
+proofs, managed bytes and transaction encodings. A raw structured-byte reservation
+uses 128 bytes per byte plus fixed buffers; owned memo outputs reserve the complete
+authenticated envelope at that factor **before** copying, including embedded earlier
+proofs. Validation-only older references borrow the existing authenticated memo
+instead of materializing another tree. Key selection uses native row metadata, not
+JSON extraction from unadmitted key bodies; independent forward/reverse fact/projection
+checks run first. Primary JSON validity/key expansion is bounded before traversal.
+These are conservative requested/owned-representation bounds, not process RSS or an
+OS bound on SQLite/page-cache or synchronous IO. Native deadlines, SQLite limits and
+transaction limits remain additional gates. Numerical profiles are unchanged.
 No OS-enforced hard wall-time guarantee follows from
 synchronous local file IO. The initial numerical profiles are unchanged.
 
@@ -154,7 +169,15 @@ table against its pretransaction state. Test seams are absent from normal binari
 Retained build08 provides an actual matched-v1 positive and required-v2 rejection.
 Native retention controls protect observation roots and report UNAVAILABLE in an
 authenticated test-only DELETING recovery state while physical bytes still exist.
-These source-bound checks do not establish complete corruption/cross-reference,
-retention recovery, compatibility or credentialed-producer coverage. Independent
-review and whole-task acceptance remain outstanding. Preserve exact build/test
-bindings and failures in implementation-result; no merge/task completion is claimed.
+Resealed negative copies synchronize record IDs, intent request/receipt digests,
+primary facts/projections and key-fact bodies before challenging native source,
+scan, seal, qualified identity and progress relationships. Native trusted ordinary
+Python receives a private credential grant, publishes harmless lineage and returns
+a useful declared result under TRUSTED_PYTHON_V1. The restrictive neighbor runs the
+task but records FAILED/no committed output; it is not an external-write sandbox.
+Credential values and their hashes are checked absent from retained artifacts.
+
+These are selected local development controls, not whole-task/profile/platform
+qualification. Independent review and whole-task acceptance remain outstanding.
+Preserve exact build/test bindings and failures in implementation-result; no
+merge/task completion or default-profile qualification is claimed.

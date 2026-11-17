@@ -287,6 +287,29 @@ fn read(
     intent: &str,
     b: &mut Budget,
 ) -> Result<Option<Value>, Error> {
+    read_shared(c, p, intent, b)?
+        .map(|value| owned_proof(c, value, b))
+        .transpose()
+}
+fn owned_proof(
+    c: &Connection,
+    value: read_operation::ReadValue,
+    b: &mut Budget,
+) -> Result<Value, Error> {
+    b.memory(
+        value
+            .encoded_bytes()?
+            .checked_mul(128)
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    value.into_owned(c)
+}
+fn read_shared(
+    c: &Connection,
+    p: &OperationalProfile,
+    intent: &str,
+    b: &mut Budget,
+) -> Result<Option<read_operation::ReadValue>, Error> {
     valid_intent(intent)?;
     let name = format!(
         "observation:{}:{}:{}",
@@ -294,7 +317,7 @@ fn read(
         c.total_changes(),
         intent
     );
-    read_operation::memo(c, &name, || {
+    read_operation::memo_shared(c, &name, || {
         read_uncached(c, p, intent, b).map_err(|error| match error.0 {
             "RESOURCE_LIMIT" | "ARTIFACT_DEADLINE" | "STORAGE_IO" | "INTENT_COLLISION"
             | "CORRUPT_STORE" => error,
@@ -483,7 +506,7 @@ fn read_uncached(
         {
             return Err(Error("CORRUPT_STORE"));
         }
-        result["stage"] = stage;
+        result["stage"] = owned_proof(c, stage, b)?;
     }
     if payload["kind"] == "ALIAS" {
         let target = older(
@@ -554,7 +577,7 @@ fn read_uncached(
                 return Err(Error("CORRUPT_STORE"));
             }
         }
-        result["target"] = target;
+        result["target"] = owned_proof(c, target, b)?;
     }
     if payload["kind"] == "OUTCOME" {
         let d = &payload["data"];
@@ -682,7 +705,21 @@ fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> 
     if size < 0 || max < 0 || max as u64 > p.limits.bytes as u64 {
         return Err(Error("RESOURCE_LIMIT"));
     }
-    native_bytes(c, size as usize, 3)?;
+    b.memory(
+        (max as usize)
+            .checked_mul(128)
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    // Two primary-body comparisons (both operands) plus JSON validity and one
+    // materialized key expansion: at most six primary-byte visits.
+    native_bytes(c, size as usize, 6)?;
+    let malformed: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE kind='OBSERVATION_V1' AND NOT json_valid(CAST(canonical_body AS TEXT)))",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if malformed {
+        return Err(Error("CORRUPT_STORE"));
+    }
     let bad:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.operation='observation_v1' AND i.committed_sequence=f.sequence WHERE r.domain='observation' AND (f.sequence IS NULL OR i.intent_id IS NULL)) OR EXISTS(SELECT 1 FROM intents i LEFT JOIN facts f ON f.sequence=i.committed_sequence AND f.entity_id=i.intent_id AND f.kind='OBSERVATION_V1' WHERE i.operation='observation_v1' AND f.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts f LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.committed_sequence=f.sequence AND i.operation='observation_v1' LEFT JOIN records r ON r.created_sequence=f.sequence AND r.domain='observation' LEFT JOIN read_projection_versions v ON v.projection_name='observation-v1' AND v.entity_key=f.entity_id AND v.valid_from=f.sequence AND v.projection_version='1' AND v.valid_to IS NULL AND v.tombstone=0 WHERE f.kind='OBSERVATION_V1' AND (i.intent_id IS NULL OR r.record_id IS NULL OR v.entity_key IS NULL OR f.canonical_body!=i.receipt_body OR f.body_digest!=i.receipt_digest OR f.canonical_body!=v.body OR f.body_digest!=v.body_digest))",[],|r|r.get(0)).map_err(db_error)?;
     if bad {
         return Err(Error("CORRUPT_STORE"));
@@ -696,12 +733,27 @@ fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> 
     if orphan {
         return Err(Error("CORRUPT_STORE"));
     }
+    let (key_total, key_max): (i64, i64) = c.query_row(
+        "SELECT coalesce(sum(n),0),coalesce(max(n),0) FROM (SELECT length(canonical_body)+length(body_digest) n FROM facts WHERE kind='OBSERVATION_KEY_V2' UNION ALL SELECT length(body)+length(body_digest) FROM read_projection_versions WHERE projection_name='observation-key-v2')",
+        [], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).map_err(db_error)?;
+    if key_total < 0 || key_max < 0 || key_max as u64 > p.limits.bytes as u64 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    native_bytes(c, key_total as usize, 1)?;
     b.memory(
-        (max as usize)
+        (key_max as usize)
             .checked_mul(128)
             .ok_or(Error("RESOURCE_LIMIT"))?,
     )?;
-    let missing:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM facts f,json_each(CAST(f.canonical_body AS TEXT),'$.lookup_keys') k LEFT JOIN facts x ON x.sequence=f.sequence+CAST(k.key AS INTEGER)+1 AND x.kind='OBSERVATION_KEY_V2' AND x.entity_id=k.value AND x.causal_sequence=f.sequence WHERE f.kind='OBSERVATION_V1' AND x.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts x LEFT JOIN facts f ON f.sequence=x.causal_sequence AND f.kind='OBSERVATION_V1' WHERE x.kind='OBSERVATION_KEY_V2' AND f.sequence IS NULL)",[],|r|r.get(0)).map_err(db_error)?;
+    let bad_keys: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts k LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN read_projection_versions v ON v.projection_name='observation-key-v2' AND v.projection_version='2' AND v.entity_key=k.entity_id||':'||f.entity_id AND v.valid_from=k.sequence AND v.valid_to IS NULL AND v.tombstone=0 WHERE k.kind='OBSERVATION_KEY_V2' AND (f.sequence IS NULL OR v.entity_key IS NULL OR v.body!=k.canonical_body OR v.body_digest!=k.body_digest)) OR EXISTS(SELECT 1 FROM read_projection_versions v LEFT JOIN facts k ON k.sequence=v.valid_from AND k.kind='OBSERVATION_KEY_V2' LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' WHERE v.projection_name='observation-key-v2' AND (k.sequence IS NULL OR f.sequence IS NULL OR v.entity_key!=k.entity_id||':'||f.entity_id OR v.projection_version!='2' OR v.valid_to IS NOT NULL OR v.tombstone!=0))",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if bad_keys {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let missing:bool=c.query_row("WITH expected AS MATERIALIZED (SELECT f.sequence birth,f.sequence+CAST(k.key AS INTEGER)+1 sequence,k.value entity FROM facts f,json_each(CAST(f.canonical_body AS TEXT),'$.lookup_keys') k WHERE f.kind='OBSERVATION_V1') SELECT EXISTS(SELECT 1 FROM expected e LEFT JOIN facts x ON x.sequence=e.sequence AND x.kind='OBSERVATION_KEY_V2' AND x.entity_id=e.entity AND x.causal_sequence=e.birth WHERE x.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts x LEFT JOIN expected e ON e.sequence=x.sequence AND e.entity=x.entity_id AND e.birth=x.causal_sequence WHERE x.kind='OBSERVATION_KEY_V2' AND e.sequence IS NULL)",[],|r|r.get(0)).map_err(db_error)?;
     if missing {
         Err(Error("CORRUPT_STORE"))
     } else {
@@ -722,7 +774,10 @@ fn selected(
     // Exact-key native fact index plus independent projection union. The global
     // metadata/primary-key membership proof ran once at invocation entry.
     let encoded = canonical(&object!(keys), p)?;
-    let mut q=c.prepare("WITH hits AS MATERIALIZED (SELECT json_extract(CAST(canonical_body AS TEXT),'$.intent_id') intent,causal_sequence birth,sequence row_sequence,entity_id key,entity_id row_entity,0 projection FROM facts WHERE kind='OBSERVATION_KEY_V2' AND entity_id IN (SELECT value FROM json_each(?1)) UNION SELECT json_extract(CAST(v.body AS TEXT),'$.intent_id'),CAST(json_extract(CAST(v.body AS TEXT),'$.birth') AS INTEGER),v.valid_from,json_extract(CAST(v.body AS TEXT),'$.key'),v.entity_key,1 FROM read_projection_versions v JOIN json_each(?1) k ON v.entity_key>=k.value||':' AND v.entity_key<k.value||';' WHERE v.projection_name='observation-key-v2' AND v.projection_version='2'), births AS (SELECT DISTINCT birth FROM hits WHERE birth>?2 ORDER BY birth LIMIT ?3) SELECT intent,birth,row_sequence,key,row_entity,projection FROM hits WHERE birth IN (SELECT birth FROM births) ORDER BY birth,row_sequence,key LIMIT ?4").map_err(db_error)?;
+    // Candidate enumeration uses bounded metadata, never JSON extraction from an
+    // unadmitted key/projection body. The global independent reverse checks make
+    // missing join partners corruption; read() authenticates each actual body.
+    let mut q=c.prepare("WITH hits AS MATERIALIZED (SELECT f.entity_id intent,k.causal_sequence birth,k.sequence row_sequence,k.entity_id key,k.entity_id row_entity,0 projection FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id IN (SELECT value FROM json_each(?1)) UNION SELECT f.entity_id,k.causal_sequence,v.valid_from,k.entity_id,v.entity_key,1 FROM read_projection_versions v JOIN json_each(?1) requested ON v.entity_key>=requested.value||':' AND v.entity_key<requested.value||';' JOIN facts k ON k.sequence=v.valid_from JOIN facts f ON f.sequence=k.causal_sequence WHERE v.projection_name='observation-key-v2' AND v.projection_version='2'), births AS (SELECT DISTINCT birth FROM hits WHERE birth>?2 ORDER BY birth LIMIT ?3) SELECT intent,birth,row_sequence,key,row_entity,projection FROM hits WHERE birth IN (SELECT birth FROM births) ORDER BY birth,row_sequence,key LIMIT ?4").map_err(db_error)?;
     let mut rows = q
         .query(params![
             encoded,
@@ -807,14 +862,14 @@ fn older(
     birth: i64,
     kind: &str,
     b: &mut Budget,
-) -> Result<Value, Error> {
+) -> Result<read_operation::ReadValue, Error> {
     // Check birth before recursion; corrupt forward/cyclic references cannot
     // build a recursive proof or borrow authority from a later cut.
     let sequence:Option<i64>=c.query_row("SELECT committed_sequence FROM intents WHERE intent_id=?1 AND operation='observation_v1'",[intent],|r|r.get(0)).optional().map_err(db_error)?;
     if !sequence.is_some_and(|s| s > 0 && s < birth) {
         return Err(Error("CORRUPT_STORE"));
     }
-    let value = read(c, p, intent, b)?.ok_or(Error("CORRUPT_STORE"))?;
+    let value = read_shared(c, p, intent, b)?.ok_or(Error("CORRUPT_STORE"))?;
     if value["record"]["payload"]["kind"] != kind {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -1107,7 +1162,10 @@ impl Store<'_> {
             &self.root,
             std::time::Instant::now(),
         )?;
-        let mut b = Budget::new(self.profile)?;
+        let mut b = Budget::with_shared_work(
+            self.profile,
+            read_operation::scratch_meter(&self.connection)?,
+        )?;
         journal_structure(&self.connection, self.profile, &mut b)?;
         let result = f(self, &mut b);
         operation.finish(&self.connection, result)
@@ -1579,7 +1637,10 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut budget = Budget::new(self.profile)?;
+            let mut budget = Budget::with_shared_work(
+                self.profile,
+                read_operation::scratch_meter(&self.connection)?,
+            )?;
             journal_structure(&self.connection, self.profile, &mut budget)?;
             let value = read(&self.connection, self.profile, intent, &mut budget)?
                 .ok_or(Error("OBSERVATION_INTENT_MISSING"))?;
@@ -1594,7 +1655,10 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut b = Budget::new(self.profile)?;
+            let mut b = Budget::with_shared_work(
+                self.profile,
+                read_operation::scratch_meter(&self.connection)?,
+            )?;
             journal_structure(&self.connection, self.profile, &mut b)?;
             let cut = publication::cut(&self.connection)?;
             let incarnation = state(&self.connection)?["incarnation"].clone();
@@ -1671,7 +1735,10 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut b = Budget::new(self.profile)?;
+            let mut b = Budget::with_shared_work(
+                self.profile,
+                read_operation::scratch_meter(&self.connection)?,
+            )?;
             journal_structure(&self.connection, self.profile, &mut b)?;
             let a = read(&self.connection, self.profile, left, &mut b)?
                 .ok_or(Error("OBSERVATION_RECEIPT_MISSING"))?;
