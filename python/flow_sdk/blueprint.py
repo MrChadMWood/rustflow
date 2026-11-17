@@ -17,11 +17,28 @@ from . import authoring as a
 
 _permission = contextvars.ContextVar("blueprint_prepared_permission", default=None)
 _registry = contextvars.ContextVar("blueprint_captured_registry", default=None)
+_expanding = contextvars.ContextVar("blueprint_expanding", default=())
+_budget = contextvars.ContextVar("blueprint_budget", default=None)
 
 
 @contextmanager
-def prepared_permission(modules, registry=None):
+def prepared_permission(modules, registry=None, budget=None):
     """Bootstrap-only scope after native permission and prepared-byte checks."""
+    selected = {"depth": 32, "work": 1024}
+    if budget is not None:
+        _fields(budget, ("depth", "work"))
+        for name, text in budget.items():
+            a._require(
+                type(text) is str
+                and text.isascii()
+                and text.isdecimal()
+                and 0 < len(text) <= 20
+                and 0 < int(text) <= 2**64 - 1
+                and str(int(text)) == text,
+                "INVALID_BLUEPRINT",
+            )
+            selected[name] = int(text)
+    budget_token = _budget.set(selected)
     token = _permission.set(modules)
     registry_token = _registry.set(registry)
     try:
@@ -29,6 +46,14 @@ def prepared_permission(modules, registry=None):
     finally:
         _permission.reset(token)
         _registry.reset(registry_token)
+        _budget.reset(budget_token)
+
+
+def _charge(count):
+    budget = _budget.get()
+    if budget is not None:
+        a._require(count <= budget["work"], a._LIMIT)
+        budget["work"] -= count
 
 
 def validate_requests(definition):
@@ -45,19 +70,36 @@ def validate_requests(definition):
         manifest = request["manifest"]
         results = []
         for validator in manifest["validators"]:
+            _charge(1)
             config = copy.deepcopy(request["config"])
             inputs = copy.deepcopy(request["construction_inputs"])
             function = Registry._function(validator)
             outcome = function(config, inputs)
             a._require(type(outcome) is bool, "INVALID_BLUEPRINT_VALIDATION_RESULT")
-            a._require(config == request["config"] and inputs == request["construction_inputs"], "BLUEPRINT_VALIDATOR_MUTATION")
-            results.append(dict(validator=copy.deepcopy(validator), status="PASS" if outcome else "FAIL"))
+            a._require(
+                config == request["config"]
+                and inputs == request["construction_inputs"],
+                "BLUEPRINT_VALIDATOR_MUTATION",
+            )
+            results.append(
+                dict(
+                    validator=copy.deepcopy(validator),
+                    status="PASS" if outcome else "FAIL",
+                )
+            )
         request["validation_results"] = results
 
 
 def _json_copy(value, budget):
     # Spend the existing construction value budget before copying caller data.
-    a._value(value, budget=budget)
+    selected = _budget.get()
+    if selected is not None:
+        budget[0] = min(budget[0], selected["work"])
+    before = budget[0]
+    try:
+        a._value(value, budget=budget)
+    finally:
+        _charge(before - max(0, budget[0]))
     return copy.deepcopy(value)
 
 
@@ -74,7 +116,10 @@ def _callable(value):
     _fields(value, ("module", "callable", "source_digest"))
     a._require(
         type(value["module"]) is str
-        and all(part.isascii() and part.isidentifier() for part in value["module"].split("."))
+        and all(
+            part.isascii() and part.isidentifier()
+            for part in value["module"].split(".")
+        )
         and type(value["callable"]) is str
         and value["callable"].isascii()
         and value["callable"].isidentifier(),
@@ -120,22 +165,83 @@ class Registry:
             manifest = _json_copy(candidate, budget)
             _fields(
                 manifest,
-                ("namespace", "name", "version", "interface_version", "documentation",
-                 "config_schema", "inputs", "outputs", "builder", "validators",
-                 "construction_inputs"),
+                (
+                    "namespace",
+                    "name",
+                    "version",
+                    "interface_version",
+                    "documentation",
+                    "config_schema",
+                    "inputs",
+                    "outputs",
+                    "builder",
+                    "validators",
+                    "construction_inputs",
+                    "input_contracts",
+                    "output_contracts",
+                ),
             )
             for field in ("namespace", "name", "version"):
                 a._identifier(manifest[field])
-            a._require(type(manifest["interface_version"]) is int and manifest["interface_version"] == 1)
+                parts = (
+                    manifest[field].split(".") if field != "name" else [manifest[field]]
+                )
+                a._require(
+                    all(
+                        part and all(char.isalnum() or char in "_-" for char in part)
+                        for part in parts
+                    ),
+                    "INVALID_BLUEPRINT",
+                )
+            a._require(
+                type(manifest["interface_version"]) is int
+                and manifest["interface_version"] == 1
+            )
             a._require(type(manifest["documentation"]) is str)
             a._require(type(manifest["config_schema"]) in (dict, bool))
             for field in ("inputs", "outputs", "construction_inputs"):
                 names = manifest[field]
-                a._require(type(names) is list and all(type(name) is str for name in names))
+                a._require(
+                    type(names) is list and all(type(name) is str for name in names)
+                )
                 a._require(len(names) == len(set(names)))
                 for name in names:
                     a._identifier(name)
             a._require(type(manifest["validators"]) is list)
+            for field, names in (
+                ("input_contracts", "inputs"),
+                ("output_contracts", "outputs"),
+            ):
+                contracts = manifest[field]
+                a._require(
+                    type(contracts) is list and len(contracts) == len(manifest[names]),
+                    "INVALID_BLUEPRINT",
+                )
+                declared = set()
+                for contract in contracts:
+                    _fields(
+                        contract,
+                        (
+                            "name",
+                            "optional",
+                            "codec",
+                            "codec_version",
+                            "schema_id",
+                            "managed",
+                        ),
+                    )
+                    a._identifier(contract["name"])
+                    a._require(
+                        contract["name"] not in declared
+                        and type(contract["optional"]) is bool
+                        and contract["codec"] in ("json", "file")
+                        and contract["codec_version"] == "1"
+                        and contract["schema_id"] is None
+                        and contract["managed"] is True,
+                        "INVALID_BLUEPRINT",
+                    )
+                    declared.add(contract["name"])
+                a._require(declared == set(manifest[names]), "INVALID_BLUEPRINT")
             for validator in manifest["validators"]:
                 _callable(validator)
             builder = manifest["builder"]
@@ -146,7 +252,9 @@ class Registry:
             else:
                 _fields(builder, ("kind", "tasks", "outputs"))
                 a._require(builder["kind"] == "declarative")
-                a._require(type(builder["tasks"]) is list and type(builder["outputs"]) is dict)
+                a._require(
+                    type(builder["tasks"]) is list and type(builder["outputs"]) is dict
+                )
                 paths = set()
                 for task in builder["tasks"]:
                     a._require(type(task) is dict and "id" in task)
@@ -154,7 +262,16 @@ class Registry:
                     a._require(path not in paths, "BLUEPRINT_PATH_COLLISION")
                     paths.add(path)
                     if "component" in task:
-                        _fields(task, ("id", "component", "config", "inputs", "construction_inputs"))
+                        _fields(
+                            task,
+                            (
+                                "id",
+                                "component",
+                                "config",
+                                "inputs",
+                                "construction_inputs",
+                            ),
+                        )
                         a._require(type(task["component"]) is str)
                     else:
                         _fields(task, ("id", "implementation", "bindings"))
@@ -173,7 +290,9 @@ class Registry:
 
     @staticmethod
     def coordinate(manifest):
-        return manifest["namespace"] + "." + manifest["name"] + "@" + manifest["version"]
+        return (
+            manifest["namespace"] + "." + manifest["name"] + "@" + manifest["version"]
+        )
 
     def inspect(self, coordinate):
         """Return detached manifest data and honest static validation status."""
@@ -183,11 +302,16 @@ class Registry:
             manifest=manifest,
             manifest_digest=_digest(manifest),
             builder="NOT_RUN",
-            custom_validators=[dict(validator=item, status="NOT_RUN") for item in manifest["validators"]],
+            custom_validators=[
+                dict(validator=item, status="NOT_RUN")
+                for item in manifest["validators"]
+            ],
             execution_authorized=False,
         )
 
-    def instantiate(self, coordinate, *, instance_id, config, inputs, construction_inputs):
+    def instantiate(
+        self, coordinate, *, instance_id, config, inputs, construction_inputs
+    ):
         """Expand into the active graph; restore all graph state on rejection."""
         graph = a._active.get()
         a._require(graph is not None, "BLUEPRINT_REQUIRES_DAG")
@@ -199,24 +323,44 @@ class Registry:
             for name, value in graph.__dict__.items()
         }
         try:
-            return self._expand(graph, coordinate, instance_id, config, inputs, construction_inputs, ())
+            return self._expand(
+                graph,
+                coordinate,
+                instance_id,
+                config,
+                inputs,
+                construction_inputs,
+                _expanding.get(),
+            )
         except BaseException:
             graph.__dict__.clear()
             graph.__dict__.update(saved)
             raise
 
-    def _expand(self, graph, coordinate, instance, config, inputs, construction_inputs, stack):
+    def _expand(
+        self, graph, coordinate, instance, config, inputs, construction_inputs, stack
+    ):
         a._require(coordinate not in stack, "BLUEPRINT_RECURSION")
-        a._require(len(stack) < 32, a._LIMIT)
+        selected = _budget.get()
+        a._require(len(stack) < (selected["depth"] if selected else 32), a._LIMIT)
+        _charge(1)
         a._require(coordinate in self._manifests, "BLUEPRINT_NOT_FOUND")
         manifest = self._manifests[coordinate]
-        a._require(type(config) is dict and type(inputs) is dict and type(construction_inputs) is dict)
+        a._require(
+            type(config) is dict
+            and type(inputs) is dict
+            and type(construction_inputs) is dict
+        )
         a._require(set(inputs) == set(manifest["inputs"]), "BLUEPRINT_INPUT_MISMATCH")
-        a._require(set(construction_inputs) == set(manifest["construction_inputs"]), "BLUEPRINT_INPUT_MISMATCH")
+        a._require(
+            set(construction_inputs) == set(manifest["construction_inputs"]),
+            "BLUEPRINT_INPUT_MISMATCH",
+        )
         a._require(_permission.get() is not None, "BLUEPRINT_TRUST_REQUIRED")
         budget = [4096, 16384]
         config = _json_copy(config, budget)
         construction_inputs = _json_copy(construction_inputs, budget)
+        input_subject = {name: self._input(value) for name, value in inputs.items()}
         before = set(graph._paths)
         # These are proposals only. The native compiler must validate portable
         # schema and captured implementation locks before admitting this graph.
@@ -224,40 +368,79 @@ class Registry:
             builder = manifest["builder"]
             if builder["kind"] == "python":
                 function = self._function(builder["implementation"])
-                outputs = function(config, inputs, construction_inputs)
+                # Builder-local mutation must not rewrite the submitted subject.
+                # Output references keep their graph identity; literal input
+                # containers are detached before handing them to project code.
+                builder_inputs = {
+                    name: value
+                    if isinstance(value, a.OutputRef)
+                    else copy.deepcopy(value)
+                    for name, value in inputs.items()
+                }
+                token = _expanding.set((*stack, coordinate))
+                try:
+                    outputs = function(
+                        copy.deepcopy(config),
+                        builder_inputs,
+                        copy.deepcopy(construction_inputs),
+                    )
+                finally:
+                    _expanding.reset(token)
             else:
                 references = {}
                 for declaration in builder["tasks"]:
+                    _charge(1)
                     if "component" in declaration:
                         outputs = self._expand(
-                            graph, declaration["component"], declaration["id"],
+                            graph,
+                            declaration["component"],
+                            declaration["id"],
                             declaration["config"],
-                            self._bindings(declaration["inputs"], config, inputs, references),
-                            declaration["construction_inputs"], (*stack, coordinate),
+                            self._bindings(
+                                declaration["inputs"], config, inputs, references
+                            ),
+                            declaration["construction_inputs"],
+                            (*stack, coordinate),
                         )
                     else:
                         task = self._function(declaration["implementation"])
                         a._require(type(task) is a.Task, "BLUEPRINT_TASK_REQUIRED")
-                        bindings = self._bindings(declaration["bindings"], config, inputs, references)
+                        bindings = self._bindings(
+                            declaration["bindings"], config, inputs, references
+                        )
                         task = copy.copy(task)
                         task.task_id = declaration["id"]
                         result = task(**bindings)
                         outputs = {name: result.output(name) for name in task.outputs}
                     references[declaration["id"]] = outputs
                 outputs = self._bindings(builder["outputs"], config, inputs, references)
-            a._require(isinstance(outputs, Mapping) and set(outputs) == set(manifest["outputs"]), "BLUEPRINT_OUTPUT_MISMATCH")
+            a._require(
+                isinstance(outputs, Mapping)
+                and set(outputs) == set(manifest["outputs"]),
+                "BLUEPRINT_OUTPUT_MISMATCH",
+            )
             for result in outputs.values():
                 a._require(isinstance(result, a.OutputRef) and result._dag is graph)
                 result._validate()
             requests = list(getattr(graph, "_blueprint_instances", ()))
             a._require(len(requests) < graph._budget.nodes, a._LIMIT)
-            requests.append(dict(
-                coordinate=coordinate, path="/".join(graph._group),
-                manifest=copy.deepcopy(manifest), config=config,
-                construction_inputs=construction_inputs,
-                task_paths=sorted(graph._paths - before),
-                inputs={name: self._input(value) for name, value in inputs.items()},
-            ))
+            requests.append(
+                dict(
+                    coordinate=coordinate,
+                    path="/".join(graph._group),
+                    manifest=copy.deepcopy(manifest),
+                    config=config,
+                    construction_inputs=construction_inputs,
+                    task_paths=sorted(graph._paths - before),
+                    inputs=input_subject,
+                    exports={
+                        name: dict(
+                            task_path=value.task_path, output_name=value.output_name
+                        )
+                        for name, value in outputs.items()
+                    },
+                )
+            )
             graph._blueprint_instances = requests
             return dict(outputs)
 
@@ -265,22 +448,31 @@ class Registry:
     def _input(value):
         if isinstance(value, a.OutputRef):
             value._validate()
-            return dict(kind="output", task_path=value.task_path, output_name=value.output_name)
+            return dict(
+                kind="output", task_path=value.task_path, output_name=value.output_name
+            )
         return dict(kind="literal", value=a._value(value))
 
     @staticmethod
     def _function(descriptor):
         modules = _permission.get()
         a._require(modules is not None, "BLUEPRINT_TRUST_REQUIRED")
-        a._require(modules.get(descriptor["module"]) == descriptor["source_digest"], "BLUEPRINT_LOCK_MISMATCH")
-        return getattr(importlib.import_module(descriptor["module"]), descriptor["callable"])
+        a._require(
+            modules.get(descriptor["module"]) == descriptor["source_digest"],
+            "BLUEPRINT_LOCK_MISMATCH",
+        )
+        return getattr(
+            importlib.import_module(descriptor["module"]), descriptor["callable"]
+        )
 
     @staticmethod
     def _bindings(bindings, config, inputs, references):
         a._require(type(bindings) is dict)
         result = {}
         for name, binding in bindings.items():
-            a._require(type(binding) is dict and len(binding) == 1, "INVALID_BLUEPRINT_BINDING")
+            a._require(
+                type(binding) is dict and len(binding) == 1, "INVALID_BLUEPRINT_BINDING"
+            )
             if "literal" in binding:
                 result[name] = copy.deepcopy(binding["literal"])
             elif "config" in binding:
@@ -290,8 +482,15 @@ class Registry:
                 a._require(binding["input"] in inputs, "BLUEPRINT_INPUT_MISMATCH")
                 result[name] = inputs[binding["input"]]
             else:
-                a._require("output" in binding and type(binding["output"]) is list and len(binding["output"]) == 2)
+                a._require(
+                    "output" in binding
+                    and type(binding["output"]) is list
+                    and len(binding["output"]) == 2
+                )
                 task, port = binding["output"]
-                a._require(task in references and port in references[task], "BLUEPRINT_OUTPUT_MISMATCH")
+                a._require(
+                    task in references and port in references[task],
+                    "BLUEPRINT_OUTPUT_MISMATCH",
+                )
                 result[name] = references[task][port]
         return result

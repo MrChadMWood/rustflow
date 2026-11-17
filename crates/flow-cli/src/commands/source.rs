@@ -32,6 +32,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     let mut task_logs = false;
     let mut retain_task_logs = false;
     let mut source_locations = false;
+    let mut blueprint_provenance = false;
     while let Some(flag) = args.next() {
         if flag == "--workspace" && workspace.is_none() {
             workspace = Some(PathBuf::from(
@@ -130,6 +131,8 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             targets.push((path.to_owned(), port.map(str::to_owned)));
         } else if flag == "--source-locations" && operation == "inspect" && !source_locations {
             source_locations = true;
+        } else if flag == "--blueprint-provenance" && operation == "inspect" && !blueprint_provenance {
+            blueprint_provenance = true;
         } else if flag == "--task-logs" && matches!(operation, "run" | "inspect") && !task_logs {
             task_logs = true;
         } else if flag == "--retain-task-logs" && operation == "run" && !retain_task_logs {
@@ -160,7 +163,8 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         flow_runtime::source::open_regular(&profile.ok_or(Error("PROFILE_REQUIRED"))?)?,
         candidate,
     )?;
-    if (task_logs && retain_task_logs) || (source_locations && task_logs) {
+    if (task_logs && retain_task_logs) || (source_locations && task_logs)
+        || (blueprint_provenance && (task_logs || source_locations)) {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let invocation_policy = if let Some(path) = invocation_policy_file {
@@ -268,6 +272,12 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     // Both flags together would need two native observers. Keep one explicit
     // consumer per invocation rather than silently shrinking transient capture.
     let data = if operation == "inspect" {
+        if blueprint_provenance {
+            return Ok(Success {
+                data: snapshot.blueprint_provenance(&intent)?,
+                outcomes: command::no_domain_outcomes(),
+            });
+        }
         if source_locations {
             return Ok(Success {
                 data: snapshot.source_locations(&intent)?,

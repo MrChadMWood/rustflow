@@ -316,6 +316,7 @@ def main():
             "source_work",
             "source_bytes",
             "authoring_budget",
+            "blueprint_budget",
             "candidate_slot",
             "environment_id",
             "context",
@@ -436,7 +437,7 @@ def build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=No
         resources = [entry for entry in prepared["resources"] if entry["path"] == "rustflow-blueprints.json"]
         if resources:
             registry = json.loads(bytes.fromhex(resources[0]["hex"]), object_pairs_hook=pairs)
-    with _construction_budget(grant["authoring_budget"]), prepared_permission(modules, registry):
+    with _construction_budget(grant["authoring_budget"]), prepared_permission(modules, registry, grant["blueprint_budget"]):
         _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources)
 
 
