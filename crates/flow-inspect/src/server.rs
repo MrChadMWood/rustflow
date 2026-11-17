@@ -399,3 +399,93 @@ fn response(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        Config {
+            address: "127.0.0.1:0".parse().unwrap(),
+            lifetime: Duration::from_millis(500),
+            request_timeout: Duration::from_millis(150),
+            native_timeout: Duration::from_millis(1),
+            requests: 1,
+            limits: Limits {
+                bytes: 1024,
+                depth: 16,
+                nodes: 128,
+                integer_digits: 20,
+            },
+            response_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn rejects_nonloopback_before_binding() {
+        for address in [
+            "0.0.0.0:0",
+            "192.0.2.1:0",
+            "[::]:0",
+            "[::ffff:127.0.0.1]:0",
+            "127.0.0.2:0",
+        ] {
+            let mut config = config();
+            config.address = address.parse().unwrap();
+            assert!(matches!(
+                Server::bind(config),
+                Err(Error("LOOPBACK_REQUIRED"))
+            ));
+        }
+    }
+
+    #[test]
+    fn real_partial_header_and_body_have_absolute_deadlines_without_reader_entry() {
+        for body in [false, true] {
+            let server = Server::bind(config()).unwrap();
+            let address = server.listener.local_addr().unwrap();
+            let prefix = if body {
+                format!(
+                    "POST /query HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nX-Flow-Capability: {}\r\nContent-Length: 20\r\n\r\n{{",
+                    server.capability
+                )
+            } else {
+                "GET / HTTP/1.1\r\nHo".to_owned()
+            };
+            let started = Instant::now();
+            let thread = std::thread::spawn(move || {
+                server.run(&AtomicBool::new(false), |_, _| {
+                    panic!("partial request entered native reader")
+                })
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(prefix.as_bytes()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut response = Vec::new();
+            let _ = stream.read_to_end(&mut response);
+            thread.join().unwrap().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn expired_session_never_enters_reader_and_fixed_capability_comparison() {
+        let server = Server::bind(config()).unwrap();
+        assert!(equal_capability(&server.capability, &server.capability));
+        assert!(!equal_capability(&server.capability, ""));
+        for index in 0..64 {
+            let mut changed = server.capability.clone().into_bytes();
+            changed[index] = if changed[index] == b'0' { b'1' } else { b'0' };
+            assert!(!equal_capability(
+                &server.capability,
+                std::str::from_utf8(&changed).unwrap()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(510));
+        server
+            .run(&AtomicBool::new(false), |_, _| panic!("expired reader"))
+            .unwrap();
+    }
+}

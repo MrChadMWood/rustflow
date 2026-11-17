@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import shutil
 import subprocess
 import tempfile
 import time
@@ -65,8 +66,9 @@ def server(directory, workspace, milliseconds=10000):
     cap = directory / f"session-{port}.json"
     process = subprocess.Popen([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
         "--candidate-profile", "--bind", f"127.0.0.1:{port}", "--session-cap-file", str(cap),
-        "--session-ms", str(milliseconds), "--request-ms", "2500", "--max-requests", "1000"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        "--session-ms", str(milliseconds), "--request-ms", "2500", "--cursor-ms", "1024", "--max-requests", "1000"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, PATH="/nonexistent"))
     try:
         for _ in range(500):
             if cap.exists() and cap.stat().st_size:
@@ -107,6 +109,72 @@ def request(port, token, path="/query", data=None, method="POST", headers=None):
     return result
 
 
+def lifecycle_cases(directory, workspace):
+    before = state(workspace)
+    for address in ("0.0.0.0:8765", "192.0.2.1:8765", "localhost:8765", "[::]:8765", "127.0.0.1:0"):
+        cap = directory / "must-not-create.json"
+        result = subprocess.run([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
+            "--candidate-profile", "--bind", address, "--session-cap-file", str(cap),
+            "--session-ms", "10000", "--request-ms", "2500", "--cursor-ms", "1024", "--max-requests", "10"],
+            input=b"\n", capture_output=True, timeout=5)
+        assert result.returncode != 0 and not cap.exists()
+    with server(directory, workspace, 3000) as (port, token):
+        assert request(port, token, "/session", {})[0] == 200
+        time.sleep(3.1)
+        with socket.socket() as peer:
+            assert peer.connect_ex(("127.0.0.1", port)) != 0
+        stale = token
+    with server(directory, workspace) as (port, token):
+        assert stale != token
+        assert request(port, stale, "/session", {})[0] == 400
+        assert request(port, token, "/session", {})[0] == 200
+        def rejected_cap(path, expected):
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                other_port = probe.getsockname()[1]
+            result = subprocess.run([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
+                "--candidate-profile", "--bind", f"127.0.0.1:{other_port}", "--session-cap-file", str(path),
+                "--session-ms", "10000", "--request-ms", "2500", "--cursor-ms", "1024", "--max-requests", "10"],
+                input=b"\n", capture_output=True, timeout=5)
+            assert result.returncode != 0 and expected.encode() in result.stderr
+            assert token.encode() not in result.stderr + result.stdout
+        cap_path = directory / f"session-{port}.json"
+        original = cap_path.read_bytes()
+        rejected_cap(cap_path, "CAPABILITY_CREATE_FAILED")
+        assert cap_path.read_bytes() == original
+        rejected_cap(workspace / "must-not-create.json", "UNSAFE_CAPABILITY_PATH")
+        public = directory / "public"
+        public.mkdir(mode=0o755)
+        rejected_cap(public / "must-not-create.json", "UNSAFE_CAPABILITY_PATH")
+        link = directory / "cap-link"
+        link.symlink_to(directory, target_is_directory=True)
+        rejected_cap(link / "must-not-create.json", "UNSAFE_CAPABILITY_PATH")
+        assert not (workspace / "must-not-create.json").exists()
+        assert not (public / "must-not-create.json").exists()
+    assert_passive(before, state(workspace))
+
+
+def hostile_database_case(directory, workspace):
+    # Deliberately corrupt only a fresh owned fixture copy, never the producer
+    # workspace or retained original evidence. Native schema admission must win.
+    hostile = directory / "hostile-workspace"
+    shutil.copytree(workspace, hostile)
+    with sqlite3.connect(hostile / "metadata.sqlite") as connection:
+        connection.execute("CREATE VIEW hostile_inspector_fixture AS SELECT 'do-not-leak-native-records'")
+    connection.close()
+    before = state(hostile)
+    with server(directory, hostile) as (port, token):
+        response = request(port, "wrong", data={"query": "summary"})
+        assert response[0] == 400 and b"do-not-leak" not in response[2]
+        assert state(hostile) == before, "unauthenticated request opened database"
+        response = json.loads(request(port, token, data={"query": "arbitrary-sql"})[2])
+        assert response == {"error": "UNSUPPORTED_QUERY"}
+        assert state(hostile) == before, "malformed typed query opened database"
+        response = json.loads(request(port, token, data={"query": "summary"})[2])
+        assert response == {"error": "UNSUPPORTED_STORE_SCHEMA"}, response
+    assert_passive(before, state(hostile))
+
+
 def tcp_cases(directory, workspace, workflow):
     before = state(workspace)
     before_oracle = oracle(workspace)
@@ -118,6 +186,10 @@ def tcp_cases(directory, workspace, workflow):
         assert request(port, token, "/session", {})[0] == 200
         result = json.loads(request(port, token, data={"query": "summary"})[2])
         assert result["data"]["workspace_id"]
+        for kind, identifier in (("workflow", workflow), ("source", "command:r128:" + "2" * 32),
+                                 ("provenance", "command:r128:" + "2" * 32), ("logs", "command:r128:" + "2" * 32)):
+            result = json.loads(request(port, token, data={"query": kind, "id": identifier})[2])
+            assert "data" in result and result["data"] is not None, (kind, result)
         for origin in (None, "null", "http://foreign.invalid", f"http://127.0.0.1:{port+1}"):
             headers = {"Content-Type": "application/json", "X-Flow-Capability": token}
             if origin is not None:
@@ -170,6 +242,11 @@ def tcp_cases(directory, workspace, workflow):
         assert status == 200 and body == HOSTILE, body
         assert headers["Content-Type"] == "application/octet-stream"
         assert headers["Content-Disposition"].startswith("attachment;")
+        for kind, identifier in (("capture", artifact["digest"]), ("retention", artifact["record_id"])):
+            result = json.loads(request(port, token, data={"query": kind, "id": identifier})[2])
+            # Default old workspace does not activate the successor retention
+            # contract. Keep that native hold; never let an HTTP read enable it.
+            assert "data" in result or result == {"error": "UNSUPPORTED_STORE_CONTRACT"}, (kind, result)
         forged = dict(artifact, digest="sha256:" + "0" * 64)
         assert json.loads(request(port, token, "/artifact", forged)[2])["error"] == "ARTIFACT_UNAVAILABLE"
         hostile_record = next(row["id"] for row in records if "flowStoredXss" in json.dumps(row["detail"]))
@@ -180,7 +257,12 @@ def tcp_cases(directory, workspace, workflow):
         assert json.loads(request(port, token, data=page)[2])["error"] == "STALE_CURSOR"
         for section in ("tasks", "plan", "history", "payloads"):
             page.update(section=section, cursor=None)
-            assert "rows" in json.loads(request(port, token, data=page)[2])
+            result = json.loads(request(port, token, data=page)[2])
+            assert "rows" in result
+            if section == "tasks":
+                task_id = result["rows"][0]["detail"]["command_id"]
+                task = json.loads(request(port, token, data={"query": "task", "id": task_id})[2])
+                assert task["data"]["command_id"] == task_id
     after = state(workspace)
     (directory / "state-before.json").write_text(json.dumps(before, indent=2))
     (directory / "state-after.json").write_text(json.dumps(after, indent=2))
@@ -270,8 +352,10 @@ def main():
     workspace = directory / "workspace"
     common = ["--workspace", workspace, "--profile", PROFILE, "--candidate-profile"]
     command(directory, "init", *common, "--intent", "command:r128:" + "1" * 32)
-    result = command(directory, "run", source, *common, "--interpreter", PYTHON, "--trust-project", "--intent", "command:r128:" + "2" * 32)
+    result = command(directory, "run", source, *common, "--interpreter", PYTHON, "--trust-project", "--retain-task-logs", "--intent", "command:r128:" + "2" * 32)
     workflow = result["data"]["workflow"]["command"]["command_id"]
+    lifecycle_cases(directory, workspace)
+    hostile_database_case(directory, workspace)
     artifact, hostile_record = tcp_cases(directory, workspace, workflow)
     browser = browser_cases(directory, workspace, workflow, artifact, hostile_record)
     observation = {"fixture": str(directory), "tcp": "PASS", "browser": browser,

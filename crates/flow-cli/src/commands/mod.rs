@@ -83,7 +83,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let simple = match operation {
         "capabilities" => Some(
             object!({"passive_inspection":"IMPLEMENTED_CANDIDATE", "logical_history":"IMPLEMENTED_CANDIDATE", "metadata_workspace":"IMPLEMENTED_CANDIDATE",
-             "workflow_execution":"BUILTIN_ALL_SUCCESS_CANDIDATE", "browser_inspection":"UNAVAILABLE", "reusable_workers":"DISABLED",
+             "workflow_execution":"BUILTIN_ALL_SUCCESS_CANDIDATE", "browser_inspection":"EXPLICIT_LINUX_DEVELOPMENT_ONLY", "reusable_workers":"DISABLED",
             "legacy_import":"DISABLED", "public_format_freeze":"PENDING", "approved_profiles":[]}),
         ),
         "unknown" => return Err(Error("UNSUPPORTED_COMMAND")),

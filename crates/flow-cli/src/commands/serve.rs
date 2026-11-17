@@ -112,6 +112,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
             "--session-ms",
             "--request-ms",
             "--max-requests",
+            "--cursor-ms",
         ]
         .contains(&flag)
             || options
@@ -140,10 +141,16 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     }
     let lifetime = Duration::from_millis(number("--session-ms")?);
     let request_timeout = Duration::from_millis(number("--request-ms")?);
+    let cursor_lifetime = Duration::from_millis(number("--cursor-ms")?);
     let native_timeout = Duration::from_millis(profile.limit("reader_lifetime_ms")? as u64);
     let requests =
         usize::try_from(number("--max-requests")?).map_err(|_| Error("RESOURCE_LIMIT"))?;
-    if lifetime > Duration::from_millis(profile.limit("invocation_deadline_ms")? as u64)
+    // The explicitly requested listener has its own finite lifetime. A native
+    // query still fits the unchanged invocation and reader deadlines; otherwise
+    // the ordinary 10-second engine profile would expire during manual login.
+    if cursor_lifetime.is_zero()
+        || cursor_lifetime > lifetime
+        || request_timeout > Duration::from_millis(profile.limit("invocation_deadline_ms")? as u64)
         || requests > profile.limit("ui_rows")?
     {
         return Err(Error("RESOURCE_LIMIT"));
@@ -192,6 +199,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         workspace: &workspace,
         profile: &profile,
         cursor: None,
+        cursor_lifetime,
     };
     let result = server.run(&stop, |route, value| adapter.query(route, value));
     drop(adapter);
@@ -218,12 +226,20 @@ struct Reader<'a> {
     workspace: &'a Path,
     profile: &'a OperationalProfile,
     cursor: Option<Cursor>,
+    cursor_lifetime: Duration,
 }
 fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Error> {
     value[field]
         .as_str()
         .filter(|text| !text.is_empty())
         .ok_or(Error("INVALID_QUERY"))
+}
+fn digest_id(text: &str) -> bool {
+    text.strip_prefix("sha256:").is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 impl Reader<'_> {
     fn query(&mut self, route: &str, value: Value) -> Result<Reply, Error> {
@@ -237,13 +253,11 @@ impl Reader<'_> {
             let record_id = text(&value, "record_id")?;
             let digest = text(&value, "digest")?;
             // IDs/digests only, never a user-supplied native path.
-            if !(record_id.starts_with("result:sha256:")
-                || record_id.starts_with("source_snapshot:sha256:"))
-                || !digest.strip_prefix("sha256:").is_some_and(|s| {
-                    s.len() == 64
-                        && s.bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
+            if !record_id
+                .strip_prefix("result:")
+                .or_else(|| record_id.strip_prefix("source_snapshot:"))
+                .is_some_and(digest_id)
+                || !digest_id(digest)
             {
                 return Err(Error("INVALID_QUERY"));
             }
@@ -258,28 +272,33 @@ impl Reader<'_> {
             if record["payload"][field] != digest {
                 return Err(Error("ARTIFACT_UNAVAILABLE"));
             }
-            for index in 0..archive.payload_count() {
-                let (_, selected_digest, size, mut reader) = archive.payload(index)?;
-                if selected_digest != digest {
-                    continue;
-                }
-                let size = usize::try_from(size).map_err(|_| Error("RESOURCE_LIMIT"))?;
-                if size > self.profile.query_bytes {
-                    return Err(Error("RESOURCE_LIMIT"));
-                }
-                let mut bytes = vec![0; size];
-                reader
-                    .read_exact(&mut bytes)
-                    .map_err(|_| Error("ARTIFACT_IO"))?;
-                if reader.read(&mut [0]).map_err(|_| Error("ARTIFACT_IO"))? != 0
-                    || identity::blob_digest(&bytes) != digest
-                {
-                    return Err(Error("CORRUPT_ARTIFACT"));
-                }
-                archive.ensure_live()?;
-                return Ok(Reply::Attachment(bytes));
+            // All inventory payloads are selected above, so their native index
+            // matches the native handle list. Open only the selected bytes.
+            let index = archive.view()["payloads"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .iter()
+                .position(|entry| entry["digest"] == digest)
+                .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+            let (_, selected_digest, size, mut reader) = archive.payload(index)?;
+            if selected_digest != digest {
+                return Err(Error("CORRUPT_STORE"));
             }
-            return Err(Error("ARTIFACT_UNAVAILABLE"));
+            let size = usize::try_from(size).map_err(|_| Error("RESOURCE_LIMIT"))?;
+            if size > self.profile.query_bytes {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            let mut bytes = vec![0; size];
+            reader
+                .read_exact(&mut bytes)
+                .map_err(|_| Error("ARTIFACT_IO"))?;
+            if reader.read(&mut [0]).map_err(|_| Error("ARTIFACT_IO"))? != 0
+                || identity::blob_digest(&bytes) != digest
+            {
+                return Err(Error("CORRUPT_ARTIFACT"));
+            }
+            archive.ensure_live()?;
+            return Ok(Reply::Attachment(bytes));
         }
         let kind = text(&value, "query")?;
         match kind {
@@ -301,6 +320,9 @@ impl Reader<'_> {
         if matches!(kind, "workflow" | "task" | "source" | "logs" | "provenance")
             && !identity::is_event_id("command", id)
         {
+            return Err(Error("INVALID_QUERY"));
+        }
+        if kind == "capture" && !digest_id(id) {
             return Err(Error("INVALID_QUERY"));
         }
         let snapshot = Snapshot::open(self.workspace, self.profile)?;
@@ -354,7 +376,8 @@ impl Reader<'_> {
         let offset = prior.map_or(0, |cursor| cursor.offset);
         let expires = prior.map_or(
             Instant::now()
-                + Duration::from_millis(self.profile.limit("reader_lifetime_ms")? as u64),
+                .checked_add(self.cursor_lifetime)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
             |cursor| cursor.expires,
         );
         let archive = snapshot.archive_workflow(&workflow, false, false)?;
