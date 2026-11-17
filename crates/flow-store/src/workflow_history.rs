@@ -79,7 +79,10 @@ impl ValidatedHistory {
         observe(
             &self.workflow,
             self.evidence_cut,
-            self.completions.get(id).and_then(Option::as_ref).map(|entry| &entry.data),
+            self.completions
+                .get(id)
+                .and_then(Option::as_ref)
+                .map(|entry| &entry.data),
         );
     }
 
@@ -165,7 +168,7 @@ impl ValidatedHistory {
         {
             let id = id?;
             let (receipt, tree_bytes) =
-                if let Some(sequence) = completion_sequences(c, id, evidence_cut)?.0 {
+                if let Some(sequence) = completion_sequences(c, p, id, evidence_cut)?.0 {
                     if let Some(receipt) = dependencies.completion(id, evidence_cut)? {
                         (Some(receipt.data.clone()), receipt.tree_bytes)
                     } else {
@@ -221,6 +224,7 @@ impl ValidatedHistory {
             read_operation::step(c, std::mem::size_of::<task_completions::CompletionData>())?;
             let family = if completion_sequences(
                 c,
+                p,
                 id.as_str().ok_or(Error("CORRUPT_STORE"))?,
                 evidence_cut,
             )?
@@ -455,7 +459,10 @@ impl ValidatedHistory {
             c,
             path.len() + std::mem::size_of::<read_operation::ReadValue>(),
         )?;
-        self.tasks.get(path).map(|receipt| receipt.owned(c)).transpose()
+        self.tasks
+            .get(path)
+            .map(|receipt| receipt.owned(c))
+            .transpose()
     }
     pub(in crate::workspace) fn into_tasks(
         self,
@@ -740,7 +747,9 @@ mod controls {
         let mut families = 0;
         let profile = consumer_profile.as_deref().unwrap_or(&p);
         for (path, task) in history.tasks() {
-            let TaskReceipt::Owned(task) = task else { continue; };
+            let TaskReceipt::Owned(task) = task else {
+                continue;
+            };
             if task["kind"] == expansion_families::KIND {
                 families += 1;
                 let full = history.task(&c, profile, path).unwrap().unwrap();

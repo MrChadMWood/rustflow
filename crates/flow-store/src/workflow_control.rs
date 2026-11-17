@@ -12,6 +12,7 @@ pub(super) fn require_definition(
     definition: &Value,
 ) -> Result<(), Error> {
     declared_expansions::require_definition(c, p, definition)?;
+    workflow_branches::require_definition(c, p, definition)?;
     for task in definition["payload"]["tasks"]
         .as_array()
         .ok_or(Error("CORRUPT_STORE"))?
@@ -62,6 +63,15 @@ pub(super) fn classifications(
     if !enabled(c, p)? {
         return Ok(states);
     }
+    for (path, state) in workflow_branches::classifications(c, p, initial, canceled)? {
+        if canceled.contains_key(&path) {
+            if state != workflow::NonExecutionState::Waiting {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        } else {
+            states.push((path, state));
+        }
+    }
     let cut = publication::cut(c)?;
     for (path, id) in initial["task_commands"]
         .as_object()
@@ -73,6 +83,9 @@ pub(super) fn classifications(
             if canceled.contains_key(path) {
                 return Err(Error("CORRUPT_STORE"));
             }
+            states.retain(|(name, state)| {
+                name != path || *state != workflow::NonExecutionState::Waiting
+            });
             states.push((path.clone(), workflow::NonExecutionState::Uncertain));
         }
     }

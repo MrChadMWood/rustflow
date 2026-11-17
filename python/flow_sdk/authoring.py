@@ -904,9 +904,20 @@ def _input_window_specs(raw):
 def _trigger_rule(value):
     _require(type(value) is str and value in (
         "all_success", "all_failed", "all_done", "all_done_min_one_success", "one_failed",
-        "one_success", "one_done"
+        "one_success", "one_done", "none_failed_min_one_success"
     ))
     return value
+
+
+def _branch_contract(declaration):
+    _require(type(declaration.branch) is bool)
+    _require(not declaration.branch or (
+        "result" in declaration.outputs and declaration.outputs["result"].codec == "json"
+    ))
+    return (
+        "contract:sha256:aa5321909f6d1e9aa8d1bfe43c28dadf4583f97d0ffb30ebc839d083618e1af3"
+        if declaration.branch else None
+    )
 
 
 class Task:
@@ -930,7 +941,10 @@ class Task:
         reuse=False,
         input_windows=ABSENT,
         trigger_rule: str = "all_success",
+        branch: bool = False,
     ):
+        _require(type(branch) is bool)
+        self.branch = branch
         self.trigger_rule = _trigger_rule(trigger_rule)
         _require(
             _sync_function(function)
@@ -957,6 +971,7 @@ class Task:
         file_names = [
             name for name, spec in self.outputs.items() if spec.codec == "file"
         ]
+        _require(not branch or ("result" in self.outputs and self.outputs["result"].codec == "json"))
         _require(
             (not file_names and max_bytes is None)
             or (file_names and type(max_bytes) is int and 0 < max_bytes <= 2**63 - 1)
@@ -1046,6 +1061,7 @@ def task(
     reuse: bool = False,
     input_windows: dict[str, RequiredInputWindow] | types.EllipsisType = ABSENT,
     trigger_rule: str = "all_success",
+    branch: bool = False,
 ) -> Task | Callable[[Callable[..., Any]], Task]:
     """Declare a native-owned task with an explicit output and configuration contract."""
 
@@ -1063,6 +1079,7 @@ def task(
             outputs=outputs,
             input_windows=input_windows,
             trigger_rule=trigger_rule,
+            branch=branch,
         )
 
     return decorate(function) if function is not None else decorate
@@ -1940,6 +1957,7 @@ class DAG:
 
     def _call(self, declaration, arguments):
         _trigger_rule(declaration.trigger_rule)
+        _branch_contract(declaration)
         _require(len(self._calls) < self._budget.nodes, _LIMIT)
         key, occurrence, path = self._proposed_path(declaration, self._occurrences)
         _require(path not in self._paths and path not in self._asset_exports)
@@ -2220,7 +2238,7 @@ class DAG:
                     resources=requested_resources,
                     mapping_id=None,
                     partition_policy_id=None,
-                    branch_contract_id=None,
+                    branch_contract_id=_branch_contract(declaration),
                     continuation_contract_id=None,
                     required_validator_ids=[],
                 )
@@ -2647,10 +2665,12 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
             type(producer) is dict
             and fields
             <= set(producer)
-            <= fields | {"after", "input_windows", "trigger_rule"}
+            <= fields | {"after", "input_windows", "trigger_rule", "branch"}
         )
         if "trigger_rule" in producer:
             _trigger_rule(producer["trigger_rule"])
+        if "branch" in producer:
+            _require(type(producer["branch"]) is bool)
         path = _identifier(producer["path"], True)
         _require(path not in paths)
         paths.add(path)
@@ -2812,6 +2832,10 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
             resource_scope=_identifier(scope["resource_scope"]),
         )
         declaration = copy.copy(original)
+        if "branch" in producer:
+            _require(type(declaration) is Task)
+            declaration.branch = producer["branch"]
+            _require(not declaration.branch or ("result" in declaration.outputs and declaration.outputs["result"].codec == "json"))
         if "trigger_rule" in producer:
             _require(type(declaration) is Task)
             declaration.trigger_rule = producer["trigger_rule"]

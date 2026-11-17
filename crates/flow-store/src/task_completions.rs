@@ -778,7 +778,10 @@ fn read_uncached(
                 connection,
                 "capacity:completion_owned_continuation",
             );
-            Ok(read_operation::ReadValue::with_size_bound(body, bytes.len()))
+            Ok(read_operation::ReadValue::with_size_bound(
+                body,
+                bytes.len(),
+            ))
         },
     )
 }
@@ -808,6 +811,7 @@ fn read_uncached_with<T>(
         if fact_sequence.is_some() {
             return Err(Error("CORRUPT_STORE"));
         }
+        workflow_branches::validate_completion_absence(connection, profile, id)?;
         return Ok(None);
     };
     if fact_sequence != Some(sequence) {
@@ -826,7 +830,7 @@ fn read_uncached_with<T>(
         .map_err(db_error)?;
     let bytes = std::sync::Arc::new(bytes);
     let digest = identity::blob_digest(&bytes);
-    let valid:bool=connection.query_row("SELECT t.body_digest=?2 AND f.canonical_body=t.body AND f.body_digest=?2 AND f.incarnation=w.incarnation AND f.owner_generation BETWEEN 1 AND w.generation AND f.sequence<=w.last_sequence AND a.state='TERMINAL' AND a.terminal_sequence=f.sequence AND NOT EXISTS(SELECT 1 FROM facts c WHERE c.entity_id=t.command_id AND c.kind=?3) FROM task_completions t JOIN facts f ON f.sequence=t.committed_sequence JOIN runtime_admissions a ON a.command_id=t.command_id JOIN workspace_header w ON w.singleton=1 WHERE t.command_id=?1",params![id,digest,workflow_cancellations::KIND],|r|r.get(0)).map_err(db_error)?;
+    let valid:bool=connection.query_row("SELECT t.body_digest=?2 AND f.canonical_body=t.body AND f.body_digest=?2 AND f.incarnation=w.incarnation AND f.owner_generation BETWEEN 1 AND w.generation AND f.sequence<=w.last_sequence AND a.state='TERMINAL' AND a.terminal_sequence=f.sequence AND NOT EXISTS(SELECT 1 FROM facts c WHERE c.entity_id=t.command_id AND c.kind IN (?3,?4)) FROM task_completions t JOIN facts f ON f.sequence=t.committed_sequence JOIN runtime_admissions a ON a.command_id=t.command_id JOIN workspace_header w ON w.singleton=1 WHERE t.command_id=?1",params![id,digest,workflow_cancellations::KIND,workflow_branches::SKIPPED],|r|r.get(0)).map_err(db_error)?;
     if !valid {
         return Err(Error("CORRUPT_STORE"));
     }

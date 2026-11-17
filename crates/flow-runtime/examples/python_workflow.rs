@@ -243,6 +243,8 @@ fn run(args: &[String]) -> Result<Value, Error> {
             "recover-sealed-family",
             "recover-direct-child-admission",
             "after-first-task",
+            "after-branch-decision",
+            "finish-after-two-tasks",
             "after-completion",
             "finish-before-steps",
             "inspect",
@@ -892,8 +894,15 @@ fn run(args: &[String]) -> Result<Value, Error> {
     }
     while workflow.step()?.is_some() {
         count += 1;
+        if count == 2 && args[1] == "finish-after-two-tasks" {
+            return workflow.finish();
+        }
         if count == 1 && args[1] == "after-first-task" {
             pause("WORKFLOW_FIRST_TASK_COMMITTED")?;
+        }
+        if count == 1 && args[1] == "after-branch-decision" {
+            workflow.resolve_branches()?;
+            pause("WORKFLOW_BRANCH_DECISION_COMMITTED")?;
         }
     }
     let result = workflow.finish()?;

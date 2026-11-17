@@ -197,6 +197,7 @@ pub(crate) fn supported_control_rule(task: &Value) -> Result<ControlRule, Error>
             | ControlRule::OneFailed
             | ControlRule::OneSuccess
             | ControlRule::OneDone
+            | ControlRule::NoneFailedMinOneSuccess
     ) {
         return Err(Error("UNSUPPORTED_WORKFLOW_CONTRACT"));
     }
@@ -205,6 +206,7 @@ pub(crate) fn supported_control_rule(task: &Value) -> Result<ControlRule, Error>
 
 fn validate_supported_task(task: &Value, profile: &OperationalProfile) -> Result<(), Error> {
     supported_control_rule(task)?;
+    crate::workflow_branches::selector(task)?;
     if !task_context::uses_sdk(&task_context::callable(task)?)
         || !matches!(
             task["dependency_contract"]["mode"].as_str(),
@@ -229,7 +231,6 @@ fn validate_supported_task(task: &Value, profile: &OperationalProfile) -> Result
     for key in [
         "mapping_id",
         "partition_policy_id",
-        "branch_contract_id",
         "continuation_contract_id",
     ] {
         if !task[key].is_null() {
@@ -861,6 +862,7 @@ pub fn frontier_summary_for_fields_with_meter<'a>(
 /// must be authenticated by the caller before use in any admission decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonExecutionState {
+    Waiting,
     Skipped,
     Canceled,
     Blocked,
@@ -870,6 +872,7 @@ pub enum NonExecutionState {
 impl NonExecutionState {
     fn control_state(self) -> crate::control::ParentState {
         match self {
+            Self::Waiting => crate::control::ParentState::Waiting,
             Self::Skipped => crate::control::ParentState::Skipped,
             Self::Canceled => crate::control::ParentState::Canceled,
             Self::Blocked => crate::control::ParentState::Blocked,
@@ -1207,7 +1210,9 @@ fn frontier_inner<'a>(
         {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
         }
-        if !state.terminal() {
+        if state == NonExecutionState::Waiting {
+            waiting.insert(path);
+        } else if !state.terminal() {
             blocked.insert(path);
         }
     }
@@ -1234,7 +1239,9 @@ fn frontier_inner<'a>(
             .push(child);
         let permitted = match dependency {
             completion::Dependency::Data(_) => {
-                if non_execution.contains_key(parent) {
+                if non_execution.get(parent) == Some(&NonExecutionState::Waiting) {
+                    None
+                } else if non_execution.contains_key(parent) {
                     Some(false)
                 } else {
                     admitted
@@ -1253,7 +1260,9 @@ fn frontier_inner<'a>(
                     parents.push(state);
                     continue;
                 }
-                if non_execution.contains_key(parent) {
+                if non_execution.get(parent) == Some(&NonExecutionState::Waiting) {
+                    None
+                } else if non_execution.contains_key(parent) {
                     Some(false)
                 } else {
                     admitted

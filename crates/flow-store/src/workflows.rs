@@ -6,9 +6,9 @@ mod control;
 
 #[path = "workflow_history.rs"]
 mod history;
-pub(super) use history::{TaskReceipt, ValidatedHistory};
 pub(super) use history::current as current_history;
 pub(super) use history::{HistoryDependencies, with_dependencies};
+pub(super) use history::{TaskReceipt, ValidatedHistory};
 
 #[cfg(test)]
 #[path = "workflow_preparation_probe.rs"]
@@ -1429,7 +1429,7 @@ fn visit_completed(
     {
         let id = id.as_str().ok_or(Error("CORRUPT_STORE"))?;
         let selected = cut
-            .map(|cut| completion_sequences(c, id, cut))
+            .map(|cut| completion_sequences(c, p, id, cut))
             .transpose()?;
         let physical = if selected.is_none_or(|(physical, _)| physical.is_some()) {
             task_completions::read(c, p, id)?
@@ -1489,8 +1489,9 @@ fn visit_completed(
     Ok(count)
 }
 
-fn completion_sequences(
+pub(super) fn completion_sequences(
     c: &Connection,
+    p: &OperationalProfile,
     id: &str,
     cut: i64,
 ) -> Result<(Option<i64>, Option<i64>), Error> {
@@ -1535,6 +1536,9 @@ fn completion_sequences(
         || physical_fact.is_some() && family_fact.is_some()
     {
         return Err(Error("CORRUPT_STORE"));
+    }
+    if physical_fact.is_none() && family_fact.is_none() {
+        workflow_branches::validate_completion_absence(c, p, id)?;
     }
     Ok((
         physical_fact.filter(|sequence| *sequence <= cut),
@@ -1902,16 +1906,17 @@ pub(super) fn scope_for_task_with_deadline(
         history.task_reads()?
     } else {
         loaded = task_views(c, p, &value)?;
-        loaded.iter().map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
+        loaded
+            .iter()
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .collect()
     };
     require_task_ready(
         c,
         p,
         &value,
         readiness_path,
-        completed
-            .iter()
-            .map(|(path, receipt)| (*path, *receipt)),
+        completed.iter().map(|(path, receipt)| (*path, *receipt)),
     )?;
     let task = value["construction"]["definition"]["payload"]["tasks"]
         .as_array()
@@ -2031,8 +2036,9 @@ pub(super) fn classified_frontier<'a>(
     let definition = &value["construction"]["definition"];
     if definition["payload"]["keyed_expansions"]["format_version"] == 2 {
         if let Some(plan) = value.proof.generation_readiness(c, p)? {
-            return plan
-                .frontier_fields_with_meter(completed, classified, &mut |n| read_operation::step(c, n));
+            return plan.frontier_fields_with_meter(completed, classified, &mut |n| {
+                read_operation::step(c, n)
+            });
         }
         let commands = value["task_commands"]
             .as_object()
@@ -2384,9 +2390,20 @@ fn completion_header(
     } else {
         super::workflow_cancellations::references(c, p, value, Some(sequence))?
     };
+    let branch_states = workflow_branches::classifications(c, p, value, &canceled)?;
+    let skipped = branch_states
+        .iter()
+        .filter(|(_, state)| *state == workflow::NonExecutionState::Skipped)
+        .count();
     let classifications: Vec<_> = canceled
         .keys()
         .map(|path| (path.as_str(), workflow::NonExecutionState::Canceled))
+        .chain(
+            branch_states
+                .iter()
+                .filter(|(path, _)| !canceled.contains_key(path))
+                .map(|(path, state)| (path.as_str(), *state)),
+        )
         .collect();
     if let Some(authority) = authority {
         for reference in canceled.values() {
@@ -2400,11 +2417,19 @@ fn completion_header(
         }
     }
     let frontier = classified_frontier(c, p, value, completed.iter(), &classifications)?;
+    let branch_decisions = workflow_branches::completion_decisions(
+        c,
+        p,
+        value,
+        sequence,
+        authority.map(|a| a.evidence_cut()),
+    )?;
     if !frontier.ready().is_empty()
         || completed
             .len()
             .checked_add(frontier.blocked().len())
             .and_then(|n| n.checked_add(canceled.len()))
+            .and_then(|n| n.checked_add(skipped))
             .ok_or(Error("RESOURCE_LIMIT"))?
             != value["task_commands"]
                 .as_object()
@@ -2439,6 +2464,9 @@ fn completion_header(
     }
     let (_, blocked) = frontier.into_parts();
     result["blocked_tasks"] = Value::Array(blocked.into_iter().map(Value::String).collect());
+    if let Some(decisions) = branch_decisions {
+        result["branch_decisions"] = decisions;
+    }
     drop(classifications);
     if !canceled.is_empty() {
         result["canceled_tasks"] = Value::Object(canceled.into_iter().collect());
@@ -2552,7 +2580,11 @@ fn task_reference_matches(
     receipt: &Value,
     reference: &Value,
 ) -> Result<bool, Error> {
-    task_reference_matches_view(c, json::FieldRead::Value(receipt), json::FieldRead::Value(reference))
+    task_reference_matches_view(
+        c,
+        json::FieldRead::Value(receipt),
+        json::FieldRead::Value(reference),
+    )
 }
 
 fn task_reference_matches_view<'a>(
@@ -2609,7 +2641,10 @@ fn task_reference_matches_view<'a>(
             return Ok(false);
         }
         for name in fields {
-            let expected = receipt.member(name)?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+            let expected = receipt
+                .member(name)?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .text(Error("CORRUPT_STORE"))?;
             if !text_matches(field(name), &expected)? {
                 return Ok(false);
             }
@@ -2824,8 +2859,12 @@ fn verify_completed_tasks<'raw>(
     let views = if let Some(history) = &history {
         history.task_reads()?
     } else {
-        loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?.iter()
-            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
+        loaded
+            .as_ref()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .iter()
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .collect()
     };
     if views.len() != candidate_count {
         return Err(Error("CORRUPT_STORE"));
@@ -3672,6 +3711,8 @@ impl Store<'_> {
             },
         );
         let progress = progress?;
+        let branch_decisions =
+            workflow_branches::decisions(&self.connection, self.profile, &progress.initial)?;
         let initial = progress.initial.into_owned(&self.connection);
         #[cfg(test)]
         progress_work_stage(
@@ -3685,6 +3726,10 @@ impl Store<'_> {
         let initial = initial?;
         let mut data = object!({});
         data["initial"] = initial;
+        if !branch_decisions.is_empty() {
+            data["branch_decisions"] =
+                serde_json::to_value(branch_decisions).map_err(|_| Error("CORRUPT_STORE"))?;
+        }
         let mut tasks = serde_json::Map::new();
         for (path, receipt) in progress.tasks {
             let receipt = receipt.into_owned(&self.connection);

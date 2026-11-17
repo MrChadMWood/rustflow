@@ -1232,7 +1232,7 @@ fn historical_completion_metadata_never_turns_orphans_or_shifted_facts_into_abse
         |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
     let check = |cut| {
         let operation = read_operation::Operation::begin(&c, &p, Instant::now()).unwrap();
-        let result = completion_sequences(&c, &id, cut);
+        let result = completion_sequences(&c, &p, &id, cut);
         operation.finish(&c, result)
     };
     assert_eq!(check(sequence - 1), Ok((None, None)));

@@ -212,10 +212,10 @@ fn definition_inner(
         {
             return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
         }
+        flow_model::workflow_branches::selector(task)?;
         for field in [
             "mapping_id",
             "partition_policy_id",
-            "branch_contract_id",
             "continuation_contract_id",
         ] {
             if !task[field].is_null() {

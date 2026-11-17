@@ -1386,6 +1386,7 @@ impl Store<'_> {
             .as_str()
             .ok_or(Error("INVALID_COMMAND_INTENT"))?;
         workflow_cancellations::reject(&self.connection, id)?;
+        workflow_branches::reject(&self.connection, profile, id)?;
         expansion_publication::reject_reserved(&self.connection, profile, id)?;
         let request_digest = identity::blob_digest(&canonical(spec.command, profile)?);
         if let Some(prior) = load(&self.connection, profile, id)? {
