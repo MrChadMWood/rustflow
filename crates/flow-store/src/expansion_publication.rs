@@ -2000,7 +2000,7 @@ impl SealReader<'_> {
             .collect::<Result<BTreeMap<_, _>, Error>>()?;
         let mut before_birth = Vec::new();
         for (&path, &receipt) in &reads {
-            if receipt.member("committed_sequence")?.map(|value| value.text(Error("CORRUPT_STORE")))
+            if receipt.member("committed_sequence")?.filter(|value| value.is_string()).map(|value| value.text(Error("CORRUPT_STORE")))
                 .transpose()?.and_then(|text| text.parse::<i64>().ok()).is_some_and(|sequence| sequence < birth) {
                 before_birth.push((path, receipt));
             }

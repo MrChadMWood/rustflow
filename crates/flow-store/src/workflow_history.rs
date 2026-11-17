@@ -43,7 +43,10 @@ impl TaskReceipt {
         }
     }
 
-    pub(in crate::workspace) fn owned(&self, c: &Connection) -> Result<read_operation::ReadValue, Error> {
+    pub(in crate::workspace) fn owned(
+        &self,
+        c: &Connection,
+    ) -> Result<read_operation::ReadValue, Error> {
         match self {
             Self::Physical(data) => data.shared_read_value(c),
             Self::Owned(value) => Ok(value.clone()),
@@ -61,7 +64,7 @@ impl RetainedEntry {
             // Account the actual optional owner+capacity cell, including its
             // new scalar. This remains a handoff proxy, not CPU equivalence.
             Self::Completion => std::mem::size_of::<Option<CompletionEntry>>(),
-            Self::Task => std::mem::size_of::<read_operation::ReadValue>(),
+            Self::Task => std::mem::size_of::<TaskReceipt>(),
         }
     }
 }
@@ -212,7 +215,9 @@ impl ValidatedHistory {
             .as_object()
             .ok_or(Error("CORRUPT_STORE"))?
         {
-            let physical = history.completion_data(c, p, id.as_str().ok_or(Error("CORRUPT_STORE"))?)?.cloned();
+            let physical = history
+                .completion_data(c, p, id.as_str().ok_or(Error("CORRUPT_STORE"))?)?
+                .cloned();
             read_operation::step(c, std::mem::size_of::<task_completions::CompletionData>())?;
             let family = if completion_sequences(
                 c,
@@ -330,8 +335,13 @@ impl ValidatedHistory {
         &self.tasks
     }
 
-    pub(in crate::workspace) fn task_reads(&self) -> Result<BTreeMap<&str, json::FieldRead<'_>>, Error> {
-        self.tasks.iter().map(|(path, receipt)| Ok((path.as_str(), receipt.read()?))).collect()
+    pub(in crate::workspace) fn task_reads(
+        &self,
+    ) -> Result<BTreeMap<&str, json::FieldRead<'_>>, Error> {
+        self.tasks
+            .iter()
+            .map(|(path, receipt)| Ok((path.as_str(), receipt.read()?)))
+            .collect()
     }
     pub(in crate::workspace) fn current_segment(
         &self,
@@ -447,8 +457,14 @@ impl ValidatedHistory {
         )?;
         self.tasks.get(path).map(|receipt| receipt.owned(c)).transpose()
     }
-    pub(in crate::workspace) fn into_tasks(self, c: &Connection) -> Result<BTreeMap<String, read_operation::ReadValue>, Error> {
-        self.tasks.into_iter().map(|(path, receipt)| Ok((path, receipt.owned(c)?))).collect()
+    pub(in crate::workspace) fn into_tasks(
+        self,
+        c: &Connection,
+    ) -> Result<BTreeMap<String, read_operation::ReadValue>, Error> {
+        self.tasks
+            .into_iter()
+            .map(|(path, receipt)| Ok((path, receipt.owned(c)?)))
+            .collect()
     }
 }
 

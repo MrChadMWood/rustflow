@@ -62,14 +62,20 @@ impl<'a> Completion<'a> {
         value: FieldRead<'a>,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let execution_text = value.member("execution")?.ok_or(Error("INVALID_RECORD"))?.text(Error("INVALID_RECORD"))?;
+        let execution_text = value
+            .member("execution")?
+            .ok_or(Error("INVALID_RECORD"))?
+            .text(Error("INVALID_RECORD"))?;
         let execution = match Some(execution_text.as_ref()) {
             Some("SUCCEEDED") => Execution::Succeeded,
             Some("FAILED") => Execution::Failed,
             Some("REUSED") => Execution::Reused,
             _ => return Err(Error("INVALID_RECORD")),
         };
-        let required_text = value.member("required_outputs")?.ok_or(Error("INVALID_RECORD"))?.text(Error("INVALID_RECORD"))?;
+        let required_text = value
+            .member("required_outputs")?
+            .ok_or(Error("INVALID_RECORD"))?
+            .text(Error("INVALID_RECORD"))?;
         let required = match Some(required_text.as_ref()) {
             Some("COMPLETE") => Required::Complete,
             Some("MISSING") => Required::Missing,
@@ -85,7 +91,10 @@ impl<'a> Completion<'a> {
             if name.is_empty() {
                 return Err(Error("INVALID_RECORD"));
             }
-            let presence = output.member("presence")?.ok_or(Error("INVALID_RECORD"))?.text(Error("INVALID_RECORD"))?;
+            let presence = output
+                .member("presence")?
+                .ok_or(Error("INVALID_RECORD"))?
+                .text(Error("INVALID_RECORD"))?;
             if !matches!(presence.as_ref(), "PRESENT" | "ABSENT") {
                 return Err(Error("INVALID_RECORD"));
             }
@@ -124,9 +133,14 @@ impl<'a> Completion<'a> {
         }
         match dependency {
             Dependency::Control => Ok(true),
-            Dependency::Data(name) => Ok(self.outputs.member(name)?
-                .ok_or(Error("INVALID_RECORD"))?.member("presence")?
-                .ok_or(Error("INVALID_RECORD"))?.text(Error("INVALID_RECORD"))? == "PRESENT"),
+            Dependency::Data(name) => Ok(self
+                .outputs
+                .member(name)?
+                .ok_or(Error("INVALID_RECORD"))?
+                .member("presence")?
+                .ok_or(Error("INVALID_RECORD"))?
+                .text(Error("INVALID_RECORD"))?
+                == "PRESENT"),
         }
     }
 }

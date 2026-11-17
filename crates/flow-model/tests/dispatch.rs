@@ -38,6 +38,21 @@ fn shared_reference_projection_uses_the_supplied_meter_without_changing_wire_fie
     .unwrap();
     let expected = projected.input_results();
     assert_eq!(expected["x"], expected["y"]);
+    let bytes = flow_model::identity::canonical(&completed["group/parent"], p.limits).unwrap();
+    let raw = flow_model::json::FieldRead::Canonical(
+        flow_model::json::CanonicalSlice::new(&bytes, p.limits).unwrap(),
+    );
+    let mut raw_cost = 0;
+    let raw_projected = DispatchReferences::parse_fields_with_meter(
+        &task,
+        InvocationReferences { commands: &commands, run_id: &run },
+        "child", &p, 1,
+        |path| Ok((path == "group/parent").then_some(raw)),
+        &mut |n| { raw_cost += n; Ok(()) },
+    ).unwrap();
+    assert_eq!(raw_projected.input_results(), expected);
+    assert_eq!(raw_cost, cost);
+    assert!(raw.equals_value(&completed["group/parent"]).unwrap());
     for allowance in [0, cost - 1, cost] {
         let mut left = allowance;
         let mut stopped = false;

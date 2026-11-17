@@ -169,6 +169,10 @@ fn reconstructed_writer(control: WriterControl) {
     let outcome = store.commit_task_completion(&token, &proposal, &process);
     let (raw_completions, hydrated_completions) = read_body::take_completion_data_probe();
     eprintln!("FULL_WRITER_COMPLETION_DATA raw={raw_completions} hydrated={hydrated_completions}");
+    assert_eq!(hydrated_completions, 0, "writer prefix must consume complete raw receipts");
+    if matches!(control, WriterControl::Positive) {
+        assert!(raw_completions > 0, "positive must exercise the raw history route");
+    }
     eprintln!(
         "RECONSTRUCTED_FULL_WRITER control={control:?} outcome={:?}",
         outcome.as_ref().map(|v| &v["committed_sequence"])

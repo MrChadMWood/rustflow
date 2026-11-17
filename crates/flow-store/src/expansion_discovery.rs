@@ -207,7 +207,9 @@ impl DiscoveryContext<'_> {
             };
             let receipt = receipt.read()?;
             let field = |names: &[&str]| receipt.path(names)?.ok_or(Error("CORRUPT_STORE"));
-            if field(&["execution"])?.text(Error("CORRUPT_STORE"))? != "SUCCEEDED" || field(&["required_outputs"])?.text(Error("CORRUPT_STORE"))? != "COMPLETE" {
+            if !json::indexed_matches(receipt.member("execution")?, &object!("SUCCEEDED"))?
+                || !json::indexed_matches(receipt.member("required_outputs")?, &object!("COMPLETE"))?
+            {
                 return Err(Error("EXPANSION_PRODUCER_FAILED"));
             }
             let slot = receipt.path(&["outputs", output])?
