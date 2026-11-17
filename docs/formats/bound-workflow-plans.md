@@ -104,3 +104,26 @@ execution is exercised, but file-group reuse is not enabled by this feature.
 Saved plans have no implicit TTL/unpin operation. Their accepted-event/reuse roots
 remain native retention inputs. No backup inventory or restore activation is
 introduced here; those consumers must independently adopt the new required contract.
+
+## Current composition boundaries
+
+`flow plan-inspect` uses the existing native `Snapshot` and needs neither Python
+nor writer ownership. `flow serve` does not expose a saved-plan query: its `plan`
+page still selects an ordinary workflow archive's initial plan/construction.
+An unselected saved-plan HTTP query returns `UNSUPPORTED_QUERY`; no listener is
+started by planning, applying or inspecting a saved plan.
+
+The default manifest does not require this capability; fresh explicit opt-in also
+requires retention/deletion. Prior readers refuse the unknown required capability
+before writer admission, while ordinary new/default stores remain readable. There
+is no in-place header upgrade. The separate saved-plan receipt schemas use the
+current authenticated central records schema without changing its JSON meaning.
+
+Future identity descriptors must join exact captured code/environment and fresh
+validator-subject comparisons; current legacy IDs are unchanged, not frozen.
+Backup context-registration and inactive-restore work, observation replay and
+pending-deletion owner-preopen successors are not imported by this composition.
+Backup inventories which have not adopted this required capability must refuse;
+historical metadata or a reviewed Plan is never execution permission. SOURCE
+construction approval, task permission and per-effect intent approval remain
+separate. Mapped/control capabilities held by their existing contracts stay held.
