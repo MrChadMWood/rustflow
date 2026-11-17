@@ -7,6 +7,65 @@ use flow_store::Store;
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[cfg(test)]
+#[test]
+#[ignore = "owned correction controller supplies real source descriptors and a native history"]
+fn alias_list_replacement_child() {
+    use std::io::{Read, Write};
+    let input: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
+    println!("READY");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_exact(&mut [0]).unwrap();
+    let mut reached = false;
+    let result = store.observation_invocation(|store, budget| {
+        let directory = Path::new(input["directory"].as_str().unwrap());
+        let scope = ReadScope::granted(directory, budget)?;
+        let data = &input["data"];
+        let name = model::text(&data["list_locator"])?;
+        let list_file = scope.read_observed(name, budget)?;
+        let registration = Registration::parse(&input["registration"], profile.limits)?;
+        let list = model::CompletedList::parse(list_file.bytes(), &registration, budget)?;
+        let frame = scope.read_observed(model::text(&list.entries()[0]["locator"])?, budget)?;
+        assert_eq!(list_file.witness(), data["list_witness"]);
+        assert_eq!(frame.witness(), data["file"]);
+        // Preserve the captured inode and replace only the producer's directory
+        // entry with identical bytes. Both descriptors remain held throughout.
+        std::fs::rename(
+            directory.join(name),
+            directory.join("replaced-list-original"),
+        )
+        .unwrap();
+        std::fs::write(directory.join(name), list_file.bytes()).unwrap();
+        budget.work(16)?;
+        store.observation_ingest(
+            "command:r128:cccccccccccccccccccccccccccccccc",
+            data.clone(),
+            frame.bytes(),
+            &list,
+            budget,
+            || {
+                reached = true;
+                list_file.check(&scope)?;
+                frame.check(&scope)
+            },
+        )
+    });
+    assert!(
+        reached,
+        "replacement must reach final ALIAS recheck: {result:?}"
+    );
+    assert_eq!(result.unwrap_err().0, "OBSERVATION_SOURCE_CHANGED");
+}
+
 pub fn register(
     store: &mut Store<'_>,
     intent: &str,

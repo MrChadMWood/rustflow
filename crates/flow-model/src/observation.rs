@@ -24,8 +24,21 @@ pub struct Budget {
     memory: usize,
     staged: usize,
     descriptors: usize,
+    shared_resources:
+        Option<std::sync::Arc<dyn Fn(Reservation) -> Result<(), Error> + Send + Sync>>,
+    resource_owner: Option<std::sync::Arc<()>>,
     pub object_bytes: usize,
     pub limits: Limits,
+}
+
+/// An admission request, not a portable proof or an allocation credit. Native
+/// callers attach these requests to their existing operation's authority.
+#[derive(Clone, Copy)]
+pub enum Reservation {
+    SourceWork(usize),
+    Memory(usize),
+    Staging(usize),
+    Descriptors(usize),
 }
 impl Budget {
     pub fn new(p: &OperationalProfile) -> Result<Self, Error> {
@@ -35,6 +48,8 @@ impl Budget {
             memory: p.limit("parser_memory_bytes")?,
             staged: p.limit("observation_staging_bytes")?,
             descriptors: p.limit("live_descriptors")?,
+            shared_resources: None,
+            resource_owner: None,
             object_bytes: p
                 .limit("observation_object_bytes")?
                 .min(p.limit("observation_frame_bytes")?),
@@ -49,9 +64,28 @@ impl Budget {
         budget.shared_work = Some(meter);
         Ok(budget)
     }
+    pub fn with_shared_resources(
+        p: &OperationalProfile,
+        work: std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>,
+        resources: std::sync::Arc<dyn Fn(Reservation) -> Result<(), Error> + Send + Sync>,
+        owner: std::sync::Arc<()>,
+    ) -> Result<Self, Error> {
+        let mut budget = Self::with_shared_work(p, work)?;
+        budget.shared_resources = Some(resources);
+        budget.resource_owner = Some(owner);
+        Ok(budget)
+    }
+    pub fn has_resource_owner(&self, owner: &std::sync::Arc<()>) -> bool {
+        self.resource_owner
+            .as_ref()
+            .is_some_and(|actual| std::sync::Arc::ptr_eq(actual, owner))
+    }
     pub fn work(&mut self, units: usize) -> Result<(), Error> {
         if let Some(meter) = &self.shared_work {
             meter(units.checked_mul(64).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        }
+        if let Some(reserve) = &self.shared_resources {
+            return reserve(Reservation::SourceWork(units));
         }
         let next = self.remaining.checked_sub(units);
         self.remaining = next.unwrap_or(0);
@@ -63,6 +97,9 @@ impl Budget {
     }
     /// Monotone reservation deliberately includes dropped intermediate trees.
     pub fn memory(&mut self, bytes: usize) -> Result<(), Error> {
+        if let Some(reserve) = &self.shared_resources {
+            return reserve(Reservation::Memory(bytes));
+        }
         self.memory = self
             .memory
             .checked_sub(bytes)
@@ -70,6 +107,9 @@ impl Budget {
         Ok(())
     }
     pub fn stage(&mut self, bytes: usize) -> Result<(), Error> {
+        if let Some(reserve) = &self.shared_resources {
+            return reserve(Reservation::Staging(bytes));
+        }
         self.staged = self
             .staged
             .checked_sub(bytes)
@@ -77,6 +117,9 @@ impl Budget {
         Ok(())
     }
     pub fn descriptors(&mut self, count: usize) -> Result<(), Error> {
+        if let Some(reserve) = &self.shared_resources {
+            return reserve(Reservation::Descriptors(count));
+        }
         self.descriptors = self
             .descriptors
             .checked_sub(count)

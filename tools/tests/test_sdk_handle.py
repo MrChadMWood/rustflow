@@ -22,7 +22,7 @@ class SdkHandle(unittest.TestCase):
         if os.environ.get('RUSTFLOW_SDK_SENDER'):
             cls.sender = Path(os.environ['RUSTFLOW_SDK_SENDER']).resolve(strict=True)
         else:
-            result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle'],
+            result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle','-p','flow-cli','--bin','flow'],
                 cwd=ROOT, env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
             if result.returncode: raise AssertionError(result.stderr)
             cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
@@ -76,6 +76,80 @@ print(json.dumps(result,sort_keys=True))
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(json.loads(output), json.loads(installed.stdout))
         (self.root/'module-signatures.json').write_bytes(output)
+
+    def test_prepared_multimodule_blueprint_runs_through_shipped_prepare_and_client(self):
+        flow = Path(os.environ.get('RUSTFLOW_SDK_FLOW', str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
+        profile = ROOT/'profiles/candidates/prepared-python-linux-dx008.json'
+        workspace = self.root/'workspace'
+        initialized = subprocess.run([str(flow), 'init', '--workspace', str(workspace),
+            '--profile', str(profile), '--candidate-profile', '--intent', 'command:r128:'+'a'*32, '--json'],
+            capture_output=True, timeout=30)
+        (self.root/'init.json').write_bytes(initialized.stdout)
+        self.assertEqual(initialized.returncode, 0, initialized.stderr)
+        tasks = self.root/'tasks.py'
+        tasks.write_text('from flow_sdk import task\nfrom helpers import bump\n'
+                         'from flow_sdk.observations import publish_empty_list\n'
+                         '@task\ndef inc(x):\n    assert callable(publish_empty_list)\n    return bump(x)\n')
+        helper = self.root/'helpers.py'
+        helper.write_text('def bump(x):\n    return x+1\n')
+        entry = self.root/'entry.py'
+        entry.write_text('from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n'
+                         'def build_definition(context):\n'
+                         '    with DAG("prepared_sdk") as workflow:\n'
+                         '        Registry.captured().instantiate("local.one@v1", instance_id="one", '
+                         'config={"seed":41}, inputs={}, construction_inputs={})\n'
+                         '    return workflow.definition(context)\n')
+        implementation = dict(module='tasks', callable='inc', source_digest='sha256:'+hashlib.sha256(tasks.read_bytes()).hexdigest())
+        manifest = dict(namespace='local', name='one', version='v1', interface_version=1,
+            documentation='Retained multi-module SDK integration',
+            config_schema=dict(type='object', properties=dict(seed=dict(type='integer')), required=['seed'], additionalProperties=False),
+            inputs=[], outputs=['result'], input_contracts=[], construction_inputs=[], validators=[],
+            output_contracts=[dict(name='result', optional=False, codec='json', codec_version='1', schema_id=None, managed=True)],
+            builder=dict(kind='declarative', tasks=[dict(id='inc', implementation=implementation, bindings=dict(x=dict(config='seed')))],
+                         outputs=dict(result=dict(output=['inc','result']))))
+        registry = self.root/'registry.json'
+        registry.write_text(json.dumps([manifest]))
+        prepared = self.root/'prepared.py'
+        request = dict(source=str(prepared), workspace=str(workspace), profile=str(profile),
+            interpreter=self.interpreter, native_executable=str(flow), command_id='command:r128:'+'b'*32,
+            trust_project=True, prepared_project=True, candidate_profile=True)
+        body = '''
+verified=receive_sdk_handle(connection,description)
+with load_sdk_handle(verified).install('builder'):
+    from flow_sdk.prepare import prepare
+    from flow_sdk.client import run
+    from flow_sdk.blueprint import Registry
+    from pathlib import Path
+    registry=Registry(json.loads(Path(REGISTRY).read_text()))
+    assert registry.inspect('local.one@v1')['builder']=='NOT_RUN'
+    prepare(ENTRY, [('tasks',TASKS),('helpers',HELPERS)], [], PREPARED, blueprint_registry=REGISTRY)
+    for name in (ENTRY,TASKS,HELPERS,REGISTRY):
+        Path(name).rename(name+'.offline')
+    result=run(REQUEST)
+    Path(RESULT).write_text(json.dumps(result))
+    assert result['outcomes']['execution']=='SUCCEEDED',result
+    tasks=result['data']['workflow']['tasks']
+    assert len(tasks)==1,tasks
+    task=next(iter(tasks.values()))
+    assert task['outputs']['result']['result']['payload']['value']=={'tag':'int','decimal':'42'},task
+    Path(PREPARED).rename(PREPARED+'.offline')
+    assert run(REQUEST)==result
+    print(json.dumps({'prepared_multimodule':True,'shipped_client_prepare_blueprint':True,'offline_replay':True}))
+'''
+        for token, value in dict(REGISTRY=str(registry), ENTRY=str(entry), TASKS=str(tasks), HELPERS=str(helper),
+                                 PREPARED=str(prepared), REQUEST=request, RESULT=str(self.root/'run.json')).items():
+            body = body.replace(token, repr(value))
+        parent, child = socket.socketpair()
+        self.addCleanup(parent.close)
+        self.addCleanup(child.close)
+        worker = self.child(child, body)
+        sender = subprocess.run([str(self.sender)], stdin=parent, capture_output=True, timeout=10,
+                                cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
+        output, error = worker.communicate(timeout=60)
+        (self.root/'prepared-native.log').write_bytes(output+error)
+        self.assertEqual(sender.returncode, 0, sender.stderr)
+        self.assertEqual(worker.returncode, 0, error)
+        self.assertTrue(json.loads(output)['offline_replay'])
 
     def child(self, connection, body):
         code = self.receiver + '''

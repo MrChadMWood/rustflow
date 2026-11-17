@@ -491,6 +491,7 @@ impl ReadValue {
                 None => cache_size(&state, &self.value)?,
             };
             state.step(bytes)?;
+            native_owned_memory(c, bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
         }
         Ok(())
     }
@@ -595,6 +596,7 @@ impl ReadValue {
                 .ok_or(Error("CORRUPT_STORE")),
             Err(value) => {
                 step(c, bytes)?;
+                native_owned_memory(c, bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
                 Ok(value["command"].clone())
             }
         }
@@ -767,7 +769,8 @@ impl ReadValue {
             .try_fold(0usize, |sum, bytes| {
                 sum.checked_add(bytes).ok_or(Error("RESOURCE_LIMIT"))
             })?;
-        step(c, bytes)
+        step(c, bytes)?;
+        native_owned_memory(c, bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)
     }
 
     /// Consume only the unchanged terminal fields of a fully verified workflow.
@@ -807,6 +810,13 @@ impl ReadValue {
     pub(super) fn owned_workflow(&self, c: &Connection) -> Result<Value, Error> {
         let members = self.workflow.as_ref().ok_or(Error("CORRUPT_STORE"))?;
         step(c, members.logical_bytes)?;
+        native_owned_memory(
+            c,
+            members
+                .logical_bytes
+                .checked_mul(128)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         let mut result = serde_json::Map::new();
         for (name, value) in self.value.as_object().ok_or(Error("CORRUPT_STORE"))? {
             result.insert(
@@ -914,6 +924,20 @@ struct State {
     cache_rows: usize,
     cache_bytes: usize,
     limits: flow_model::Limits,
+    observation_resources: Mutex<Option<ObservationResources>>,
+    native_owned_bytes: AtomicUsize,
+    unbounded_native_loads: AtomicUsize,
+    resource_owner: Arc<()>,
+}
+
+// One monotone reservation authority for the lifetime of this native operation.
+// It is deliberately not keyed by a cut: values can remain live across writes.
+// Dropping an observation Budget or evicting a memo never refunds these counters.
+struct ObservationResources {
+    memory: usize,
+    staging: usize,
+    descriptors: usize,
+    source_work: usize,
 }
 
 // Cache retention needs encoded length, not an allocated canonical byte vector.
@@ -1348,6 +1372,10 @@ impl Operation {
                 .checked_mul(profile.query_rows)
                 .ok_or(Error("RESOURCE_LIMIT"))?,
             limits: profile.limits,
+            observation_resources: Mutex::new(None),
+            native_owned_bytes: AtomicUsize::new(0),
+            unbounded_native_loads: AtomicUsize::new(0),
+            resource_owner: Arc::new(()),
         });
         state.check()?;
         let meter = Arc::clone(&state);
@@ -1480,6 +1508,302 @@ pub(super) fn scratch_meter(
     Ok(std::sync::Arc::new(move |units| state.step(units)))
 }
 
+/// Join observation work to the active connection's lifetime, not to a call or
+/// proof cut. Previously exported native memo/output envelopes are a monotone
+/// debt, including evicted trees and outputs still held by the caller.
+pub(super) fn observation_budget(
+    c: &Connection,
+    p: &OperationalProfile,
+) -> Result<flow_model::observation::Budget, Error> {
+    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
+    state.check()?;
+    if !same_profile(&state.profile, p) {
+        return Err(Error("INVALID_READ_OPERATION"));
+    }
+    if state.unbounded_native_loads.load(Ordering::Relaxed) != 0
+        || state.cohort_bound.load(Ordering::Relaxed)
+    {
+        return Err(resource_limit(c));
+    }
+    {
+        let mut resources = state
+            .observation_resources
+            .lock()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if resources.is_none() {
+            let fixed = flow_model::identity::canonical_size(&p.payload, p.limits)?
+                .checked_mul(128)
+                .and_then(|n| n.checked_add(65536))
+                .ok_or_else(|| resource_limit(c))?;
+            let memory = p
+                .limit("parser_memory_bytes")?
+                .checked_sub(state.native_owned_bytes.load(Ordering::Relaxed))
+                .and_then(|n| n.checked_sub(fixed))
+                .ok_or_else(|| resource_limit(c))?;
+            *resources = Some(ObservationResources {
+                memory,
+                staging: p.limit("observation_staging_bytes")?,
+                // Root + operation root + owner/content locks + SQLite main,
+                // WAL/SHM + at most four transient native capture/verify handles.
+                // The observation reader adds its own monotone reservations.
+                descriptors: p
+                    .limit("live_descriptors")?
+                    .checked_sub(16)
+                    .ok_or_else(|| resource_limit(c))?,
+                source_work: p.limit("observation_invocation_work")?,
+            });
+        }
+    }
+    // Each nested budget owns callback allocations even though it shares every
+    // counter. Admit those before allocating them; dropping a budget is no refund.
+    native_owned_memory(c, 1024)?;
+    let reserve = Arc::clone(&state);
+    flow_model::observation::Budget::with_shared_resources(
+        p,
+        scratch_meter(c)?,
+        Arc::new(move |request| {
+            if !reserve.active.load(Ordering::Relaxed) {
+                return Err(Error("INVALID_READ_OPERATION"));
+            }
+            reserve.check()?;
+            let mut resources = reserve
+                .observation_resources
+                .lock()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            let resources = resources.as_mut().ok_or(Error("INVALID_READ_OPERATION"))?;
+            use flow_model::observation::Reservation;
+            let (remaining, amount) = match request {
+                Reservation::Memory(n) => (&mut resources.memory, n),
+                Reservation::Staging(n) => (&mut resources.staging, n),
+                Reservation::Descriptors(n) => (&mut resources.descriptors, n),
+                Reservation::SourceWork(n) => (&mut resources.source_work, n),
+            };
+            let Some(next) = remaining.checked_sub(amount) else {
+                reserve.stopped.store(1, Ordering::Relaxed);
+                return Err(Error("RESOURCE_LIMIT"));
+            };
+            *remaining = next;
+            Ok(())
+        }),
+        Arc::clone(&state.resource_owner),
+    )
+}
+
+pub(super) fn check_observation_budget(
+    c: &Connection,
+    b: &flow_model::observation::Budget,
+) -> Result<(), Error> {
+    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
+    state.check()?;
+    if !b.has_resource_owner(&state.resource_owner) {
+        return Err(Error("INVALID_READ_OPERATION"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn observation_memory_remaining(c: &Connection) -> usize {
+    active(c)
+        .unwrap()
+        .observation_resources
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .memory
+}
+
+#[cfg(test)]
+mod observation_resource_tests {
+    use super::*;
+
+    #[test]
+    fn native_projection_copy_helpers_cannot_grow_after_observation_exhaustion() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        for string in [false, true] {
+            let c = Connection::open_in_memory().unwrap();
+            let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+            let held = serde_json::json!({"payload": ["retained", 42]});
+            copy_value(&c, &p, &held, 0).unwrap();
+            let mut budget = observation_budget(&c, &p).unwrap();
+            budget.memory(observation_memory_remaining(&c)).unwrap();
+            let result = if string {
+                copy_string(&c, "another string")
+            } else {
+                copy_value(&c, &p, &held, 0)
+            };
+            assert_eq!(result.unwrap_err().0, "RESOURCE_LIMIT");
+            assert_eq!(held["payload"][1], 42);
+            assert_eq!(
+                operation.finish(&c, Ok(())).unwrap_err().0,
+                "RESOURCE_LIMIT"
+            );
+        }
+    }
+
+    #[test]
+    fn observation_reservations_are_connection_scoped_and_native_growth_is_preflighted() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let c = Connection::open_in_memory().unwrap();
+        let other = Connection::open_in_memory().unwrap();
+        let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let other_operation = Operation::begin(&other, &p, Instant::now()).unwrap();
+        let budget = observation_budget(&c, &p).unwrap();
+        assert_eq!(
+            check_observation_budget(&other, &budget).unwrap_err().0,
+            "INVALID_READ_OPERATION"
+        );
+        let mut loaded = false;
+        let result = memo_shared(&c, "unreserved-native-loader", || {
+            loaded = true;
+            Ok(Some(serde_json::json!({"new":"native tree"})))
+        });
+        assert_eq!(result.unwrap_err().0, "RESOURCE_LIMIT");
+        assert!(!loaded);
+        assert_eq!(
+            operation.finish(&c, Ok(())).unwrap_err().0,
+            "RESOURCE_LIMIT"
+        );
+        other_operation.finish(&other, Ok(())).unwrap();
+    }
+
+    #[test]
+    fn already_live_native_memo_clone_uses_the_observation_reservation() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let c = Connection::open_in_memory().unwrap();
+        let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let native = memo_shared(&c, "native-tree", || Ok(Some(serde_json::json!({"n":1}))))
+            .unwrap()
+            .unwrap();
+        let mut budget = observation_budget(&c, &p).unwrap();
+        budget.memory(observation_memory_remaining(&c)).unwrap();
+        let result = native.clone().into_owned(&c);
+        assert_eq!(result.unwrap_err().0, "RESOURCE_LIMIT");
+        assert_eq!(native["n"], 1);
+        assert_eq!(
+            operation.finish(&c, Ok(())).unwrap_err().0,
+            "RESOURCE_LIMIT"
+        );
+    }
+
+    #[test]
+    fn native_memo_live_owned_output_and_nested_observation_share_admission() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE witness (value INTEGER)")
+            .unwrap();
+        let outer = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let proof = memo_shared(&c, "native-before-observation", || {
+            Ok(Some(serde_json::json!({"payload":"held native tree"})))
+        })
+        .unwrap()
+        .unwrap();
+        let output = proof.clone().into_owned(&c).unwrap();
+        let debt = outer.state.native_owned_bytes.load(Ordering::Relaxed);
+        assert!(debt >= proof.encoded_bytes().unwrap() * 256);
+        let mut first = observation_budget(&c, &p).unwrap();
+        let available = observation_memory_remaining(&c);
+        assert!(available < p.limit("parser_memory_bytes").unwrap() - debt);
+        // Leave exactly the nested callback envelope, not a renewed data pool.
+        first.memory(available - 1024).unwrap();
+        let nested = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let mut next = observation_budget(&c, &p).unwrap();
+        let mutation = next.memory(1).and_then(|()| {
+            c.execute("INSERT INTO witness VALUES (1)", [])
+                .map_err(db_error)?;
+            Ok(())
+        });
+        assert_eq!(mutation.unwrap_err().0, "RESOURCE_LIMIT");
+        assert_eq!(output["payload"], "held native tree");
+        assert_eq!(proof["payload"], output["payload"]);
+        assert_eq!(nested.finish(&c, Ok(())).unwrap_err().0, "RESOURCE_LIMIT");
+        assert_eq!(outer.finish(&c, Ok(())).unwrap_err().0, "RESOURCE_LIMIT");
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM witness", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(next.memory(0).unwrap_err().0, "INVALID_READ_OPERATION");
+    }
+
+    #[test]
+    fn nested_staging_descriptors_and_source_sublimit_do_not_renew() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        for resource in ["staging", "descriptors", "source"] {
+            let c = Connection::open_in_memory().unwrap();
+            let outer = Operation::begin(&c, &p, Instant::now()).unwrap();
+            let mut first = observation_budget(&c, &p).unwrap();
+            match resource {
+                "staging" => first
+                    .stage(p.limit("observation_staging_bytes").unwrap())
+                    .unwrap(),
+                "descriptors" => first
+                    .descriptors(p.limit("live_descriptors").unwrap() - 16)
+                    .unwrap(),
+                _ => first
+                    .work(p.limit("observation_invocation_work").unwrap())
+                    .unwrap(),
+            }
+            let nested = Operation::begin(&c, &p, Instant::now()).unwrap();
+            let mut second = observation_budget(&c, &p).unwrap();
+            let refused = match resource {
+                "staging" => second.stage(1),
+                "descriptors" => second.descriptors(1),
+                _ => second.work(1),
+            };
+            assert_eq!(refused.unwrap_err().0, "RESOURCE_LIMIT", "{resource}");
+            assert_eq!(nested.finish(&c, Ok(())).unwrap_err().0, "RESOURCE_LIMIT");
+            assert_eq!(outer.finish(&c, Ok(())).unwrap_err().0, "RESOURCE_LIMIT");
+        }
+    }
+}
+
+/// Account a native owned envelope before copying it. Before the first
+/// observation entry this records debt; afterwards it debits the same pool.
+pub(super) fn native_owned_memory(c: &Connection, bytes: usize) -> Result<(), Error> {
+    let Some(state) = active(c) else {
+        return Ok(());
+    };
+    state.check()?;
+    let mut resources = state
+        .observation_resources
+        .lock()
+        .map_err(|_| Error("CORRUPT_STORE"))?;
+    if let Some(resources) = resources.as_mut() {
+        resources.memory = resources
+            .memory
+            .checked_sub(bytes)
+            .ok_or_else(|| resource_limit(c))?;
+    }
+    state
+        .native_owned_bytes
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(bytes)
+        })
+        .map_err(|_| resource_limit(c))?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn scratch_remaining_probe(connection: &Connection) -> Box<dyn Fn() -> usize> {
     let state = active(connection).expect("test owns inherited operation");
@@ -1563,6 +1887,14 @@ pub(super) fn enter_cohort_context(
 ) -> Result<CohortContextGuard, Error> {
     let state = active(c).ok_or(Error("CORRUPT_STORE"))?;
     state.check()?;
+    if state
+        .observation_resources
+        .lock()
+        .map_err(|_| Error("CORRUPT_STORE"))?
+        .is_some()
+    {
+        return Err(resource_limit(c));
+    }
     context.check_origin(c)?;
     let mut installed = state
         .cohort_context
@@ -1899,6 +2231,9 @@ pub(super) fn copy_value(
     if depth > p.limits.depth {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    // Cover the Value cell, container capacity and map-node overhead before
+    // the caller clones the tree. Text payloads are admitted separately below.
+    native_owned_memory(c, 256)?;
     match value {
         Value::Object(fields) => {
             for (name, child) in fields {
@@ -1935,7 +2270,8 @@ pub(super) fn copy_text_bytes(c: &Connection, text: &str) -> Result<(), Error> {
     step(
         c,
         text.len().checked_mul(24).ok_or(Error("RESOURCE_LIMIT"))?,
-    )
+    )?;
+    native_owned_memory(c, text.len().checked_mul(4).ok_or(Error("RESOURCE_LIMIT"))?)
 }
 
 /// Reserve an owned JSON string without first constructing one to measure it.
@@ -1946,7 +2282,14 @@ pub(super) fn copy_string(c: &Connection, text: &str) -> Result<(), Error> {
 /// Reserve a generated JSON string whose UTF-8 length is known before formatting.
 pub(super) fn copy_string_length(c: &Connection, bytes: usize) -> Result<(), Error> {
     step(c, 16)?;
-    step(c, bytes.checked_mul(24).ok_or(Error("RESOURCE_LIMIT"))?)
+    step(c, bytes.checked_mul(24).ok_or(Error("RESOURCE_LIMIT"))?)?;
+    native_owned_memory(
+        c,
+        bytes
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(256))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2375,26 +2718,51 @@ pub(super) fn memo_shared(
     name: &str,
     load: impl FnOnce() -> Result<Option<Value>, Error>,
 ) -> Result<Option<ReadValue>, Error> {
-    memo_prepared(connection, name, || {
-        Ok(load()?.map(|value| ReadValue {
-            value: Arc::new(value),
-            bytes: None,
-            partition_space: None,
-            time_axis: None,
-            calendar: None,
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
-            extra_retained_bytes: 0,
-        }))
-    })
+    memo_shared_inner(connection, name, load, false)
+}
+
+/// Observation loaders reserve their complete raw/parsed/copy envelope from the
+/// operation authority before growth. Generic native loaders have no such
+/// observation admission and cannot enter while that pool is in use.
+pub(super) fn observation_memo(
+    connection: &Connection,
+    name: &str,
+    load: impl FnOnce() -> Result<Option<Value>, Error>,
+) -> Result<Option<ReadValue>, Error> {
+    memo_shared_inner(connection, name, load, true)
+}
+
+fn memo_shared_inner(
+    connection: &Connection,
+    name: &str,
+    load: impl FnOnce() -> Result<Option<Value>, Error>,
+    observation: bool,
+) -> Result<Option<ReadValue>, Error> {
+    memo_prepared_inner(
+        connection,
+        name,
+        || {
+            Ok(load()?.map(|value| ReadValue {
+                value: Arc::new(value),
+                bytes: None,
+                partition_space: None,
+                time_axis: None,
+                calendar: None,
+                invocation_pin: None,
+                asset_payload: None,
+                task_assignments: None,
+                workflow: None,
+                generation_readiness: None,
+                logical_shape: None,
+                source_command_bytes: None,
+                family_encoding: None,
+                allocation_encoding: None,
+                allocation_slot_encoding: None,
+                extra_retained_bytes: 0,
+            }))
+        },
+        observation,
+    )
 }
 
 fn prepared_frame(state: &Arc<State>, name: &str) -> Result<CompletionFrame, Error> {
@@ -2456,6 +2824,24 @@ pub(super) fn memo_prepared(
     name: &str,
     load: impl FnOnce() -> Result<Option<ReadValue>, Error>,
 ) -> Result<Option<ReadValue>, Error> {
+    memo_prepared_inner(connection, name, load, false)
+}
+
+struct NativeLoad<'a>(&'a State);
+impl Drop for NativeLoad<'_> {
+    fn drop(&mut self) {
+        self.0
+            .unbounded_native_loads
+            .fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn memo_prepared_inner(
+    connection: &Connection,
+    name: &str,
+    load: impl FnOnce() -> Result<Option<ReadValue>, Error>,
+    observation: bool,
+) -> Result<Option<ReadValue>, Error> {
     let Some(state) = active(connection) else {
         return load();
     };
@@ -2502,9 +2888,32 @@ pub(super) fn memo_prepared(
             }));
         }
     }
+    if !observation
+        && state
+            .observation_resources
+            .lock()
+            .map_err(|_| Error("CORRUPT_STORE"))?
+            .is_some()
+    {
+        return Err(resource_limit(connection));
+    }
+    let native_load = if observation {
+        None
+    } else {
+        state.unbounded_native_loads.fetch_add(1, Ordering::Relaxed);
+        Some(NativeLoad(&state))
+    };
+    native_owned_memory(
+        connection,
+        name.len()
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(1024))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let _frame = prepared_frame(&state, name)?;
     let mut result = load()?;
     state.check()?;
+    drop(native_load);
     if let Some(value) = &mut result {
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
@@ -2576,6 +2985,21 @@ pub(super) fn memo_prepared(
         }
     }
     state.check()?;
+    if !observation {
+        if let Some(value) = &result {
+            // Cache admission already computed this bound when available. A
+            // noncacheable result uses the original native document ceiling;
+            // do not add a traversal or silently omit its potentially live tree.
+            let bytes = value.bytes.unwrap_or(state.limits.bytes);
+            native_owned_memory(
+                connection,
+                bytes
+                    .checked_add(value.extra_retained_bytes)
+                    .and_then(|n| n.checked_mul(128))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+        }
+    }
     Ok(result)
 }
 

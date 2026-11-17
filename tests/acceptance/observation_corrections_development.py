@@ -5,10 +5,12 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import select
 import unittest
 
 import observation_files_development as fixtures
 from observation_crossrefs_development import encode, digest
+from flow_sdk.observations import _sealed_list, _publish
 
 
 def displace(db, intent, prefix):
@@ -44,6 +46,171 @@ def displace(db, intent, prefix):
 
 
 class Corrections(unittest.TestCase):
+    def test_same_five_occurrence_corpus_in_finite_pairwise_workspaces(self):
+        # Full corpus retained unchanged in one producer directory. These are
+        # separate ordinary workspace consumers, not a replacement PASS for the
+        # held five-receipt single-workspace invocation/history obligation.
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        fixture.publish("a")
+        fixture.publish("b")
+        fixture.publish("c", key="key")
+        fixture.publish("d", key="key")
+        fixture.publish("e", fixture.event.replace(b'"COMPLETE"', b'"FAIL"'), key="key")
+        for path in fixture.source.iterdir():
+            path.chmod(0o444)
+        fixture.source.chmod(0o555)
+        before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns)
+                  for path in fixture.source.iterdir()}
+        workspaces = []
+        observed = set()
+        for left, right, status in [(0,1,"INCOMPARABLE"), (2,3,"SAME_LOGICAL_EVENT"), (2,4,"CONFLICT")]:
+            fixture.workspace = fixture.root / f"pair-{left}-{right}"
+            fixture.number = 0
+            fixture.initialize()
+            scan, page = fixture.scan()
+            self.assertEqual(len(page["data"]["record"]["payload"]["data"]["candidates"]), 5)
+            ids = []
+            physical = []
+            for index in (left, right):
+                intent = fixture.intent()
+                replay = fixture.call("replay", intent=intent, cursor=scan, index=index, directory=fixture.source)
+                ids.append(intent)
+                physical.append(replay["data"]["receipts"][0]["stage"]["record"]["payload"]["data"]["physical_key"])
+                observed.add(index)
+            self.assertNotEqual(*physical)
+            self.assertEqual(fixture.call("compare", left=ids[0], right=ids[1])["data"]["status"], status)
+            alias = fixture.intent()
+            fixture.call("replay", intent=alias, cursor=scan, index=left, directory=fixture.source)
+            self.assertEqual(len(fixture.inspect_all()["receipts"]), 2)
+            workspaces.append((fixture.workspace, scan, [(ids[0],left), (ids[1],right), (alias,left)]))
+        self.assertEqual(observed, set(range(5)))
+        self.assertEqual(before, {path.name: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns)
+                                  for path in fixture.source.iterdir()})
+        fixture.source.rename(fixture.root / "source-offline")
+        for workspace, scan, requests in workspaces:
+            fixture.workspace = workspace
+            for intent, index in requests:
+                self.assertEqual(fixture.call("replay", intent=intent, cursor=scan, index=index,
+                                              directory=fixture.source)["data"]["source_access"], "NOT_REQUIRED")
+            self.assertEqual(len(fixture.inspect_all()["receipts"]), 2)
+
+    def test_five_occurrence_corpus_published_before_one_scan(self):
+        # Same five producer occurrences and logical outcomes as the original
+        # incremental-arrival journey; no event/list/profile ceiling is reduced.
+        # A single genuine scan avoids retaining three historical discovery pages.
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        fixture.publish("a")
+        fixture.publish("b")
+        fixture.publish("c", key="key")
+        fixture.publish("d", key="key")
+        fixture.publish("e", fixture.event.replace(b'"COMPLETE"', b'"FAIL"'), key="key")
+        fixture.initialize()
+        scan, _ = fixture.scan()
+        intents = []
+        for index in range(5):
+            intent = fixture.intent()
+            fixture.call("replay", intent=intent, cursor=scan, index=index, directory=fixture.source)
+            intents.append(intent)
+        receipts = fixture.inspect_all()["receipts"]
+        self.assertEqual(len(receipts), 5)
+        self.assertEqual(fixture.call("compare", left=intents[2], right=intents[3])["data"]["status"], "SAME_LOGICAL_EVENT")
+        self.assertEqual(fixture.call("compare", left=intents[2], right=intents[4])["data"]["status"], "CONFLICT")
+        self.assertEqual(fixture.call("compare", left=intents[0], right=intents[1])["data"]["status"], "INCOMPARABLE")
+        alias = fixture.intent()
+        fixture.call("replay", intent=alias, cursor=scan, index=0, directory=fixture.source)
+        fixture.source.rename(fixture.root / "source-offline")
+        for intent, index in [*zip(intents, range(5)), (alias, 0)]:
+            replay = fixture.call("replay", intent=intent, cursor=scan, index=index, directory=fixture.source)
+            self.assertEqual(replay["data"]["source_access"], "NOT_REQUIRED")
+        self.assertEqual(len(fixture.inspect_all()["receipts"]), 5)
+
+    def test_incomplete_prefix_child_binds_original_scan_and_member(self):
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        a = fixture.publish("a")
+        b = fixture.publish("b")
+        document, raw_list = _sealed_list(fixture.reg, a["payload"]["objects"] + b["payload"]["objects"], 1024)
+        fd = os.open(fixture.source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            _publish(fd, "m.rf-list.json", raw_list)
+        finally:
+            os.close(fd)
+        fixture.initialize()
+        scan, _ = fixture.scan()
+        stages = []
+        for index in (0, 1):
+            receipt = fixture.call("replay", intent=fixture.intent(), cursor=scan, index=index,
+                                   directory=fixture.source)["data"]["receipts"][0]
+            stages.append(receipt["stage"]["record"]["payload"]["data"])
+        fixture.workspace = fixture.root / "prefix-workspace"
+        fixture.number = 0
+        fixture.initialize()
+        original, page = fixture.scan()
+        other_scan, _ = fixture.scan()
+        candidate = page["data"]["record"]["payload"]["data"]["candidates"][2]
+        self.assertEqual(candidate["locator"], "m.rf-list.json")
+        for index, stage in enumerate(stages):
+            stage.update(scan_intent=original, list=document, list_locator=candidate["locator"],
+                         list_witness=candidate["witness"], candidate_index="2", entry_index=str(index),
+                         list_complete=index == 1)
+        request = fixture.root / "prefix-input.json"
+        request.write_text(json.dumps(dict(workspace=str(fixture.workspace),
+            profile=str(fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"),
+            registration=fixture.reg, data=stages, other_scan=other_scan,
+            raw=[str(fixture.source / "a.json"), str(fixture.source / "b.json")])))
+        result = subprocess.run([os.environ["OBSERVATION_STORE_TEST"],
+            "workspace::observation_receipts::crash_tests::observation_prefix_child",
+            "--ignored", "--exact", "--nocapture"],
+            env=dict(os.environ, OBSERVATION_CORRECTION_INPUT=str(request)), capture_output=True, timeout=60)
+        (fixture.root / "prefix-native.log").write_bytes(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"1 passed", result.stdout)
+
+    def test_h3_actual_held_list_descriptor_replacement(self):
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        fixture.publish("a")
+        fixture.initialize()
+        scan, _ = fixture.scan()
+        receipt = fixture.call("replay", intent=fixture.intent(), cursor=scan, index=0,
+                               directory=fixture.source)["data"]["receipts"][0]
+        request = fixture.root / "descriptor-input.json"
+        request.write_text(json.dumps(dict(
+            workspace=str(fixture.workspace), directory=str(fixture.source),
+            profile=str(fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"),
+            registration=fixture.reg, data=receipt["stage"]["record"]["payload"]["data"])))
+
+        def tables():
+            with closing(sqlite3.connect(f"file:{fixture.workspace}/metadata.sqlite?mode=ro", uri=True)) as db:
+                names = [row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
+                return {name: db.execute('SELECT * FROM "' + name.replace('"', '""') + '" ORDER BY rowid').fetchall() for name in names}
+
+        child = subprocess.Popen([os.environ["OBSERVATION_RUNTIME_TEST"],
+            "observation::replay::alias_list_replacement_child", "--ignored", "--exact", "--nocapture"],
+            env=dict(os.environ, OBSERVATION_CORRECTION_INPUT=str(request)),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        prefix = b""
+        try:
+            # The Store owner is acquired before READY; snapshots include every
+            # table after owner acquisition and bracket only the failed request.
+            while b"READY\n" not in prefix:
+                self.assertTrue(select.select([child.stdout], [], [], 30)[0])
+                byte = os.read(child.stdout.fileno(), 1)
+                self.assertTrue(byte, prefix)
+                prefix += byte
+            before = tables()
+            output, error = child.communicate(b"x", timeout=30)
+            (fixture.root / "descriptor-native.log").write_bytes(prefix + output + error)
+            self.assertEqual(child.returncode, 0, prefix + output + error)
+            self.assertIn(b"1 passed", output)
+            self.assertEqual(before, tables())
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate(timeout=10)
+
     def test_scan_continuation_changed_directory_and_late_low_name(self):
         fixture = fixtures.LocalObservation()
         fixture.setUp()

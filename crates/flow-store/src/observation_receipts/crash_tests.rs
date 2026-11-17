@@ -92,6 +92,66 @@ struct Control {
 }
 
 #[test]
+#[ignore = "owned correction controller supplies a genuine two-member producer list"]
+fn observation_prefix_child() {
+    let input: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
+    let parent = "command:r128:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let child = derived_intent("0", parent, profile.limits).unwrap();
+    let first = input["data"][0].clone();
+    let raw = std::fs::read(input["raw"][0].as_str().unwrap()).unwrap();
+    let ingest = |store: &mut Store<'_>, intent: &str, data: Value, raw: &[u8]| {
+        store.observation_invocation(|store, budget| {
+            let registration = Registration::parse(&input["registration"], profile.limits)?;
+            let list = model::CompletedList::parse(
+                &canonical(&data["list"], &profile)?,
+                &registration,
+                budget,
+            )?;
+            store.observation_ingest(intent, data, raw, &list, budget, || Ok(()))
+        })
+    };
+    let committed = ingest(&mut store, &child, first.clone(), &raw).unwrap();
+    assert_eq!(observation_data(&committed)["list_complete"], false);
+    let before = tables(&store.connection);
+    let mut changed = first.clone();
+    changed["scan_intent"] = input["other_scan"].clone();
+    assert_eq!(
+        ingest(&mut store, &child, changed, &raw).unwrap_err().0,
+        "INTENT_COLLISION"
+    );
+    assert_eq!(tables(&store.connection), before);
+    let mut changed = input["data"][1].clone();
+    changed["previous_receipts"] = object!([child]);
+    let second_raw = std::fs::read(input["raw"][1].as_str().unwrap()).unwrap();
+    assert_eq!(
+        ingest(&mut store, &child, changed, &second_raw)
+            .unwrap_err()
+            .0,
+        "INTENT_COLLISION"
+    );
+    assert_eq!(tables(&store.connection), before);
+    assert_eq!(ingest(&mut store, &child, first, &raw).unwrap(), committed);
+    assert_eq!(tables(&store.connection), before);
+    let mut final_member = input["data"][1].clone();
+    final_member["previous_receipts"] = object!([child]);
+    let completed = ingest(&mut store, parent, final_member, &second_raw).unwrap();
+    assert_eq!(observation_data(&completed)["list_complete"], true);
+    assert_eq!(
+        observation_data(&completed)["previous_receipts"],
+        object!([child])
+    );
+}
+
+#[test]
 #[ignore = "owned correction controller supplies a genuine public-writer history"]
 fn observation_writers_child() {
     let path = std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap();
@@ -228,6 +288,29 @@ fn observation_writers_child() {
         .unwrap();
     assert!(reached);
     assert_eq!(result["record"]["payload"]["kind"], "ALIAS");
+    let before_nested = tables(&store.connection);
+    let mut entered = false;
+    let failure = store.observation_invocation(|store, budget| {
+        let live = store
+            .observation_read(input["intent"].as_str().unwrap(), budget)?
+            .unwrap();
+        budget.memory(read_operation::observation_memory_remaining(
+            &store.connection,
+        ))?;
+        let nested = store.observation_invocation(|_, nested_budget| {
+            nested_budget.memory(1)?;
+            entered = true;
+            Ok(())
+        });
+        assert_eq!(live["receipt"]["intent_id"], input["intent"]);
+        nested
+    });
+    assert_eq!(failure.unwrap_err().0, "RESOURCE_LIMIT");
+    assert!(
+        !entered,
+        "nested caller grew after the outer live-output reservation"
+    );
+    assert_eq!(tables(&store.connection), before_nested);
 }
 
 thread_local! {

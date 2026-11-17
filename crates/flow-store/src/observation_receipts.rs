@@ -319,7 +319,7 @@ fn read_shared(
         c.total_changes(),
         intent
     );
-    read_operation::memo_shared(c, &name, || {
+    read_operation::observation_memo(c, &name, || {
         read_uncached(c, p, intent, b).map_err(|error| match error.0 {
             "RESOURCE_LIMIT" | "ARTIFACT_DEADLINE" | "STORAGE_IO" | "INTENT_COLLISION"
             | "CORRUPT_STORE" => error,
@@ -680,6 +680,7 @@ fn lookup_keys(
     values.into_iter().map(|v| lookup_key(v, p)).collect()
 }
 fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> Result<(), Error> {
+    read_operation::check_observation_budget(c, b)?;
     // Reuse only a completed proof in the existing operation-local memo. The
     // key binds the exact cut and connection mutation count; failure never caches
     // an inventory, and eviction merely causes full reauthentication. This stores
@@ -690,7 +691,7 @@ fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> 
         publication::cut(c)?,
         c.total_changes()
     );
-    read_operation::memo_shared(c, &key, || {
+    read_operation::observation_memo(c, &key, || {
         authenticate_journal(c, p, b)?;
         Ok(Some(Value::Null))
     })?
@@ -1040,6 +1041,14 @@ fn append_known(
     require(&store.root, store.profile)?;
     store.artifact_owner()?;
     valid_intent(intent)?;
+    let data_bytes = identity::canonical_size(&data, store.profile.limits)?;
+    native_bytes(&store.connection, data_bytes, 1)?;
+    b.memory(
+        data_bytes
+            .checked_add(8192)
+            .and_then(|n| n.checked_mul(128))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let payload = object!({"kind":kind,"intent_id":intent,"data":data});
     validate_payload(&payload, store.profile)?;
     let stage = if kind == "RECEIPT" {
@@ -1053,11 +1062,17 @@ fn append_known(
         {
             return Err(Error("CORRUPT_STORE"));
         }
+        let stage_bytes = identity::canonical_size(stage, store.profile.limits)?;
+        native_bytes(&store.connection, stage_bytes, 1)?;
+        b.memory(
+            stage_bytes
+                .checked_mul(128)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         Some(stage.clone())
     } else {
         None
     };
-    b.memory(8192 * 128)?;
     let raw = canonical(&payload, store.profile)?;
     native_bytes(&store.connection, raw.len(), 6)?;
     let id = identity::content_id("observation", &payload, store.profile.limits)?;
@@ -1223,10 +1238,7 @@ impl Store<'_> {
             &self.root,
             std::time::Instant::now(),
         )?;
-        let mut b = Budget::with_shared_work(
-            self.profile,
-            read_operation::scratch_meter(&self.connection)?,
-        )?;
+        let mut b = read_operation::observation_budget(&self.connection, self.profile)?;
         journal_structure(&self.connection, self.profile, &mut b)?;
         let result = f(self, &mut b);
         operation.finish(&self.connection, result)
@@ -1243,6 +1255,7 @@ impl Store<'_> {
         root: Value,
         b: &mut Budget,
     ) -> Result<Value, Error> {
+        read_operation::check_observation_budget(&self.connection, b)?;
         let scope = registration.id(self.profile.limits)?;
         if let Some(prior) = read(&self.connection, self.profile, intent, b)? {
             let payload = &prior["record"]["payload"];
@@ -1300,6 +1313,7 @@ impl Store<'_> {
         page_limit: usize,
         b: &mut Budget,
     ) -> Result<Value, Error> {
+        read_operation::check_observation_budget(&self.connection, b)?;
         let source = read(&self.connection, self.profile, source_intent, b)?
             .ok_or(Error("OBSERVATION_SOURCE_NOT_REGISTERED"))?;
         if source["record"]["payload"]["kind"] != "SOURCE" {
@@ -1333,6 +1347,7 @@ impl Store<'_> {
         empty_list: Option<&model::CompletedList>,
         b: &mut Budget,
     ) -> Result<Value, Error> {
+        read_operation::check_observation_budget(&self.connection, b)?;
         let scan_record = read(&self.connection, self.profile, scan, b)?
             .ok_or(Error("INVALID_OBSERVATION_CURSOR"))?;
         let sd = &scan_record["record"]["payload"]["data"];
@@ -1385,6 +1400,7 @@ impl Store<'_> {
         b: &mut Budget,
         mut recheck: impl FnMut() -> Result<(), Error>,
     ) -> Result<Value, Error> {
+        read_operation::check_observation_budget(&self.connection, b)?;
         require(&self.root, self.profile)?;
         self.artifact_owner()?;
         valid_intent(intent)?;
@@ -1694,7 +1710,6 @@ fn verify_raw_bytes(
 pub(super) fn visit_retained(
     c: &Connection,
     p: &OperationalProfile,
-    b: &mut Budget,
     visit: &mut dyn FnMut(&str) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let workspace: String = c
@@ -1710,7 +1725,8 @@ pub(super) fn visit_retained(
     {
         return Ok(());
     }
-    for record in inventory(c, p, b)? {
+    let mut budget = read_operation::observation_budget(c, p)?;
+    for record in inventory(c, p, &mut budget)? {
         let payload = &record["record"]["payload"];
         if payload["kind"] == "STAGE" || payload["kind"] == "RECEIPT" {
             visit(model::digest(&observation_data(&record)["blob_digest"])?)?;
@@ -1723,10 +1739,7 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut budget = Budget::with_shared_work(
-                self.profile,
-                read_operation::scratch_meter(&self.connection)?,
-            )?;
+            let mut budget = read_operation::observation_budget(&self.connection, self.profile)?;
             journal_structure(&self.connection, self.profile, &mut budget)?;
             let value = read(&self.connection, self.profile, intent, &mut budget)?
                 .ok_or(Error("OBSERVATION_INTENT_MISSING"))?;
@@ -1741,10 +1754,7 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut b = Budget::with_shared_work(
-                self.profile,
-                read_operation::scratch_meter(&self.connection)?,
-            )?;
+            let mut b = read_operation::observation_budget(&self.connection, self.profile)?;
             journal_structure(&self.connection, self.profile, &mut b)?;
             let cut = publication::cut(&self.connection)?;
             let incarnation = state(&self.connection)?["incarnation"].clone();
@@ -1821,10 +1831,7 @@ impl Snapshot<'_> {
         require(&self._root, self.profile)?;
         let operation = self.read_operation()?;
         let result = (|| {
-            let mut b = Budget::with_shared_work(
-                self.profile,
-                read_operation::scratch_meter(&self.connection)?,
-            )?;
+            let mut b = read_operation::observation_budget(&self.connection, self.profile)?;
             journal_structure(&self.connection, self.profile, &mut b)?;
             let a = read(&self.connection, self.profile, left, &mut b)?
                 .ok_or(Error("OBSERVATION_RECEIPT_MISSING"))?;

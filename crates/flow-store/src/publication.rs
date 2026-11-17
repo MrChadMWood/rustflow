@@ -181,6 +181,13 @@ fn stored(
     if size < 0 || size as u64 > p.limits.bytes as u64 {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    read_operation::native_owned_memory(
+        c,
+        (size as usize)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let (bytes,digest):(Vec<u8>,String)=c.query_row("SELECT canonical_body,body_digest FROM records WHERE record_id=?1 AND domain=?2 AND format_major=1 AND created_sequence=?3 AND length(canonical_body)=?4",
         params![id,domain,sequence,size],|row|Ok((row.get(0)?,row.get(1)?))).map_err(db_error)?;
     let payload = json::parse(&bytes, p.limits)?;
@@ -596,7 +603,9 @@ fn head_with_candidates(
                 return Err(Error("CORRUPT_STORE"));
             }
             accepted(
-                body["candidate_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,
+                body["candidate_id"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?,
                 &event,
                 sequence,
             )?;
@@ -783,7 +792,12 @@ pub(super) fn visit_pending_retained_results(
     proof: &RetainedCandidates<'_>,
     visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let RetainedCandidates { c, p, cut, accepted } = proof;
+    let RetainedCandidates {
+        c,
+        p,
+        cut,
+        accepted,
+    } = proof;
     let cut = *cut;
     if self::cut(c)? != cut {
         return Err(Error("RETENTION_CUT_CHANGED"));
@@ -811,7 +825,12 @@ pub(super) fn visit_retained_ancestor_results(
     event: &str,
     visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let RetainedCandidates { c, p, cut, accepted } = proof;
+    let RetainedCandidates {
+        c,
+        p,
+        cut,
+        accepted,
+    } = proof;
     if self::cut(c)? != *cut {
         return Err(Error("RETENTION_CUT_CHANGED"));
     }
@@ -2032,7 +2051,11 @@ impl Snapshot<'_> {
             {
                 return Err(Error("CORRUPT_STORE"));
             }
-            if lookup.head.as_ref().is_some_and(|pin| pin != &current.event) {
+            if lookup
+                .head
+                .as_ref()
+                .is_some_and(|pin| pin != &current.event)
+            {
                 return Err(Error("STALE_CURSOR"));
             }
             let mut nodes = Nodes {
@@ -2090,7 +2113,11 @@ impl Snapshot<'_> {
                 None => self.cut,
             };
             let current = head(&self.connection, self.profile, publication_cut)?;
-            if page.at.as_ref().is_some_and(|event| event != &current.event) {
+            if page
+                .at
+                .as_ref()
+                .is_some_and(|event| event != &current.event)
+            {
                 return Err(Error("CORRUPT_STORE"));
             }
             if page.head.as_ref().is_some_and(|pin| pin != &current.event) {
@@ -2262,7 +2289,8 @@ impl PublicationPage {
         if limit == 0
             || (after.is_some() && head.is_none())
             || head.is_some_and(|id| !identity::is_event_id("acceptance", id))
-            || after.is_some_and(|id| flow_model::asset::content_ref(id, "asset_coordinate").is_err())
+            || after
+                .is_some_and(|id| flow_model::asset::content_ref(id, "asset_coordinate").is_err())
         {
             return Err(Error("PUBLICATION_SELECTOR"));
         }
@@ -2305,7 +2333,9 @@ struct PageOutput {
 }
 impl PageOutput {
     fn new(p: &OperationalProfile) -> Self {
-        let retained = p.query_bytes.min(p.limits.bytes)
+        let retained = p
+            .query_bytes
+            .min(p.limits.bytes)
             .checked_mul(4)
             .and_then(|n| n.checked_add(16_384));
         Self {
@@ -2314,7 +2344,8 @@ impl PageOutput {
             wire: 4096,
             retained: retained.unwrap_or(usize::MAX),
             failed: p.query_bytes.min(p.limits.bytes) < 4096
-                || retained.is_none_or(|n| !p.limit("parser_memory_bytes").is_ok_and(|cap| n <= cap)),
+                || retained
+                    .is_none_or(|n| !p.limit("parser_memory_bytes").is_ok_and(|cap| n <= cap)),
         }
     }
     fn push(&mut self, binding: &PublishedBinding, p: &OperationalProfile) -> Result<(), Error> {
@@ -2327,8 +2358,13 @@ impl PageOutput {
             self.failed = true;
             return Ok(());
         }
-        let wire = self.wire.checked_add(count.0).and_then(|n| n.checked_add(1));
-        let retained = count.0.checked_mul(1024)
+        let wire = self
+            .wire
+            .checked_add(count.0)
+            .and_then(|n| n.checked_add(1));
+        let retained = count
+            .0
+            .checked_mul(1024)
             .and_then(|n| self.retained.checked_add(n));
         if wire.is_none_or(|n| n > p.query_bytes.min(p.limits.bytes))
             || retained.is_none_or(|n| !p.limit("parser_memory_bytes").is_ok_and(|cap| n <= cap))
@@ -2342,9 +2378,8 @@ impl PageOutput {
             self.failed = true;
             return Ok(());
         }
-        self.values.push(
-            serde_json::to_value(binding).map_err(|_| Error("ENCODE_FAILED"))?,
-        );
+        self.values
+            .push(serde_json::to_value(binding).map_err(|_| Error("ENCODE_FAILED"))?);
         self.wire = wire.ok_or(Error("RESOURCE_LIMIT"))?;
         self.retained = retained.ok_or(Error("RESOURCE_LIMIT"))?;
         Ok(())
@@ -2360,7 +2395,9 @@ impl PageOutput {
 struct PageBytes(usize);
 impl std::io::Write for PageBytes {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.checked_add(bytes.len())
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
             .ok_or_else(|| std::io::Error::other("page size"))?;
         Ok(bytes.len())
     }
@@ -2396,11 +2433,24 @@ mod boundary_tests {
             );
         }
         assert_eq!(
-            PublicationLookup::new(&coordinate, Some("bad")).unwrap_err().0,
+            PublicationLookup::new(&coordinate, Some("bad"))
+                .unwrap_err()
+                .0,
             "PUBLICATION_SELECTOR"
         );
-        for event in ["bad", "--json", "command:r128:11111111111111111111111111111111", &coordinate, &"界".repeat(100_000)] {
-            assert_eq!(PublicationLookup::at_acceptance(&coordinate, event).unwrap_err().0, "PUBLICATION_SELECTOR");
+        for event in [
+            "bad",
+            "--json",
+            "command:r128:11111111111111111111111111111111",
+            &coordinate,
+            &"界".repeat(100_000),
+        ] {
+            assert_eq!(
+                PublicationLookup::at_acceptance(&coordinate, event)
+                    .unwrap_err()
+                    .0,
+                "PUBLICATION_SELECTOR"
+            );
         }
     }
 
@@ -2416,11 +2466,20 @@ mod boundary_tests {
         for (limit, after, event) in [
             (0, None, head),
             (1, Some("bad"), head),
-            (1, Some(cursor.as_str()), "command:r128:11111111111111111111111111111111"),
+            (
+                1,
+                Some(cursor.as_str()),
+                "command:r128:11111111111111111111111111111111",
+            ),
             (1, None, "--json"),
             (1, None, &"界".repeat(100_000)),
         ] {
-            assert_eq!(PublicationPage::at_acceptance(limit, after, event).unwrap_err().0, "PUBLICATION_SELECTOR");
+            assert_eq!(
+                PublicationPage::at_acceptance(limit, after, event)
+                    .unwrap_err()
+                    .0,
+                "PUBLICATION_SELECTOR"
+            );
         }
         for (limit, after, pin) in [
             (0, None, None),
@@ -2428,28 +2487,41 @@ mod boundary_tests {
             (1, Some("bad"), Some(head)),
             (1, None, Some("--json")),
         ] {
-            assert_eq!(PublicationPage::new(limit, after, pin).unwrap_err().0, "PUBLICATION_SELECTOR");
+            assert_eq!(
+                PublicationPage::new(limit, after, pin).unwrap_err().0,
+                "PUBLICATION_SELECTOR"
+            );
         }
     }
 
     #[test]
     fn publication_page_pre_growth_bound_covers_variable_binding_and_array_overlap() {
         let mut p = flow_model::profile::parse(
-            include_bytes!("../../../profiles/candidates/builder-linux.json"), true,
-        ).unwrap();
-        let vector: Value = serde_json::from_slice(include_bytes!("../../../contracts/candidate_map/vectors-v1.json")).unwrap();
+            include_bytes!("../../../profiles/candidates/builder-linux.json"),
+            true,
+        )
+        .unwrap();
+        let vector: Value = serde_json::from_slice(include_bytes!(
+            "../../../contracts/candidate_map/vectors-v1.json"
+        ))
+        .unwrap();
         let binding: PublishedBinding = serde_json::from_value(object!({
             "coordinate":vector["coordinate"],
             "asset_binding_id":vector["binding_ids"]["asset_binding_id"],
             "materialization_id":vector["binding_ids"]["materialization_id"],
             "result_id":vector["binding_ids"]["result_id"]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut wide = binding.clone();
         wide.coordinate.scope.name = vec!["variable".repeat(10); 8];
         // Include a variable typed partition tree, not just the fixed ID fields.
         wide.coordinate.partition = Some(flow_model::asset::PartitionCoordinate {
             space_revision_id: format!("partition_space:sha256:{}", "1".repeat(64)),
-            values: [("axis".into(), object!({"tag":"text","value":"wide".repeat(100)}))].into(),
+            values: [(
+                "axis".into(),
+                object!({"tag":"text","value":"wide".repeat(100)}),
+            )]
+            .into(),
         });
         wide.validate(p.limits).unwrap();
         let encoded = serde_json::to_vec(&wide).unwrap();
@@ -2461,7 +2533,13 @@ mod boundary_tests {
         let old = output.retained;
         output.push(&wide, &p).unwrap();
         assert_eq!(output.retained - old, encoded.len() * 1024);
-        assert_eq!(output.finish().unwrap(), vec![serde_json::to_value(&binding).unwrap(), serde_json::to_value(&wide).unwrap()]);
+        assert_eq!(
+            output.finish().unwrap(),
+            vec![
+                serde_json::to_value(&binding).unwrap(),
+                serde_json::to_value(&wide).unwrap()
+            ]
+        );
 
         let mut refused = PageOutput::new(&p);
         // Exactly one byte short of the component admission. No Value or Vec
@@ -2473,7 +2551,10 @@ mod boundary_tests {
         assert_eq!(refused.values.capacity(), 0);
         assert_eq!(refused.finish().unwrap_err().0, "RESOURCE_LIMIT");
         p.query_bytes = 4095;
-        assert_eq!(PageOutput::new(&p).finish().unwrap_err().0, "RESOURCE_LIMIT");
+        assert_eq!(
+            PageOutput::new(&p).finish().unwrap_err().0,
+            "RESOURCE_LIMIT"
+        );
         p.query_bytes = 4096 + encoded.len(); // missing the comma allowance
         let mut refused = PageOutput::new(&p);
         refused.push(&wide, &p).unwrap();

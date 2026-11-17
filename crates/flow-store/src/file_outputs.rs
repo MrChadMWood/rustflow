@@ -166,6 +166,15 @@ pub(super) fn read_fact_bytes(
     if digest_length != 71 {
         return Err(Error("CORRUPT_STORE"));
     }
+    // Raw bytes, parsed/canonical trees and the caller's native fact envelope
+    // join any later observation invocation before either can allocate more.
+    read_operation::native_owned_memory(
+        connection,
+        (length as usize)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let (raw,digest,generation,incarnation):(Vec<u8>,String,i64,String)=connection.query_row("SELECT f.canonical_body,f.body_digest,f.owner_generation,f.incarnation FROM facts f JOIN workspace_header w ON w.singleton=1 WHERE f.sequence=?1 AND f.incarnation=w.incarnation AND length(CAST(f.incarnation AS BLOB))<=256 AND f.owner_generation BETWEEN 1 AND w.generation",[sequence],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?;
     if read_operation::native_phase(connection, || Ok(identity::blob_digest(&raw)))? != digest {
         return Err(Error("CORRUPT_STORE"));

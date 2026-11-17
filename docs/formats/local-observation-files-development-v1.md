@@ -97,6 +97,12 @@ sublimit. A nested operation inherits remaining work and its failure latch. Neit
 queries, frames nor captures create or renew W. Separate parser per-document limits
 are subordinate structural ceilings, not extra work entitlements.
 
+The connection's existing read-operation state owns the observation memory,
+staging, descriptor and source-work counters. A nested invocation joins those
+counters; memo eviction, writes and dropping a budget do not refund them. Budgets
+carry an opaque operation owner checked by public Store observation methods and
+cannot be reused on another connection or after the operation ends.
+
 Owned-memory reservations are monotone across source capture, parser trees, retained
 proofs, managed bytes and transaction encodings. A raw structured-byte reservation
 uses 128 bytes per byte plus fixed buffers; owned memo outputs reserve the complete
@@ -105,6 +111,19 @@ proofs. Validation-only older references borrow the existing authenticated memo
 instead of materializing another tree. Key selection uses native row metadata, not
 JSON extraction from unadmitted key bodies; independent forward/reverse fact/projection
 checks run first. Primary JSON validity/key expansion is bounded before traversal.
+Before first observation admission, native fact/receipt/publication envelopes,
+completed memo results and exported copies accrue operation-local memory debt.
+Admission subtracts that debt and the profile/state envelope from the same memory
+pool; subsequent native copies debit it before growth. Shared JSON-copy helpers
+reserve container cells and text separately. No refund assumes an exported value
+was dropped. Generic native memo misses after observation admission refuse before
+loading; observation entry during a generic loader or cohort-bound operation also
+refuses. This conservative composition does not establish a general bound for all
+native workloads. Observation memo loaders retain their explicit pre-growth bounds.
+Each nested callback envelope is admitted separately. Sixteen native descriptors
+are withheld for roots, locks, SQLite and transient native file verification, with
+source handles charged against the remaining shared descriptor pool.
+
 These are conservative requested/owned-representation bounds, not process RSS or an
 OS bound on SQLite/page-cache or synchronous IO. Native deadlines, SQLite limits and
 transaction limits remain additional gates. Numerical profiles are unchanged.
@@ -126,6 +145,18 @@ binding. Changed intent requests collide; original committed aliases resolve wit
 source access. Empty sealed lists commit an OUTCOME retaining the empty seal.
 Unsafe/unavailable, changed and corrupt candidates can retain negative outcomes;
 quota/deadline failure does not renew an allowance to manufacture an outcome.
+Key absence is authenticated by streaming the complete primary-birth inventory and
+deriving keys from native SOURCE/STAGE payload relationships, including on misses.
+The existing operation-local memo binds successful proof reuse to publication cut
+and connection total_changes. Public writer retries validate the submitted request
+before returning its original receipt, including incomplete-list child intents.
+New aliases perform the final held-file/list recheck immediately before append.
+
+The unchanged five-occurrence incremental single-workspace journey remains
+resource-held at 200k native work; publishing all five before one scan also refuses.
+Separate finite pairwise workspaces exercise all five unchanged producer occurrences
+and their equality/conflict, multiplicity, alias and offline-replay semantics. This
+does not qualify the original aggregate history or the default100k profile.
 
 Inspection is paged by immutable receipt birth at an incarnation/cut-bound cursor.
 Cross-page `compare` uses exact retained bytes plus schema digest, never digest-only
