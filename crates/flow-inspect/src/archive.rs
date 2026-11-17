@@ -471,6 +471,9 @@ pub fn read(
         return Err(Error("ARCHIVE_INTEGRITY"));
     }
     validate_view(&view, entries, p, &mut remaining_work)?;
+    if Instant::now() >= meter.deadline {
+        return Err(Error("ARTIFACT_DEADLINE"));
+    }
     Ok(view)
 }
 

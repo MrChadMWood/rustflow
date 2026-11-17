@@ -66,11 +66,16 @@ fn resealed_required_receipt_semantics_reject_at_portable_gates() {
         "foreign-task-run",
         "unknown-process-field",
         "unknown-initial-field",
+        "construction-digest-conflict",
     ] {
         let bytes = resealed(|view| match case {
             "foreign-workflow" => {
                 view["terminal"]["workflow_id"] =
                     "command:r128:ffffffffffffffffffffffffffffffff".into()
+            }
+            "construction-digest-conflict" => {
+                view["initial"]["construction"]["command"]["arguments"]["source"] =
+                    "/unrelated/source.py".into();
             }
             "unknown-outcome" => {
                 view["terminal"]["execution"] = "UNRECOGNIZED".into();

@@ -260,6 +260,13 @@ pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
     )?;
     equal(&construction["command"]["profile_id"], &json!(p.profile_id))?;
     equal(&construction["command"]["trust_project"], &json!(true))?;
+    equal(
+        &construction["request_digest"],
+        &json!(identity::blob_digest(&identity::canonical(
+            &construction["command"],
+            p.limits
+        )?)),
+    )?;
     fields(
         &construction["command"]["arguments"],
         &["cwd", "interpreter", "source", "trust_project"],
