@@ -77,6 +77,8 @@ fn run(args: &[String]) -> Result<Value, Error> {
         "invalid-configuration-proof",
         "configuration-omission-repeat",
         "repeat-construction-commit",
+        "semantic-identity-controls",
+        "semantic-identity-missing-capability",
     ]
     .contains(&args[1].as_str())
     {
@@ -133,8 +135,15 @@ fn run(args: &[String]) -> Result<Value, Error> {
     } else {
         None
     };
-    let environment =
-        python_builder::environment_record(Path::new(text("interpreter")?), &profile)?;
+    let environment = if args[1].starts_with("semantic-identity-") {
+        python_builder::environment_for_source(
+            Path::new(text("interpreter")?),
+            &profile,
+            std::str::from_utf8(captured.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
+        )?
+    } else {
+        python_builder::environment_record(Path::new(text("interpreter")?), &profile)?
+    };
     let policy = execution_policy::record(&profile)?;
     store.register_task_execution_policy(
         &store.stamp(),
@@ -209,6 +218,86 @@ fn run(args: &[String]) -> Result<Value, Error> {
         )
         .map_err(|failure| failure.error())?;
     let observed = result.observe(&mut store, &launch)?;
+    if args[1].starts_with("semantic-identity-") {
+        // Actual current supervised builder output; no forged worker response.
+        // The parent observes authoritative tables at both pauses while this
+        // owner remains live. Every rejection must leave this preimage intact.
+        pause("SEMANTIC_CONTROLS_READY", &Value::Null, 0)?;
+        let original = observed.proposal();
+        if original["implementation_descriptor"]["kind"] != flow_model::prepared_identity::KIND {
+            return Err(Error("CONTROL_REQUIRES_SEMANTIC_DESCRIPTOR"));
+        }
+        let mut errors = serde_json::Map::new();
+        let cases: &[&str] = if args[1] == "semantic-identity-missing-capability" {
+            &["missing-capability"]
+        } else {
+            &[
+                "mode",
+                "missing-version",
+                "null-version",
+                "bool-version",
+                "unknown-version",
+                "member",
+                "manifest",
+                "interpreter",
+                "unknown-callable",
+                "alias-callable",
+            ]
+        };
+        for case in cases {
+            let mut invalid = original.clone();
+            let descriptor = &mut invalid["implementation_descriptor"];
+            match *case {
+                "mode" => descriptor["kind"] = "PYTHON_PREPARED_MODULE_CLOSURE_V9".into(),
+                "missing-version" => {
+                    descriptor.as_object_mut().unwrap().remove("version");
+                }
+                "null-version" => descriptor["version"] = Value::Null,
+                "bool-version" => descriptor["version"] = true.into(),
+                "unknown-version" => descriptor["version"] = 2.into(),
+                "member" => descriptor["callables"][0]["module"] = "other".into(),
+                "manifest" => {
+                    descriptor["closure_digest"] = format!("sha256:{}", "0".repeat(64)).into()
+                }
+                "interpreter" => {
+                    descriptor["interpreter_identity"] =
+                        format!("fingerprint:sha256:{}", "0".repeat(64)).into()
+                }
+                _ => (),
+            }
+            let fingerprint = identity::content_id("fingerprint", descriptor, profile.limits)?;
+            invalid["implementation_identity"] = fingerprint.clone().into();
+            for task in invalid["definition"]["payload"]["tasks"]
+                .as_array_mut()
+                .unwrap()
+            {
+                task["implementation"]["source_identity"] = fingerprint.clone().into();
+                task["dependency_contract"]["code_ids"] = object!([fingerprint]);
+            }
+            if matches!(*case, "unknown-callable" | "alias-callable") {
+                invalid["definition"]["payload"]["tasks"][0]["implementation"]["qualname"] =
+                    if *case == "unknown-callable" {
+                        "missing.__wrapped__"
+                    } else {
+                        "a_seed"
+                    }
+                    .into();
+            }
+            invalid["definition"]["record_id"] = identity::content_id(
+                "definition",
+                &invalid["definition"]["payload"],
+                profile.limits,
+            )?
+            .into();
+            let error = store
+                .commit_construction(&store.stamp(), construction_intent, &invalid)
+                .err()
+                .ok_or(Error("INVALID_CONTROL_ACCEPTED"))?;
+            errors.insert((*case).into(), error.0.into());
+        }
+        pause("SEMANTIC_CONTROLS_REFUSED", &Value::Null, 0)?;
+        return Ok(object!({"stage":"LATE_NATIVE_STORE_IDENTITY", "errors":errors}));
+    }
     if args[1] == "invalid-source-map-controls" {
         // Start at the real late Store boundary, after an actual supervised
         // candidate, successful exit and native geometry validation.
