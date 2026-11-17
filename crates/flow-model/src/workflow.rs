@@ -61,6 +61,12 @@ fn validate_request_composed(
         return Err(Error("INVALID_WORKFLOW_REQUEST"));
     }
     let mut fields = vec!["construction_id", "construction_request_digest"];
+    if let Some(binding) = command["arguments"].get("saved_plan") {
+        if binding != "EXPLICIT_APPLY_V1" {
+            return Err(Error("INVALID_WORKFLOW_REQUEST"));
+        }
+        fields.push("saved_plan");
+    }
     if let Some(policy) = command["arguments"].get("invocation_policy") {
         fields.push("invocation_policy");
         charge(bytes.len())?;
@@ -109,6 +115,10 @@ fn validate_request_composed(
         charge(128)?;
     }
     let mut selected = command.clone();
+    selected["arguments"]
+        .as_object_mut()
+        .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?
+        .remove("saved_plan");
     selected["arguments"]
         .as_object_mut()
         .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?
@@ -606,6 +616,20 @@ fn records_inner_composed<'d>(
         identity::admit_value_copy(&policy_payload, &mut spend)?;
     }
     let expiry = json!({"schema_version":1,"record_type":"policy","record_id":expiry_id,"payload":policy_payload});
+    // Review readiness is not an execution lease. The ordinary expiry policy
+    // above still binds the current owner and is checked at task permission.
+    let readiness = if command["arguments"].get("saved_plan").is_some() {
+        let payload = json!({"kind":"SAVED_WORKFLOW_READINESS_V1",
+            "request_digest":identity::blob_digest(&identity::canonical_with_meter(command, profile.limits, &mut spend)?),
+            "workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],
+            "profile_id":profile.profile_id,"baseline_acceptance_event":baseline,
+            "execution_authority":"FRESH_NATIVE_ADMISSION_REQUIRED"});
+        Some(json!({"schema_version":1,"record_type":"policy",
+            "record_id":identity::content_id_with_meter("policy", &payload, profile.limits, &mut spend)?,
+            "payload":payload}))
+    } else {
+        None
+    };
     let partition_key = command["arguments"]
         .get("partition")
         .map(|raw| {
@@ -843,7 +867,7 @@ fn records_inner_composed<'d>(
     let payload = json!({"workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],"definition_id":outcome["definition"]["record_id"],
         "source_map_id":outcome["source_map"]["record_id"],"environment_id":outcome["bindings"]["environment_id"],"baseline_acceptance_event":baseline,
         "request_id":command["command_id"],"selected_units":selected,"units":units,"observation_ids":[],"approval_ids":[],"profile_id":profile.profile_id,
-        "expansion_contract_ids":[],"effect_scope_ids":[],"expires_policy_id":expiry["record_id"]});
+        "expansion_contract_ids":[],"effect_scope_ids":[],"expires_policy_id":readiness.as_ref().unwrap_or(&expiry)["record_id"]});
     let plan_id = if composed {
         identity::content_id_with_meter("plan", &payload, profile.limits, &mut spend)?
     } else {
@@ -871,10 +895,12 @@ fn records_inner_composed<'d>(
     } else {
         definition::validate_shape(&run_record, "run", profile.limits)?;
     }
-    Ok((
-        json!({"expiry_policy":expiry,"plan":plan_record,"run":run_record}),
-        paths,
-    ))
+    let mut records = json!({"expiry_policy":expiry,"plan":plan_record,"run":run_record});
+    if let Some(readiness) = readiness {
+        identity::admit_value_copy(&readiness, &mut spend)?;
+        records["readiness_policy"] = readiness;
+    }
+    Ok((records, paths))
 }
 
 pub fn selected_paths<'d>(

@@ -33,8 +33,23 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     let mut retain_task_logs = false;
     let mut source_locations = false;
     let mut blueprint_provenance = false;
+    let (mut plan_intent, mut save_intent) = (None, None);
     while let Some(flag) = args.next() {
-        if flag == "--workspace" && workspace.is_none() {
+        if flag == "--plan-intent" && operation == "plan" && plan_intent.is_none() {
+            plan_intent = Some(
+                args.next()
+                    .and_then(|s| s.to_str())
+                    .ok_or(Error("INVALID_ARGUMENTS"))?
+                    .to_owned(),
+            );
+        } else if flag == "--save-intent" && operation == "plan" && save_intent.is_none() {
+            save_intent = Some(
+                args.next()
+                    .and_then(|s| s.to_str())
+                    .ok_or(Error("INVALID_ARGUMENTS"))?
+                    .to_owned(),
+            );
+        } else if flag == "--workspace" && workspace.is_none() {
             workspace = Some(PathBuf::from(
                 args.next().ok_or(Error("INVALID_ARGUMENTS"))?,
             ));
@@ -114,7 +129,9 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             invocation_policy_file = Some(PathBuf::from(
                 args.next().ok_or(Error("INVALID_ARGUMENTS"))?,
             ));
-        } else if (flag == "--select-task" || flag == "--select-output") && operation == "run" {
+        } else if (flag == "--select-task" || flag == "--select-output")
+            && matches!(operation, "run" | "plan")
+        {
             let path = args
                 .next()
                 .and_then(|value| value.to_str())
@@ -140,7 +157,10 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             task_logs = true;
         } else if flag == "--retain-task-logs" && operation == "run" && !retain_task_logs {
             retain_task_logs = true;
-        } else if flag == "--reuse-eligible" && operation == "run" && !reuse_eligible {
+        } else if flag == "--reuse-eligible"
+            && matches!(operation, "run" | "plan")
+            && !reuse_eligible
+        {
             reuse_eligible = true;
         } else if flag == "--secret-env" && operation == "run" {
             let mut next = || {
@@ -162,6 +182,16 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         return Err(Error("INVALID_INTENT"));
     }
     let workspace = workspace.ok_or(Error("WORKSPACE_REQUIRED"))?;
+    if operation == "plan" {
+        for id in [&plan_intent, &save_intent] {
+            if !id
+                .as_deref()
+                .is_some_and(|id| flow_model::identity::is_event_id("command", id))
+            {
+                return Err(Error("INVALID_INTENT"));
+            }
+        }
+    }
     let profile = flow_inspect::profile::load(
         flow_runtime::source::open_regular(&profile.ok_or(Error("PROFILE_REQUIRED"))?)?,
         candidate,
@@ -334,10 +364,12 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         if let Some(assignments) = task_partitions {
             command["arguments"]["task_partitions"] = assignments;
         }
-        if let Some(targets) = targets {
-            command["arguments"]["targets"] = targets;
+        if let Some(targets) = &targets
+            && operation == "run"
+        {
+            command["arguments"]["targets"] = targets.clone();
         }
-        if reuse_eligible {
+        if reuse_eligible && operation == "run" {
             command["arguments"]["reuse_eligible"] = true.into();
         }
         if grants.metadata() != json!([]) {
@@ -392,6 +424,22 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     } else {
         data
     };
+    if operation == "plan" && data.get("validation_error").is_none() {
+        let mut store = flow_store::Store::open(&workspace, &profile)?;
+        let data = flow_runtime::saved_plan::prepare(
+            &mut store,
+            &profile,
+            &data,
+            plan_intent.as_deref().ok_or(Error("INVALID_INTENT"))?,
+            save_intent.as_deref().ok_or(Error("INVALID_INTENT"))?,
+            targets.as_ref(),
+            reuse_eligible,
+        )?;
+        return Ok(Success {
+            data,
+            outcomes: command::no_domain_outcomes(),
+        });
+    }
     let outcomes = if data["workflow"].is_null() {
         command::no_domain_outcomes()
     } else {

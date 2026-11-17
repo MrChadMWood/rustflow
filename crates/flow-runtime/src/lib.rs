@@ -18,6 +18,7 @@ pub mod python_worker;
 pub mod sdk_bundle;
 pub mod secrets;
 pub mod source;
+pub mod saved_plan;
 mod source_handle;
 #[cfg(target_os = "linux")]
 pub mod supervisor;

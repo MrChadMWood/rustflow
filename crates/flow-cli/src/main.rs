@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         || (observation_flags != 0 && (!json_mode || !simple_startup))
         || (no_timing_flags != 0 && !observe);
     let started = (observe && no_timing_flags == 0).then(std::time::Instant::now);
-    let id = if json_mode && matches!(operation, "init" | "run" | "compile") {
+    let id = if json_mode && matches!(operation, "init" | "run" | "compile" | "plan") {
         global_args::option_value(&args, "--intent")
             .and_then(|value| value.to_str())
             .ok_or(Error("INTENT_REQUIRED"))
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     };
     let frontend_diagnostic = matches!(
         operation,
-        "validate-yaml" | "validate-schema" | "compile" | "run" | "inspect"
+        "validate-yaml" | "validate-schema" | "compile" | "run" | "inspect" | "plan"
     )
     .then(|| {
         result
@@ -105,7 +105,7 @@ fn main() -> ExitCode {
             })
         })
         .or_else(|| {
-            (operation == "run"
+            (matches!(operation, "run" | "apply")
                 && result
                     .as_ref()
                     .is_ok_and(|success| success.outcomes["execution"] == "FAILED"))

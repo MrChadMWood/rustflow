@@ -23,6 +23,8 @@ mod artifacts;
 mod retention_state;
 #[path = "retention.rs"]
 mod retention;
+#[path = "saved_plans.rs"]
+mod saved_plans;
 pub use retention::{RetentionPinAction, RetentionPinPreview, RetentionRoot};
 #[path = "deletion.rs"]
 mod deletion;
@@ -390,6 +392,7 @@ impl ReceiptOperation {
         match operation {
             "commit_construction" => Self::Construction,
             "admit_task" => Self::Fields(runtime_admissions::FIELDS),
+            "save_workflow_plan" => Self::Fields(saved_plans::FIELDS),
             "decide_workflow_branch" => Self::Fields(workflow_branches::DECISION_FIELDS),
             "skip_workflow_branch_task" => Self::Fields(workflow_branches::SKIP_FIELDS),
             "approve_trusted_compile" => Self::Fields(&[
@@ -1004,7 +1007,11 @@ fn prepare_receipt<'a>(
                 | "skip_workflow_branch_task"
         )
     {
-        workflows::check_namespace(connection, intent.id, None)?;
+        // Only the existing prepared workflow writer consumes a saved workflow
+        // reservation. It has compared the native saved Plan before this tail.
+        let saved_workflow = intent.operation == "run_workflow"
+            && body["command"]["arguments"]["saved_plan"] == "EXPLICIT_APPLY_V1";
+        workflows::check_namespace(connection, intent.id, saved_workflow.then_some(intent.id))?;
     }
     let bytes = write_canonical(body, profile)?;
     let digest = identity::blob_digest(&bytes);
@@ -1147,6 +1154,16 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
+        Self::prepare_with_saved_plans(path, intent, profile, false)
+    }
+
+    /// Explicit new-workspace contract; existing headers are never upgraded.
+    pub fn prepare_with_saved_plans(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        saved_plans: bool,
+    ) -> Result<Self, Error> {
         // Phase 1: profile/identity/owner checks followed by durable bootstrap
         // intent and database creation/configuration. Preparation has effects;
         // dropping it closes connections/locks but preserves recovery evidence.
@@ -1164,7 +1181,11 @@ impl<'a> Initializer<'a> {
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
         owner.verify(&root)?;
         let existing_header = header(&root, profile)?;
-        let contracts = crate::storage_format::manifest()?;
+        let mut contracts = crate::storage_format::manifest()?;
+        if saved_plans {
+            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] = object!(1);
+            contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
+        }
         let contracts_digest = crate::storage_format::digest(&contracts)?;
         let semantic = object!({"operation":"init","profile_id":profile.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest()?,"record_contracts_digest":contracts_digest});
         let digest = identity::blob_digest(&canonical(&semantic, profile)?);

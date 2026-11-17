@@ -300,6 +300,19 @@ pub(super) fn visit_root(
     }
 }
 
+pub(super) fn validate_saved_plan_roots(
+    operation: &read_operation::Operation,
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    plan: &Value,
+) -> Result<(), Error> {
+    let mut roots = ResultRoots::new(operation, c, p);
+    saved_plans::visit_plan_roots(c, plan, &mut |root| {
+        visit_root(&mut roots, c, p, cut, &root, &mut |_| Ok(()))
+    })
+}
+
 pub(super) fn pin_key(root: &RetentionRoot, p: &OperationalProfile) -> Result<String, Error> {
     match root {
         RetentionRoot::Blob(id) => {
@@ -417,6 +430,11 @@ pub(super) fn protected(
     })?;
     selected("ACTIVE_ADMISSION", &mut |visitor| {
         runtime_admissions::visit_retained_blobs(&mut roots, c, p, cut, &mut |blob| visitor(blob))
+    })?;
+    selected("SAVED_PLAN", &mut |visitor| {
+        saved_plans::visit_roots(c, p, cut, &mut |root| {
+            visit_root(&mut roots, c, p, cut, &root, &mut |blob| visitor(blob))
+        })
     })?;
     // A planning request contains source/definition/environment and selection,
     // not a captured result version. Authenticate its native binding; all source
