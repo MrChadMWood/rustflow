@@ -100,12 +100,89 @@ pub(super) fn verify_backup_registrations(
     cut: i64,
 ) -> Result<(), Error> {
     let owner = stamp(c)?;
-    // Ordinary registration emits exactly its record and workspace metadata
-    // projections. Bind every record projection at these births to that fact;
-    // grouped construction/publication births retain their owning proofs.
-    let orphan: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions v JOIN facts f ON f.sequence=v.valid_from WHERE v.projection_name='metadata' AND v.entity_key!='workspace' AND f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') AND (v.projection_version!='1' OR v.entity_key!=f.entity_id OR v.tombstone!=0 OR v.valid_to IS NOT (SELECT min(n.valid_from) FROM read_projection_versions n WHERE n.projection_name='metadata' AND n.projection_version='1' AND n.entity_key=v.entity_key AND n.valid_from>v.valid_from)))", [], |r| r.get(0)).map_err(db_error)?;
-    if orphan {
-        return Err(Error("CORRUPT_STORE"));
+    // Select physical identities independently of their purported birth, plus
+    // foreign keys at ordinary registration births. Every successor is a native
+    // same-key registration fact, fully authenticated by the loop below, never
+    // an unvalidated projection. This covers every supported ordinary domain.
+    // Construction/publication insert grouped records but do not emit metadata
+    // projections for those context keys. A later ordinary registration does;
+    // read() retains the grouped record's original native birth proof.
+    let mut projections = c.prepare("SELECT v.entity_key,f.kind,v.projection_version,v.valid_from,v.valid_to,v.tombstone,f.entity_id FROM read_projection_versions v JOIN facts f ON f.sequence=v.valid_from WHERE v.projection_name='metadata' AND v.entity_key!='workspace'").map_err(db_error)?;
+    let mut versions = projections.query([]).map_err(db_error)?;
+    while let Some(version) = versions.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let key = version
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let birth_kind = version
+            .get_ref(1)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if key.len() > 256 || birth_kind.len() > 128 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let registration = matches!(
+            birth_kind,
+            "DEFINITION_REGISTERED"
+                | "ENVIRONMENT_REGISTERED"
+                | "SOURCE_MAP_REGISTERED"
+                | "TASK_EXECUTION_POLICY_REGISTERED"
+                | "SOURCE_CAPTURE_POLICY_REGISTERED"
+                | "ASSET_RECORD_REGISTERED"
+                | "NATIVE_CHECK_CONTRACT_REGISTERED"
+                | "NATIVE_CHECK_EVIDENCE_REGISTERED"
+                | "PUBLICATION_POLICY_REGISTERED"
+        );
+        let supported_key = matches!(
+            key.split_once(':').map(|(domain, _)| domain),
+            Some(
+                "definition"
+                    | "environment"
+                    | "source_map"
+                    | "policy"
+                    | "contract"
+                    | "check"
+                    | "asset_key"
+                    | "asset_definition"
+                    | "producer_binding"
+                    | "asset_binding"
+                    | "materialization"
+                    | "external_data_ref"
+                    | "virtual_definition"
+            )
+        );
+        if !registration && !supported_key {
+            continue;
+        }
+        let version_id = version
+            .get_ref(2)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let birth: i64 = version.get(3).map_err(db_error)?;
+        let end: Option<i64> = version.get(4).map_err(db_error)?;
+        let tombstone: i64 = version.get(5).map_err(db_error)?;
+        let entity = version
+            .get_ref(6)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if !registration || version_id != "1" || tombstone != 0 || entity != key {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let successor: Option<i64> = c
+            .query_row(
+                "SELECT min(sequence) FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence>?3",
+                params![key, birth_kind, birth],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if end != successor {
+            return Err(Error("CORRUPT_STORE"));
+        }
     }
     let orphan_receipt: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM intents i WHERE i.operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') AND NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=i.committed_sequence AND f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED')))", [], |r| r.get(0)).map_err(db_error)?;
     if orphan_receipt {
@@ -113,26 +190,18 @@ pub(super) fn verify_backup_registrations(
     }
     // Preserve every actual receipt row, while proving a normal fact/receipt pair
     // once. Missing and wrong-operation receipts still reach native fact proof.
-    let mut query = c.prepare("SELECT f.sequence,i.intent_id,i.operation IS NOT NULL FROM facts f LEFT JOIN intents i ON i.committed_sequence=f.sequence AND i.operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') WHERE f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') ORDER BY f.sequence").map_err(db_error)?;
+    let mut query = c.prepare("SELECT f.sequence,i.intent_id,i.operation IS NOT NULL,f.entity_id,f.kind,v.body FROM facts f LEFT JOIN intents i ON i.committed_sequence=f.sequence AND i.operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') LEFT JOIN read_projection_versions v ON v.projection_name='metadata' AND v.projection_version='1' AND v.entity_key=f.entity_id AND v.valid_from=f.sequence WHERE f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') ORDER BY f.sequence").map_err(db_error)?;
     let mut rows = query.query([]).map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         read_operation::step(c, 1)?;
         let sequence: i64 = row.get(0).map_err(db_error)?;
-        let mut query = c
-            .prepare("SELECT entity_id,kind FROM facts WHERE sequence=?1")
-            .map_err(db_error)?;
-        let mut facts = query.query([sequence]).map_err(db_error)?;
-        let fact = facts
-            .next()
-            .map_err(db_error)?
-            .ok_or(Error("CORRUPT_STORE"))?;
-        let id = fact
-            .get_ref(0)
+        let id = row
+            .get_ref(3)
             .map_err(db_error)?
             .as_str()
             .map_err(|_| Error("CORRUPT_STORE"))?;
-        let name = fact
-            .get_ref(1)
+        let name = row
+            .get_ref(4)
             .map_err(db_error)?
             .as_str()
             .map_err(|_| Error("CORRUPT_STORE"))?;
@@ -186,29 +255,19 @@ pub(super) fn verify_backup_registrations(
         if receipt != fact || fact["record_id"] != id {
             return Err(Error("CORRUPT_STORE"));
         }
-        let mut projection = c.prepare("SELECT body,body_digest FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0").map_err(db_error)?;
-        let mut versions = projection.query(params![id, sequence]).map_err(db_error)?;
-        let version = versions
-            .next()
-            .map_err(db_error)?
-            .ok_or(Error("CORRUPT_STORE"))?;
-        let body = version
-            .get_ref(0)
+        let body = row
+            .get_ref(5)
             .map_err(db_error)?
             .as_blob()
             .map_err(|_| Error("CORRUPT_STORE"))?;
-        let digest = version
-            .get_ref(1)
-            .map_err(db_error)?
-            .as_str()
-            .map_err(|_| Error("CORRUPT_STORE"))?;
-        if body.len() > p.limits.bytes || digest.len() != 71 {
+        if body.len() > p.limits.bytes {
             return Err(Error("CORRUPT_STORE"));
         }
         // Borrow the unique projection body rather than allocate its canonical
         // twin. Encoder limits still bound comparison/sorting scratch.
         // collect_inner has already authenticated every physical body's digest
         // in this immutable copied cut. Equality binds that very body here.
+        // The physical-version scan above already proved this row is non-tombstone.
         if !identity::canonical_matches(&record, body, p.limits)? {
             return Err(Error("CORRUPT_STORE"));
         }

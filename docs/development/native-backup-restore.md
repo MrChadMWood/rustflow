@@ -156,8 +156,14 @@ entity/birth, a non-tombstone body and the interval ending at that source's next
 native registration (or NULL). An anti-join proves these keys before the native
 fact reader compares the unique keyed projection's full body/digest. Ordinary
 context registration projections likewise bind their actual key/version/birth and
-interval; grouped construction/publication births keep their existing owning
-proofs. A receipt anti-join rejects missing/wrong-kind owning facts, then a LEFT
+interval. A bounded borrowed-row scan independently selects every physical version
+of every supported ordinary context key, plus foreign keys at ordinary registration
+births. Its successor is the next same-key, same-kind native registration fact,
+fully authenticated by the fact/receipt proof loop; another projection cannot
+justify an interval. Grouped construction/publication insert immutable context
+records without emitting per-context metadata projections. Subsequent ordinary
+registration emits that projection while the native reader retains the record's
+original grouped birth proof. A receipt anti-join rejects missing/wrong-kind owning facts, then a LEFT
 JOIN retains each actual receipt identity and every fact, including facts with
 missing or wrong-operation receipts. No DISTINCT or sequence-only collapse is
 used. The actual receipt ID must equal the native fact's intent before the existing receipt reader
