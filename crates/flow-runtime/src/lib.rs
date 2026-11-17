@@ -7,6 +7,8 @@ pub mod driver_authority;
 pub mod ipc;
 pub mod metrics;
 #[cfg(target_os = "linux")]
+pub mod observation;
+#[cfg(target_os = "linux")]
 pub mod output;
 pub mod provider_registry;
 #[cfg(target_os = "linux")]
