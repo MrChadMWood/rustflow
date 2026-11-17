@@ -37,6 +37,36 @@ fn image(c: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
 #[test]
 #[ignore = "requires a fresh owned cut107 INDEPENDENT_NATIVE2_FIXTURE copy; reconstructs proposal"]
 fn reconstructed_full_writer_commits_under_original_shared_budget() {
+    reconstructed_writer(WriterControl::Positive);
+}
+
+#[test]
+#[ignore = "requires a fresh private-mode cut107 INDEPENDENT_NATIVE2_FIXTURE copy"]
+fn reconstructed_full_writer_rejects_stale_owner_without_writes() {
+    reconstructed_writer(WriterControl::StaleOwner);
+}
+
+#[test]
+#[ignore = "requires a fresh private-mode cut107 INDEPENDENT_NATIVE2_FIXTURE copy"]
+fn reconstructed_full_writer_rejects_foreign_projection_retargeting() {
+    reconstructed_writer(WriterControl::ForeignProjection);
+}
+
+#[test]
+#[ignore = "requires a fresh private-mode cut107 INDEPENDENT_NATIVE2_FIXTURE copy"]
+fn reconstructed_full_writer_rejects_deleted_allocation_witness() {
+    reconstructed_writer(WriterControl::DeletedWitness);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum WriterControl {
+    Positive,
+    StaleOwner,
+    ForeignProjection,
+    DeletedWitness,
+}
+
+fn reconstructed_writer(control: WriterControl) {
     let p = flow_model::profile::parse(
         &std::fs::read(std::env::var("INDEPENDENT_NATIVE2_PROFILE").unwrap()).unwrap(),
         true,
@@ -104,11 +134,47 @@ fn reconstructed_full_writer_commits_under_original_shared_budget() {
         )
         .unwrap();
     let process: Value = serde_json::from_slice(&process).unwrap();
+    let expected_error = match control {
+        WriterControl::Positive => None,
+        WriterControl::StaleOwner => {
+            store.stamp.generation += 1;
+            Some("STALE_OWNER")
+        }
+        WriterControl::ForeignProjection => {
+            let workflow = admission["command"]["arguments"]["workflow_id"].as_str().unwrap();
+            let (key, sequence, bytes): (String, i64, Vec<u8>) = store.connection.query_row(
+                "SELECT entity_key,valid_from,body FROM read_projection_versions WHERE projection_name='workflow-expansion-child' AND json_extract(CAST(body AS TEXT),'$.child.workflow_id')<>?1 ORDER BY valid_from LIMIT 1",
+                [workflow], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).unwrap();
+            let mut projection = json::parse(&bytes, p.limits).unwrap();
+            projection["child"]["workflow_id"] = object!(workflow);
+            let bytes = canonical(&projection, &p).unwrap();
+            assert_eq!(store.connection.execute(
+                "UPDATE read_projection_versions SET body=?1,body_digest=?2 WHERE projection_name='workflow-expansion-child' AND entity_key=?3 AND valid_from=?4",
+                params![&bytes, identity::blob_digest(&bytes), key, sequence],
+            ).unwrap(), 1);
+            Some("CORRUPT_STORE")
+        }
+        WriterControl::DeletedWitness => {
+            assert_eq!(store.connection.execute(
+                "DELETE FROM read_projection_versions WHERE projection_name='workflow-expansion-child' AND entity_key=?1",
+                [&id],
+            ).unwrap(), 1);
+            Some("CORRUPT_STORE")
+        }
+    };
     let token = AdmittedTask::original_writer_test_receipt(admission);
     let before = image(&store.connection);
+    read_body::take_completion_data_probe();
     let outcome = store.commit_task_completion(&token, &proposal, &process);
+    let (raw_completions, hydrated_completions) = read_body::take_completion_data_probe();
+    eprintln!("FULL_WRITER_COMPLETION_DATA raw={raw_completions} hydrated={hydrated_completions}");
+    assert_eq!(hydrated_completions, 0, "writer prefix must consume complete raw receipts");
+    if matches!(control, WriterControl::Positive) {
+        assert!(raw_completions > 0, "positive must exercise the raw history route");
+    }
     eprintln!(
-        "RECONSTRUCTED_FULL_WRITER outcome={:?}",
+        "RECONSTRUCTED_FULL_WRITER control={control:?} outcome={:?}",
         outcome.as_ref().map(|v| &v["committed_sequence"])
     );
     if outcome.is_err() {
@@ -117,6 +183,10 @@ fn reconstructed_full_writer_commits_under_original_shared_budget() {
             before,
             "full writer failure must roll back every typed table"
         );
+    }
+    if let Some(expected) = expected_error {
+        assert_eq!(outcome.unwrap_err().0, expected);
+        return;
     }
     let completion = outcome.unwrap();
     assert_eq!(completion["execution"], "SUCCEEDED");

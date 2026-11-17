@@ -71,6 +71,12 @@ pub enum FieldRead<'a> {
     Canonical(CanonicalSlice<'a>),
 }
 
+impl<'a> From<&'a Value> for FieldRead<'a> {
+    fn from(value: &'a Value) -> Self {
+        Self::Value(value)
+    }
+}
+
 impl<'a> FieldRead<'a> {
     pub fn canonical(raw: &'a [u8], source_limits: Limits) -> Result<Self, Error> {
         CanonicalSlice::new(raw, source_limits).map(CanonicalSlice::read)

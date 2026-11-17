@@ -20,7 +20,7 @@ pub struct PreparedKeyedDiscovery {
 /// operation/profile change may intervene. Physical FILE validation is separate.
 pub(super) struct ProducerProof {
     origin: std::sync::Arc<read_operation::CohortOrigin>,
-    receipt: read_operation::ReadValue,
+    receipt: workflows::TaskReceipt,
 }
 
 impl PreparedKeyedDiscovery {
@@ -147,6 +147,17 @@ impl DiscoveryContext<'_> {
         origin: std::sync::Arc<read_operation::CohortOrigin>,
         receipt: read_operation::ReadValue,
     ) -> Result<PreparedKeyedDiscovery, Error> {
+        self.prepare_from_receipt(producer_command, output, inputs, origin, workflows::TaskReceipt::Owned(receipt))
+    }
+
+    pub(super) fn prepare_from_receipt(
+        &self,
+        producer_command: &str,
+        output: &str,
+        inputs: &[String],
+        origin: std::sync::Arc<read_operation::CohortOrigin>,
+        receipt: workflows::TaskReceipt,
+    ) -> Result<PreparedKeyedDiscovery, Error> {
         origin.check_profile(self.connection, self.profile)?;
         let retained = receipt
             .encoded_bytes()?
@@ -186,36 +197,35 @@ impl DiscoveryContext<'_> {
             flow_model::asset::identifier(output, self.profile.limits)?;
             let receipt = if let Some(proof) = &supplied {
                 proof.origin.check_profile(self.connection, self.profile)?;
-                if proof.receipt["command_id"] != producer_command {
+                if proof.receipt.read()?.member("command_id")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))? != producer_command {
                     return Err(Error("CORRUPT_STORE"));
                 }
                 proof.receipt.clone()
             } else {
-                task_completions::read(self.connection, self.profile, producer_command)?
-                    .ok_or(Error("EXPANSION_PRODUCER_INCOMPLETE"))?
+                workflows::TaskReceipt::Owned(task_completions::read(self.connection, self.profile, producer_command)?
+                    .ok_or(Error("EXPANSION_PRODUCER_INCOMPLETE"))?)
             };
-            if receipt["execution"] != "SUCCEEDED" || receipt["required_outputs"] != "COMPLETE" {
+            let receipt = receipt.read()?;
+            let field = |names: &[&str]| receipt.path(names)?.ok_or(Error("CORRUPT_STORE"));
+            if !json::indexed_matches(receipt.member("execution")?, &object!("SUCCEEDED"))?
+                || !json::indexed_matches(receipt.member("required_outputs")?, &object!("COMPLETE"))?
+            {
                 return Err(Error("EXPANSION_PRODUCER_FAILED"));
             }
-            let slot = receipt["outputs"]
-                .get(output)
+            let slot = receipt.path(&["outputs", output])?
                 .ok_or(Error("EXPANSION_OUTPUT_MISSING"))?;
-            if slot["presence"] != "PRESENT" || slot["result"]["payload"]["codec"] != "file" {
+            if !json::indexed_matches(slot.member("presence")?, &object!("PRESENT"))?
+                || !json::indexed_matches(slot.path(&["result", "payload", "codec"])?, &object!("file"))? {
                 return Err(Error("EXPANSION_FILE_OUTPUT_REQUIRED"));
             }
-            let result = &slot["result"];
-            let digest = result["payload"]["blob_digest"]
-                .as_str()
-                .ok_or(Error("CORRUPT_STORE"))?;
+            let digest = field(&["outputs", output, "result", "payload", "blob_digest"])?.text(Error("CORRUPT_STORE"))?;
             let count = flow_model::worker::unsigned(
-                result["payload"]["byte_count"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?,
+                &field(&["outputs", output, "result", "payload", "byte_count"])?.text(Error("CORRUPT_STORE"))?,
             )?;
             // The artifact helper guards root/inode/metadata and exact identity
             // across this same streaming validation interval.
             let (rows, blob) =
-                artifacts::with_expansion_blob(self.root, self.profile, digest, count, |file| {
+                artifacts::with_expansion_blob(self.root, self.profile, &digest, count, |file| {
                     let (rows, actual_digest, actual_count) =
                         crate::expansion_spool::KeyedRowsDraft::read_json_lines_validated(
                             self.profile,
@@ -231,9 +241,9 @@ impl DiscoveryContext<'_> {
                 })?;
             let producer = object!({"transport":"rustflow-keyed-rows-jsonl:1",
                 "command_id":producer_command,"output_name":output,
-                "result_id":result["record_id"],"blob_digest":digest,"byte_count":count.to_string(),
-                "completion_sequence":receipt["committed_sequence"],
-                "incarnation":receipt["incarnation"],"owner_generation":receipt["owner_generation"],
+                 "result_id":field(&["outputs", output, "result", "record_id"])?.text(Error("CORRUPT_STORE"))?,"blob_digest":digest,"byte_count":count.to_string(),
+                 "completion_sequence":field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?,
+                 "incarnation":field(&["incarnation"])?.text(Error("CORRUPT_STORE"))?,"owner_generation":field(&["owner_generation"])?.text(Error("CORRUPT_STORE"))?,
                 "profile_id":self.profile.profile_id});
             Ok(PreparedKeyedDiscovery {
                 rows,

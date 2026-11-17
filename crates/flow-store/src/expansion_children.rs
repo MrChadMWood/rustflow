@@ -870,17 +870,17 @@ fn member_commands_with_owner(
     initial: Option<&WorkflowInitialView>,
 ) -> Result<Vec<String>, Error> {
     if let Some(initial) = initial {
-        if let Some(commands) = expansion_publication::with_memberships(c, p, initial, |members| {
-            let mut commands = Vec::with_capacity(members.len());
-            for child in members {
-                let id = child["child"]["command_id"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                read_operation::step(c, id.len() + std::mem::size_of::<String>())?;
-                commands.push(id.to_owned());
-            }
-            Ok(commands)
-        })? {
+        if let Some(commands) = expansion_publication::CohortContext::with_membership_commands(
+            c, p, initial, |members| {
+                let mut commands = Vec::with_capacity(members.len());
+                for child in members {
+                    let id = child.command()?;
+                    read_operation::step(c, id.len() + std::mem::size_of::<String>())?;
+                    commands.push(id.into_owned());
+                }
+                Ok(commands)
+            },
+        )? {
             return Ok(commands);
         }
     }

@@ -84,9 +84,10 @@ impl Store<'_> {
             None
         };
         let completed = if let Some(history) = &history {
-            history.tasks()
+            history.task_reads()?
         } else {
-            loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?
+            loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?.iter()
+                .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
         };
         workflows::require_task_ready(
             c,
@@ -95,7 +96,7 @@ impl Store<'_> {
             path,
             completed
                 .iter()
-                .map(|(path, receipt)| (path.as_str(), &**receipt)),
+                .map(|(path, receipt)| (*path, *receipt)),
         )?;
         let mut members = BTreeMap::new();
         for id in expansion_children::member_commands_with_initial(c, p, &initial)? {
@@ -118,11 +119,10 @@ impl Store<'_> {
                     .ok_or(Error("CORRUPT_STORE"))?,
             )?;
             let terminal = if let Some(history) = &history {
-                history.completion(c, p, &id)?
+                history.completion_data(c, p, &id)?.is_some()
             } else {
-                task_completions::read(c, p, &id)?
-            }
-            .is_some();
+                task_completions::read(c, p, &id)?.is_some()
+            };
             if ordinal >= publication.count || members.insert(ordinal, (id, terminal)).is_some() {
                 return Err(Error("CORRUPT_STORE"));
             }

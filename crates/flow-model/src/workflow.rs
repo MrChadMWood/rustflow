@@ -806,7 +806,17 @@ pub fn frontier_for_borrowed_with_meter<'a>(
     profile: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(Vec<String>, Vec<String>), Error> {
-    frontier_summary_for_borrowed_with_meter(command, definition, completed, profile, charge)
+    frontier_for_fields_with_meter(command, definition, completed, profile, charge)
+}
+
+pub fn frontier_for_fields_with_meter<'a>(
+    command: &Value,
+    definition: &'a Value,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(Vec<String>, Vec<String>), Error> {
+    frontier_summary_for_fields_with_meter(command, definition, completed, profile, charge)
         .map(FrontierSummary::into_parts)
 }
 
@@ -816,6 +826,16 @@ pub fn frontier_summary_for_borrowed_with_meter<'a>(
     command: &Value,
     definition: &'a Value,
     completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<FrontierSummary, Error> {
+    frontier_summary_for_fields_with_meter(command, definition, completed, profile, charge)
+}
+
+pub fn frontier_summary_for_fields_with_meter<'a>(
+    command: &Value,
+    definition: &'a Value,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
     profile: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
@@ -874,6 +894,17 @@ pub fn frontier_summary_for_classified_with_meter<'a>(
     profile: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
+    frontier_summary_for_classified_fields_with_meter(command, definition, completed, classified, profile, charge)
+}
+
+pub fn frontier_summary_for_classified_fields_with_meter<'a>(
+    command: &Value,
+    definition: &'a Value,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
+    classified: &[(&'a str, NonExecutionState)],
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<FrontierSummary, Error> {
     let mut remaining = profile.limit("parser_work")?;
     let mut spend = |n| {
         remaining = remaining.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
@@ -896,6 +927,15 @@ pub fn frontier_summary_for_classified_with_meter<'a>(
 pub fn frontier_summary_for_generation_plan_with_meter<'a>(
     plan: &crate::keyed_expansions::GenerationPlan<'a>,
     completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    classified: &[(&'a str, NonExecutionState)],
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<FrontierSummary, Error> {
+    frontier_summary_for_generation_fields_with_meter(plan, completed, classified, charge)
+}
+
+pub fn frontier_summary_for_generation_fields_with_meter<'a>(
+    plan: &crate::keyed_expansions::GenerationPlan<'a>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
     classified: &[(&'a str, NonExecutionState)],
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
@@ -923,7 +963,7 @@ pub(crate) fn frontier_for_reconstructed_generation<'a>(
     profile: &OperationalProfile,
     selected: &BTreeSet<&str>,
     cohorts: &[crate::keyed_expansions::GenerationCohort<'a>],
-    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
     classified: &[(&'a str, NonExecutionState)],
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
@@ -948,7 +988,7 @@ pub(crate) fn frontier_for_static_generation<'a>(
     profile: &OperationalProfile,
     selected: &'a [String],
     cohorts: &'a [(usize, Vec<String>)],
-    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
     classified: &[(&'a str, NonExecutionState)],
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
@@ -1090,7 +1130,7 @@ fn admitted_static_frontier_views_are_fixed_shells_and_borrow_original_strings()
 
 fn frontier_inner<'a>(
     definition: &'a Value,
-    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
     selected: Option<SelectedPaths<'_>>,
     classified: &[(&'a str, NonExecutionState)],
     generation_cohorts: Option<GenerationCohorts<'_>>,
@@ -1152,7 +1192,7 @@ fn frontier_inner<'a>(
         if !children.contains_key(path) {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
         }
-        let completion = completion::Completion::parse(receipt, charge)?;
+        let completion = completion::Completion::parse(receipt.into(), charge)?;
         all_supplied_completions_succeeded &= completion.succeeded();
         if admitted.insert(path, completion).is_some() {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));

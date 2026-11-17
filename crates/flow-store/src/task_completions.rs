@@ -13,6 +13,7 @@ mod read_admission;
 use read_admission::{CompletionRead, DirectAdmission};
 #[path = "task_completions/read_body.rs"]
 mod read_body;
+pub(in crate::workspace) use read_body::CompletionData;
 
 pub(super) fn retained_output_events(
     admission: &Value,
@@ -670,6 +671,43 @@ pub(super) fn read_for_history(
     )
 }
 
+pub(super) fn read_data_for_history(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    id: &str,
+    workflow: &str,
+    evidence_cut: i64,
+    sequence: i64,
+) -> Result<Option<CompletionData>, Error> {
+    valid_intent(id)?;
+    let operation =
+        read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
+    let result = (|| {
+        let _frame = read_operation::completion_frame_for_history(connection, id, || {
+            expansion_publication::historical_completion_bootstrap(
+                connection,
+                profile,
+                workflow,
+                id,
+                evidence_cut,
+                sequence,
+            )
+        })?;
+        read_operation::cohort_prepared(connection, &format!("completion:{id}"), || {
+            read_uncached_with(
+                connection,
+                profile,
+                id,
+                None,
+                None,
+                &mut None,
+                |body, bytes| body.retain_backing(connection, bytes),
+            )
+        })
+    })();
+    operation.finish(connection, result)
+}
+
 fn read_scoped(
     connection: &Connection,
     profile: &OperationalProfile,
@@ -726,6 +764,34 @@ fn read_uncached(
     alternate: Option<&workflows::WorkflowInitialView>,
     loan: &mut Option<expansion_publication::PureCompletionLoan>,
 ) -> Result<Option<read_operation::ReadValue>, Error> {
+    read_uncached_with(
+        connection,
+        profile,
+        id,
+        hint,
+        alternate,
+        loan,
+        |_, bytes| {
+            let body = json::parse(&bytes, profile.limits).map_err(|_| Error("CORRUPT_STORE"))?;
+            #[cfg(test)]
+            source_commands::mark_rejection_capacity_phase(
+                connection,
+                "capacity:completion_owned_continuation",
+            );
+            Ok(read_operation::ReadValue::with_size_bound(body, bytes.len()))
+        },
+    )
+}
+
+fn read_uncached_with<T>(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    id: &str,
+    hint: Option<&workflows::WorkflowInitialView>,
+    alternate: Option<&workflows::WorkflowInitialView>,
+    loan: &mut Option<expansion_publication::PureCompletionLoan>,
+    finish: impl FnOnce(&read_body::RootCandidate<'_>, std::sync::Arc<Vec<u8>>) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
     valid_intent(id)?;
     #[cfg(test)]
     source_commands::mark_rejection_capacity_phase(connection, "capacity:completion_begin");
@@ -758,6 +824,7 @@ fn read_uncached(
             |r| r.get(0),
         )
         .map_err(db_error)?;
+    let bytes = std::sync::Arc::new(bytes);
     let digest = identity::blob_digest(&bytes);
     let valid:bool=connection.query_row("SELECT t.body_digest=?2 AND f.canonical_body=t.body AND f.body_digest=?2 AND f.incarnation=w.incarnation AND f.owner_generation BETWEEN 1 AND w.generation AND f.sequence<=w.last_sequence AND a.state='TERMINAL' AND a.terminal_sequence=f.sequence AND NOT EXISTS(SELECT 1 FROM facts c WHERE c.entity_id=t.command_id AND c.kind=?3) FROM task_completions t JOIN facts f ON f.sequence=t.committed_sequence JOIN runtime_admissions a ON a.command_id=t.command_id JOIN workspace_header w ON w.singleton=1 WHERE t.command_id=?1",params![id,digest,workflow_cancellations::KIND],|r|r.get(0)).map_err(db_error)?;
     if !valid {
@@ -1089,16 +1156,7 @@ fn read_uncached(
     drop(retained);
     drop(outputs);
     drop(files);
-    let body = json::parse(&bytes, profile.limits).map_err(|_| Error("CORRUPT_STORE"))?;
-    #[cfg(test)]
-    source_commands::mark_rejection_capacity_phase(
-        connection,
-        "capacity:completion_owned_continuation",
-    );
-    Ok(Some(read_operation::ReadValue::with_size_bound(
-        body,
-        bytes.len(),
-    )))
+    finish(&body_read, std::sync::Arc::clone(&bytes)).map(Some)
 }
 
 impl Snapshot<'_> {

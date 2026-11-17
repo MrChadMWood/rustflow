@@ -124,7 +124,7 @@ fn cohort_memo_bypass_keeps_complete_audit_and_inherited_work() {
             let load = || {
                 loads.set(loads.get() + 1);
                 Ok(Some(
-                    contextual_membership(&c, &p, member["child"]["command_id"].as_str().unwrap())?
+                    contextual_membership(&c, &p, &member.command()?)?
                         .unwrap(),
                 ))
             };
@@ -151,7 +151,7 @@ fn cohort_memo_bypass_keeps_complete_audit_and_inherited_work() {
                     child["template_path"].as_str().unwrap().to_owned(),
                     flow_model::worker::unsigned(child["ordinal"].as_str().unwrap()).unwrap(),
                 ),
-                Membership::Legacy(Box::new(member.clone())),
+                Membership::Legacy(Box::new(member.owned_data(&c, &p).unwrap())),
             );
         }
         let allowance = match boundary {
@@ -227,7 +227,9 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
     );
     // Historical compatibility has one explicitly prepared owner. Membership,
     // checked children and candidates share it; lookups never reparse raw data.
-    let membership = held.memberships.as_ref().unwrap();
+    let membership = held.memberships.as_ref().unwrap().iter()
+        .map(|member| member.owned_data(&c, &p).unwrap())
+        .collect::<Vec<_>>();
     assert!(!membership.is_empty());
     let owner = membership[0].shared_value();
     let weak_owner = std::sync::Arc::downgrade(&owner);
@@ -356,6 +358,7 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
         Some("INVALID_READ_OPERATION")
     );
     next.finish(&c, Ok(())).unwrap();
+    drop(membership);
     drop(held);
     drop(initial);
     assert!(
@@ -384,7 +387,9 @@ fn repeated_historical_membership_shares_one_graph_and_latches_work() {
     let initial = workflows::initial(&c, &p, &workflow).unwrap().unwrap();
     let guard = enter_initial_dependency(&c, &p, &initial).unwrap();
     let held = context(&c, &p, &workflow).unwrap().unwrap();
-    let membership = held.memberships.as_ref().unwrap();
+    let membership = held.memberships.as_ref().unwrap().iter()
+        .map(|member| member.owned_data(&c, &p).unwrap())
+        .collect::<Vec<_>>();
     let id = membership[0]["child"]["command_id"].as_str().unwrap();
     let owner = membership[0].shared_value();
     let historical = make_context_with_history(

@@ -53,6 +53,98 @@ fn record_fixture(payload: Value) -> Value {
         "payload":payload})
 }
 
+#[test]
+fn canonical_payload_preserves_wire_contract_identity_and_complete_bounds() {
+    use expansion_seal::CanonicalExpansionError;
+    for payload in [fixture(), cohort_fixture()] {
+        let body = identity::canonical(&payload, limits()).unwrap();
+        let original = record_fixture(payload);
+        let id = original["record_id"].as_str().unwrap();
+        let (record, contract, bytes) =
+            WorkflowExpansionRecord::from_canonical_payload(&body, id, limits()).unwrap();
+        let (_, reference) =
+            WorkflowExpansionRecord::parse_with_contract(&original, limits()).unwrap();
+        assert_eq!(record.record(), &original);
+        assert_eq!(contract.payload(), reference.payload());
+        assert_eq!(contract.contract_id(), reference.contract_id());
+        assert_eq!(
+            bytes,
+            identity::canonical(&original, limits()).unwrap().len()
+        );
+        WorkflowExpansionRecord::from_canonical_payload(&body, id, Limits { bytes, ..limits() })
+            .unwrap();
+        assert!(matches!(
+            WorkflowExpansionRecord::from_canonical_payload(
+                &body,
+                id,
+                Limits {
+                    bytes: bytes - 1,
+                    ..limits()
+                }
+            ),
+            Err(CanonicalExpansionError::Record(flow_model::Error(
+                "RESOURCE_LIMIT"
+            )))
+        ));
+        assert!(matches!(
+            WorkflowExpansionRecord::from_canonical_payload(
+                &body,
+                id,
+                Limits {
+                    bytes: body.len() - 1,
+                    ..limits()
+                }
+            ),
+            Err(CanonicalExpansionError::Payload(flow_model::Error(
+                "RESOURCE_LIMIT"
+            )))
+        ));
+        let mut whitespace = body.clone();
+        whitespace.push(b' ');
+        assert!(
+            WorkflowExpansionRecord::from_canonical_payload(&whitespace, id, limits()).is_err()
+        );
+        let duplicate = [b"{\"kind\":null,".as_slice(), &body[1..]].concat();
+        assert!(WorkflowExpansionRecord::from_canonical_payload(&duplicate, id, limits()).is_err());
+        assert!(
+            WorkflowExpansionRecord::from_canonical_payload(
+                &body,
+                &content("expansion", 1),
+                limits()
+            )
+            .is_err()
+        );
+        let mut forged = original["payload"].clone();
+        forged["construction"]["definition_id"] = json!(content("definition", 9));
+        let forged_body = identity::canonical(&forged, limits()).unwrap();
+        assert!(
+            WorkflowExpansionRecord::from_canonical_payload(&forged_body, id, limits()).is_err()
+        );
+        for variant in [json!(null), json!([]), json!(7)] {
+            let body = identity::canonical(&variant, limits()).unwrap();
+            let id = identity::content_id("expansion", &variant, limits()).unwrap();
+            assert!(WorkflowExpansionRecord::from_canonical_payload(&body, &id, limits()).is_err());
+        }
+        for mode in 0..3 {
+            let mut malformed = original["payload"].clone();
+            match mode {
+                0 => {
+                    malformed.as_object_mut().unwrap().remove("environment_id");
+                }
+                1 => {
+                    malformed["environment_id"] = Value::Null;
+                }
+                _ => {
+                    malformed["unknown"] = json!(true);
+                }
+            }
+            let body = identity::canonical(&malformed, limits()).unwrap();
+            let id = identity::content_id("expansion", &malformed, limits()).unwrap();
+            assert!(WorkflowExpansionRecord::from_canonical_payload(&body, &id, limits()).is_err());
+        }
+    }
+}
+
 fn assert_record_error_parity(record: Value, limits: Limits) {
     let before = record.clone();
     let borrowed = WorkflowExpansionRecord::parse_with_contract(&record, limits)

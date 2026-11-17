@@ -1,7 +1,7 @@
 //! Validated completion projection for pure frontier decisions, not commit proof.
 use crate::Error;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use crate::json::FieldRead;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Execution {
@@ -55,37 +55,51 @@ impl<'a> Dependency<'a> {
 pub(super) struct Completion<'a> {
     execution: Execution,
     required: Required,
-    outputs: BTreeMap<&'a str, Presence>,
+    outputs: FieldRead<'a>,
 }
 impl<'a> Completion<'a> {
     pub(super) fn parse(
-        value: &'a Value,
+        value: FieldRead<'a>,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let execution = match value["execution"].as_str() {
+        let execution_text = value
+            .member("execution")?
+            .ok_or(Error("INVALID_RECORD"))?
+            .text(Error("INVALID_RECORD"))?;
+        let execution = match Some(execution_text.as_ref()) {
             Some("SUCCEEDED") => Execution::Succeeded,
             Some("FAILED") => Execution::Failed,
             Some("REUSED") => Execution::Reused,
             _ => return Err(Error("INVALID_RECORD")),
         };
-        let required = match value["required_outputs"].as_str() {
+        let required_text = value
+            .member("required_outputs")?
+            .ok_or(Error("INVALID_RECORD"))?
+            .text(Error("INVALID_RECORD"))?;
+        let required = match Some(required_text.as_ref()) {
             Some("COMPLETE") => Required::Complete,
             Some("MISSING") => Required::Missing,
             Some("NOT_RUN") => Required::NotRun,
             _ => return Err(Error("INVALID_RECORD")),
         };
-        let mut outputs = BTreeMap::new();
-        for (name, output) in value["outputs"]
-            .as_object()
-            .ok_or(Error("INVALID_RECORD"))?
-        {
+        let outputs = value.member("outputs")?.ok_or(Error("INVALID_RECORD"))?;
+        if outputs.object_len()?.is_none() {
+            return Err(Error("INVALID_RECORD"));
+        }
+        outputs.visit_object(&mut |name, output| {
             charge(name.len().checked_add(16).ok_or(Error("RESOURCE_LIMIT"))?)?;
             if name.is_empty() {
                 return Err(Error("INVALID_RECORD"));
             }
-            let presence = Presence::parse(output)?;
-            outputs.insert(name.as_str(), presence);
-        }
+            let presence = output
+                .member("presence")?
+                .ok_or(Error("INVALID_RECORD"))?
+                .text(Error("INVALID_RECORD"))?;
+            if !matches!(presence.as_ref(), "PRESENT" | "ABSENT") {
+                return Err(Error("INVALID_RECORD"));
+            }
+            Ok(())
+        })?;
         Ok(Self {
             execution,
             required,
@@ -119,11 +133,14 @@ impl<'a> Completion<'a> {
         }
         match dependency {
             Dependency::Control => Ok(true),
-            Dependency::Data(name) => self
+            Dependency::Data(name) => Ok(self
                 .outputs
-                .get(name)
-                .map(|presence| *presence == Presence::Present)
-                .ok_or(Error("INVALID_RECORD")),
+                .member(name)?
+                .ok_or(Error("INVALID_RECORD"))?
+                .member("presence")?
+                .ok_or(Error("INVALID_RECORD"))?
+                .text(Error("INVALID_RECORD"))?
+                == "PRESENT"),
         }
     }
 }

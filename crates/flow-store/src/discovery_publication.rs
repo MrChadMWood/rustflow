@@ -305,6 +305,16 @@ impl<'a> DiscoveryReader<'a> {
         )>,
         initial: Option<&WorkflowInitialView>,
     ) -> Result<Option<VerifiedDiscovery<'a>>, Error> {
+        self.read_prepared_with_receipt(intent, supplied.map(|(origin, receipt)|
+            (origin, workflows::TaskReceipt::Owned(receipt))), initial)
+    }
+
+    pub(super) fn read_prepared_with_receipt(
+        &self,
+        intent: &str,
+        supplied: Option<(std::sync::Arc<read_operation::CohortOrigin>, workflows::TaskReceipt)>,
+        initial: Option<&WorkflowInitialView>,
+    ) -> Result<Option<VerifiedDiscovery<'a>>, Error> {
         read_operation::bind_root(self.connection, self.profile, self.root)?;
         valid_intent(intent)?;
         require(self.root, self.profile)?;
@@ -433,7 +443,7 @@ impl<'a> DiscoveryReader<'a> {
             .as_str()
             .ok_or(Error("CORRUPT_STORE"))?;
         let prepared = if let Some((origin, receipt)) = supplied {
-            context.prepare_from_progress(command, output, &names, origin, receipt)?
+            context.prepare_from_receipt(command, output, &names, origin, receipt)?
         } else {
             context.prepare_keyed_discovery(command, output, &names)?
         };

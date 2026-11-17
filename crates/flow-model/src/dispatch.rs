@@ -2,11 +2,13 @@
 use crate::{Error, binding, identity, profile::OperationalProfile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use crate::json::FieldRead;
+use std::borrow::Cow;
 
 struct Input<'a> {
     producer_command_id: &'a str,
     output_name: &'a str,
-    result_id: &'a str,
+    result_id: Cow<'a, str>,
 }
 
 pub struct DispatchReferences<'a> {
@@ -86,6 +88,19 @@ impl<'a> DispatchReferences<'a> {
         mut completed: impl FnMut(&str) -> Option<&'a Value>,
         spend: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
+        Self::parse_fields_with_meter(task, invocation, path, profile, completed_count,
+            |path| Ok(completed(path).map(FieldRead::Value)), spend)
+    }
+
+    pub fn parse_fields_with_meter(
+        task: &'a Value,
+        invocation: InvocationReferences<'a>,
+        path: &str,
+        profile: &OperationalProfile,
+        completed_count: usize,
+        mut completed: impl FnMut(&str) -> Result<Option<FieldRead<'a>>, Error>,
+        spend: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let commands = invocation
             .commands
             .as_object()
@@ -113,22 +128,26 @@ impl<'a> DispatchReferences<'a> {
                     commands.get(task_path).ok_or(Error("CORRUPT_STORE"))?,
                     "command",
                 )?;
-                let family = completed(task_path).ok_or(Error("CORRUPT_STORE"))?;
-                if family["kind"] != "WORKFLOW_EXPANSION_FAMILY_COMPLETED"
-                    || family["command_id"] != producer_command_id
-                    || family["task_path"] != task_path
-                    || family["execution"] != "SUCCEEDED"
-                    || family["required_outputs"] != "COMPLETE"
-                    || family["outputs"][output_name]["presence"] != "PRESENT"
-                    || !family["outputs"][output_name]["collection"].is_array()
+                let family = completed(task_path)?.ok_or(Error("CORRUPT_STORE"))?;
+                let field = |names: &[&str]| family.path(names)?.ok_or(Error("CORRUPT_STORE"));
+                if field(&["kind"])?.text(Error("CORRUPT_STORE"))? != "WORKFLOW_EXPANSION_FAMILY_COMPLETED"
+                    || field(&["command_id"])?.text(Error("CORRUPT_STORE"))? != producer_command_id
+                    || field(&["task_path"])?.text(Error("CORRUPT_STORE"))? != task_path
+                    || field(&["execution"])?.text(Error("CORRUPT_STORE"))? != "SUCCEEDED"
+                    || field(&["required_outputs"])?.text(Error("CORRUPT_STORE"))? != "COMPLETE"
+                    || field(&["outputs", output_name, "presence"])?.text(Error("CORRUPT_STORE"))? != "PRESENT"
+                    || field(&["outputs", output_name, "collection"])?.array_len()?.is_none()
                 {
                     return Err(Error("CORRUPT_STORE"));
                 }
-                crate::collection_input::reserve_encoding(family, profile.limits, spend)?;
-                let body = identity::canonical(family, profile.limits).map_err(progress_error)?;
+                match family {
+                    FieldRead::Value(value) => { crate::collection_input::reserve_encoding(value, profile.limits, spend)?; }
+                    FieldRead::Canonical(slice) => { spend(slice.bytes().len())?; }
+                }
+                let body = family.canonical_bytes(profile.limits).map_err(progress_error)?;
                 let candidate = json!({"kind":"WORKFLOW_EXPANSION_COLLECTION:1",
                     "producer_command_id":producer_command_id,"output_name":output_name,
-                    "seal_id":family["seal_id"],"family_sequence":family["committed_sequence"],
+                    "seal_id":field(&["seal_id"])?.text(Error("CORRUPT_STORE"))?,"family_sequence":field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?,
                     "family_digest":identity::blob_digest(&body)});
                 crate::collection_input::CollectionReference::parse_with_meter(
                     &candidate,
@@ -160,25 +179,25 @@ impl<'a> DispatchReferences<'a> {
                 commands.get(task_path).ok_or(Error("CORRUPT_STORE"))?,
                 "command",
             )?;
-            let producer = completed(task_path).ok_or(Error("CORRUPT_STORE"))?;
-            let outputs = producer["outputs"]
-                .as_object()
-                .ok_or(Error("CORRUPT_STORE"))?;
+            let producer = completed(task_path)?.ok_or(Error("CORRUPT_STORE"))?;
+            let outputs = producer.member("outputs")?.ok_or(Error("CORRUPT_STORE"))?;
+            let output_count = outputs.object_len()?.ok_or(Error("CORRUPT_STORE"))?;
             spend(
                 output_name
                     .len()
                     .checked_add(16)
                     .ok_or(Error("RESOURCE_LIMIT"))?
-                    .checked_mul(2 + outputs.len().max(1).ilog2() as usize)
+                    .checked_mul(2 + output_count.max(1).ilog2() as usize)
                     .ok_or(Error("RESOURCE_LIMIT"))?,
             )?;
-            let slot = outputs.get(output_name).ok_or(Error("CORRUPT_STORE"))?;
-            if slot["presence"] != "PRESENT" {
+            let slot = outputs.member(output_name)?.ok_or(Error("CORRUPT_STORE"))?;
+            if slot.member("presence")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))? != "PRESENT" {
                 return Err(Error("CORRUPT_STORE"));
             }
             // Presence/nonempty reference only. Identifier grammar and exact
             // Result identity/scope/commitment are still checked by the store.
-            let result_id = text(&slot["result"]["record_id"])?;
+            let result_id = slot.path(&["result", "record_id"])?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+            if result_id.is_empty() { return Err(Error("CORRUPT_STORE")); }
             spend(
                 name.len()
                     .checked_add(result_id.len())

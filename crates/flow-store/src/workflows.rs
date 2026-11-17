@@ -6,7 +6,7 @@ mod control;
 
 #[path = "workflow_history.rs"]
 mod history;
-pub(super) use history::ValidatedHistory;
+pub(super) use history::{TaskReceipt, ValidatedHistory};
 pub(super) use history::current as current_history;
 pub(super) use history::{HistoryDependencies, with_dependencies};
 
@@ -1379,7 +1379,7 @@ fn task_views_inner(
         && value["reuse"]["action"] != "REUSE"
     {
         return ValidatedHistory::load_at(c, p, value, cut.unwrap_or(publication::cut(c)?))
-            .map(ValidatedHistory::into_tasks);
+            .and_then(|history| history.into_tasks(c));
     }
     let mut completed = BTreeMap::new();
     if value.get("reuse").is_some() && value["reuse"]["action"] == "REUSE" {
@@ -1899,10 +1899,10 @@ pub(super) fn scope_for_task_with_deadline(
     let loaded;
     let completed = if let Some(history) = history {
         history.check_current(c, p, id.as_str().ok_or(Error("CORRUPT_STORE"))?)?;
-        history.tasks()
+        history.task_reads()?
     } else {
         loaded = task_views(c, p, &value)?;
-        &loaded
+        loaded.iter().map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
     };
     require_task_ready(
         c,
@@ -1911,7 +1911,7 @@ pub(super) fn scope_for_task_with_deadline(
         readiness_path,
         completed
             .iter()
-            .map(|(path, receipt)| (path.as_str(), &**receipt)),
+            .map(|(path, receipt)| (*path, *receipt)),
     )?;
     let task = value["construction"]["definition"]["payload"]["tasks"]
         .as_array()
@@ -1966,7 +1966,7 @@ pub(super) fn require_task_ready<'a>(
     p: &'a OperationalProfile,
     value: &'a WorkflowInitialView,
     path: &str,
-    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<json::FieldRead<'a>>)>,
 ) -> Result<(), Error> {
     if !control::enabled(c, p)? {
         if value["construction"]["definition"]["payload"]["keyed_expansions"]["format_version"] == 2
@@ -1978,7 +1978,7 @@ pub(super) fn require_task_ready<'a>(
                 Err(Error("WORKFLOW_PARENT_NOT_COMPLETE"))
             };
         }
-        let (ready, _) = workflow::frontier_for_borrowed_with_meter(
+        let (ready, _) = workflow::frontier_for_fields_with_meter(
             &value["command"],
             &value["construction"]["definition"],
             completed,
@@ -2002,7 +2002,7 @@ pub(super) fn require_task_ready<'a>(
         .into_iter()
         .map(|receipt| {
             read_operation::step(c, 1)?;
-            Ok(receipt)
+            Ok((receipt.0, receipt.1.into()))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let frontier = classified_frontier(
@@ -2025,14 +2025,14 @@ pub(super) fn classified_frontier<'a>(
     c: &Connection,
     p: &'a OperationalProfile,
     value: &'a WorkflowInitialView,
-    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    completed: impl IntoIterator<Item = (&'a str, impl Into<json::FieldRead<'a>>)>,
     classified: &[(&'a str, workflow::NonExecutionState)],
 ) -> Result<workflow::FrontierSummary, Error> {
     let definition = &value["construction"]["definition"];
     if definition["payload"]["keyed_expansions"]["format_version"] == 2 {
         if let Some(plan) = value.proof.generation_readiness(c, p)? {
             return plan
-                .frontier_with_meter(completed, classified, &mut |n| read_operation::step(c, n));
+                .frontier_fields_with_meter(completed, classified, &mut |n| read_operation::step(c, n));
         }
         let commands = value["task_commands"]
             .as_object()
@@ -2045,14 +2045,14 @@ pub(super) fn classified_frontier<'a>(
             &selected,
             &mut |n| read_operation::step(c, n),
         )?;
-        return workflow::frontier_summary_for_generation_plan_with_meter(
+        return workflow::frontier_summary_for_generation_fields_with_meter(
             &plan,
             completed,
             classified,
             &mut |n| read_operation::step(c, n),
         );
     }
-    workflow::frontier_summary_for_classified_with_meter(
+    workflow::frontier_summary_for_classified_fields_with_meter(
         &value["command"],
         definition,
         completed,
@@ -2175,7 +2175,7 @@ fn completion_for_commit(
         return Err(Error("WORKFLOW_INCOMPLETE"));
     }
     let views = if let Some(history) = history {
-        history.into_tasks()
+        history.into_tasks(c)?
     } else {
         task_views(c, p, &value)?
     };
@@ -2491,6 +2491,10 @@ fn outcome_prepared(
 fn task_reference_fields(receipt: &Value) -> (&'static str, &'static [&'static str]) {
     let reused = receipt["resolution"] == "REUSED";
     let family = receipt["kind"] == expansion_families::KIND;
+    task_reference_layout(reused, family)
+}
+
+fn task_reference_layout(reused: bool, family: bool) -> (&'static str, &'static [&'static str]) {
     if family {
         (
             "EXPANSION_FAMILY",
@@ -2548,18 +2552,22 @@ fn task_reference_matches(
     receipt: &Value,
     reference: &Value,
 ) -> Result<bool, Error> {
-    task_reference_matches_view(c, receipt, json::FieldRead::Value(reference))
+    task_reference_matches_view(c, json::FieldRead::Value(receipt), json::FieldRead::Value(reference))
 }
 
-fn task_reference_matches_view(
+fn task_reference_matches_view<'a>(
     c: &Connection,
-    receipt: &Value,
+    receipt: impl Into<json::FieldRead<'a>>,
     reference: json::FieldRead<'_>,
 ) -> Result<bool, Error> {
+    let receipt = receipt.into();
     // Native reference layouts have a fixed small field set. Compare the
     // authenticated strings directly, as SOURCE terminal verification does;
     // do not allocate a second reference object merely to discard it after Eq.
-    let (kind, fields) = task_reference_fields(receipt);
+    let (kind, fields) = task_reference_layout(
+        json::indexed_matches(receipt.member("resolution")?, &object!("REUSED"))?,
+        json::indexed_matches(receipt.member("kind")?, &object!(expansion_families::KIND))?,
+    );
     read_operation::step(c, fields.len() + 2)?;
     read_operation::native_phase(c, || {
         const NAMES: [&str; 11] = [
@@ -2601,8 +2609,8 @@ fn task_reference_matches_view(
             return Ok(false);
         }
         for name in fields {
-            let expected = receipt[*name].as_str().ok_or(Error("CORRUPT_STORE"))?;
-            if !text_matches(field(name), expected)? {
+            let expected = receipt.member(name)?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+            if !text_matches(field(name), &expected)? {
                 return Ok(false);
             }
         }
@@ -2814,9 +2822,10 @@ fn verify_completed_tasks<'raw>(
         None
     };
     let views = if let Some(history) = &history {
-        history.tasks()
+        history.task_reads()?
     } else {
-        loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?
+        loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?.iter()
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
     };
     if views.len() != candidate_count {
         return Err(Error("CORRUPT_STORE"));
@@ -2844,7 +2853,7 @@ fn verify_completed_tasks<'raw>(
         return Err(Error("CORRUPT_STORE"));
     }
     let views = if let Some(history) = history {
-        history.into_tasks()
+        history.into_tasks(c)?
     } else {
         loaded.ok_or(Error("CORRUPT_STORE"))?
     };

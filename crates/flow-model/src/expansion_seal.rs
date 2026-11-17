@@ -35,7 +35,56 @@ pub struct WorkflowExpansionRecord {
     version: WorkflowExpansionVersion,
 }
 
+/// Preserve the payload-read versus record-validation error boundary for stores.
+#[derive(Debug)]
+pub enum CanonicalExpansionError {
+    Payload(Error),
+    Record(Error),
+}
+
 impl WorkflowExpansionRecord {
+    /// Validate a stored payload and its identity together. The bytes are still
+    /// untrusted: canonical form, portable semantics and complete record bounds
+    /// are checked here. This establishes no native publication authority.
+    pub fn from_canonical_payload(
+        body: &[u8],
+        record_id: &str,
+        limits: Limits,
+    ) -> Result<(Self, WorkflowExpansionContract, usize), CanonicalExpansionError> {
+        use CanonicalExpansionError::{Payload, Record};
+        let payload = crate::json::parse(body, limits).map_err(Payload)?;
+        let encoded = identity::CanonicalValue::new(&payload, limits).map_err(Payload)?;
+        if encoded.as_bytes() != body
+            || encoded.content_id("expansion").map_err(Payload)? != record_id
+        {
+            return Err(Record(Error("IDENTITY_MISMATCH")));
+        }
+        let record = serde_json::json!({"schema_version":1,"record_type":"expansion",
+            "record_id":record_id,"payload":payload});
+        // Counting applies the complete wrapper's depth/node/byte limits without
+        // allocating another encoding. Payload and encoding cannot be supplied
+        // independently by a caller.
+        let bytes = identity::canonical_size(&record, limits).map_err(Record)?;
+        let contract =
+            WorkflowExpansionContract::parse_canonical(&record["payload"], limits, encoded)
+                .map_err(Record)?;
+        if contract.generation().is_some_and(|generation| {
+            generation
+                .prior_seals()
+                .iter()
+                .any(|prior| record_id == prior.seal_id())
+        }) {
+            return Err(Record(Error("INVALID_EXPANSION_CONTRACT")));
+        }
+        Ok((
+            Self {
+                record,
+                version: contract.version(),
+            },
+            contract,
+            bytes,
+        ))
+    }
     pub fn new(contract: &WorkflowExpansionContract, limits: Limits) -> Result<Self, Error> {
         let record = serde_json::json!({"schema_version":1,"record_type":"expansion",
             "record_id":identity::content_id("expansion", contract.payload(), limits)?,"payload":contract.payload()});
@@ -132,7 +181,16 @@ impl WorkflowExpansionContract {
     /// Closed, bounded wire candidate. All members validate before retaining a
     /// copy; only native authenticated preparation may supply its eventual seal.
     pub fn parse(payload: &Value, limits: Limits) -> Result<Self, Error> {
-        identity::canonical(payload, limits)?;
+        let encoded = identity::CanonicalValue::new(payload, limits)?;
+        Self::parse_canonical(payload, limits, encoded)
+    }
+
+    // Private: the encoding must have been constructed from this exact payload.
+    fn parse_canonical(
+        payload: &Value,
+        limits: Limits,
+        encoded: identity::CanonicalValue,
+    ) -> Result<Self, Error> {
         // Keep legacy wrong-version/kind refusal ordering for V1-shaped inputs.
         // Only the explicit new version AND kind select the new closed fields.
         let is_cohort = payload.get("format_version").and_then(Value::as_u64) == Some(2)
@@ -328,7 +386,8 @@ impl WorkflowExpansionContract {
         } else {
             None
         };
-        let contract_id = identity::content_id("contract", payload, limits)?;
+        let contract_id = encoded.content_id("contract")?;
+        drop(encoded);
         Ok(Self {
             payload: payload.clone(),
             contract_id,
