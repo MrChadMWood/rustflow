@@ -1514,3 +1514,7 @@ impl Store<'_> {
 #[cfg(test)]
 #[path = "task_failure_boundary_tests.rs"]
 mod failure_tests;
+
+#[cfg(test)]
+#[path = "task_completion_full_writer_tests.rs"]
+mod full_writer_tests;
