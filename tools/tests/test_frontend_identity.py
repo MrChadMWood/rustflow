@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import struct
 import sys
@@ -391,6 +392,39 @@ class FrontendIdentity(unittest.TestCase):
         self.assertEqual(json.loads(refusal.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
         self.assertEqual(before, {str(path.relative_to(workspace)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in workspace.rglob('*') if path.is_file()})
+
+    def test_successor_fresh_worker_uses_retained_bytes_and_refuses_corrupt_clone(self):
+        report = self.captured('worker-proof', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
+        self.assertEqual(report['implementation_descriptor']['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+        project = self.root / 'worker-proof/project.rfpy'
+        original = project.read_bytes()
+        project.unlink()
+        outcome = json.loads((self.root / 'worker-proof/native-run.json').read_text())['data']
+        command = dict(schema_version=1, command_id='command:r128:' + 'd' * 32,
+                       workspace=outcome['definition_ref']['workspace'], operation='run',
+                       expected_incarnation=report['incarnation'], trust_grants=[],
+                       profile_id=report['profile_id'], arguments=dict(
+                           construction_id=report['intent_id'],
+                           construction_request_digest=report['request_digest'], task_path='a_seed'))
+        request = self.root / 'task-request.json'
+        request.write_text(json.dumps(dict(command=command, interpreter=sys.executable)))
+        driver = self.build / 'debug/examples/task_context'
+        workspace = self.root / 'worker-proof/workspace'
+        for name, corrupt in (('retained-positive', False), ('retained-corrupt', True)):
+            clone = self.root / name
+            shutil.copytree(workspace, clone)
+            if corrupt:
+                capture, = [path for path in clone.glob('source-*.utf8') if path.read_bytes() == original]
+                # Same-size byte corruption, preserving native file mode and all
+                # immutable records. Only this fresh private negative clone changes.
+                capture.write_bytes(original.replace(b'return value', b'return False', 1))
+            result = self.invoke([driver, 'run-task', clone, PROFILE, request])
+            if corrupt:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr.strip(), 'CORRUPT_SOURCE_BYTES')
+            else:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)['receipt']['execution'], 'SUCCEEDED')
 
     def test_captured_code_and_input_changes_have_different_id_and_observable_results(self):
         yaml = self.yaml_graph(['a_seed', 'b_extra', 'c_finish'])
