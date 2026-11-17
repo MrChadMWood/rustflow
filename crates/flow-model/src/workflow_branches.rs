@@ -154,21 +154,30 @@ impl<'a> BranchGraph<'a> {
             direct.iter().filter(|p| selected.contains(**p)).copied(),
             charge,
         )?;
-        let mut skipped: BTreeSet<_> = direct
-            .iter()
-            .filter(|p| !selected.contains(**p) && !kept.contains(**p))
-            .copied()
-            .collect();
+        let mut skipped = BTreeSet::new();
+        for &path in direct {
+            if !selected.contains(path) && !kept.contains(path) {
+                charge(path.len().checked_add(64).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                skipped.insert(path);
+            }
+        }
         // A descendant with another live incoming path is a shared join. Nested
         // selectors therefore cannot erase the other selected outer branch.
         loop {
             let mut added = false;
             for (&path, parents) in &self.parents {
-                charge(path.len() + parents.len() * 32)?;
+                charge(
+                    parents
+                        .len()
+                        .checked_mul(32)
+                        .and_then(|n| n.checked_add(path.len()))
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
                 if !kept.contains(path)
                     && !skipped.contains(path)
                     && parents.iter().all(|p| skipped.contains(p))
                 {
+                    charge(path.len().checked_add(64).ok_or(Error("RESOURCE_LIMIT"))?)?;
                     skipped.insert(path);
                     added = true;
                 }

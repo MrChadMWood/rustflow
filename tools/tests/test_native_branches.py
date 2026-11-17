@@ -3,6 +3,7 @@ import json
 import hashlib
 import os
 import subprocess
+import sys
 import unittest
 
 from test_terminal_handlers import TerminalHandlers
@@ -270,6 +271,34 @@ with DAG('invalid_decision') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0], 2)
             self.assertIsNone(connection.execute("SELECT terminal_sequence FROM workflows").fetchone()[0])
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind LIKE 'WORKFLOW_BRANCH%'").fetchone()[0], 0)
+        self.passed = True
+
+    def test_canceled_selected_path_remains_canceled_and_join_is_not_success(self):
+        self.construct_branch()
+        self.workflow_input.write_text(json.dumps({"command": self.command, "interpreter": sys.executable, "task_path": "left"}))
+        result = self.run_workflow("cancel-finish")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["execution"], "FAILED")
+        self.assertEqual(set(outcome["canceled_tasks"]), {"left"})
+        self.assertEqual(outcome["branch_decisions"]["select"]["skipped"], ["right"])
+        self.assertEqual(outcome["blocked_tasks"], ["join"])
+        self.assert_cold(outcome)
+
+    def test_canceled_selector_does_not_become_a_successful_empty_decision(self):
+        self.construct_branch()
+        self.workflow_input.write_text(json.dumps({"command": self.command, "interpreter": sys.executable, "task_path": "select"}))
+        result = self.run_workflow("cancel-finish")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["execution"], "FAILED")
+        self.assertEqual(outcome["branch_decisions"], {})
+        self.assertEqual(set(outcome["canceled_tasks"]), {"select"})
+        self.assertEqual(outcome["tasks"], {})
+        self.assertFalse(self.task_marker.exists())
+        inspected = self.run_workflow("inspect", interpreter="/nonexistent")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertEqual(json.loads(inspected.stdout), outcome)
         self.passed = True
 
     def test_nested_selector_preserves_shared_outer_join(self):
