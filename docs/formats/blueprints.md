@@ -145,6 +145,26 @@ with `STALE_BLUEPRINT_VALIDATION_AUTHORIZATION`. Prepare changed bytes and obtai
 new explicit construction authorization and successful validation before use.
 Old historical PASS remains historical evidence, not renewed execution authority.
 
+### Native external-effect composition
+
+`flow_runtime::source::execute_with_effects` accepts explicit task-path / typed
+effect-request pairs alongside the ordinary SOURCE command and private grants.
+It compiles captured source, enrolls each task through the existing workflow
+approval API, then runs the same native scheduler under the same owner generation.
+The external-effect capability remains required and is not enabled by blueprint
+support. Existing SOURCE entry points retain an empty enrollment set.
+
+Current validator trust and immutable armed effect approval are independent.
+The retained permission order is admission, channel binding, effect approval,
+file-stage registration, worker registration, then blueprint validation before
+permission mutation. Neither delegate replaces the other's subject proof.
+
+Cold publication consumes the original validated construction and original
+retained proposal at their historical cuts; it does not renew validator trust or
+create an execution segment. Standalone invocation-deadline reads retain the
+owning store root so historical blueprint verification still reads exact captured
+bytes. No availability metadata substitutes for those bytes.
+
 ## Current evidence and remaining contract work
 
 Independent review held the predecessor for legacy compatibility, input work,
