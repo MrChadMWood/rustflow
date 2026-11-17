@@ -43,6 +43,29 @@ SOURCE and unresolved-process boundaries remain unchanged.
 
 ## Closed workflow finalization
 
+### Cold effect reconciliation ownership (development extension)
+
+`FINALIZATION_ONLY:1` retains its original immediate-producer-owner semantics.
+The distinct `FINALIZATION_AFTER_EFFECT_RECONCILIATION:1` authority mode permits
+only a contiguous native history of scoped metadata observers between retention
+and the publication evidence cut. Each observer acquisition atomically records
+`OWNER_ACQUIRED` and `EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1`, binding the exact
+command, operation, dispatch, original execution binding, incarnation, previous
+and new generations and evidence cut. This role is recorded even when repeated
+reconciliation adds no observation. A generic owner acquisition is insufficient;
+older unmarked acquisitions are not retroactively granted this role.
+
+Historical publication validation reconstructs this same chain at its recorded
+cut. Observer generations never become producer or execution-segment authority.
+Only UNKNOWN/terminal observations for the retained task may intervene; unrelated
+execution and foreign ownership refuse. Publication retains its current-stamp
+transaction fence and acquires the next monotonic generation atomically with the
+original proposal's completion. Newly received resolution may authorize a **new**
+completion; it cannot validate a completion committed before that resolution.
+
+This extension remains under the unshipped effects and retained-publication
+contracts and requires independent review; no public capability is activated.
+
 The existing terminal-only workflow lane may consume the completed publication
 as a **metadata predecessor**, authenticated through the full recovered receipt.
 Its optional `previous_task_publication` binds that historical authority. The

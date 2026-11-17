@@ -1,6 +1,254 @@
 //! Metadata-only observation across owner restart. Never returns execution authority.
 use super::*;
 
+const OWNER_KIND: &str = "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1";
+
+fn owner_projection(
+    c: &Connection,
+    p: &OperationalProfile,
+    sequence: i64,
+    owner: &OwnerStamp,
+) -> Result<(), Error> {
+    let (length, digest_length): (i64,i64) = c.query_row(
+        "SELECT length(body),length(CAST(body_digest AS BLOB)) FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key='workspace' AND valid_from=?1 AND tombstone=0",
+        [sequence], |r|Ok((r.get(0)?,r.get(1)?)),
+    ).map_err(db_error)?;
+    if length < 0 || digest_length != 71 {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    if length as u64 > p.limits.bytes as u64 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    read_operation::step(
+        c,
+        usize::try_from(length).map_err(|_| Error("RESOURCE_LIMIT"))?,
+    )?;
+    let (raw,digest):(Vec<u8>,String) = c.query_row(
+        "SELECT body,body_digest FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key='workspace' AND valid_from=?1",
+        [sequence], |r|Ok((r.get(0)?,r.get(1)?)),
+    ).map_err(db_error)?;
+    if identity::blob_digest(&raw) != digest {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let body = json::parse(&raw, p.limits).map_err(|_| Error("CORRUPT_STORE"))?;
+    exact_fields(
+        body.as_object().ok_or(Error("CORRUPT_STORE"))?,
+        &[
+            "workspace_id",
+            "incarnation",
+            "generation",
+            "head_acceptance",
+            "last_sequence",
+            "profile_id",
+            "record_count",
+            "accepted_event_count",
+            "candidate_output_count",
+        ],
+    )
+    .map_err(|_| Error("CORRUPT_STORE"))?;
+    let scope: bool = c
+        .query_row(
+            "SELECT workspace_id=?1 FROM workspace_header WHERE singleton=1",
+            [body["workspace_id"].as_str()],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let interval: bool = c.query_row(
+        "SELECT valid_to IS (SELECT min(valid_from) FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key='workspace' AND valid_from>?1) FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key='workspace' AND valid_from=?1",
+        [sequence], |r|r.get(0),
+    ).map_err(db_error)?;
+    if canonical(&body, p)? != raw
+        || !scope
+        || !interval
+        || body["incarnation"] != owner.incarnation
+        || number(&body["generation"])? != owner.generation
+        || number(&body["last_sequence"])? != sequence
+        || body["profile_id"] != p.profile_id
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(())
+}
+
+fn owner_body(view: &Value, prior: &OwnerStamp, cut: i64) -> Result<Value, Error> {
+    Ok(object!({"kind":OWNER_KIND,"command_id":view["command_id"],
+        "operation_id":view["operation_id"],"dispatch_sequence":view["dispatch"]["committed_sequence"],
+        "binding":view["dispatch"]["binding"],"incarnation":prior.incarnation,
+        "previous_owner_generation":prior.generation.to_string(),
+        "owner_generation":prior.generation.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?.to_string(),
+        "evidence_cut":cut.to_string(),
+        "committed_sequence":cut.checked_add(2).ok_or(Error("RESOURCE_LIMIT"))?.to_string()}))
+}
+
+// A generic owner event cannot distinguish observation from execution. Commit
+// this narrow role with acquisition, including on idempotent observation replay.
+fn acquire_observer(
+    root: &Root,
+    owner: &Owner,
+    c: &mut Connection,
+    p: &OperationalProfile,
+    view: &Value,
+) -> Result<OwnerStamp, Error> {
+    owner.verify(root)?;
+    let prior = stamp(c)?;
+    let cut = publication::cut(c)?;
+    let body = owner_body(view, &prior, cut)?;
+    let current = OwnerStamp {
+        incarnation: prior.incarnation.clone(),
+        generation: number(&body["owner_generation"])?,
+    };
+    let acquired = object!({"generation":current.generation.to_string()});
+    let bytes = write_canonical(&body, p)?
+        .len()
+        .checked_add(write_canonical(&acquired, p)?.len())
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    if bytes > p.limit("transaction_batch_bytes")? || 2 > p.limit("transaction_batch_events")? {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    admit_write(root, c, p)?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    if stamp(&tx)? != prior || publication::cut(&tx)? != cut {
+        return Err(Error("STALE_OWNER"));
+    }
+    fact(
+        &tx,
+        cut + 1,
+        &current,
+        &current.incarnation,
+        "OWNER_ACQUIRED",
+        &acquired,
+        p,
+    )?;
+    fact(
+        &tx,
+        cut + 2,
+        &current,
+        view["command_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,
+        OWNER_KIND,
+        &body,
+        p,
+    )?;
+    tx.execute(
+        "UPDATE workspace_header SET generation=?1,last_sequence=?2 WHERE singleton=1",
+        params![current.generation, cut + 2],
+    )
+    .map_err(db_error)?;
+    projection(&tx, "workspace", cut + 2, &state(&tx)?, p)?;
+    tx.commit().map_err(db_error)?;
+    Ok(current)
+}
+
+/// Authenticate only scoped observation ownership after the original retained
+/// producer evidence. This is historical proof, never an execution permission.
+pub(in crate::workspace) fn publication_predecessor(
+    c: &Connection,
+    p: &OperationalProfile,
+    retained: &Value,
+    cut: i64,
+) -> Result<i64, Error> {
+    let command = retained["command_id"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let mut generation = number(&retained["owner_generation"])?;
+    let mut sequence = number(&retained["committed_sequence"])?;
+    let view = read(c, p, command, cut)?.ok_or(Error("EFFECT_NOT_FOUND"))?;
+    let admission = runtime_admissions::load(c, p, command)?.ok_or(Error("CORRUPT_STORE"))?;
+    if view["dispatch"]["binding"] != admission["binding"]
+        || view["dispatch"]["admission_digest"] != identity::blob_digest(&canonical(&admission, p)?)
+        || view["approval"]["incarnation"] != retained["incarnation"]
+    {
+        return Err(Error("EFFECT_ADMISSION_MISMATCH"));
+    }
+    let incarnation = retained["incarnation"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let (producer_sequence,producer_generation,producer_incarnation):(i64,i64,bool) = c.query_row(
+        "SELECT sequence,owner_generation,incarnation=?2 FROM facts WHERE kind='OWNER_ACQUIRED' AND sequence<=?1 ORDER BY sequence DESC LIMIT 1",
+        params![number(&admission["committed_sequence"])?,incarnation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+    ).map_err(db_error)?;
+    if producer_generation != generation
+        || !producer_incarnation
+        || file_outputs::read_fact(c, p, producer_sequence, "OWNER_ACQUIRED", incarnation)?
+            != object!({"generation":generation.to_string()})
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut count = 0;
+    while sequence < cut {
+        if count == p.query_rows {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        count += 1;
+        read_operation::step(c, 1)?;
+        sequence += 1;
+        let (kind, entity, owner, same_incarnation): (String,String,i64,bool) = c.query_row(
+            "SELECT kind,entity_id,owner_generation,incarnation=?2 FROM facts WHERE sequence=?1 AND length(CAST(kind AS BLOB))<=128 AND length(CAST(entity_id AS BLOB))<=256",
+            params![sequence,incarnation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?;
+        if !same_incarnation {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if kind == "OWNER_ACQUIRED" {
+            let prior = OwnerStamp {
+                incarnation: incarnation.to_owned(),
+                generation,
+            };
+            let expected = owner_body(&view, &prior, sequence - 1)?;
+            generation = number(&expected["owner_generation"])?;
+            if owner != generation
+                || sequence >= cut
+                || entity != incarnation
+                || file_outputs::read_fact(c, p, sequence, "OWNER_ACQUIRED", incarnation)?
+                    != object!({"generation":generation.to_string()})
+                || file_outputs::read_fact(c, p, sequence + 1, OWNER_KIND, command)? != expected
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            sequence += 1;
+            // The role fact's native columns must match even though the body
+            // already authenticates the exact previous/current generation.
+            let valid: bool = c
+                .query_row(
+                    "SELECT owner_generation=?2 AND incarnation=?3 FROM facts WHERE sequence=?1",
+                    params![sequence, generation, incarnation],
+                    |r| r.get(0),
+                )
+                .map_err(db_error)?;
+            if !valid {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            owner_projection(
+                c,
+                p,
+                sequence,
+                &OwnerStamp {
+                    incarnation: incarnation.to_owned(),
+                    generation,
+                },
+            )?;
+        } else {
+            if owner != generation || entity != command || (kind != OBSERVED && kind != UNKNOWN) {
+                return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
+            }
+            // read() independently validates the exact scoped observation and
+            // its immutable projection, including UNKNOWN followed by terminal.
+            let observed = if kind == UNKNOWN {
+                &view["unknown_observation"]
+            } else {
+                &view["observation"]
+            };
+            if number(&observed["committed_sequence"])? != sequence
+                || observed["incarnation"] != incarnation
+                || number(&observed["owner_generation"])? != generation
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
+    }
+    Ok(generation)
+}
+
 impl Store<'_> {
     /// Record explicit service evidence in a workspace whose task admission is
     /// still held. Unlike ordinary Store::open, this does not require completion;
@@ -45,16 +293,19 @@ impl Store<'_> {
             if view["operation_id"] != operation_id || view["dispatch"].is_null() {
                 return Err(Error("EFFECT_OBSERVATION_BINDING_MISMATCH"));
             }
+            if view["approval"]["incarnation"] != stamp(&connection)?.incarnation {
+                return Err(Error("EFFECT_OBSERVATION_BINDING_MISMATCH"));
+            }
             if evidence.as_object().is_none_or(|map| map.is_empty()) {
                 return Err(Error("INVALID_EFFECT_OBSERVATION"));
             }
-            Ok(())
+            Ok(view)
         })();
-        operation.finish(&connection, validated)?;
+        let view = operation.finish(&connection, validated)?;
         // Acquiring a generation is its own native owner event, as in Store::open.
         // A failed observation may retain that event, but never alters a run
         // budget, admission, launch, reservation or completion.
-        let current = acquire_generation(&root, &owner, &mut connection, profile)?;
+        let current = acquire_observer(&root, &owner, &mut connection, profile, &view)?;
         let mut observer = Store {
             connection,
             _guard: guard,

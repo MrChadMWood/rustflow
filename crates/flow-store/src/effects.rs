@@ -7,7 +7,7 @@ use flow_model::effects::{EffectCertainty, EffectRequest};
 #[path = "effects_controls.rs"]
 mod controls;
 #[path = "effects_recovery.rs"]
-mod recovery;
+pub(super) mod recovery;
 
 const APPROVED: &str = "EXTERNAL_EFFECT_APPROVED_V1";
 const DISPATCH: &str = "EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1";

@@ -6,6 +6,9 @@ const KIND: &str = "TASK_RETAINED_PROPOSAL_PUBLISHED";
 #[cfg(test)]
 #[path = "task_publication_controls.rs"]
 pub(super) mod controls;
+#[cfg(test)]
+#[path = "task_publication_effect_controls.rs"]
+mod effect_controls;
 
 fn number(value: &Value) -> Result<i64, Error> {
     i64::try_from(
@@ -92,17 +95,36 @@ impl Authority {
         {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
         }
+        let latest_owner: i64 = c.query_row(
+            "SELECT owner_generation FROM facts WHERE kind='OWNER_ACQUIRED' AND sequence<=?1 ORDER BY sequence DESC LIMIT 1",
+            [cut], |row| row.get(0),
+        ).map_err(db_error)?;
+        // Presence is independent of the claimed generation. A forged reset to
+        // the producer generation must not select the legacy authority lane.
+        let reconciled: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence>?1 AND sequence<=?2 AND (kind IN ('OWNER_ACQUIRED','EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1') OR owner_generation!=?3 OR incarnation!=?4))",
+            params![number(&retained["committed_sequence"])?,cut,segment.generation,retained["incarnation"].as_str()],
+            |row|row.get(0),
+        ).map_err(db_error)?;
+        let previous_generation = if reconciled {
+            effects::recovery::publication_predecessor(c, p, retained, cut)?
+        } else {
+            segment.generation
+        };
+        if previous_generation != latest_owner {
+            return Err(Error("CORRUPT_STORE"));
+        }
         let sequence = cut.checked_add(2).ok_or(Error("RESOURCE_LIMIT"))?;
         let output_events = task_completions::retained_output_events(&admission, retained, p)?;
         let completion_sequence = sequence
             .checked_add(1)
             .and_then(|n| n.checked_add(output_events))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        let body = object!({"kind":KIND,"mode":"FINALIZATION_ONLY:1","workflow_id":retained["workflow_id"],"workflow_request_digest":initial["request_digest"],
+        let body = object!({"kind":KIND,"mode":if reconciled { "FINALIZATION_AFTER_EFFECT_RECONCILIATION:1" } else { "FINALIZATION_ONLY:1" },"workflow_id":retained["workflow_id"],"workflow_request_digest":initial["request_digest"],
             "command_id":id,"run_id":retained["run_id"],"attempt_id":retained["attempt_id"],"segment_id":retained["segment_id"],
             "retained_proposal":{"committed_sequence":retained["committed_sequence"],"digest":identity::blob_digest(&canonical(retained,p)?)},
-            "previous_execution_segment":segment.reference,"producer_owner_generation":retained["owner_generation"],"previous_owner_generation":segment.generation.to_string(),
-            "owner_generation":segment.generation.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?.to_string(),"incarnation":retained["incarnation"],"profile_id":p.profile_id,
+            "previous_execution_segment":segment.reference,"producer_owner_generation":retained["owner_generation"],"previous_owner_generation":previous_generation.to_string(),
+            "owner_generation":previous_generation.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?.to_string(),"incarnation":retained["incarnation"],"profile_id":p.profile_id,
             "evidence_cut":cut.to_string(),"committed_sequence":sequence.to_string(),"completion_sequence":completion_sequence.to_string()});
         let reference = object!({"kind":"RETAINED_TASK_PUBLICATION:1","committed_sequence":sequence.to_string(),"digest":identity::blob_digest(&canonical(&body,p)?)});
         Ok(Self {

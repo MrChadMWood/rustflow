@@ -279,16 +279,27 @@ with DAG('native_effect_controls') as workflow:
         self.assertIn("EFFECT_UNCERTAIN", refused.stderr)
         self.assertEqual(self.rows(tables), before)
         query = {"command_id": data["admission"]["command_id"], "operation_id": fixtures.operation_id("account-a", "one"), "certainty": "CONFIRMED_APPLIED", "evidence": {"source": "independent-durable-ledger", "state": "CONFIRMED_APPLIED"}}
+        unknown = dict(query, certainty="UNKNOWN", evidence={"source":"lost-reply"})
+        for _ in range(2):
+            result = self.invoke("reconcile", unknown)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        refused = self.invoke("publish-retained")
+        self.assertEqual(refused.stderr.strip(), "EFFECT_UNCERTAIN")
         reconciled = self.invoke("reconcile", query)
         self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
         self.assertEqual(self.rows(tables), before)
         published = self.invoke("publish-retained")
-        # Existing publication recovery requires the original execution owner to
-        # be the immediate prior generation. Cold reconciliation exposes this
-        # shared authority dependency; retain the exact native refusal.
-        self.assertNotEqual(published.returncode, 0)
-        self.assertEqual(published.stderr.strip(), "WORKFLOW_SCOPE_MISMATCH")
-        self.assertEqual(self.rows(tables), before)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        receipt = json.loads(published.stdout)
+        self.assertEqual(receipt["completion_proposal"], data["proposal"])
+        self.assertEqual(receipt["attempt_id"], data["admission"]["binding"]["attempt_id"])
+        after = self.rows(tables + ["facts", "read_projection_versions", "workspace_header", "task_completions"])
+        replay = self.invoke("publish-retained")
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), receipt)
+        self.assertEqual(self.rows(after), after)
+        self.assertEqual(self.rows(["runtime_workers", "launches"]), {key:before[key] for key in ("runtime_workers","launches")})
+        self.assertEqual(self.remote_commits(), [("account-a", "one")])
 
     def test_retained_publication_after_original_owner_resolution(self):
         self.construct([("account-a", "one", None, "success")], retained=True)
