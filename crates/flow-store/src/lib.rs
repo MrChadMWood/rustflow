@@ -14,7 +14,7 @@ pub mod storage_format;
 mod workspace;
 #[cfg(target_os = "linux")]
 pub use workspace::{
-    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, BlobDeletion, DeletionPreview, RetentionRoot, CommittedPermit,
+    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, BlobDeletion, DeletionPreview, RetentionPinAction, RetentionPinPreview, RetentionRoot, CommittedPermit,
     CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
     ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
     ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent, Initializer, InstalledBlob,

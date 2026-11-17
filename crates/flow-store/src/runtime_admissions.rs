@@ -491,17 +491,14 @@ pub(super) fn visit_retained_blobs(
                     .as_object()
                     .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
                 for input in inputs.values() {
+                    let (result, producer) = retention::input_reference(input)?;
                     retention::result_blob(
                         roots,
                         c,
                         p,
                         cut,
-                        input["result_id"]
-                            .as_str()
-                            .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
-                        input["producer_command_id"]
-                            .as_str()
-                            .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
+                        result,
+                        producer,
                         visit,
                     )?;
                 }

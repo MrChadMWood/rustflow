@@ -286,6 +286,7 @@ fn reconcile(
         return Ok(prior);
     }
     launch::reject_unfinished(c, p)?;
+    retention_state::reject_pending(c, p)?;
     file_outputs::ensure_free(c, p)?;
     source_commands::ensure_free(c, p)?;
     let workflow = command["command_id"]

@@ -112,6 +112,31 @@ pub(super) fn result_blob(
     result_closure(roots, c, p, cut, id, producer, 0, visit)
 }
 
+/// Native collection/family proofs are not scalar Result edges. In particular,
+/// an empty keyed family must not be mistaken for an empty supported closure.
+pub(super) fn retained_outputs(receipt: &Value) -> Result<&serde_json::Map<String, Value>, Error> {
+    if receipt.get("kind").is_some() {
+        return Err(Error("UNSUPPORTED_RETENTION_ROOT"));
+    }
+    receipt["outputs"]
+        .as_object()
+        .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))
+}
+
+pub(super) fn input_reference(input: &Value) -> Result<(&str, &str), Error> {
+    if input.get("kind").is_some() {
+        return Err(Error("UNSUPPORTED_RETENTION_ROOT"));
+    }
+    Ok((
+        input["result_id"]
+            .as_str()
+            .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
+        input["producer_command_id"]
+            .as_str()
+            .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
+    ))
+}
+
 fn result_closure(
     roots: &mut ResultRoots<'_>,
     c: &Connection,
@@ -161,9 +186,7 @@ fn result_closure(
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|n| *n > 0 && *n <= cut)
         .ok_or(Error("CONTEXT_NOT_AT_CUT"))?;
-    let record = completion["outputs"]
-        .as_object()
-        .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?
+    let record = retained_outputs(&completion)?
         .values()
         .find(|slot| slot["presence"] == "PRESENT" && slot["result"]["record_id"] == id)
         .map(|slot| &slot["result"])
@@ -215,17 +238,14 @@ fn result_closure(
         .as_object()
         .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
     for input in inputs.values() {
+        let (result, producer) = input_reference(input)?;
         result_closure(
             roots,
             c,
             p,
             sequence - 1,
-            input["result_id"]
-                .as_str()
-                .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
-            input["producer_command_id"]
-                .as_str()
-                .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?,
+            result,
+            producer,
             depth + 1,
             &mut retain,
         )?;
@@ -417,83 +437,220 @@ pub(super) fn protected(
     Ok(reasons)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RetentionPinAction {
+    Pin,
+    Unpin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionPinPreview {
+    pub workspace_id: String,
+    pub incarnation: String,
+    pub profile_id: String,
+    pub root: RetentionRoot,
+    pub action: RetentionPinAction,
+    pub cut: i64,
+    pub prior_version: Option<i64>,
+    pub prior_pinned: bool,
+    pub capability_loss: Vec<String>,
+    pub required_roots_released: bool,
+    pub confirmation: String,
+    file: Option<retention_state::FileIdentity>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pin_preview(
+    operation: &read_operation::Operation,
+    c: &Connection,
+    p: &OperationalProfile,
+    directory: &Root,
+    header: &Value,
+    cut: i64,
+    root: &RetentionRoot,
+    action: RetentionPinAction,
+) -> Result<RetentionPinPreview, Error> {
+    retention_state::require(c, p)?;
+    if publication::cut(c)? != cut {
+        return Err(Error("RETENTION_CUT_CHANGED"));
+    }
+    let key = pin_key(root, p)?;
+    let prior = retention_state::load(c, p, retention_state::PIN, &key, cut)?;
+    let (prior_version, prior_pinned) = match prior {
+        Some(prior) => {
+            let state: PinState = serde_json::from_value(prior["value"].clone())
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if state.root != *root {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let version = prior["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0 && *n <= cut)
+                .ok_or(Error("CORRUPT_STORE"))?;
+            (Some(version), state.pinned)
+        }
+        None => (None, false),
+    };
+    visit_root(
+        &mut ResultRoots::new(operation, c, p),
+        c,
+        p,
+        cut,
+        root,
+        &mut |_| Ok(()),
+    )?;
+    let file = if let RetentionRoot::Blob(digest) = root {
+        let state =
+            retention_state::blob(c, p, digest, cut)?.ok_or(Error("ARTIFACT_UNREGISTERED"))?;
+        let file = directory
+            .open_file(&artifacts::object_name(digest)?, false, false)?
+            .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+        if retention_state::FileIdentity::observe(&file)? != state.file {
+            return Err(Error("ARTIFACT_INSTALL_REPLACED"));
+        }
+        Some(state.file)
+    } else {
+        None
+    };
+    let mut preview = RetentionPinPreview {
+        workspace_id: header["workspace_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .into(),
+        incarnation: header["incarnation"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .into(),
+        profile_id: p.profile_id.clone(),
+        root: root.clone(),
+        action,
+        cut,
+        prior_version,
+        prior_pinned,
+        file,
+        capability_loss: if action == RetentionPinAction::Unpin && prior_pinned {
+            vec![
+                "OPERATOR_RETENTION_ROOT".into(),
+                "FUTURE_DELETION_MAY_REMOVE_INSPECTION_REPLAY_REUSE".into(),
+            ]
+        } else {
+            Vec::new()
+        },
+        required_roots_released: false,
+        confirmation: String::new(),
+    };
+    // Seal only the natively derived bounded plan, never caller-asserted fields.
+    preview.confirmation = identity::blob_digest(&canonical(
+        &serde_json::to_value(&preview).map_err(|_| Error("ENCODE_FAILED"))?,
+        p,
+    )?);
+    read_operation::response(
+        p,
+        &serde_json::to_value(&preview).map_err(|_| Error("ENCODE_FAILED"))?,
+    )?;
+    Ok(preview)
+}
+
 impl Store<'_> {
     /// Pins are additive. Unpin removes this operator root only; current, active
     /// and authority-required dependencies are independently retained.
     pub fn set_retention_pin(
-        &self,
-        root: &RetentionRoot,
-        pinned: bool,
+        path: &Path,
+        p: &OperationalProfile,
+        preview: &RetentionPinPreview,
+        action: RetentionPinAction,
         confirmation: &str,
     ) -> Result<Value, Error> {
-        let operation = read_operation::Operation::begin_at_root(
-            &self.connection,
-            self.profile,
-            &self.root,
-            self.owner_started,
-        )?;
+        let started = std::time::Instant::now();
+        admit(p)?;
+        let root = Root::open(path, false)?;
+        root.filesystem(0)?;
+        let owner = Owner::acquire(&root, false)?;
+        owner.verify(&root)?;
+        let header = header(&root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
+        if header["profile_id"] != p.profile_id {
+            return Err(Error("PROFILE_CONFLICT"));
+        }
+        let guard = ContentGuard::shared(&root, false)?;
+        root.validate_database_files()?;
+        let mut c = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
+        sqlite::validate_schema(&c)?;
+        check_header(&c, &header)?;
+        let operation = read_operation::Operation::begin_at_root(&c, p, &root, started)?;
         let result = (|| {
-            self.artifact_owner()?;
-            retention_state::require(&self.connection, self.profile)?;
-            let key = pin_key(root, self.profile)?;
-            if confirmation != key {
+            launch::reject_unfinished(&c, p)?;
+            retention_state::reject_pending(&c, p)?;
+            runtime_admissions::ensure_free(&c, p).map_err(|error| {
+                if error.0 == "RESOURCE_BUSY" {
+                    Error("UNFINISHED_ADMISSION")
+                } else {
+                    error
+                }
+            })?;
+            file_outputs::ensure_free(&c, p)?;
+            workflows::ensure_free(&c, p)?;
+            source_commands::ensure_free(&c, p)?;
+            if preview.action != action || preview.confirmation != confirmation {
                 return Err(Error("RETENTION_CONFIRMATION_REQUIRED"));
             }
-            let cut = publication::cut(&self.connection)?;
-            visit_root(
-                &mut ResultRoots::new(&operation, &self.connection, self.profile),
-                &self.connection,
-                self.profile,
+            if header["workspace_id"] != preview.workspace_id
+                || header["incarnation"] != preview.incarnation
+                || p.profile_id != preview.profile_id
+            {
+                return Err(Error("RETENTION_WORKSPACE_MISMATCH"));
+            }
+            let cut = publication::cut(&c)?;
+            if cut != preview.cut {
+                return Err(Error("STALE_RETENTION_PREVIEW"));
+            }
+            let current = pin_preview(
+                &operation,
+                &c,
+                p,
+                &root,
+                &header,
                 cut,
-                root,
-                &mut |_| Ok(()),
+                &preview.root,
+                action,
             )?;
+            if current != *preview || current.confirmation != confirmation {
+                return Err(Error("STALE_RETENTION_PREVIEW"));
+            }
+            guard.verify(&root)?;
+            let key = pin_key(&current.root, p)?;
             let value = serde_json::to_value(PinState {
-                root: root.clone(),
-                pinned,
+                root: current.root,
+                pinned: action == RetentionPinAction::Pin,
             })
             .map_err(|_| Error("ENCODE_FAILED"))?;
-            if let Some(prior) = retention_state::load(
-                &self.connection,
-                self.profile,
-                retention_state::PIN,
-                &key,
-                cut,
-            )? {
-                if prior["value"] == value {
-                    return Ok(prior);
-                }
-            }
-            retention_state::append(
-                &self.connection,
-                &self.root,
-                self.profile,
-                &self.stamp,
-                retention_state::PIN,
-                &key,
-                &value,
-            )
+            let stamp = acquire_generation(&root, &owner, &mut c, p)?;
+            retention_state::append(&c, &root, p, &stamp, retention_state::PIN, &key, &value)
         })();
-        operation.finish(&self.connection, result)
+        operation.finish(&c, result)
     }
 }
 
 impl Snapshot<'_> {
-    pub fn retention_pin_preview(&self, root: &RetentionRoot) -> Result<Value, Error> {
+    pub fn retention_pin_preview(
+        &self,
+        root: &RetentionRoot,
+        action: RetentionPinAction,
+    ) -> Result<RetentionPinPreview, Error> {
         let operation = self.read_operation()?;
         let result = (|| {
             self._guard.verify(&self._root)?;
-            retention_state::require(&self.connection, self.profile)?;
-            visit_root(
-                &mut ResultRoots::new(&operation, &self.connection, self.profile),
+            pin_preview(
+                &operation,
                 &self.connection,
                 self.profile,
+                &self._root,
+                &self.header,
                 self.cut,
                 root,
-                &mut |_| Ok(()),
-            )?;
-            Ok(
-                object!({"root":root,"confirmation":pin_key(root,self.profile)?,"unpin_scope":"OPERATOR_PIN_ONLY","required_roots_released":false}),
+                action,
             )
         })();
         operation.finish(&self.connection, result)

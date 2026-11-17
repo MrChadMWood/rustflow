@@ -5,6 +5,7 @@
   "oneOf": [
     {"$ref": "#/$defs/preview"},
     {"$ref": "#/$defs/pin"},
+    {"$ref": "#/$defs/pinPreview"},
     {"$ref": "#/$defs/blobState"}
   ],
   "$defs": {
@@ -22,6 +23,25 @@
       "type": "object", "additionalProperties": false,
       "required": ["root", "pinned"],
       "properties": {"root": {"$ref": "#/$defs/root"}, "pinned": {"type": "boolean"}}
+    },
+    "pinPreview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["workspace_id", "incarnation", "profile_id", "root", "action", "cut", "prior_version", "prior_pinned", "file", "capability_loss", "required_roots_released", "confirmation"],
+      "properties": {
+        "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+        "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+        "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+        "root": {"$ref": "#/$defs/root"},
+        "action": {"enum": ["PIN", "UNPIN"]},
+        "cut": {"type": "integer", "minimum": 1},
+        "prior_version": {"type": ["integer", "null"], "minimum": 1},
+        "prior_pinned": {"type": "boolean"},
+        "file": {"oneOf": [{"$ref": "#/$defs/file"}, {"type": "null"}]},
+        "capability_loss": {"oneOf": [{"const": []}, {"const": ["OPERATOR_RETENTION_ROOT", "FUTURE_DELETION_MAY_REMOVE_INSPECTION_REPLAY_REUSE"]}]},
+        "required_roots_released": {"const": false},
+        "confirmation": {"$ref": "#/$defs/digest"}
+      },
+      "description": "Native writer rederives all fields at the exact cut before owner/pin mutation. Blob roots bind installation identity. The root entity hash is not authorization."
     },
     "file": {
       "type": "object", "additionalProperties": false,

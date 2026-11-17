@@ -1,7 +1,10 @@
 //! Explicit finite managed-content maintenance; Store owns all authority.
 use super::Success;
 use flow_model::{Error, command, json};
-use flow_store::{BlobDeletion, DeletionPreview, RetentionRoot, Snapshot, Store};
+use flow_store::{
+    BlobDeletion, DeletionPreview, RetentionPinAction, RetentionPinPreview, RetentionRoot,
+    Snapshot, Store,
+};
 use serde_json::Value;
 use std::{ffi::OsString, path::PathBuf};
 
@@ -82,17 +85,31 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
             deletion.synchronize()?;
             deletion.finish()?
         }
-        "pin-preview" if confirmation.is_none() => {
+        "pin-preview" | "unpin-preview" if confirmation.is_none() => {
             let root: RetentionRoot =
                 serde_json::from_value(read()?).map_err(|_| Error("INVALID_RETENTION_ROOT"))?;
-            Snapshot::open(&workspace, &profile)?.retention_pin_preview(&root)?
+            serde_json::to_value(Snapshot::open(&workspace, &profile)?.retention_pin_preview(
+                &root,
+                if action == "pin-preview" {
+                    RetentionPinAction::Pin
+                } else {
+                    RetentionPinAction::Unpin
+                },
+            )?)
+            .map_err(|_| Error("ENCODE_FAILED"))?
         }
         "pin" | "unpin" => {
-            let root: RetentionRoot =
-                serde_json::from_value(read()?).map_err(|_| Error("INVALID_RETENTION_ROOT"))?;
-            Store::open(&workspace, &profile)?.set_retention_pin(
-                &root,
-                action == "pin",
+            let preview: RetentionPinPreview =
+                serde_json::from_value(read()?).map_err(|_| Error("INVALID_RETENTION_PREVIEW"))?;
+            Store::set_retention_pin(
+                &workspace,
+                &profile,
+                &preview,
+                if action == "pin" {
+                    RetentionPinAction::Pin
+                } else {
+                    RetentionPinAction::Unpin
+                },
                 confirmation.ok_or(Error("RETENTION_CONFIRMATION_REQUIRED"))?,
             )?
         }

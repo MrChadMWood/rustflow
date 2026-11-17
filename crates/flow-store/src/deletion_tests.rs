@@ -20,6 +20,15 @@ fn fresh(p: &OperationalProfile, successor: bool) -> PathBuf {
 }
 
 fn fresh_contracts(p: &OperationalProfile, successor: bool, effects: bool) -> PathBuf {
+    fresh_selected(p, successor, effects, false)
+}
+
+fn fresh_selected(
+    p: &OperationalProfile,
+    successor: bool,
+    effects: bool,
+    recovery: bool,
+) -> PathBuf {
     let path = PathBuf::from("/tmp/opencode").join(format!(
         "retention-fixture-{}",
         event_id("command").unwrap()
@@ -32,6 +41,21 @@ fn fresh_contracts(p: &OperationalProfile, successor: bool, effects: bool) -> Pa
         if effects {
             init.request["record_contracts"]["required_contracts"]
                 [crate::storage_format::EXTERNAL_EFFECTS] = object!(1);
+        }
+        if recovery {
+            use crate::storage_format::*;
+            for contract in [
+                INVOCATION_BUDGET,
+                INVOCATION_CLOCK_DOMAIN,
+                INVOCATION_EXECUTION,
+                INVOCATION_RECOVERY,
+                TASK_PROPOSAL_RETENTION,
+                SOURCE_INVOCATION_EXECUTION,
+                SOURCE_INVOCATION_RECOVERY,
+                SOURCE_FINALIZATION_RECOVERY,
+            ] {
+                init.request["record_contracts"]["required_contracts"][contract] = object!(1);
+            }
         }
         let contracts = crate::storage_format::digest(&init.request["record_contracts"]).unwrap();
         init.request["record_contracts_digest"] = contracts.clone().into();
@@ -87,6 +111,157 @@ fn preview(path: &Path, p: &OperationalProfile, digest: &str) -> DeletionPreview
         .unwrap()
 }
 
+fn image(path: &Path, p: &OperationalProfile) -> Vec<(String, Vec<Vec<String>>)> {
+    let snapshot = Snapshot::open(path, p).unwrap();
+    let c = &snapshot.connection;
+    let tables = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap()
+        .query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut query = c
+                .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"))
+                .unwrap();
+            let columns = query.column_count();
+            let rows = query
+                .query_map([], |r| {
+                    Ok((0..columns)
+                        .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                        .collect())
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (table, rows)
+        })
+        .collect()
+}
+
+#[test]
+fn retention_deletion_pin_confirmation_is_an_exact_native_action_plan() {
+    use RetentionPinAction::{Pin, Unpin};
+    let p = profile();
+    let a = fresh(&p, true);
+    let b = fresh(&p, true);
+    let digest = install(&a, &p, b"same pin bytes");
+    assert_eq!(install(&b, &p, b"same pin bytes"), digest);
+    let root = RetentionRoot::Blob(digest.clone());
+    let plan = |path: &Path, action| {
+        Snapshot::open(path, &p)
+            .unwrap()
+            .retention_pin_preview(&root, action)
+            .unwrap()
+    };
+    let before = image(&a, &p);
+    let pin = plan(&a, Pin);
+    assert_eq!(image(&a, &p), before, "preview is passive");
+    let refuse = |path: &Path, offered: &RetentionPinPreview, action, expected| {
+        let before = image(path, &p);
+        assert_eq!(
+            Store::set_retention_pin(path, &p, offered, action, &offered.confirmation),
+            Err(Error(expected))
+        );
+        assert_eq!(
+            image(path, &p),
+            before,
+            "no owner, root, fact or projection mutation"
+        );
+    };
+    refuse(&b, &pin, Pin, "RETENTION_WORKSPACE_MISMATCH");
+    refuse(&a, &pin, Unpin, "RETENTION_CONFIRMATION_REQUIRED");
+    for field in [
+        "incarnation",
+        "profile_id",
+        "prior_pinned",
+        "capability_loss",
+    ] {
+        let mut value = serde_json::to_value(&pin).unwrap();
+        match field {
+            "incarnation" => value[field] = event_id("incarnation").unwrap().into(),
+            "profile_id" => {
+                value[field] = format!("profile:{}", identity::blob_digest(b"other profile")).into()
+            }
+            "prior_pinned" => value[field] = true.into(),
+            _ => value[field] = object!(["invented authority"]),
+        }
+        value["confirmation"] = "".into();
+        value["confirmation"] = identity::blob_digest(&canonical(&value, &p).unwrap()).into();
+        let forged = serde_json::from_value(value).unwrap();
+        refuse(
+            &a,
+            &forged,
+            Pin,
+            if matches!(field, "incarnation" | "profile_id") {
+                "RETENTION_WORKSPACE_MISMATCH"
+            } else {
+                "STALE_RETENTION_PREVIEW"
+            },
+        );
+    }
+    Store::set_retention_pin(&a, &p, &pin, Pin, &pin.confirmation).unwrap();
+    let unpin = plan(&a, Unpin);
+    assert!(unpin.prior_pinned && unpin.prior_version.is_some());
+    assert!(!unpin.capability_loss.is_empty());
+    Store::set_retention_pin(&a, &p, &unpin, Unpin, &unpin.confirmation).unwrap();
+    let repin = plan(&a, Pin);
+    Store::set_retention_pin(&a, &p, &repin, Pin, &repin.confirmation).unwrap();
+    refuse(&a, &unpin, Unpin, "STALE_RETENTION_PREVIEW");
+    let unpin = plan(&a, Unpin);
+    Store::set_retention_pin(&a, &p, &unpin, Unpin, &unpin.confirmation).unwrap();
+    let old_install = plan(&a, Pin);
+    let deletion = preview(&a, &p, &digest);
+    let work = BlobDeletion::confirm(&a, &p, &deletion, &deletion.confirmation).unwrap();
+    work.unlink().unwrap();
+    work.synchronize().unwrap();
+    work.finish().unwrap();
+    assert_eq!(install(&a, &p, b"same pin bytes"), digest);
+    refuse(&a, &old_install, Pin, "STALE_RETENTION_PREVIEW");
+    let changed_roots = plan(&a, Pin);
+    let other = install(&a, &p, b"another root");
+    let other = Snapshot::open(&a, &p)
+        .unwrap()
+        .retention_pin_preview(&RetentionRoot::Blob(other), Pin)
+        .unwrap();
+    Store::set_retention_pin(&a, &p, &other, Pin, &other.confirmation).unwrap();
+    refuse(&a, &changed_roots, Pin, "STALE_RETENTION_PREVIEW");
+    let intact = plan(&a, Pin);
+    Store::set_retention_pin(&a, &p, &intact, Pin, &intact.confirmation).unwrap();
+    assert!(
+        preview(&a, &p, &digest)
+            .protected_by
+            .contains(&"OPERATOR_PIN".to_string())
+    );
+}
+
+#[test]
+fn retention_deletion_unsupported_empty_family_and_collection_are_not_empty_closures() {
+    // Structural boundary controls, not native collection execution qualification.
+    // Empty families are the important negative: iterating their empty outputs
+    // used to silently yield no roots without ever inspecting a Result edge.
+    for family in [
+        object!({"kind":"WORKFLOW_EXPANSION_FAMILY_COMPLETED","outputs":{}}),
+        object!({"kind":"UNKNOWN_FAMILY:1","outputs":{}}),
+        object!({"kind":null,"outputs":{}}),
+    ] {
+        assert_eq!(
+            retention::retained_outputs(&family),
+            Err(Error("UNSUPPORTED_RETENTION_ROOT"))
+        );
+    }
+    for input in [
+        object!({"kind":"WORKFLOW_EXPANSION_COLLECTION:1","collection":[]}),
+        object!({"kind":"WORKFLOW_EXPANSION_COLLECTION:1","result_id":"scalar-looking","producer_command_id":"scalar-looking"}),
+        object!({}),
+        object!(null),
+        object!([]),
+    ] {
+        assert_eq!(
+            retention::input_reference(&input),
+            Err(Error("UNSUPPORTED_RETENTION_ROOT"))
+        );
+    }
+}
+
 #[test]
 fn retention_deletion_confirmation_pin_live_guard_tombstone_and_reinstall() {
     let p = profile();
@@ -109,17 +284,11 @@ fn retention_deletion_confirmation_pin_live_guard_tombstone_and_reinstall() {
     );
     drop(snapshot);
     let root = RetentionRoot::Blob(digest.clone());
-    let key = Snapshot::open(&path, &p)
+    let pin = Snapshot::open(&path, &p)
         .unwrap()
-        .retention_pin_preview(&root)
-        .unwrap()["confirmation"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    Store::open(&path, &p)
-        .unwrap()
-        .set_retention_pin(&root, true, &key)
+        .retention_pin_preview(&root, RetentionPinAction::Pin)
         .unwrap();
+    Store::set_retention_pin(&path, &p, &pin, RetentionPinAction::Pin, &pin.confirmation).unwrap();
     assert!(matches!(
         BlobDeletion::confirm(&path, &p, &first, &first.confirmation),
         Err(Error("CONTENT_PROTECTED"))
@@ -128,10 +297,18 @@ fn retention_deletion_confirmation_pin_live_guard_tombstone_and_reinstall() {
         preview(&path, &p, &digest).protected_by,
         vec!["OPERATOR_PIN"]
     );
-    Store::open(&path, &p)
+    let unpin = Snapshot::open(&path, &p)
         .unwrap()
-        .set_retention_pin(&root, false, &key)
+        .retention_pin_preview(&root, RetentionPinAction::Unpin)
         .unwrap();
+    Store::set_retention_pin(
+        &path,
+        &p,
+        &unpin,
+        RetentionPinAction::Unpin,
+        &unpin.confirmation,
+    )
+    .unwrap();
     assert!(matches!(
         BlobDeletion::confirm(&path, &p, &first, &first.confirmation),
         Err(Error("STALE_RETENTION_PREVIEW"))
@@ -272,12 +449,266 @@ fn retention_deletion_initializer_for_native_journey() {
         return;
     };
     let p = flow_model::profile::parse(&std::fs::read(profile_path).unwrap(), true).unwrap();
-    let path = fresh_contracts(
+    let path = fresh_selected(
         &p,
         true,
         std::env::var("RF_RETENTION_INIT_EFFECTS").as_deref() == Ok("1"),
+        std::env::var("RF_RETENTION_INIT_RECOVERY").as_deref() == Ok("1"),
     );
     println!("RETENTION_FRESH_ROOT {}", path.display());
+}
+
+/// The runner supplies only a newly initialized, genuinely executed native
+/// fixture. This helper calls the public constructors directly, not CLI routing.
+#[test]
+fn retention_deletion_native_recovery_fences() {
+    let Ok(input) = std::env::var("RF_RETENTION_RECOVERY_CASE") else {
+        return;
+    };
+    let case: Value = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+    let path = PathBuf::from(case["workspace"].as_str().unwrap());
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("retention-fixture-")
+    );
+    let profile_path = case["profile"].as_str().unwrap();
+    let p = flow_model::profile::parse(&std::fs::read(profile_path).unwrap(), true).unwrap();
+    let digest = case["digest"].as_str().unwrap();
+    let mode = case["mode"].as_str().unwrap();
+    let mut child_command = case["command"].clone();
+    // Reach positive recovery before deletion on the same native evidence, so
+    // a pending refusal cannot be attributed to an invented launch/intent.
+    if mode == "source" {
+        let store = Store::recover_source_workflow_execution(&path, &p, &case["command"]).unwrap();
+        child_command = store
+            .recovered_source_workflow_request(&case["command"])
+            .unwrap();
+        drop(store);
+        println!("POSITIVE source recovery returned native writer");
+    } else if mode == "workflow" {
+        drop(Store::recover_workflow_execution(&path, &p, &case["command"]).unwrap());
+        println!("POSITIVE workflow recovery returned native writer");
+    } else {
+        assert_eq!(mode, "effect");
+        Store::reconcile_external_effect_at(
+            &path,
+            &p,
+            case["task_command"].as_str().unwrap(),
+            case["operation_id"].as_str().unwrap(),
+            flow_model::effects::EffectCertainty::Unknown,
+            &object!({"local_control":"still uncertain"}),
+        )
+        .unwrap();
+        println!("POSITIVE native effect observer recorded unknown evidence");
+    }
+    let plan = preview(&path, &p, digest);
+    assert!(plan.protected_by.is_empty());
+    std::fs::write(
+        path.join("test-preview.json"),
+        serde_json::to_vec(&plan).unwrap(),
+    )
+    .unwrap();
+    let phase = case["phase"].as_str().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "workspace::deletion::tests::retention_deletion_crash_child",
+            "--nocapture",
+        ])
+        .env("RF_RETENTION_CHILD_ROOT", &path)
+        .env("RF_RETENTION_CHILD_PHASE", phase)
+        .env("RF_RETENTION_CHILD_PROFILE", profile_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            stdout.read_line(&mut line).unwrap(),
+            0,
+            "child did not reach {phase}"
+        );
+        if line.contains(&format!("RETENTION_BOUNDARY {phase}")) {
+            println!("{}", line.trim());
+            break;
+        }
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let before = image(&path, &p);
+    if mode == "effect" {
+        assert_eq!(
+            Store::reconcile_external_effect_at(
+                &path,
+                &p,
+                case["task_command"].as_str().unwrap(),
+                case["operation_id"].as_str().unwrap(),
+                flow_model::effects::EffectCertainty::Unknown,
+                &object!({"local_control":"still uncertain"})
+            ),
+            Err(Error("DELETION_PENDING"))
+        );
+        assert_eq!(image(&path, &p), before);
+        assert_eq!(
+            Store::reconcile_external_effect_at(
+                &path,
+                &p,
+                case["task_command"].as_str().unwrap(),
+                "effect_intent:sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                flow_model::effects::EffectCertainty::Unknown,
+                &object!({"local_control":"wrong binding"})
+            ),
+            Err(Error("EFFECT_OBSERVATION_BINDING_MISMATCH"))
+        );
+    } else {
+        assert!(matches!(
+            Store::recover_workflow_execution(&path, &p, &child_command),
+            Err(Error("DELETION_PENDING"))
+        ));
+        assert_eq!(image(&path, &p), before);
+        if mode == "source" {
+            assert!(matches!(
+                Store::recover_source_workflow_execution(&path, &p, &case["command"]),
+                Err(Error("DELETION_PENDING"))
+            ));
+            assert_eq!(image(&path, &p), before);
+        }
+        let mut wrong = child_command.clone();
+        wrong["arguments"]["construction_request_digest"] =
+            identity::blob_digest(b"wrong request").into();
+        assert!(matches!(
+            Store::recover_workflow_execution(&path, &p, &wrong),
+            Err(Error("INTENT_COLLISION"))
+        ));
+    }
+    assert_eq!(image(&path, &p), before);
+    println!(
+        "REFUSED {mode} {phase}: all tables unchanged; no handle obtained for installation/expansion/input"
+    );
+    // Corrupt only this newly generated fixture's selected pending index. The
+    // immutable fact stays intact; mismatch must not bypass the fence.
+    let root = Root::open(&path, false).unwrap();
+    let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
+    let original: String = c.query_row("SELECT body_digest FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND entity_key=?1 AND valid_to IS NULL", [digest], |r| r.get(0)).unwrap();
+    c.execute("UPDATE read_projection_versions SET body_digest=?2 WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND entity_key=?1 AND valid_to IS NULL", params![digest,identity::blob_digest(b"wrong pending index")]).unwrap();
+    drop(c);
+    let corrupted = image(&path, &p);
+    let result = if mode == "source" {
+        Store::recover_source_workflow_execution(&path, &p, &case["command"]).map(drop)
+    } else if mode == "workflow" {
+        Store::recover_workflow_execution(&path, &p, &child_command).map(drop)
+    } else {
+        Store::reconcile_external_effect_at(
+            &path,
+            &p,
+            case["task_command"].as_str().unwrap(),
+            case["operation_id"].as_str().unwrap(),
+            flow_model::effects::EffectCertainty::Unknown,
+            &object!({"local_control":"still uncertain"}),
+        )
+        .map(drop)
+    };
+    assert_eq!(result, Err(Error("CORRUPT_STORE")));
+    assert_eq!(image(&path, &p), corrupted);
+    let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
+    c.execute("UPDATE read_projection_versions SET body_digest=?2 WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND entity_key=?1 AND valid_to IS NULL", params![digest,original]).unwrap();
+    drop(c);
+    assert_eq!(image(&path, &p), before);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    assert_eq!(
+        snapshot.blob_availability(digest).unwrap()["current_availability"],
+        "DELETING"
+    );
+    assert_eq!(
+        snapshot.inspect_unreferenced_blob(digest),
+        Err(Error("ARTIFACT_UNAVAILABLE"))
+    );
+    assert_eq!(
+        path.join(artifacts::object_name(digest).unwrap()).exists(),
+        phase == "after-intent"
+    );
+    drop(snapshot);
+    let work = BlobDeletion::resume(&path, &p, digest, &plan.confirmation).unwrap();
+    work.unlink().unwrap();
+    work.synchronize().unwrap();
+    work.finish().unwrap();
+    println!("RESUMED original confirmation to ERASED");
+}
+
+#[test]
+fn retention_deletion_native_proposal_root() {
+    let Ok(input) = std::env::var("RF_RETENTION_RECOVERY_CASE") else {
+        return;
+    };
+    let case: Value = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+    let path = PathBuf::from(case["workspace"].as_str().unwrap());
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("retention-fixture-")
+    );
+    let p = flow_model::profile::parse(
+        &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let id: String = snapshot
+        .connection
+        .query_row(
+            "SELECT entity_id FROM facts WHERE kind='TASK_COMPLETION_PROPOSAL_RETAINED'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let retained = snapshot.retained_task_proposal(&id).unwrap().unwrap();
+    assert_eq!(retained["command_id"], id);
+    let operation = snapshot.read_operation().unwrap();
+    let checked = (|| -> Result<(), Error> {
+        launch::reject_unfinished(&snapshot.connection, &p)?;
+        let admission = runtime_admissions::load(&snapshot.connection, &p, &id)?.unwrap();
+        let inputs = admission["context"]["input_provenance"]
+            .as_object()
+            .unwrap();
+        assert_eq!(inputs.len(), 1);
+        let input = inputs.values().next().unwrap();
+        let producer = input["producer_command_id"].as_str().unwrap();
+        let completion = task_completions::read(&snapshot.connection, &p, producer)?.unwrap();
+        let output = completion["outputs"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|slot| slot["result"]["record_id"] == input["result_id"])
+            .unwrap();
+        assert_eq!(output["result"]["payload"]["codec"], "file");
+        assert_eq!(output["result"]["payload"]["blob_digest"], case["digest"]);
+        assert!(task_completions::read(&snapshot.connection, &p, &id)?.is_none());
+        Ok(())
+    })();
+    operation.finish(&snapshot.connection, checked).unwrap();
+    let plan = snapshot
+        .deletion_preview(case["digest"].as_str().unwrap())
+        .unwrap();
+    assert!(plan.protected_by.contains(&"ACTIVE_ADMISSION".to_owned()));
+    println!(
+        "QUIESCENT retained scalar proposal with exact managed-file INPUT; reasons={:?}; missing completion still independently retains admission",
+        plan.protected_by
+    );
+    drop(snapshot);
+    let before = image(&path, &p);
+    assert!(matches!(
+        BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation),
+        Err(Error("CONTENT_PROTECTED"))
+    ));
+    assert_eq!(image(&path, &p), before);
 }
 
 #[test]
@@ -401,7 +832,10 @@ fn retention_deletion_crash_child() {
     };
     let path = PathBuf::from(path);
     let phase = std::env::var("RF_RETENTION_CHILD_PHASE").unwrap();
-    let p = profile();
+    let p = match std::env::var("RF_RETENTION_CHILD_PROFILE") {
+        Ok(path) => flow_model::profile::parse(&std::fs::read(path).unwrap(), true).unwrap(),
+        Err(_) => profile(),
+    };
     let plan: DeletionPreview =
         serde_json::from_slice(&std::fs::read(path.join("test-preview.json")).unwrap()).unwrap();
     let barrier = |at: &str| {

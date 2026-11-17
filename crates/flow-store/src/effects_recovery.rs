@@ -339,6 +339,7 @@ impl Store<'_> {
             if evidence.as_object().is_none_or(|map| map.is_empty()) {
                 return Err(Error("INVALID_EFFECT_OBSERVATION"));
             }
+            retention_state::reject_pending(&connection, profile)?;
             Ok(view)
         })();
         let view = operation.finish(&connection, validated)?;

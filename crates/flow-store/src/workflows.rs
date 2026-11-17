@@ -1408,9 +1408,7 @@ pub(super) fn visit_retained_blobs(
             },
         )?;
         for receipt in tasks.values() {
-            let outputs = receipt["outputs"]
-                .as_object()
-                .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
+            let outputs = retention::retained_outputs(receipt)?;
             for slot in outputs.values() {
                 if slot["presence"] == "PRESENT" {
                     retention::result_blob(

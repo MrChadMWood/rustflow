@@ -19,7 +19,7 @@ mod artifacts;
 mod retention_state;
 #[path = "retention.rs"]
 mod retention;
-pub use retention::RetentionRoot;
+pub use retention::{RetentionPinAction, RetentionPinPreview, RetentionRoot};
 #[path = "deletion.rs"]
 mod deletion;
 pub use deletion::{BlobDeletion, DeletionPreview};

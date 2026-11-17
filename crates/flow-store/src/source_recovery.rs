@@ -283,6 +283,7 @@ pub(super) fn recover(
         return Err(Error("CORRUPT_STORE"));
     }
     launch::reject_unfinished(c, p)?;
+    retention_state::reject_pending(c, p)?;
     runtime_admissions::ensure_free(c, p)?;
     file_outputs::ensure_free(c, p)?;
     workflows::ensure_free_with_outcome(

@@ -17,12 +17,21 @@ and lost capabilities, and changes no content. Apply takes the existing writer
 and exclusive content lock, authenticates/rechecks current roots and exact file
 identity, and rejects stale previews. It commits `DELETING` before unlink,
 synchronizes the directory, and then commits `ERASED`. A restarted ordinary
-writer refuses pending deletion; explicit recovery requires the original
+writer and native execution/observation recovery acquisitions refuse pending deletion;
+explicit deletion recovery requires the original
 confirmation. Failing unlink or sync never restores availability.
 
 Operator pins select a blob, acceptance event, candidate, or workflow. Explicit
 unpin removes only the additive operator pin, never required current/active or
-native-history dependencies. The native structurally shared publication map is
+native-history dependencies. A typed action preview binds workspace, incarnation,
+profile, root, PIN versus UNPIN, exact current cut, prior pin version/state,
+capability loss and (for blobs) installation identity. The root hash remains an
+entity key, not a confirmation. The writer rederives the entire plan under its
+owner/content locks before any owner or pin mutation; caller-computed seals do
+not substitute for that proof. Preview is passive. Any intervening metadata
+change requires a fresh preview. Unpin discloses loss of operator retention and
+possible future inspection/replay/reuse loss, not immediate payload erasure.
+The native structurally shared publication map is
 validated completely; a page or a hit is insufficient. No legacy whole-map
 expansion or second metadata writer is introduced.
 
@@ -31,6 +40,9 @@ metadata, stage quarantine, logs, exports and backups are not deletion targets.
 Captured sources needed by native construction/history/permission remain intact;
 the byte-requiring proofs are unchanged. A terminal keyed workflow may retain
 file outputs because cold native expansion proofs still require those bytes.
+Family/collection-shaped receipts and provenance are not scalar Result edges;
+unsupported shapes, including empty family outputs, explicitly refuse retention
+authorization rather than yielding an empty closure.
 Unsupported root shapes and failed/incomplete proof return errors, never an
 unreachable verdict. RESOURCE_LIMIT means UNKNOWN and no deletion authorization.
 
@@ -71,8 +83,11 @@ existing candidate-profile flag where applicable):
 * Save the preview **data object**, then `cleanup apply preview.json --confirm sha256:…`.
 * After interruption: `cleanup resume sha256:… --confirm <original-confirmation>`.
 * `cleanup availability sha256:…` distinguishes current state from producer history.
-* `cleanup pin-preview root.json`; then `cleanup pin root.json --confirm …` or
-  `cleanup unpin root.json --confirm …`. Example root:
+* `cleanup pin-preview root.json`; save the **data object** as `pin-plan.json`, then
+  `cleanup pin pin-plan.json --confirm …`.
+* Independently obtain `cleanup unpin-preview root.json`; save its **data object**
+  as `unpin-plan.json`, then `cleanup unpin unpin-plan.json --confirm …`.
+  A pin token cannot confirm unpin, or a later re-pin. Example root:
   `{"kind":"acceptance","id":"acceptance:r128:…"}`.
 
 Same-digest reinstallation requires fresh native byte verification and a new
