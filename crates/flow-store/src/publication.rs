@@ -536,6 +536,25 @@ fn budget(p: &OperationalProfile) -> Result<MapBudget, Error> {
     })
 }
 
+/// Backup preserves every historical/candidate root, not only the accepted head.
+/// Nodes stay in SQLite; verify their existing journal births and radix shape
+/// without exporting or expanding a legacy whole-result map.
+pub(super) fn verify_backup_roots(c: &Connection, p: &OperationalProfile, at: i64) -> Result<(), Error> {
+    head(c, p, at)?;
+    let mut statement = c.prepare("SELECT record_id FROM records WHERE domain='publication_root' ORDER BY record_id").map_err(db_error)?;
+    let mut rows = statement.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let id: String = row.get(0).map_err(db_error)?;
+        let (record, born) = stored(c, p, &id, "publication_root", at, false)?;
+        validate_group_birth(c, p, &id, born, at)?;
+        let root = flow_model::release::parse_root(&record, p.limits)?;
+        let mut nodes = Nodes { c, p, at, overlay: BTreeMap::new() };
+        publication_map::verify(&root, budget(p)?, &mut nodes)?;
+    }
+    Ok(())
+}
+
 fn required_history(error: Error) -> Error {
     if matches!(
         error.0,
