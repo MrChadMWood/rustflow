@@ -3,7 +3,29 @@ use flow_model::{Error, effects::EffectRequest, json, profile};
 use flow_runtime::{python::PythonWorkflow, supervisor};
 use flow_store::{Snapshot, Store};
 use serde_json::{Value, json};
-use std::{io::Read, path::Path};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
+
+#[path = "external_effect/controls.rs"]
+mod controls;
+
+fn pause(approvals: &Value) -> Result<(), Error> {
+    println!(
+        "{}",
+        json!({"state":"EFFECTS_APPROVED","approvals":approvals})
+    );
+    std::io::stdout().flush().map_err(|_| Error("CONTROL_IO"))?;
+    let mut release = [0; 8];
+    std::io::stdin()
+        .read_exact(&mut release)
+        .map_err(|_| Error("CONTROL_IO"))?;
+    if &release != b"release\n" {
+        return Err(Error("CONTROL_IO"));
+    }
+    Ok(())
+}
 
 fn read(path: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
@@ -46,22 +68,81 @@ fn run(args: &[String]) -> Result<Value, Error> {
             &input["evidence"],
         );
     }
-    if args[1] != "run" {
+    if args[1] == "publish-retained" {
+        return Store::recover_retained_task_completion(
+            Path::new(&args[2]),
+            &p,
+            &input["command"],
+            input["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
+        );
+    }
+    if ![
+        "run",
+        "pause-approved",
+        "approve-only",
+        "recover",
+        "retain",
+        "reapprove",
+        "generic",
+    ]
+    .contains(&args[1].as_str())
+    {
         return Err(Error("ARGUMENTS"));
     }
-    let mut store = Store::open(Path::new(&args[2]), &p)?;
-    let request = EffectRequest::parse(&input["effect"], p.limits)?;
-    let mut workflow = PythonWorkflow::prepare(
+    let mut store = if args[1] == "recover" {
+        Store::recover_workflow_execution(Path::new(&args[2]), &p, &input["command"])?
+    } else {
+        Store::open(Path::new(&args[2]), &p)?
+    };
+    let grants = flow_runtime::secrets::EnvironmentGrants::new(
+        input.get("secret_grants").unwrap_or(&json!([])),
+        p.limits,
+    )?
+    .with_result_reporting(flow_model::result_reporting::ResultReporting::parse(
+        input.get("result_reporting"),
+    )?);
+    let mut workflow = PythonWorkflow::prepare_with_grants(
         &mut store,
         &p,
         &input["command"],
         Path::new(input["interpreter"].as_str().ok_or(Error("ARGUMENTS"))?),
         &std::env::current_exe().map_err(|_| Error("INPUT_IO"))?,
+        grants,
     )?;
-    let approval = workflow.approve_external_effect(
-        input["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
-        &request,
-    )?;
+    let enrollments = input.get("effects").cloned().unwrap_or_else(|| {
+        json!([{
+        "task_path":input["task_path"],"effect":input["effect"]}])
+    });
+    let mut approvals = Vec::new();
+    for enrollment in enrollments.as_array().ok_or(Error("ARGUMENTS"))? {
+        let request = EffectRequest::parse(&enrollment["effect"], p.limits)?;
+        approvals.push(workflow.approve_external_effect(
+            enrollment["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
+            &request,
+        )?);
+    }
+    let approval = approvals.first().cloned().unwrap_or(Value::Null);
+    if args[1] == "reapprove" {
+        return workflow.approve_external_effect(
+            input["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
+            &EffectRequest::parse(&input["replacement_effect"], p.limits)?,
+        );
+    }
+    if args[1] == "approve-only" {
+        return Ok(json!({"approvals":approvals}));
+    }
+    if args[1] == "pause-approved" {
+        pause(&json!(approvals))?;
+    }
+    if args[1] == "retain" || args[1] == "generic" {
+        drop(workflow);
+        return controls::retain(
+            &mut store,
+            &p,
+            &input,
+            &std::env::current_exe().map_err(|_| Error("INPUT_IO"))?,
+        );
+    }
     let mut failure = None;
     loop {
         match workflow.step() {
@@ -79,9 +160,9 @@ fn run(args: &[String]) -> Result<Value, Error> {
     };
     Ok(match failure {
         Some(error) => {
-            json!({"approval":approval,"outcome":{"error":error.0},"finalization_after_error":finalized})
+            json!({"approval":approval,"approvals":approvals,"outcome":{"error":error.0},"finalization_after_error":finalized})
         }
-        None => json!({"approval":approval,"outcome":finalized}),
+        None => json!({"approval":approval,"approvals":approvals,"outcome":finalized}),
     })
 }
 

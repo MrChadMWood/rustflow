@@ -3,6 +3,9 @@
 use super::*;
 use flow_model::effects::{EffectCertainty, EffectRequest};
 
+#[cfg(test)]
+#[path = "effects_controls.rs"]
+mod controls;
 #[path = "effects_recovery.rs"]
 mod recovery;
 
@@ -75,6 +78,63 @@ fn digest(value: &Value) -> bool {
         })
 }
 
+/// A projection cannot prove enrollment absence. Stream the immutable approval
+/// journal under both the enclosing SQLite/read-work budget and a hard row cap.
+/// Each body uses the normal bounded authenticated fact reader; no SQL JSON
+/// decoder, second registry, or unbounded result materialization is introduced.
+fn approval_sequence(
+    c: &Connection,
+    p: &OperationalProfile,
+    command: &str,
+    cut: i64,
+) -> Result<Option<i64>, Error> {
+    let cap = p.limits.nodes;
+    let mut query = c.prepare("SELECT sequence,length(CAST(entity_id AS BLOB)) FROM facts WHERE kind=?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3").map_err(db_error)?;
+    let mut rows = query
+        .query(params![
+            APPROVED,
+            cut,
+            i64::try_from(cap)
+                .map_err(|_| Error("RESOURCE_LIMIT"))?
+                .checked_add(1)
+                .ok_or(Error("RESOURCE_LIMIT"))?
+        ])
+        .map_err(db_error)?;
+    let mut found = None;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if count == cap {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        count += 1;
+        read_operation::step(c, 1)?;
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        let length: i64 = row.get(1).map_err(db_error)?;
+        if !(1..=256).contains(&length) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let entity: String = c
+            .query_row(
+                "SELECT entity_id FROM facts WHERE sequence=?1",
+                [sequence],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        let body = file_outputs::read_fact(c, p, sequence, APPROVED, &entity)?;
+        if body["operation_id"] != entity
+            || !body["command_id"]
+                .as_str()
+                .is_some_and(|id| identity::is_event_id("command", id))
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if body["command_id"] == command && found.replace(sequence).is_some() {
+            return Err(Error("CORRUPT_STORE"));
+        }
+    }
+    Ok(found)
+}
+
 fn event(
     c: &Connection,
     p: &OperationalProfile,
@@ -84,28 +144,23 @@ fn event(
 ) -> Result<Option<Value>, Error> {
     read_operation::step(c, 1)?;
     let projection_key = format!("effect:{command}:{kind}");
-    let sql = if kind == APPROVED {
-        "SELECT valid_from FROM read_projection_versions WHERE entity_key=?1 AND projection_name='metadata' AND projection_version='1' AND valid_from<=?3 AND ?2 IS NOT NULL ORDER BY valid_from LIMIT 2"
+    let sequences = if kind == APPROVED {
+        let sequence = approval_sequence(c, p, command, cut)?;
+        if sequence.is_none() {
+            let orphan: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND entity_key=?1 AND valid_from<=?2)",params![projection_key,cut],|r|r.get(0)).map_err(db_error)?;
+            if orphan {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
+        sequence.into_iter().collect::<Vec<_>>()
     } else {
-        "SELECT sequence FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence<=?3 ORDER BY sequence LIMIT 2"
+        let mut statement = c.prepare("SELECT sequence FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence<=?3 ORDER BY sequence LIMIT 2").map_err(db_error)?;
+        statement
+            .query_map(params![command, kind, cut], |r| r.get::<_, i64>(0))
+            .map_err(db_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_error)?
     };
-    let mut statement = c.prepare(sql).map_err(db_error)?;
-    let sequences = statement
-        .query_map(
-            params![
-                if kind == APPROVED {
-                    projection_key.as_str()
-                } else {
-                    command
-                },
-                kind,
-                cut
-            ],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(db_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error)?;
     if sequences.len() > 1 {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -143,15 +198,6 @@ pub(super) fn read(
     if !identity::is_event_id("command", command) {
         return Err(Error("INVALID_COMMAND_INTENT"));
     }
-    let present: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from<=?2) OR EXISTS(SELECT 1 FROM facts WHERE entity_id=?3 AND kind IN (?4,?5,?6) AND sequence<=?2)",
-        params![format!("effect:{command}:{APPROVED}"),cut,command,DISPATCH,OBSERVED,UNKNOWN],
-        |row| row.get(0),
-    ).map_err(db_error)?;
-    if !present {
-        return Ok(None);
-    }
-    require(c, p)?;
     let Some(approval) = event(c, p, command, APPROVED, cut)? else {
         if event(c, p, command, DISPATCH, cut)?.is_some()
             || event(c, p, command, OBSERVED, cut)?.is_some()
@@ -161,6 +207,7 @@ pub(super) fn read(
         }
         return Ok(None);
     };
+    require(c, p)?;
     let request =
         EffectRequest::parse(&approval["request"], p.limits).map_err(|_| Error("CORRUPT_STORE"))?;
     if approval["operation_id"] != request.operation_id() {

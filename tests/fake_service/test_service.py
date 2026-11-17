@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ServiceOracle(unittest.TestCase):
     def setUp(self):
-        directory = ROOT / "ownlogs/management-20261111/external-intents01/implementation-result/oracle"
+        directory = ROOT / "ownlogs/management-20261111/external-intents01/controls-successor-result/oracle"
         directory.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix="service-", dir=directory))
         self.ledger = self.root / "ledger.sqlite"

@@ -48,7 +48,7 @@ class ExternalEffects(unittest.TestCase):
         self.transcript = []
         def preserve():
             (self.root / "transcript.json").write_text(json.dumps(self.transcript, indent=2))
-            destination = ROOT / "ownlogs/management-20261111/external-intents01/implementation-result/fixtures" / self.root.name
+            destination = ROOT / "ownlogs/management-20261111/external-intents01/controls-successor-result/fixtures" / self.root.name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(self.root, destination)
             print("effect_fixture=" + str(destination), file=sys.stderr)

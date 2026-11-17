@@ -1,6 +1,7 @@
 """Controllable local-only service with an independent durable operation ledger."""
 import argparse
 import json
+import os
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -8,12 +9,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ledger")
+    parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
     connection = sqlite3.connect(args.ledger)
     connection.execute("PRAGMA synchronous=FULL")
-    connection.execute("CREATE TABLE operations(account TEXT, key TEXT, destination TEXT, arguments TEXT, state TEXT, PRIMARY KEY(account,key))")
-    connection.execute("CREATE TABLE requests(body TEXT NOT NULL)")
-    connection.execute("CREATE TABLE commits(sequence INTEGER PRIMARY KEY, account TEXT, key TEXT, destination TEXT, arguments TEXT)")
+    connection.execute("CREATE TABLE IF NOT EXISTS operations(account TEXT, key TEXT, destination TEXT, arguments TEXT, state TEXT, PRIMARY KEY(account,key))")
+    connection.execute("CREATE TABLE IF NOT EXISTS requests(body TEXT NOT NULL)")
+    connection.execute("CREATE TABLE IF NOT EXISTS commits(sequence INTEGER PRIMARY KEY, account TEXT, key TEXT, destination TEXT, arguments TEXT)")
     connection.commit()
 
     class Handler(BaseHTTPRequestHandler):
@@ -21,6 +23,10 @@ def main():
             pass
 
         def do_POST(self):
+            expected = os.environ.get("EFFECT_EXPECTED_TOKEN")
+            if expected is not None and self.headers.get("Authorization") != "Bearer " + expected:
+                self.send_error(403)
+                return
             size = int(self.headers.get("Content-Length", "0"))
             if size <= 0 or size > 65536:
                 self.send_error(413)
@@ -32,8 +38,15 @@ def main():
                 connection.execute("DELETE FROM operations WHERE account=? AND key=?", (body["account"], body["key"]))
                 connection.commit()
                 state = "EXPIRED"
-            elif self.path == "/reconcile":
-                state = row[2] if row else "CONFIRMED_NOT_APPLIED"
+            elif self.path in ("/reconcile", "/reconcile-ledger"):
+                commits = connection.execute("SELECT destination,arguments FROM commits WHERE account=? AND key=?", (body["account"], body["key"])).fetchall()
+                if (row and row[:2] != (body["destination"], encoded)) or any(commit != (body["destination"], encoded) for commit in commits):
+                    self.send_error(409)
+                    return
+                # Dedup memory absence proves neither non-application nor absence
+                # of an older commit. The separate ledger query explicitly uses
+                # retained exact-subject commit evidence instead of dedup memory.
+                state = row[2] if row else "CONFIRMED_APPLIED" if self.path == "/reconcile-ledger" and commits else "UNKNOWN"
             else:
                 connection.execute("INSERT INTO requests VALUES(?)", (json.dumps(body),))
                 if row and row[:2] != (body["destination"], encoded):
@@ -57,7 +70,7 @@ def main():
             self.end_headers()
             self.wfile.write(reply)
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server = HTTPServer(("127.0.0.1", args.port), Handler)
     print(json.dumps({"port": server.server_port}), flush=True)
     try:
         server.serve_forever()
