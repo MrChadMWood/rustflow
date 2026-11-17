@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Candidate native backup/1 manifest and container envelopes",
-  "description": "JSON after lf/b1 or lf/r1 magic uses the corresponding envelope definition. The root describes backup-manifest.json. Native validation additionally verifies paths, profile bounds, copied-cut proofs and all payload digests; schema validity alone grants no authority.",
+  "title": "Candidate native backup/2 manifest and container envelopes",
+  "description": "JSON after lf/b2 or lf/r2 magic uses the corresponding envelope definition. Native metadata is stored only as historical.sqlite, never at the normal active database name. No implicit v1 migration. The root describes backup-manifest.json; native validation additionally verifies layout, paths, bounds, copied-cut proofs and payload digests.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "workspace_id", "historical_incarnation", "cut", "profile_id", "payloads", "omissions"],
   "properties": {
-    "format": {"const": "rustflow-native-backup/1"},
+    "format": {"const": "rustflow-native-backup/2"},
     "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
     "historical_incarnation": {"$ref": "#/$defs/incarnation"},
     "cut": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
@@ -33,7 +33,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["format", "manifest_digest"],
       "properties": {
-        "format": {"const": "rustflow-native-backup/1"},
+        "format": {"const": "rustflow-native-backup/2"},
         "manifest_digest": {"$ref": "#/$defs/digest"}
       }
     },
@@ -41,7 +41,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["format", "manifest_digest", "incarnation", "policy"],
       "properties": {
-        "format": {"const": "rustflow-inactive-restore/1"},
+        "format": {"const": "rustflow-inactive-restore/2"},
         "manifest_digest": {"$ref": "#/$defs/digest"},
         "incarnation": {"$ref": "#/$defs/incarnation"},
         "policy": {"const": "INACTIVE_NO_INHERITED_AUTHORITY"}

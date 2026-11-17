@@ -91,6 +91,86 @@ fn owned_content_record(domain: &str, id: &str, payload: Value) -> Value {
     Value::Object(record)
 }
 
+/// Inventory registered context from independent fact/receipt roots. Full native
+/// readers remain authoritative; unknown registered closure is a refusal.
+pub(super) fn verify_backup_registrations(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<(), Error> {
+    let owner = stamp(c)?;
+    let mut query = c.prepare("SELECT sequence FROM facts WHERE kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') UNION SELECT committed_sequence FROM intents WHERE operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') ORDER BY 1").map_err(db_error)?;
+    let mut rows = query.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        let mut query = c
+            .prepare("SELECT entity_id,kind FROM facts WHERE sequence=?1")
+            .map_err(db_error)?;
+        let mut facts = query.query([sequence]).map_err(db_error)?;
+        let fact = facts
+            .next()
+            .map_err(db_error)?
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let id = fact
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let name = fact
+            .get_ref(1)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if id.len() > 256 || name.len() > 128 || !(1..=cut).contains(&sequence) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let kind = match name {
+            "DEFINITION_REGISTERED" => Kind::Definition,
+            "ENVIRONMENT_REGISTERED" => Kind::Environment,
+            "SOURCE_MAP_REGISTERED" => Kind::SourceMap,
+            "TASK_EXECUTION_POLICY_REGISTERED" => Kind::ExecutionPolicy,
+            "SOURCE_CAPTURE_POLICY_REGISTERED" => Kind::CapturePolicy,
+            "PUBLICATION_POLICY_REGISTERED" => Kind::PublicationPolicy,
+            "NATIVE_CHECK_CONTRACT_REGISTERED" => Kind::CheckContract,
+            "NATIVE_CHECK_EVIDENCE_REGISTERED" => Kind::CheckEvidence,
+            "ASSET_RECORD_REGISTERED" => Kind::Asset(match id.split(':').next().unwrap_or("") {
+                "asset_key" => "asset_key",
+                "asset_definition" => "asset_definition",
+                "producer_binding" => "producer_binding",
+                "asset_binding" => "asset_binding",
+                "materialization" => "materialization",
+                "external_data_ref" => "external_data_ref",
+                "virtual_definition" => "virtual_definition",
+                // Partition/collection/family closure needs its own complete
+                // membership proof before this backup version can support it.
+                _ => return Err(Error("UNSUPPORTED_BACKUP_SCOPE")),
+            }),
+            _ => return Err(Error("CORRUPT_STORE")),
+        };
+        let record = read(c, p, &owner, cut, id, kind)?;
+        let fact = file_outputs::read_fact(c, p, sequence, name, id)?;
+        let intent = fact["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        let receipt = lookup_registration_receipt(
+            c,
+            intent,
+            context_request_digest(kind.operation(), id, p),
+            kind.operation(),
+            sequence,
+            p,
+        )?;
+        if receipt != fact || fact["record_id"] != id {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let encoded = canonical(&record, p)?;
+        let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0 AND body=?3 AND body_digest=?4)", params![id,sequence,encoded,identity::blob_digest(&encoded)], |r|r.get(0)).map_err(db_error)?;
+        if !matches {
+            return Err(Error("CORRUPT_STORE"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read(
     connection: &Connection,
     profile: &OperationalProfile,

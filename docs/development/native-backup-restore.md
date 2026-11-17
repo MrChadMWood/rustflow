@@ -59,14 +59,24 @@ explicitly omitted. Pending capture intention alone is not installation testimon
 
 ## Format and inactive authority
 
-`format.json` starts with `lf/b1\n` for backups or `lf/r1\n` for restored
+`format.json` starts with `lf/b2\n` for backups or `lf/r2\n` for restored
 containers. Its closed JSON envelope binds `backup-manifest.json` by SHA-256.
 The manifest binds the final cut, original workspace/incarnation/profile and exact
 file inventory. These are integrity checks, not signatures against a malicious
 native controller. `historical-format.json` contains the original complete
-`lf/2\n` header bytes. `metadata.sqlite` is the authentic online copy: original
+`lf/2\n` header bytes. `historical.sqlite` is the authentic online copy: original
 ACTIVE historical header, generations, intent keys, approvals and facts are
 **not rewritten**. The manifest/schema are independently versioned from LFAR.
+
+Version 2 deliberately exposes no ordinary `metadata.sqlite`/header pair. The
+native path and owner/initializer boundaries reject the historical database layout
+independently of the outer envelope, including missing, renamed or substituted
+wrappers. The immutable reader alone opens the checked historical filename; it
+rejects normal metadata files and historical WAL/SHM/journal sidecars. There is no
+inner workspace directory. Passing the historical file as a workspace fails the
+directory boundary. Copying the supplied historical header to `format.json` does
+not create an active workspace. Old v1 bundles are not silently migrated. Manual
+raw database export/renaming plus reconstruction is outside this container API.
 
 A restored envelope introduces a fresh incarnation and the policy
 `INACTIVE_NO_INHERITED_AUTHORITY`. It is separate from the historical producer
@@ -126,3 +136,23 @@ part of this interface. Injected sync errors are not physical ENOSPC evidence.
   activate held semantics by default.
 
 Independent review and later retention composition remain coordinator-owned.
+
+## Copied-cut registration completeness
+
+Capture registrations are enumerated independently from facts, terminal receipts
+and immutable projection births, then authenticated through the owning context
+reader and exact registration receipt/projection proof. Missing records cannot
+erase AVAILABLE membership. Record and source-key projection scans also check the
+reverse direction. An intention without a terminal remains an omission. Other
+registered context facts/receipts use their owning typed readers; workflow, SOURCE,
+task-completion, admission, construction and file-output selectors also include
+their independent native facts. File Results include BLOB_AVAILABLE_VERIFIED and
+result-key projections, not only record rows. Structural hashes alone do not
+establish those membership proofs. Application values are never scanned for refs.
+
+This version refuses unsupported asset registration kinds (including partition,
+collection and family membership) with UNSUPPORTED_BACKUP_SCOPE. Their complete
+native closure and retention AVAILABLE/DELETING/tombstone join remain required
+before supporting them. Existing native historical publication/radix verification
+is retained. Plan-only inspection does not implement fresh native import/genesis
+authority or continuation; LF-T033/Q26 remain open.

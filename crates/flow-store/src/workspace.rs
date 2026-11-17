@@ -1172,6 +1172,7 @@ impl<'a> Initializer<'a> {
                 .checked_add(profile.limit("wal_growth_bytes")?)
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;
+        root.reject_historical_layout()?;
         let prior_header = header(&root, profile)?;
         let has_intent = root.open_file("init-request.json", false, false)?.is_some();
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
@@ -1949,6 +1950,7 @@ impl<'a> Snapshot<'a> {
         if restore::is_restored(&root)? {
             return restore::open(root, profile, opened_at);
         }
+        root.reject_historical_layout()?;
         let header = header(&root, profile)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
         if header["profile_id"] != profile.profile_id {
             return Err(Error("PROFILE_CONFLICT"));

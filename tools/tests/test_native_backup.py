@@ -14,6 +14,22 @@ FLOW = Path(os.environ["FLOW_BINARY"])
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
 
+def file_state(root):
+    return {str(p.relative_to(root)): dict(mode=p.stat().st_mode, digest=hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None) for p in sorted(root.rglob("*"))}
+
+
+def wrapper_variants(restored, parent):
+    for case in ("missing", "renamed", "substituted"):
+        path = parent / ("wrapper-" + case)
+        shutil.copytree(restored, path)
+        (path / "format.json").rename(parent / ("saved-wrapper-" + case))
+        if case == "renamed":
+            shutil.copyfile(parent / ("saved-wrapper-" + case), path / "renamed-envelope.json")
+        if case == "substituted":
+            shutil.copyfile(path / "historical-format.json", path / "format.json")
+        yield case, path
+
+
 class NativeBackup(unittest.TestCase):
     def setUp(self):
         parent = ROOT / "ownlogs/management-20261111/backup-restore01"
@@ -91,6 +107,23 @@ with DAG('backup-file') as workflow:
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
         self.assertEqual(marker.read_bytes(), count)
+        controls = []
+        for case, path in wrapper_variants(self.directory / "restored", self.directory):
+            before = file_state(path)
+            for operation in ("inspect", "init", "run"):
+                argv = [str(FLOW), operation]
+                if operation == "run":
+                    argv += [str(source), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project"]
+                argv += ["--workspace", str(path), *map(str, common), "--json"]
+                if operation != "inspect":
+                    argv += ["--intent", "command:r128:" + "2" * 32]
+                run = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+                controls.append(dict(case=case, command=argv, exit=run.returncode, stdout=run.stdout, stderr=run.stderr, before=before, after=file_state(path)))
+                (self.directory / "wrapper-controls.json").write_text(json.dumps(controls, indent=2))
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(json.loads(run.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
+                self.assertEqual(before, file_state(path))
+                self.assertEqual(marker.read_bytes(), count)
 
     def test_live_running_cut_is_passive_after_restore(self):
         source = self.directory / "running.py"
@@ -101,7 +134,7 @@ from pathlib import Path
 import time
 @task
 def paused():
-    Path({str(ready)!r}).write_text('executed')
+    Path({str(ready)!r}).open('a').write('executed')
     while not Path({str(release)!r}).exists():
         time.sleep(0.005)
     return 7
@@ -131,7 +164,7 @@ with DAG('running-backup') as workflow:
         invalid = self.directory / "main-only-backup"
         shutil.copytree(self.directory / "backup", invalid)
         raw = (self.directory / "main-only.sqlite").read_bytes()
-        (invalid / "metadata.sqlite").write_bytes(raw)
+        (invalid / "historical.sqlite").write_bytes(raw)
         manifest = json.loads((invalid / "backup-manifest.json").read_bytes())
         metadata = next(e for e in manifest["payloads"] if e["role"] == "native_metadata")
         metadata.update(digest="sha256:" + hashlib.sha256(raw).hexdigest(), byte_count=len(raw))
@@ -139,7 +172,7 @@ with DAG('running-backup') as workflow:
         (invalid / "backup-manifest.json").write_bytes(encoded)
         outer = json.loads((invalid / "format.json").read_bytes()[6:])
         outer["manifest_digest"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
-        (invalid / "format.json").write_bytes(b"lf/b1\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
+        (invalid / "format.json").write_bytes(b"lf/b2\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
         refused = subprocess.run([str(FLOW), "restore", "--input", str(invalid), "--output", str(self.directory / "invalid-restored"), *map(str, common), "--json"], capture_output=True, text=True, timeout=15)
         (self.directory / "main-only-refusal.json").write_text(json.dumps(dict(exit=refused.returncode, stdout=refused.stdout, stderr=refused.stderr)))
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
@@ -150,6 +183,17 @@ with DAG('running-backup') as workflow:
         self.assertTrue(any(launch["historical_state"] == "PERMITTED" for launch in plan["launches"]), plan)
         self.command("inspect", "--workspace", self.directory / "restored", *common)
         self.assertEqual(ready.read_text(), "executed")
+        controls = []
+        for case, path in wrapper_variants(self.directory / "restored", self.directory):
+            before = file_state(path)
+            argv = [str(FLOW), "run", str(source), "--workspace", str(path), *map(str, common), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
+            run = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+            controls.append(dict(case=case, command=argv, exit=run.returncode, stdout=run.stdout, stderr=run.stderr, before=before, after=file_state(path)))
+            (self.directory / "running-wrapper-controls.json").write_text(json.dumps(controls, indent=2))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(json.loads(run.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
+            self.assertEqual(before, file_state(path))
+            self.assertEqual(ready.read_text(), "executed")
 
     def test_corrupt_missing_foreign_and_early_inventory_never_restore(self):
         source = self.directory / "workflow.py"
@@ -176,7 +220,7 @@ with DAG('running-backup') as workflow:
                 payload.rename(self.directory / "saved-foreign-source")
                 payload.symlink_to(self.directory / "saved-foreign-source")
             elif case == "truncated-metadata":
-                metadata = damaged / "metadata.sqlite"
+                metadata = damaged / "historical.sqlite"
                 metadata.write_bytes(metadata.read_bytes()[:4096])
             elif case == "bad-seal":
                 format_path = damaged / "format.json"
@@ -190,7 +234,7 @@ with DAG('running-backup') as workflow:
                 manifest_path.write_bytes(raw)
                 outer = json.loads((damaged / "format.json").read_bytes()[6:])
                 outer["manifest_digest"] = "sha256:" + hashlib.sha256(raw).hexdigest()
-                (damaged / "format.json").write_bytes(b"lf/b1\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
+                (damaged / "format.json").write_bytes(b"lf/b2\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
             destination = self.directory / (case + "-restored")
             command = [str(FLOW), "restore", "--input", str(damaged), "--output", str(destination), *map(str, common), "--json"]
             run = subprocess.run(command, capture_output=True, text=True, timeout=15)

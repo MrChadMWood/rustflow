@@ -12,10 +12,13 @@ pub(crate) struct ContentGuard {
 
 impl Owner {
     pub fn acquire(root: &Root, create: bool) -> Result<Self, Error> {
+        root.reject_historical_layout()?;
         if let Some(mut format) = root.open_file("format.json", false, false)? {
             use std::io::Read;
             let mut magic = [0u8; 5];
-            if format.read_exact(&mut magic).is_ok() && matches!(&magic, b"lf/r1" | b"lf/b1") {
+            if format.read_exact(&mut magic).is_ok()
+                && matches!(&magic, b"lf/r1" | b"lf/b1" | b"lf/r2" | b"lf/b2")
+            {
                 return Err(Error("INACTIVE_WORKSPACE"));
             }
         }

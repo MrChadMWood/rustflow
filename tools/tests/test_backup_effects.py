@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from test_native_controls import NativeControls
+from test_native_backup import wrapper_variants, file_state
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
@@ -84,6 +85,15 @@ class BackupEffects(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(refused.stderr.strip(), "INACTIVE_WORKSPACE")
         self.assertEqual(n.remote_commits(), commits)
+        for case, path in wrapper_variants(self.root / "restored", self.root):
+            n.workspace = path
+            before = file_state(path)
+            refused = n.invoke("run")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(refused.stderr.strip(), "INACTIVE_WORKSPACE")
+            self.assertEqual(file_state(path), before)
+            self.assertEqual(n.remote_commits(), commits)
+            (self.root / ("wrapper-" + case + "-state.json")).write_text(json.dumps(dict(before=before, after=file_state(path), remote_commits=n.remote_commits()), indent=2))
 
     def test_completed_effect(self):
         self.journey("success")

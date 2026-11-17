@@ -56,6 +56,14 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     s._guard.verify(&s._root)?;
     s.summary_fields()?;
     let owner = stamp(c)?;
+    let unsupported: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE domain IN ('partition_space','partition_mapping','partition_time_axis','partition_membership','collection','family')) OR EXISTS(SELECT 1 FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED') OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='workflow-expansion-family')", [], |r|r.get(0)).map_err(db_error)?;
+    if unsupported {
+        return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
+    }
+    let orphan: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM records r WHERE NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=r.created_sequence))", [], |r|r.get(0)).map_err(db_error)?;
+    if orphan {
+        return Err(Error("CORRUPT_STORE"));
+    }
     // Structural corruption is detected even in rows not selected by a current
     // workflow. SQL resident records/facts/projections remain in the copied DB.
     // Row bodies are borrowed from SQLite, bounded before decoding, never all
@@ -105,7 +113,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
 
     each_id(
         s,
-        "SELECT command_id FROM source_commands ORDER BY command_id",
+        "SELECT command_id FROM source_commands UNION SELECT entity_id FROM facts WHERE kind IN ('SOURCE_COMMAND_INTENDED','SOURCE_COMMAND_COMPLETED','SOURCE_COMMAND_REJECTED') ORDER BY 1",
         |id| {
             source_commands::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
             source_commands::outcome(c, p, id)?;
@@ -114,7 +122,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT command_id FROM workflows ORDER BY command_id",
+        "SELECT command_id FROM workflows UNION SELECT entity_id FROM facts WHERE kind IN ('WORKFLOW_INTENDED','WORKFLOW_COMPLETED') ORDER BY 1",
         |id| {
             workflows::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
             s.workflow_outcome(id)?;
@@ -123,7 +131,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT command_id FROM task_completions ORDER BY command_id",
+        "SELECT command_id FROM task_completions UNION SELECT entity_id FROM facts WHERE kind='TASK_COMPLETED' ORDER BY 1",
         |id| {
             s.task_completion(id)?.ok_or(Error("CORRUPT_STORE"))?;
             Ok(())
@@ -131,7 +139,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT command_id FROM runtime_admissions ORDER BY command_id",
+        "SELECT command_id FROM runtime_admissions UNION SELECT entity_id FROM facts WHERE kind='TASK_ADMITTED' ORDER BY 1",
         |id| {
             runtime_admissions::load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
             Ok(())
@@ -147,7 +155,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT intent_id FROM file_outputs ORDER BY intent_id",
+        "SELECT intent_id FROM file_outputs UNION SELECT entity_id FROM facts WHERE kind IN ('FILE_OUTPUT_INTENDED','FILE_OUTPUT_COMMITTED') ORDER BY 1",
         |id| {
             s.pending_file_output(id)?.ok_or(Error("CORRUPT_STORE"))?;
             s.file_output_receipt(id)?;
@@ -173,9 +181,11 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     publication::verify_backup_roots(c, p, s.cut)?;
 
     let mut entries = BTreeMap::new();
+    context_records::verify_backup_registrations(c, p, s.cut)?;
+    source_capture::verify_backup_registrations(c, p, s.cut)?;
     each_id(
         s,
-        "SELECT intent_id FROM constructions ORDER BY intent_id",
+        "SELECT intent_id FROM constructions UNION SELECT entity_id FROM facts WHERE kind IN ('CONSTRUCTION_INTENDED','CONSTRUCTION_COMMITTED','CONSTRUCTION_REJECTED') ORDER BY 1",
         |id| {
             constructions::read(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
             Ok(())
@@ -198,7 +208,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT record_id FROM records WHERE domain='source_snapshot' ORDER BY record_id",
+        "SELECT record_id FROM records WHERE domain='source_snapshot' UNION SELECT entity_id FROM facts WHERE kind='SOURCE_SNAPSHOT_REGISTERED' UNION SELECT entity_key FROM read_projection_versions WHERE projection_name='metadata' AND entity_key LIKE 'source_snapshot:%' ORDER BY 1",
         |id| {
             let record = context_records::read(
                 c,
@@ -237,7 +247,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     // application DATA strings, maps and opaque SDK values are not traversed.
     each_id(
         s,
-        "SELECT record_id FROM records WHERE domain='result' ORDER BY record_id",
+        "SELECT record_id FROM records WHERE domain='result' UNION SELECT entity_id FROM facts WHERE kind='BLOB_AVAILABLE_VERIFIED' UNION SELECT entity_key FROM read_projection_versions WHERE projection_name='metadata' AND entity_key LIKE 'result:%' ORDER BY 1",
         |id| {
             let mut statement = c
                 .prepare("SELECT canonical_body FROM records WHERE record_id=?1")
@@ -256,6 +266,9 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
                 return Err(Error("RESOURCE_LIMIT"));
             }
             let record = json::parse(bytes, p.limits)?;
+            if record["payload"]["codec"] == "collection" {
+                return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
+            }
             if record["payload"]["codec"] != "file" {
                 return Ok(());
             }

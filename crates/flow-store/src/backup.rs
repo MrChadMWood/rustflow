@@ -10,8 +10,8 @@ use std::{
 #[path = "backup_inventory.rs"]
 pub(super) mod inventory;
 
-pub(super) const BACKUP_MAGIC: &[u8] = b"lf/b1\n";
-pub(super) const RESTORE_MAGIC: &[u8] = b"lf/r1\n";
+pub(super) const BACKUP_MAGIC: &[u8] = b"lf/b2\n";
+pub(super) const RESTORE_MAGIC: &[u8] = b"lf/r2\n";
 
 pub(super) fn entry_limit(p: &OperationalProfile) -> Result<usize, Error> {
     // Reserve bounded strings, ordered-map nodes and manifest/serialization
@@ -105,7 +105,7 @@ pub(super) fn payload_file(root: &Root, name: &str) -> Result<File, Error> {
     if name.is_empty() || matches!(name, "." | "..") {
         return Err(Error("INVALID_BACKUP_PATH"));
     }
-    if name == "metadata.sqlite" {
+    if name == "historical.sqlite" {
         // Only sealed backup/restore roots or our closed private destination can
         // call this. Their SQLite handles are closed or immutable, never WAL.
         root.database_file_size(name)?
@@ -233,7 +233,7 @@ pub(super) fn seal(
     stage.write("backup-manifest.json", &bytes)?;
     let mut format = BACKUP_MAGIC.to_vec();
     format.extend(canonical(
-        &object!({"format":"rustflow-native-backup/1","manifest_digest":digest}),
+        &object!({"format":"rustflow-native-backup/2","manifest_digest":digest}),
         p,
     )?);
     budget.charge(format.len() as u64)?;
@@ -256,11 +256,22 @@ fn backup_with_step(
     source: &Path,
     destination: &Path,
     p: &OperationalProfile,
-    mut step: impl FnMut(usize, i32) -> Result<(), Error>,
+    step: impl FnMut(usize, i32) -> Result<(), Error>,
 ) -> Result<Value, Error> {
     admit(p)?;
     let started = Instant::now();
-    let mut budget = Budget::new(p, started)?;
+    let budget = Budget::new(p, started)?;
+    backup_with_copy_budget(source, destination, p, started, budget, step)
+}
+
+fn backup_with_copy_budget(
+    source: &Path,
+    destination: &Path,
+    p: &OperationalProfile,
+    started: Instant,
+    mut budget: Budget,
+    mut step: impl FnMut(usize, i32) -> Result<(), Error>,
+) -> Result<Value, Error> {
     let root = Root::open(source, false)?;
     root.filesystem(0)?;
     // Before any source metadata read, and retained through payload copy/seal.
@@ -280,8 +291,8 @@ fn backup_with_step(
         .checked_add(8)
         .ok_or(Error("RESOURCE_LIMIT"))?;
     directory(destination, source, maximum, |stage| {
-        drop(stage.create("metadata.sqlite")?);
-        let mut copied = sqlite::backup_destination(&stage.path().join("metadata.sqlite"), p)?;
+        drop(stage.create("historical.sqlite")?);
+        let mut copied = sqlite::backup_destination(&stage.path().join("historical.sqlite"), p)?;
         let page_size: i64 = source_connection
             .pragma_query_value(None, "page_size", |r| r.get(0))
             .map_err(db_error)?;
@@ -333,7 +344,7 @@ fn backup_with_step(
             .ok_or(Error("CORRUPT_STORE"))?
             .to_owned();
         let mut manifest = Manifest {
-            format: "rustflow-native-backup/1".into(),
+            format: "rustflow-native-backup/2".into(),
             workspace_id,
             historical_incarnation,
             cut,
@@ -364,13 +375,13 @@ fn backup_with_step(
         } = snapshot;
         connection.close().map_err(|(_, e)| db_error(e))?;
         let destination_root = Root::open(stage.path(), false)?;
-        let metadata_file = payload_file(&destination_root, "metadata.sqlite")?;
+        let metadata_file = payload_file(&destination_root, "historical.sqlite")?;
         metadata_file.sync_all().map_err(|_| Error("STORAGE_IO"))?;
         let (digest, count) = copy_file(metadata_file, None, None, &mut budget)?;
         manifest.payloads.push(Payload {
             subject: manifest.workspace_id.clone(),
             role: "native_metadata".into(),
-            locator: "metadata.sqlite".into(),
+            locator: "historical.sqlite".into(),
             digest,
             byte_count: count,
             availability: "AVAILABLE".into(),

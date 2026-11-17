@@ -121,6 +121,60 @@ pub(super) fn check_intent(
     Ok(Some(body))
 }
 
+/// Authenticate committed capture roots independently of the records catalogue.
+/// The caller owns the copied-cut read operation; this opens no new allowance.
+pub(super) fn verify_backup_registrations(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<(), Error> {
+    let owner = stamp(c)?;
+    let mut statement = c.prepare("SELECT sequence FROM facts WHERE kind='SOURCE_SNAPSHOT_REGISTERED' UNION SELECT committed_sequence FROM intents WHERE operation='register_source_snapshot' UNION SELECT valid_from FROM read_projection_versions WHERE projection_name='metadata' AND entity_key LIKE 'source_snapshot:%' ORDER BY 1").map_err(db_error)?;
+    let mut rows = statement.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        if !(1..=cut).contains(&sequence) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let mut fact_query = c.prepare("SELECT entity_id FROM facts WHERE sequence=?1 AND kind='SOURCE_SNAPSHOT_REGISTERED'").map_err(db_error)?;
+        let mut fact_rows = fact_query.query([sequence]).map_err(db_error)?;
+        let row = fact_rows
+            .next()
+            .map_err(db_error)?
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let id = row
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if id.len() > 256 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let record =
+            context_records::read(c, p, &owner, cut, id, context_records::Kind::SourceSnapshot)?;
+        let fact = file_outputs::read_fact(c, p, sequence, "SOURCE_SNAPSHOT_REGISTERED", id)?;
+        let intent = fact["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        let receipt = lookup_registration_receipt(
+            c,
+            intent,
+            request(&record, p),
+            "register_source_snapshot",
+            sequence,
+            p,
+        )?;
+        if receipt != fact || fact["record_id"] != id {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let encoded = canonical(&record, p)?;
+        let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0 AND body=?3 AND body_digest=?4)", params![id,sequence,encoded,identity::blob_digest(&encoded)], |r|r.get(0)).map_err(db_error)?;
+        if !matches {
+            return Err(Error("CORRUPT_STORE"));
+        }
+    }
+    Ok(())
+}
+
 pub struct PreparedSourceCapture<'a, 'p> {
     store: &'a mut Store<'p>,
     expected: OwnerStamp,

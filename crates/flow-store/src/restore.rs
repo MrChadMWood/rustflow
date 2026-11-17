@@ -40,7 +40,7 @@ fn envelope(root: &Root, p: &OperationalProfile, restored: bool) -> Result<Value
             fields,
             &["format", "manifest_digest", "incarnation", "policy"],
         )?;
-        if value["format"] != "rustflow-inactive-restore/1"
+        if value["format"] != "rustflow-inactive-restore/2"
             || value["policy"] != "INACTIVE_NO_INHERITED_AUTHORITY"
             || !valid_event("incarnation", &value["incarnation"])
         {
@@ -48,7 +48,7 @@ fn envelope(root: &Root, p: &OperationalProfile, restored: bool) -> Result<Value
         }
     } else {
         exact_fields(fields, &["format", "manifest_digest"])?;
-        if value["format"] != "rustflow-native-backup/1" {
+        if value["format"] != "rustflow-native-backup/2" {
             return Err(Error("UNSUPPORTED_BACKUP_CONTRACT"));
         }
     }
@@ -69,7 +69,7 @@ fn validate_entry(entry: &Payload) -> Result<(), Error> {
         })
         .ok_or(Error("INVALID_BACKUP"))?;
     let valid = match entry.role.as_str() {
-        "native_metadata" => entry.locator == "metadata.sqlite",
+        "native_metadata" => entry.locator == "historical.sqlite",
         "historical_format" => entry.locator == "historical-format.json",
         "captured_source" => entry.locator == format!("source-{hash}.utf8"),
         "file_result" => entry.locator == format!("blob-{hash}"),
@@ -102,7 +102,7 @@ fn verify_files(
     }
     let value = json::parse(&bytes, p.limits)?;
     let manifest: Manifest = serde_json::from_value(value).map_err(|_| Error("INVALID_BACKUP"))?;
-    if manifest.format != "rustflow-native-backup/1"
+    if manifest.format != "rustflow-native-backup/2"
         || manifest.profile_id != p.profile_id
         || manifest.cut < 1
         || manifest.payloads.len()
@@ -129,7 +129,7 @@ fn verify_files(
         }
         copy_payload(root, entry, None, budget)?;
     }
-    if !names.contains("metadata.sqlite") || !names.contains("historical-format.json") {
+    if !names.contains("historical.sqlite") || !names.contains("historical-format.json") {
         return Err(Error("INCOMPLETE_BACKUP"));
     }
     Ok((manifest, outer, bytes))
@@ -152,8 +152,7 @@ fn historical<'p>(
     {
         return Err(Error("BACKUP_INTEGRITY"));
     }
-    root.validate_database_files()?;
-    let connection = sqlite::inactive(&root.sqlite_path()?, p)?;
+    let connection = sqlite::inactive(&root.historical_sqlite_path()?, p)?;
     sqlite::validate_schema(&connection)?;
     check_header(&connection, &header)?;
     if publication::cut(&connection)? != manifest.cut {
@@ -214,7 +213,7 @@ pub fn restore(source: &Path, destination: &Path, p: &OperationalProfile) -> Res
             stage.write("backup-manifest.json", &bytes)?;
             stage.write("retention.lock", b"")?;
             let incarnation = event_id("incarnation")?;
-            let restore = object!({"format":"rustflow-inactive-restore/1","manifest_digest":outer["manifest_digest"],"incarnation":incarnation,"policy":"INACTIVE_NO_INHERITED_AUTHORITY"});
+            let restore = object!({"format":"rustflow-inactive-restore/2","manifest_digest":outer["manifest_digest"],"incarnation":incarnation,"policy":"INACTIVE_NO_INHERITED_AUTHORITY"});
             let mut format = RESTORE_MAGIC.to_vec();
             format.extend(canonical(&restore, p)?);
             budget.charge(format.len() as u64)?;
