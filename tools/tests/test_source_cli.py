@@ -26,7 +26,7 @@ class SourceCli(unittest.TestCase):
         cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
 
     def setUp(self):
-        temp=tempfile.TemporaryDirectory(prefix='source-cli-',dir=ROOT/'target');self.addCleanup(temp.cleanup)
+        temp=tempfile.TemporaryDirectory(prefix='source-cli-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target'));self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.workspace=self.root/'workspace';self.source=self.root/'ordinary source.py';self.marker=self.root/'body'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)

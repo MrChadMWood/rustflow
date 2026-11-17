@@ -40,7 +40,7 @@ class TrustedBuilder(unittest.TestCase):
                 json.dump({'scope':'TRUSTED_BUILDER_CANDIDATE','observations':cls.observations},stream,indent=2); stream.write('\n')
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='trusted-builder-',dir=ROOT/'target'); self.addCleanup(self.temp.cleanup)
+        self.temp = tempfile.TemporaryDirectory(prefix='trusted-builder-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target')); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name); self.workspace = self.root/'workspace'
         self.profile=getattr(self, 'profile_path', PROFILE)
         self.source = self.root/'builder.py'; self.input = self.root/'input.json'
