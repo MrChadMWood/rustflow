@@ -112,9 +112,6 @@ pub(super) fn with_owned_template_members<T>(read: impl FnOnce() -> T) -> T {
 }
 pub(super) use cohorts::CohortContext;
 pub(super) use cohorts::CohortInputs;
-pub(super) use cohorts::{
-    PureCompletionLoan, enter_initial_dependency_capture, enter_initial_dependency_with_pure,
-};
 pub(super) use cohorts::checked_allocation_static;
 pub(super) use cohorts::contextual_allocation;
 pub(super) use cohorts::contextual_construction;
@@ -133,6 +130,9 @@ pub(super) use cohorts::with_copied_binding_prefixes;
 pub(super) use cohorts::with_history_dependencies;
 #[cfg(test)]
 pub(super) use cohorts::with_inventory_profile_comparison;
+pub(super) use cohorts::{
+    PureCompletionLoan, enter_initial_dependency_capture, enter_initial_dependency_with_pure,
+};
 pub(super) use cohorts::{contextual_membership, with_memberships};
 
 pub(super) fn verify_cohort_role(
@@ -833,24 +833,45 @@ fn seal_record_parts(
     }
     let mut admitted_initial = None;
     let mut contract = None;
-    let record = read_operation::memo_prepared(c,&format!("expansion-content:{id}"),|| {
-        read_operation::step(c,usize::try_from(length).map_err(|_| Error("RESOURCE_LIMIT"))?)?;
-        let (body,digest):(Vec<u8>,String) = c.query_row("SELECT canonical_body,body_digest FROM records WHERE record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
-        if read_operation::native_phase(c,||Ok(identity::blob_digest(&body)))? != digest { return Err(Error("CORRUPT_STORE")); }
-        let payload = read_operation::native_phase(c,||json::parse(&body,p.limits))?;
-        let encoded = read_operation::native_phase(c,||identity::CanonicalValue::new(&payload,p.limits))?;
-        if encoded.as_bytes() != body || read_operation::native_phase(c,||encoded.content_id("expansion"))? != id { return Err(Error("CORRUPT_STORE")); }
-        let record = object!({"schema_version":1,"record_type":"expansion","record_id":id,"payload":payload});
-        let (record, admitted) = read_operation::native_phase(c,|| {
-            let (parsed, parsed_contract) = WorkflowExpansionRecord::parse_owned_with_contract(record,p.limits).map_err(|_|Error("CORRUPT_STORE"))?;
-            let admitted = require_native_seal(c, p, &parsed, initial, Some(&parsed_contract), alternate)?;
+    let record = read_operation::memo_prepared(c, &format!("expansion-content:{id}"), || {
+        read_operation::step(
+            c,
+            usize::try_from(length).map_err(|_| Error("RESOURCE_LIMIT"))?,
+        )?;
+        let (body, digest): (Vec<u8>, String) = c
+            .query_row(
+                "SELECT canonical_body,body_digest FROM records WHERE record_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_error)?;
+        if read_operation::native_phase(c, || Ok(identity::blob_digest(&body)))? != digest {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let (parsed, parsed_contract, bytes) = read_operation::native_phase(c, || {
+            WorkflowExpansionRecord::from_canonical_payload(&body, id, p.limits).map_err(|error| {
+                match error {
+                    flow_model::expansion_seal::CanonicalExpansionError::Payload(error) => error,
+                    flow_model::expansion_seal::CanonicalExpansionError::Record(_) => {
+                        Error("CORRUPT_STORE")
+                    }
+                }
+            })
+        })?;
+        drop(body);
+        drop(digest);
+        let (record, admitted) = read_operation::native_phase(c, || {
+            let admitted =
+                require_native_seal(c, p, &parsed, initial, Some(&parsed_contract), alternate)?;
             contract = Some(std::sync::Arc::new(parsed_contract));
             Ok((parsed.into_record(), admitted))
         })?;
         admitted_initial = admitted;
-        let bytes = canonical(&record,p)?.len();
-        Ok(Some(read_operation::ReadValue::with_size_bound(record,bytes)))
-    })?.ok_or(Error("CORRUPT_STORE"))?;
+        Ok(Some(read_operation::ReadValue::with_size_bound(
+            record, bytes,
+        )))
+    })?
+    .ok_or(Error("CORRUPT_STORE"))?;
     Ok((
         record,
         birth,
