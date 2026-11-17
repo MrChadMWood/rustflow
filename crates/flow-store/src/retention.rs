@@ -453,12 +453,24 @@ pub struct RetentionPinPreview {
     pub root: RetentionRoot,
     pub action: RetentionPinAction,
     pub cut: i64,
+    #[serde(deserialize_with = "required_nullable")]
     pub prior_version: Option<i64>,
     pub prior_pinned: bool,
     pub capability_loss: Vec<String>,
     pub required_roots_released: bool,
     pub confirmation: String,
+    #[serde(deserialize_with = "required_nullable")]
     file: Option<retention_state::FileIdentity>,
+}
+
+// A custom field deserializer without `default` requires presence. Explicit
+// JSON null remains meaningful; an omitted member is not an equivalent plan.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -25,6 +25,16 @@ pub(super) fn validate_retention_inventory(
     p: &OperationalProfile,
     cut: i64,
 ) -> Result<(), Error> {
+    // An observer role has a workspace projection, rather than an effect-key
+    // projection. Inventory that independent side too: a removed role fact
+    // cannot disappear merely because the effect fact scan no longer sees it.
+    let orphan_workspace_version: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM read_projection_versions v WHERE v.projection_name='metadata' AND v.projection_version='1' AND v.entity_key='workspace' AND v.valid_from<=?1 AND NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=v.valid_from))",
+        [cut], |r| r.get(0),
+    ).map_err(db_error)?;
+    if orphan_workspace_version {
+        return Err(Error("CORRUPT_STORE"));
+    }
     let mut statement = c.prepare("SELECT sequence,kind,entity_id FROM facts WHERE kind GLOB 'EXTERNAL_EFFECT_*' AND sequence<=?1 ORDER BY sequence LIMIT ?2").map_err(db_error)?;
     let cap = i64::try_from(p.query_rows)
         .map_err(|_| Error("RESOURCE_LIMIT"))?
@@ -62,8 +72,7 @@ pub(super) fn validate_retention_inventory(
         runtime_admissions::load(c, p, command)?.ok_or(Error("CORRUPT_STORE"))?;
         read(c, p, command, cut)?.ok_or(Error("CORRUPT_STORE"))?;
         if kind == "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1" {
-            let retained = task_proposals::load(c, p, command)?.ok_or(Error("CORRUPT_STORE"))?;
-            recovery::publication_predecessor(c, p, &retained, sequence)?;
+            recovery::validate_observer_role(c, p, command, sequence)?;
         }
     }
     retention::visit_ids(

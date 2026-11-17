@@ -56,6 +56,20 @@ fn fresh_selected(
             ] {
                 init.request["record_contracts"]["required_contracts"][contract] = object!(1);
             }
+            if std::env::var("RF_RETENTION_INIT_SCOPED").as_deref() == Ok("1") {
+                for contract in [
+                    KEYED_DISCOVERY,
+                    EXPANSION_SEAL,
+                    EXPANSION_CHILDREN,
+                    EXPANSION_FAMILIES,
+                    FINALIZATION_RECOVERY,
+                    CLOSED_FINALIZATION_RECOVERY,
+                    TASK_RETAINED_PUBLICATION,
+                    EFFECT_RECONCILIATION_PUBLICATION,
+                ] {
+                    init.request["record_contracts"]["required_contracts"][contract] = object!(1);
+                }
+            }
         }
         let contracts = crate::storage_format::digest(&init.request["record_contracts"]).unwrap();
         init.request["record_contracts_digest"] = contracts.clone().into();
@@ -231,6 +245,70 @@ fn retention_deletion_pin_confirmation_is_an_exact_native_action_plan() {
             .protected_by
             .contains(&"OPERATOR_PIN".to_string())
     );
+}
+
+#[test]
+fn retention_deletion_pin_required_nullable_wire_fields() {
+    let p = profile();
+    let path = fresh(&p, true);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let head = snapshot.publication().unwrap()["head_acceptance"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let plan = snapshot
+        .retention_pin_preview(&RetentionRoot::Acceptance(head), RetentionPinAction::Pin)
+        .unwrap();
+    drop(snapshot);
+    let value = serde_json::to_value(&plan).unwrap();
+    assert!(value["prior_version"].is_null() && value["file"].is_null());
+    assert_eq!(
+        serde_json::from_value::<RetentionPinPreview>(value.clone()).unwrap(),
+        plan
+    );
+    for fields in [
+        vec!["prior_version"],
+        vec!["file"],
+        vec!["prior_version", "file"],
+    ] {
+        let mut missing = value.clone();
+        for field in fields {
+            missing.as_object_mut().unwrap().remove(field);
+        }
+        assert!(serde_json::from_value::<RetentionPinPreview>(missing).is_err());
+    }
+    for (field, wrong) in [
+        ("prior_version", object!("0")),
+        ("file", object!(0)),
+        ("file", object!({})),
+    ] {
+        let mut invalid = value.clone();
+        invalid[field] = wrong;
+        assert!(serde_json::from_value::<RetentionPinPreview>(invalid).is_err());
+    }
+    let mut zero = value;
+    zero["prior_version"] = object!(0);
+    let zero: RetentionPinPreview = serde_json::from_value(zero).unwrap();
+    let before = image(&path, &p);
+    assert_eq!(
+        Store::set_retention_pin(
+            &path,
+            &p,
+            &zero,
+            RetentionPinAction::Pin,
+            &zero.confirmation
+        ),
+        Err(Error("STALE_RETENTION_PREVIEW"))
+    );
+    assert_eq!(image(&path, &p), before);
+    Store::set_retention_pin(
+        &path,
+        &p,
+        &plan,
+        RetentionPinAction::Pin,
+        &plan.confirmation,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -493,6 +571,12 @@ fn retention_deletion_native_recovery_fences() {
         println!("POSITIVE workflow recovery returned native writer");
     } else {
         assert_eq!(mode, "effect");
+        let snapshot = Snapshot::open(&path, &p).unwrap();
+        let proposal = snapshot
+            .retained_task_proposal(case["task_command"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(proposal.is_some(), case["retained"] == true);
+        drop(snapshot);
         Store::reconcile_external_effect_at(
             &path,
             &p,
@@ -503,6 +587,28 @@ fn retention_deletion_native_recovery_fences() {
         )
         .unwrap();
         println!("POSITIVE native effect observer recorded unknown evidence");
+        let snapshot = Snapshot::open(&path, &p).unwrap();
+        assert_eq!(
+            snapshot
+                .external_effect(case["task_command"].as_str().unwrap())
+                .unwrap()
+                .unwrap()["certainty"],
+            "UNKNOWN"
+        );
+        if let Some(input) = case["managed_input"].as_str() {
+            let protected = snapshot.deletion_preview(input).unwrap();
+            assert!(
+                protected
+                    .protected_by
+                    .contains(&"ACTIVE_ADMISSION".to_owned())
+            );
+            println!("PROTECTED_MANAGED_INPUT {:?}", protected.protected_by);
+        }
+        drop(snapshot);
+    }
+    if case["retained"] == true {
+        observer_retained_publication(&path, &p, &case);
+        return;
     }
     let plan = preview(&path, &p, digest);
     assert!(plan.protected_by.is_empty());
@@ -641,6 +747,64 @@ fn retention_deletion_native_recovery_fences() {
     println!("RESUMED original confirmation to ERASED");
 }
 
+fn observer_retained_publication(path: &Path, p: &OperationalProfile, case: &Value) {
+    let nonexecution_events = || {
+        let snapshot = Snapshot::open(path, p).unwrap();
+        snapshot.connection.query_row("SELECT count(*) FROM facts WHERE kind GLOB '*LAUNCH*' OR kind GLOB '*CANCEL*' OR kind IN ('EXTERNAL_EFFECT_APPROVED_V1','EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1','WORKFLOW_INVOCATION_SEGMENT_ACQUIRED')", [], |r| r.get::<_,i64>(0)).unwrap()
+    };
+    let original_nonexecution = nonexecution_events();
+    let command = case["task_command"].as_str().unwrap();
+    let operation_id = case["operation_id"].as_str().unwrap();
+    let evidence = object!({"local_control":"terminal independent observation"});
+    Store::reconcile_external_effect_at(
+        &path,
+        &p,
+        command,
+        operation_id,
+        flow_model::effects::EffectCertainty::Applied,
+        &evidence,
+    )
+    .unwrap();
+    let before = Snapshot::open(&path, &p)
+        .unwrap()
+        .deletion_preview(case["managed_input"].as_str().unwrap())
+        .unwrap();
+    assert!(before.protected_by.contains(&"ACTIVE_ADMISSION".to_owned()));
+    let published =
+        Store::recover_retained_task_completion(&path, &p, &case["command"], "scalar").unwrap();
+    let completion = Snapshot::open(&path, &p)
+        .unwrap()
+        .task_completion(command)
+        .unwrap()
+        .unwrap();
+    assert_eq!(published, completion);
+    for _ in 0..2 {
+        Store::reconcile_external_effect_at(
+            &path,
+            &p,
+            command,
+            operation_id,
+            flow_model::effects::EffectCertainty::Applied,
+            &evidence,
+        )
+        .unwrap();
+        let snapshot = Snapshot::open(&path, &p).unwrap();
+        assert_eq!(
+            snapshot.task_completion(command).unwrap().unwrap(),
+            completion
+        );
+        let plan = snapshot
+            .deletion_preview(case["managed_input"].as_str().unwrap())
+            .unwrap();
+        assert!(!plan.protected_by.contains(&"ACTIVE_ADMISSION".to_owned()));
+        println!("POST_PUBLICATION_ROOTS {:?}", plan.protected_by);
+    }
+    println!(
+        "PUBLISHED_LATER_OBSERVER immutable completion; no execution/approval/cancellation requested"
+    );
+    assert_eq!(nonexecution_events(), original_nonexecution);
+}
+
 #[test]
 fn retention_deletion_native_proposal_root() {
     let Ok(input) = std::env::var("RF_RETENTION_RECOVERY_CASE") else {
@@ -709,6 +873,150 @@ fn retention_deletion_native_proposal_root() {
         Err(Error("CONTENT_PROTECTED"))
     ));
     assert_eq!(image(&path, &p), before);
+}
+
+#[test]
+fn retention_deletion_native_observer_inventory_corruption() {
+    let Ok(input) = std::env::var("RF_RETENTION_OBSERVER_COPY") else {
+        return;
+    };
+    let case: Value = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+    let path = PathBuf::from(case["workspace"].as_str().unwrap());
+    let p = flow_model::profile::parse(
+        &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let c = &snapshot.connection;
+    let sequence: i64 = c
+        .query_row(
+            "SELECT max(sequence) FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(snapshot);
+    let root = Root::open(&path, false).unwrap();
+    let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
+    let cut = publication::cut(&c).unwrap();
+    // Deliberate corruption on a separately copied, fresh owned fixture. The
+    // native writer would reject these deletions through SQLite foreign keys.
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    let check = || {
+        let operation =
+            read_operation::Operation::begin_at_root(&c, &p, &root, std::time::Instant::now())
+                .unwrap();
+        let result = effects::validate_retention_inventory(&c, &p, cut);
+        operation.finish(&c, result)
+    };
+    assert_eq!(check(), Ok(()));
+    let baseline = task_proposals::controls::image(&c);
+    for (name, sql) in [
+        (
+            "missing-role",
+            format!("DELETE FROM facts WHERE sequence={sequence}"),
+        ),
+        (
+            "missing-owner",
+            format!("DELETE FROM facts WHERE sequence={}", sequence - 1),
+        ),
+        (
+            "missing-workspace-projection",
+            format!(
+                "DELETE FROM read_projection_versions WHERE projection_name='metadata' AND entity_key='workspace' AND valid_from={sequence}"
+            ),
+        ),
+        (
+            "wrong-generation",
+            format!(
+                "UPDATE facts SET owner_generation=owner_generation+1 WHERE sequence={sequence}"
+            ),
+        ),
+        (
+            "corrupt-owner",
+            format!(
+                "UPDATE facts SET body_digest='sha256:0000000000000000000000000000000000000000000000000000000000000000' WHERE sequence={}",
+                sequence - 1
+            ),
+        ),
+        (
+            "corrupt-workspace-projection",
+            format!(
+                "UPDATE read_projection_versions SET body_digest='sha256:0000000000000000000000000000000000000000000000000000000000000000' WHERE projection_name='metadata' AND entity_key='workspace' AND valid_from={sequence}"
+            ),
+        ),
+        (
+            "wrong-incarnation",
+            format!(
+                "UPDATE facts SET incarnation='incarnation:r128:00000000000000000000000000000000' WHERE sequence={sequence}"
+            ),
+        ),
+        (
+            "wrong-command",
+            format!(
+                "UPDATE facts SET entity_id='command:r128:00000000000000000000000000000000' WHERE sequence={sequence}"
+            ),
+        ),
+    ] {
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c.execute_batch(&sql).unwrap();
+        let result = check();
+        assert_eq!(result, Err(Error("CORRUPT_STORE")), "{name}");
+        c.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(task_proposals::controls::image(&c), baseline);
+        assert_eq!(check(), Ok(()), "positive neighbor {name}");
+        println!("OBSERVER_CORRUPTION {name}: {result:?}; rollback positive");
+    }
+    for field in [
+        "evidence_cut",
+        "dispatch_sequence",
+        "operation_id",
+        "previous_owner_generation",
+    ] {
+        let raw: Vec<u8> = c
+            .query_row(
+                "SELECT canonical_body FROM facts WHERE sequence=?1",
+                [sequence],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut body: Value = serde_json::from_slice(&raw).unwrap();
+        body[field] = if field == "operation_id" {
+            object!(
+                "effect:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            )
+        } else {
+            object!((cut + 10).to_string())
+        };
+        let raw = canonical(&body, &p).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c.execute(
+            "UPDATE facts SET canonical_body=?2,body_digest=?3 WHERE sequence=?1",
+            params![sequence, raw, identity::blob_digest(&raw)],
+        )
+        .unwrap();
+        assert_eq!(check(), Err(Error("CORRUPT_STORE")), "{field}");
+        c.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(task_proposals::controls::image(&c), baseline);
+        assert_eq!(check(), Ok(()));
+        println!("OBSERVER_CORRUPTION rehashed {field}: CORRUPT_STORE; rollback positive");
+    }
+    let operation =
+        read_operation::Operation::begin_at_root(&c, &p, &root, std::time::Instant::now()).unwrap();
+    effects::validate_retention_inventory(&c, &p, cut).unwrap();
+    let remaining = read_operation::remaining_work(&c);
+    read_operation::step(&c, remaining).unwrap();
+    let exhausted = effects::validate_retention_inventory(&c, &p, cut);
+    // SQLite interruption may surface as STORAGE_IO internally; the installed
+    // operation owns the exhaustion latch and the public error precedence.
+    assert!(exhausted.is_err());
+    assert_eq!(
+        operation.finish(&c, exhausted),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(task_proposals::controls::image(&c), baseline);
+    println!("OBSERVER_SHARED_BUDGET reached RESOURCE_LIMIT after valid proof; unchanged tables");
 }
 
 #[test]

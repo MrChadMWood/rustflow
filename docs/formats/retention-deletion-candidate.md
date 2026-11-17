@@ -31,6 +31,16 @@ owner/content locks before any owner or pin mutation; caller-computed seals do
 not substitute for that proof. Preview is passive. Any intervening metadata
 change requires a fresh preview. Unpin discloses loss of operator retention and
 possible future inspection/replay/reuse loss, not immediate payload erasure.
+`prior_version` and `file` are required members even when their value is JSON
+null. Omission is rejected by the native decoder before writer acquisition;
+numeric zero is not an absent prior version.
+
+Scoped effect observers are validated at each role's own evidence cut, including
+ordinary execution without a retained proposal and later observations after
+retained publication. Observer identity does not grant execution or publication
+eligibility. The separate retained-publication predecessor proof remains strict;
+historical completion authority uses its stored evidence cut. A completed,
+resolved task's old proposal is not by itself a perpetual payload root.
 The native structurally shared publication map is
 validated completely; a page or a hit is insufficient. No legacy whole-map
 expansion or second metadata writer is introduced.

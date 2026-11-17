@@ -113,6 +113,10 @@ fn run(args: &[String]) -> Result<Value, Error> {
         json!([{
         "task_path":input["task_path"],"effect":input["effect"]}])
     });
+    // Native retained-input controls first complete the real file producer.
+    if input["complete_first_task"] == true {
+        workflow.step()?.ok_or(Error("ARGUMENTS"))?;
+    }
     let mut approvals = Vec::new();
     for enrollment in enrollments.as_array().ok_or(Error("ARGUMENTS"))? {
         let request = EffectRequest::parse(&enrollment["effect"], p.limits)?;
