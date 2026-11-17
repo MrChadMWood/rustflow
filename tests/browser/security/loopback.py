@@ -111,6 +111,19 @@ def request(port, token, path="/query", data=None, method="POST", headers=None):
 
 def lifecycle_cases(directory, workspace):
     before = state(workspace)
+    literal_directory = directory / "literal-option-values"
+    literal_directory.mkdir(mode=0o700)
+    for literal in ("--profile", "--json", "--startup-observation", "--no-startup-timing"):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        result = subprocess.run([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
+            "--candidate-profile", "--bind", f"127.0.0.1:{port}", "--session-cap-file", literal,
+            "--session-ms", "10000", "--request-ms", "2500", "--cursor-ms", "1024", "--max-requests", "10", "--json"],
+            cwd=literal_directory, input=b"\n", capture_output=True, timeout=5)
+        assert result.returncode == 0, result.stderr.decode()
+        assert json.loads(result.stdout)["data"]["status"] == "STOPPED"
+        assert not (literal_directory / literal).exists()
     for address in ("0.0.0.0:8765", "192.0.2.1:8765", "localhost:8765", "[::]:8765", "127.0.0.1:0"):
         cap = directory / "must-not-create.json"
         result = subprocess.run([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
@@ -213,6 +226,9 @@ def tcp_cases(directory, workspace, workflow):
         adversaries += [base.replace(f"Host: 127.0.0.1:{port}", "Host: evil.invalid") + "\r\n" + payload,
             base.replace("POST /query", f"POST http://127.0.0.1:{port}/query") + "\r\n" + payload,
             base + "\r\n" + payload + "GET / HTTP/1.1\r\nHost: evil.invalid\r\n\r\n"]
+        adversaries += [base.replace("Content-Length: 19", f"Content-Length: {length}") + "\r\n" + payload
+                        for length in ("-1", "019", "18446744073709551616")]
+        adversaries += [base + "\r\n" + "{" * 19]  # Authenticated invalid JSON, not an earlier auth refusal.
         for raw in adversaries:
             with socket.create_connection(("127.0.0.1", port), timeout=4) as peer:
                 peer.sendall(raw.encode())
@@ -242,6 +258,13 @@ def tcp_cases(directory, workspace, workflow):
         assert status == 200 and body == HOSTILE, body
         assert headers["Content-Type"] == "application/octet-stream"
         assert headers["Content-Disposition"].startswith("attachment;")
+        assert headers["Content-Security-Policy"] == "sandbox; default-src 'none'"
+        source_record = next(row for row in records if row["detail"].get("record_type") == "source_snapshot")
+        source_artifact = {"workflow": workflow, "record_id": source_record["id"],
+                           "digest": source_record["detail"]["payload"]["source_blob"]}
+        source_status, source_headers, source_bytes = request(port, token, "/artifact", source_artifact)
+        assert source_status == 200 and source_bytes == (directory / "workflow.py").read_bytes()
+        assert source_headers["Content-Security-Policy"] == "sandbox; default-src 'none'"
         for kind, identifier in (("capture", artifact["digest"]), ("retention", artifact["record_id"])):
             result = json.loads(request(port, token, data={"query": kind, "id": identifier})[2])
             # Default old workspace does not activate the successor retention
@@ -340,7 +363,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
 
 
 def main():
-    directory = Path(tempfile.mkdtemp(prefix="wi-", dir="/tmp/opencode"))
+    directory = Path(tempfile.mkdtemp(prefix="wi-", dir=os.environ.get("FLOW_INSPECT_TEST_OUTPUT_ROOT", "/tmp/opencode")))
     source = directory / "workflow.py"
     source.write_text("from flow_sdk import DAG,task,Output,TaskContext\n"
         "@task(outputs={'data':Output(codec='file')},max_bytes=1024)\n"
@@ -354,10 +377,20 @@ def main():
     command(directory, "init", *common, "--intent", "command:r128:" + "1" * 32)
     result = command(directory, "run", source, *common, "--interpreter", PYTHON, "--trust-project", "--retain-task-logs", "--intent", "command:r128:" + "2" * 32)
     workflow = result["data"]["workflow"]["command"]["command_id"]
+    command(directory, "inspect", *common)  # Core inspection does not require a listener.
+    inputs = {"workflow_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+              "binary_path": str(FLOW), "binary_sha256": hashlib.sha256(FLOW.read_bytes()).hexdigest(),
+              "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
+    (directory / "fixture-inputs-before.json").write_text(json.dumps(inputs, indent=2))
+    native_before = oracle(workspace)
     lifecycle_cases(directory, workspace)
     hostile_database_case(directory, workspace)
     artifact, hostile_record = tcp_cases(directory, workspace, workflow)
     browser = browser_cases(directory, workspace, workflow, artifact, hostile_record)
+    assert oracle(workspace) == native_before
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == inputs["workflow_sha256"]
+    assert hashlib.sha256(FLOW.read_bytes()).hexdigest() == inputs["binary_sha256"]
+    (directory / "fixture-inputs-after.json").write_text(json.dumps(inputs, indent=2))
     observation = {"fixture": str(directory), "tcp": "PASS", "browser": browser,
         "binary_sha256": hashlib.sha256(FLOW.read_bytes()).hexdigest(), "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
     (directory / "observations.json").write_text(json.dumps(observation, indent=2))

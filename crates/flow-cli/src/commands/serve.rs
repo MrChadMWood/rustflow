@@ -427,3 +427,84 @@ impl Reader<'_> {
         Ok(Reply::Json(data))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn replaced_capability_inode_is_not_unlinked_on_cleanup_or_drop() {
+        let directory = std::env::temp_dir().join(format!(
+            "inspector-cleanup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.join("session.json");
+        let saved = directory.join("held.json");
+        let mut cap = CapabilityFile::create(&path).unwrap();
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::write(&path, b"user replacement, not a capability").unwrap();
+        assert!(matches!(
+            cap.remove(),
+            Err(Error("CAPABILITY_CLEANUP_FAILED"))
+        ));
+        drop(cap);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"user replacement, not a capability"
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(saved).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn serve_parser_receives_literal_switch_values_and_refuses_without_authority() {
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../profiles/candidates/builder-linux.json");
+        for (flag, value, expected) in [
+            ("--bind", "--profile", "LOOPBACK_REQUIRED"),
+            ("--session-ms", "--json", "INVALID_COUNTER"),
+            ("--request-ms", "--startup-observation", "INVALID_COUNTER"),
+            ("--cursor-ms", "--no-startup-timing", "INVALID_COUNTER"),
+            ("--max-requests", "--profile", "INVALID_COUNTER"),
+        ] {
+            let mut input: Vec<OsString> = ["serve", "--workspace", "not-opened", "--profile"]
+                .map(OsString::from)
+                .into();
+            input.push(profile.as_os_str().to_owned());
+            input.extend(
+                [
+                    "--candidate-profile",
+                    "--bind",
+                    "127.0.0.1:8765",
+                    "--session-cap-file",
+                    "not-created",
+                    "--session-ms",
+                    "10000",
+                    "--request-ms",
+                    "2500",
+                    "--cursor-ms",
+                    "1024",
+                    "--max-requests",
+                    "10",
+                ]
+                .map(OsString::from),
+            );
+            let index = input.iter().position(|arg| arg == flag).unwrap();
+            input[index + 1] = value.into();
+            let globals = crate::global_args::extract(input);
+            assert_eq!(
+                (globals.json, globals.observation, globals.no_timing),
+                (0, 0, 0)
+            );
+            assert!(matches!(execute(&globals.args[1..]), Err(Error(error)) if error == expected));
+        }
+    }
+}

@@ -380,9 +380,14 @@ fn response(
         ""
     };
     let header = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: {CSP}\r\n{disposition}\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: {}\r\n{disposition}\r\n",
         if status == 200 { "OK" } else { "Bad Request" },
-        body.len()
+        body.len(),
+        if attachment {
+            "sandbox; default-src 'none'"
+        } else {
+            CSP
+        }
     );
     for bytes in [header.as_bytes(), if head { &[] } else { body }] {
         let mut offset = 0;
@@ -469,6 +474,79 @@ mod tests {
             let _ = stream.read_to_end(&mut response);
             thread.join().unwrap().unwrap();
             assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn progressing_input_does_not_renew_absolute_deadline_or_request_allowance() {
+        for body in [false, true] {
+            let mut config = config();
+            config.lifetime = Duration::from_secs(3);
+            config.request_timeout = Duration::from_millis(300);
+            let server = Server::bind(config).unwrap();
+            let address = server.listener.local_addr().unwrap();
+            let prefix = if body {
+                format!(
+                    "POST /query HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nX-Flow-Capability: {}\r\nContent-Length: 1024\r\n\r\n",
+                    server.capability
+                )
+            } else {
+                "GET / HTTP/1.1\r\nX-Slow: ".to_owned()
+            };
+            let thread = std::thread::spawn(move || {
+                server.run(&AtomicBool::new(false), |_, _| {
+                    panic!("slow input entered reader")
+                })
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(prefix.as_bytes()).unwrap();
+            let started = Instant::now();
+            let writer = std::thread::spawn(move || {
+                for _ in 0..100 {
+                    if stream.write_all(b"x").is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            thread.join().unwrap().unwrap();
+            assert!(started.elapsed() >= Duration::from_millis(200));
+            assert!(started.elapsed() < Duration::from_secs(2));
+            TcpListener::bind(address).unwrap();
+            writer.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn early_disconnect_and_response_backpressure_release_listener() {
+        for disconnected in [true, false] {
+            let mut config = config();
+            config.lifetime = Duration::from_secs(3);
+            config.request_timeout = Duration::from_millis(300);
+            config.response_bytes = 16 * 1024 * 1024;
+            let server = Server::bind(config).unwrap();
+            let address = server.listener.local_addr().unwrap();
+            let request = format!(
+                "POST /artifact HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nX-Flow-Capability: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+                server.capability
+            );
+            let thread = std::thread::spawn(move || {
+                server.run(&AtomicBool::new(false), |_, _| {
+                    Ok(Reply::Attachment(vec![0; 16 * 1024 * 1024]))
+                })
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            if disconnected {
+                stream.write_all(b"POST /artifact HTTP/1.1\r\n").unwrap();
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+            } else {
+                stream.write_all(request.as_bytes()).unwrap();
+                // Do not read: the response must not hold admission indefinitely.
+            }
+            let started = Instant::now();
+            thread.join().unwrap().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(2));
+            TcpListener::bind(address).unwrap();
         }
     }
 

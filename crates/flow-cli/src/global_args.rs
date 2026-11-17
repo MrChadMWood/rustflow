@@ -32,8 +32,14 @@ fn arity(flag: &OsStr) -> usize {
             | "--after"
             | "--limit"
             | "--cut"
-             | "--head"
-             | "--at"
+            | "--head"
+            | "--at"
+            | "--bind"
+            | "--session-cap-file"
+            | "--session-ms"
+            | "--request-ms"
+            | "--cursor-ms"
+            | "--max-requests"
             | "--coordinate"
             | "--input",
         ) => 1,
@@ -175,7 +181,55 @@ mod tests {
         let input = ["asset", "published", "--at", "--json", "--json"];
         let globals = extract(input.map(OsString::from).into());
         assert_eq!(globals.json, 1);
-        assert_eq!(globals.args, input[..4].iter().map(OsString::from).collect::<Vec<_>>());
-        assert_eq!(option_value(&globals.args, "--at"), Some(OsStr::new("--json")));
+        assert_eq!(
+            globals.args,
+            input[..4].iter().map(OsString::from).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            option_value(&globals.args, "--at"),
+            Some(OsStr::new("--json"))
+        );
+    }
+
+    #[test]
+    fn serve_options_own_literal_global_and_profile_switch_values() {
+        for flag in [
+            "--bind",
+            "--session-cap-file",
+            "--session-ms",
+            "--request-ms",
+            "--cursor-ms",
+            "--max-requests",
+        ] {
+            for value in [
+                "--json",
+                "--startup-observation",
+                "--no-startup-timing",
+                "--profile",
+            ] {
+                let input = [
+                    "serve",
+                    flag,
+                    value,
+                    "--profile",
+                    "actual-profile",
+                    "--json",
+                ];
+                let globals = extract(input.map(OsString::from).into());
+                assert_eq!(
+                    (globals.json, globals.observation, globals.no_timing),
+                    (1, 0, 0)
+                );
+                assert_eq!(
+                    globals.args,
+                    input[..5].iter().map(OsString::from).collect::<Vec<_>>()
+                );
+                assert_eq!(option_value(&globals.args, flag), Some(OsStr::new(value)));
+                assert_eq!(
+                    option_value(&globals.args, "--profile"),
+                    Some(OsStr::new("actual-profile"))
+                );
+            }
+        }
     }
 }
