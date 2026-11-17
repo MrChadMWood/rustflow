@@ -342,6 +342,42 @@ class FrontendIdentity(unittest.TestCase):
             self.assertEqual(data['workflow']['tasks']['c_finish']['outputs']['result']['result']['payload']['value'],
                              {'tag': 'int', 'decimal': expected})
 
+    def test_predecessor_records_replay_and_predecessor_reader_refuses_successor(self):
+        # Exact delivered pre-repair reader, not a rebuilt imitation of old code.
+        binding = json.loads((ROOT / 'ownlogs/management-20261111/frontend-identity01/result/binding-after.json').read_text())
+        name, digest = next((name, digest) for name, digest in binding['artifacts'].items()
+                            if name.endswith('/debug/flow'))
+        previous = Path(name)
+        self.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(), digest)
+        old = self.root / 'prior-flow'
+        old.write_bytes(previous.read_bytes())
+        old.chmod(0o700)
+        source = self.root / 'legacy.py'
+        source.write_text("from flow_sdk import DAG, task\n@task\ndef unit(): return 7\nwith DAG('legacy') as graph:\n    unit()\n")
+        common = ['--profile', PROFILE, '--candidate-profile', '--json']
+        receipts = {}
+        for name, binary in (('old', old), ('new', self.flow)):
+            workspace = self.root / (name + '-workspace')
+            self.successful([binary, 'init', '--workspace', workspace, '--intent', 'command:r128:' + 'a' * 32, *common])
+            receipts[name] = self.successful([binary, 'run', source, '--workspace', workspace,
+                '--interpreter', sys.executable, '--trust-project', '--intent', 'command:r128:' + 'b' * 32, *common])
+        source.unlink()
+        old_workspace = self.root / 'old-workspace'
+        inspected = self.successful([self.flow, 'inspect', '--workspace', old_workspace,
+            '--intent', 'command:r128:' + 'b' * 32, *common], passive=True)
+        self.assertEqual(inspected['data'], receipts['old']['data'])
+        replay = self.successful([self.flow, 'run', source, '--workspace', old_workspace,
+            '--interpreter', sys.executable, '--trust-project', '--intent', 'command:r128:' + 'b' * 32, *common])
+        self.assertEqual(replay['data'], receipts['old']['data'])
+        workspace = self.root / 'new-workspace'
+        before = {str(path.relative_to(workspace)): hashlib.sha256(path.read_bytes()).hexdigest()
+                  for path in workspace.rglob('*') if path.is_file()}
+        refusal = self.invoke([old, 'inspect', '--workspace', workspace,
+            '--intent', 'command:r128:' + 'b' * 32, *common], passive=True)
+        self.assertEqual(json.loads(refusal.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
+        self.assertEqual(before, {str(path.relative_to(workspace)): hashlib.sha256(path.read_bytes()).hexdigest()
+                                 for path in workspace.rglob('*') if path.is_file()})
+
     def test_captured_code_and_input_changes_have_different_id_and_observable_results(self):
         yaml = self.yaml_graph(['a_seed', 'b_extra', 'c_finish'])
         records = [self.captured('baseline', yaml=yaml),
