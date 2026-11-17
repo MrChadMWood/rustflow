@@ -201,6 +201,19 @@ pub(super) fn read(
     if !identity::is_event_id("command", command) {
         return Err(Error("INVALID_COMMAND_INTENT"));
     }
+    // Prove the ordinary no-effects case without hydrating anything or issuing
+    // five separate journal lookups. Enrollment is still checked from immutable
+    // facts globally (its entity is the operation, not the command). Command
+    // facts and projections independently prevent a damaged enrollment from
+    // taking this path. This is a fresh native read, never cached certainty.
+    let present: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE kind='EXTERNAL_EFFECT_APPROVED_V1') OR EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind IN ('EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1','EXTERNAL_EFFECT_OBSERVED_V1','EXTERNAL_EFFECT_RECONCILIATION_UNKNOWN_V1','EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1')) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND entity_key IN (?2,?3,?4,?5))",
+        params![command, format!("effect:{command}:{APPROVED}"), format!("effect:{command}:{DISPATCH}"), format!("effect:{command}:{OBSERVED}"), format!("effect:{command}:{UNKNOWN}")],
+        |row| row.get(0),
+    ).map_err(db_error)?;
+    if !present {
+        return Ok(None);
+    }
     recovery::require_declared_roles(c, p, command)?;
     let Some(approval) = event(c, p, command, APPROVED, cut)? else {
         if event(c, p, command, DISPATCH, cut)?.is_some()
