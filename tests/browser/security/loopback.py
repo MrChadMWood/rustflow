@@ -1,0 +1,284 @@
+"""Actual native TCP/browser journey. No package/browser installation or mocks.
+
+FLOW_BINARY, FLOW_PYTHON and optional PLAYWRIGHT_CHROMIUM_EXECUTABLE select
+prepared artifacts. Fixtures are private, retained under /tmp/opencode; stdout
+contains only safe outcomes and fixture paths, never session capabilities.
+"""
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+FLOW = Path(os.environ["FLOW_BINARY"])
+PYTHON = Path(os.environ.get("FLOW_PYTHON", ROOT / ".venv-dev/bin/python"))
+PROFILE = ROOT / "profiles/candidates/builder-linux.json"
+HOSTILE = b"<html><script>globalThis.flowStoredXss=1</script><body>artifact sentinel</body></html>"
+
+
+def command(directory, *args):
+    result = subprocess.run([str(FLOW), *map(str, args), "--json"], capture_output=True, text=True, timeout=40)
+    data = json.loads(result.stdout)
+    with (directory / "commands.jsonl").open("a") as output:
+        output.write(json.dumps({"args": list(map(str, args)), "exit": result.returncode, "result": data, "stderr": result.stderr}) + "\n")
+    assert result.returncode == 0, data
+    return data
+
+
+def state(workspace):
+    return {str(p.relative_to(workspace)): {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "mode": p.stat().st_mode, "size": p.stat().st_size, "mtime_ns": p.stat().st_mtime_ns}
+            for p in workspace.rglob("*") if p.is_file()}
+
+
+def assert_passive(before, after):
+    # SQLite's existing native read-only WAL VFS may create/touch shared-memory
+    # bookkeeping. Preserve this evidence; never classify it as zero FS writes.
+    bookkeeping = {"metadata.sqlite-shm", "metadata.sqlite-wal"}
+    assert {k: v for k, v in before.items() if k not in bookkeeping} == {
+        k: v for k, v in after.items() if k not in bookkeeping}
+    for image in (before, after):
+        if "metadata.sqlite-wal" in image:
+            assert image["metadata.sqlite-wal"]["size"] == 0
+
+
+def oracle(workspace):
+    # Independent immutable SQLite connection on this owned, checkpointed fixture.
+    # This is never applied to historical evidence or somebody else's workspace.
+    with sqlite3.connect(f"file:{workspace / 'metadata.sqlite'}?immutable=1", uri=True) as connection:
+        tables = [row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
+        return {name: hashlib.sha256(repr(sorted(map(repr, connection.execute('SELECT * FROM "' + name.replace('"', '""') + '"').fetchall()))).encode()).hexdigest() for name in tables}
+
+
+@contextlib.contextmanager
+def server(directory, workspace, milliseconds=10000):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    cap = directory / f"session-{port}.json"
+    process = subprocess.Popen([str(FLOW), "serve", "--workspace", str(workspace), "--profile", str(PROFILE),
+        "--candidate-profile", "--bind", f"127.0.0.1:{port}", "--session-cap-file", str(cap),
+        "--session-ms", str(milliseconds), "--request-ms", "2500", "--max-requests", "1000"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for _ in range(500):
+            if cap.exists() and cap.stat().st_size:
+                try:
+                    private = json.loads(cap.read_bytes())
+                    break
+                except json.JSONDecodeError:
+                    pass
+            assert process.poll() is None, process.communicate()[1].decode()
+            time.sleep(.01)
+        else:
+            raise AssertionError("native listener not ready")
+        assert cap.stat().st_mode & 0o777 == 0o600
+        yield port, private["capability"]
+    finally:
+        if process.poll() is None:
+            process.stdin.write(b"\n")
+            process.stdin.flush()
+        out, err = process.communicate(timeout=6)
+        assert process.returncode == 0, err.decode()
+        assert not cap.exists(), "private capability not deleted"
+        assert private["capability"].encode() not in out + err
+        assert b"STOPPED" in out
+        with socket.socket() as probe:
+            assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def request(port, token, path="/query", data=None, method="POST", headers=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    body = None if data is None else json.dumps(data)
+    values = {"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json", "X-Flow-Capability": token}
+    if headers is not None:
+        values = headers
+    connection.request(method, path, body, values)
+    response = connection.getresponse()
+    result = response.status, dict(response.getheaders()), response.read()
+    connection.close()
+    return result
+
+
+def tcp_cases(directory, workspace, workflow):
+    before = state(workspace)
+    before_oracle = oracle(workspace)
+    with server(directory, workspace) as (port, token):
+        status, headers, body = request(port, token, "/", method="GET", headers={})
+        assert status == 200 and b"Session capability" in body
+        assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+        assert request(port, token, "/app.js", method="HEAD", headers={})[2] == b""
+        assert request(port, token, "/session", {})[0] == 200
+        result = json.loads(request(port, token, data={"query": "summary"})[2])
+        assert result["data"]["workspace_id"]
+        for origin in (None, "null", "http://foreign.invalid", f"http://127.0.0.1:{port+1}"):
+            headers = {"Content-Type": "application/json", "X-Flow-Capability": token}
+            if origin is not None:
+                headers["Origin"] = origin
+            assert request(port, token, data={"query": "summary"}, headers=headers)[0] == 400
+        assert request(port, "0" * 64, data={"query": "summary"})[0] == 400
+        assert request(port, token, data={"query": "summary"}, headers={"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})[0] == 400
+        assert request(port, token, data={"query": "summary"}, headers={"Origin": f"http://127.0.0.1:{port}", "Content-Type": "text/plain", "X-Flow-Capability": token})[0] == 400
+        assert request(port, token, "/query", method="GET", headers={})[0] == 400
+        assert request(port, token, "/session", {"unexpected": True})[0] == 400
+        assert request(port, token, "/", method="GET", headers={"Host": f"127.0.0.1:{port+1}"})[0] == 400
+        assert request(port, token, "/", method="GET", headers={"hOsT": f"127.0.0.1:{port}", "Forwarded": "host=evil.invalid"})[0] == 200
+        for path in ("/run", "/cancel", "/approve", "/configure", "/query?token=no", "/%71uery", "/../query", "/query%00"):
+            assert request(port, token, path, {"query": "summary"})[0] == 400
+        # Duplicate case-insensitive framing and authority, absolute-form, TE,
+        # request smuggling, wrong authority and folded headers all refuse.
+        base = f"POST /query HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Flow-Capability: {token}\r\nContent-Length: 19\r\n"
+        payload = '{"query":"summary"}'
+        adversaries = [base + suffix + "\r\n" + payload for suffix in (
+            "hOsT: evil.invalid\r\n", "CONTENT-LENGTH: 19\r\n", "Transfer-Encoding: chunked\r\n", " Origin: null\r\n", "Origin: null\r\n", "Content-Type: text/plain\r\n")]
+        adversaries += [base.replace(f"Host: 127.0.0.1:{port}", "Host: evil.invalid") + "\r\n" + payload,
+            base.replace("POST /query", f"POST http://127.0.0.1:{port}/query") + "\r\n" + payload,
+            base + "\r\n" + payload + "GET / HTTP/1.1\r\nHost: evil.invalid\r\n\r\n"]
+        for raw in adversaries:
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as peer:
+                peer.sendall(raw.encode())
+                response = bytearray()
+                while True:
+                    try:
+                        chunk = peer.recv(8192)
+                    except ConnectionResetError:
+                        break
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+                assert b"400 Bad Request" in response and b"workspace_id" not in response
+        page = {"query": "page", "workflow": workflow, "section": "records", "limit": 1, "cursor": None}
+        records = []
+        while True:
+            result = json.loads(request(port, token, data=page)[2])
+            assert "rows" in result, result
+            records.extend(result["rows"])
+            if not result["next_cursor"]:
+                break
+            page["cursor"] = result["next_cursor"]
+        assert len(records) > 1
+        selected = next(row for row in records if row["detail"].get("record_type") == "result" and row["detail"]["payload"].get("codec") == "file")
+        artifact = {"workflow": workflow, "record_id": selected["id"], "digest": selected["detail"]["payload"]["blob_digest"]}
+        status, headers, body = request(port, token, "/artifact", artifact)
+        assert status == 200 and body == HOSTILE, body
+        assert headers["Content-Type"] == "application/octet-stream"
+        assert headers["Content-Disposition"].startswith("attachment;")
+        forged = dict(artifact, digest="sha256:" + "0" * 64)
+        assert json.loads(request(port, token, "/artifact", forged)[2])["error"] == "ARTIFACT_UNAVAILABLE"
+        hostile_record = next(row["id"] for row in records if "flowStoredXss" in json.dumps(row["detail"]))
+        page["cursor"] = None
+        result = json.loads(request(port, token, data=page)[2])
+        page["cursor"] = result["next_cursor"]
+        time.sleep(1.1)
+        assert json.loads(request(port, token, data=page)[2])["error"] == "STALE_CURSOR"
+        for section in ("tasks", "plan", "history", "payloads"):
+            page.update(section=section, cursor=None)
+            assert "rows" in json.loads(request(port, token, data=page)[2])
+    after = state(workspace)
+    (directory / "state-before.json").write_text(json.dumps(before, indent=2))
+    (directory / "state-after.json").write_text(json.dumps(after, indent=2))
+    assert_passive(before, after)
+    assert oracle(workspace) == before_oracle
+    (directory / "oracle.json").write_text(json.dumps(before_oracle, indent=2))
+    return artifact, hostile_record
+
+
+def browser_cases(directory, workspace, workflow, artifact, hostile_record):
+    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if not executable:
+        return "NOT_RUN: set PLAYWRIGHT_CHROMIUM_EXECUTABLE to a prepared browser and provide prepared playwright"
+    from playwright.sync_api import sync_playwright, expect
+    before = state(workspace)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable, headless=True,
+            args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
+        context = browser.new_context(accept_downloads=True)
+        with server(directory, workspace) as (port, token):
+            origin = f"http://127.0.0.1:{port}"
+            external = []
+            def route(request):
+                if request.request.url.startswith(origin + "/"):
+                    request.continue_()
+                else:
+                    external.append(request.request.url)
+                    request.abort()
+            context.route("**/*", route)
+            page = context.new_page()
+            page.goto(origin)
+            page.locator("#capability").fill(token)
+            page.locator("#capability").press("Tab")
+            page.keyboard.press("Enter")
+            expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
+            assert page.locator("#capability").input_value() == ""
+            page.locator("#inspect button").click()
+            expect(page.locator("#detail")).to_contain_text("workspace_id")
+            page.locator("#workflow").fill(workflow)
+            page.locator("#section").select_option("records")
+            page.locator("#limit").fill("1")
+            page.locator("#pages button").click()
+            page.locator("#rows button").wait_for()
+            first = page.locator("#rows").inner_text()
+            page.locator("#next").click()
+            expect(page.locator("#rows")).not_to_have_text(first)
+            page.locator("#rows button").focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#detail-title").evaluate("node => node === document.activeElement")
+            page.locator("#limit").fill("128")
+            page.locator("#pages button").click()
+            page.locator("#rows tr").filter(has_text=hostile_record).locator("button").click()
+            expect(page.locator("#detail")).to_contain_text("<script>globalThis.flowStoredXss=1</script>")
+            assert page.locator("#detail script").count() == 0
+            assert page.evaluate("globalThis.flowStoredXss") is None
+            page.locator("#record").fill(artifact["record_id"])
+            page.locator("#digest").fill(artifact["digest"])
+            with page.expect_download() as download:
+                page.locator("#download button").click()
+            assert Path(download.value.path()).read_bytes() == HOSTILE
+            assert page.evaluate("globalThis.flowStoredXss") is None
+            assert page.evaluate("localStorage.length") == 0
+            assert not context.cookies()
+            # Real cross-origin browser fetch (opaque null Origin) cannot read.
+            hostile = context.new_page()
+            hostile.goto("about:blank")
+            denied = hostile.evaluate("async origin => {try {await fetch(origin+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"query\":\"summary\"}'});return false}catch{return true}}", origin)
+            assert denied
+            assert not external, external
+            page.locator("#forget").click()
+            assert page.locator("#status").inner_text() == "Capability forgotten"
+        browser.close()
+    assert_passive(before, state(workspace))
+    return "PASS: prepared Chromium positive static/auth/query/page/attachment, keyboard detail, null-origin fetch"
+
+
+def main():
+    directory = Path(tempfile.mkdtemp(prefix="wi-", dir="/tmp/opencode"))
+    source = directory / "workflow.py"
+    source.write_text("from flow_sdk import DAG,task,Output,TaskContext\n"
+        "@task(outputs={'data':Output(codec='file')},max_bytes=1024)\n"
+        "def produce(*,context:TaskContext):\n"
+        f"    with context.output_file('data').open() as stream:\n        stream.write({HOSTILE!r})\n"
+        "    return {'data':context.output_file('data')}\n"
+        f"@task\ndef hostile():\n    return {HOSTILE.decode()!r}\n"
+        "with DAG('inspector') as workflow:\n    produce()\n    hostile()\n")
+    workspace = directory / "workspace"
+    common = ["--workspace", workspace, "--profile", PROFILE, "--candidate-profile"]
+    command(directory, "init", *common, "--intent", "command:r128:" + "1" * 32)
+    result = command(directory, "run", source, *common, "--interpreter", PYTHON, "--trust-project", "--intent", "command:r128:" + "2" * 32)
+    workflow = result["data"]["workflow"]["command"]["command_id"]
+    artifact, hostile_record = tcp_cases(directory, workspace, workflow)
+    browser = browser_cases(directory, workspace, workflow, artifact, hostile_record)
+    observation = {"fixture": str(directory), "tcp": "PASS", "browser": browser,
+        "binary_sha256": hashlib.sha256(FLOW.read_bytes()).hexdigest(), "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
+    (directory / "observations.json").write_text(json.dumps(observation, indent=2))
+    print(json.dumps(observation, indent=2))
+
+
+if __name__ == "__main__":
+    main()

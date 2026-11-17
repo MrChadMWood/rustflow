@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RustFlow read-only inspection</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body><main><h1>RustFlow read-only inspection</h1>
+<p>Explicit local session. No workflow actions. Views use the native reader and may report a capability gap.</p>
+<form id="login"><label for="capability">Session capability (from the private file)</label>
+<input id="capability" type="password" autocomplete="off" spellcheck="false" required maxlength="64">
+<button>Connect</button></form><button id="forget" type="button">Forget capability</button>
+<p id="status" role="status" aria-live="polite">Not connected</p>
+<section aria-labelledby="inspect-title"><h2 id="inspect-title">Inspect</h2>
+<form id="inspect"><label for="query">Native view</label><select id="query">
+<option value="summary">Workspace summary</option><option value="workflow">Workflow outcome</option>
+<option value="source">Source command outcome</option><option value="task">Task completion</option>
+<option value="logs">Retained task logs (source command)</option><option value="provenance">Blueprint provenance</option>
+<option value="retention">Deletion preview (record ID or blob digest)</option><option value="capture">Blob availability (digest)</option>
+</select><label for="entity">Entity ID</label><input id="entity" spellcheck="false"><button>Read</button></form></section>
+<section aria-labelledby="pages-title"><h2 id="pages-title">Selected ordinary workflow</h2>
+<p>Enter the workflow command ID from your run receipt. Pages expose the bounded native archive read model. Unsupported scopes and exceeded budgets are explicit errors.</p>
+<form id="pages"><label for="workflow">Workflow command ID</label><input id="workflow" required spellcheck="false">
+<label for="section">Section</label><select id="section"><option value="tasks">Task completions</option>
+<option value="plan">Initial plan and construction</option><option value="history">Terminal history</option>
+<option value="records">Retained records and output identities</option><option value="payloads">Capture inventory</option></select>
+<label for="limit">Rows per page</label><input id="limit" type="number" min="1" max="128" value="10" required>
+<button>Read first page</button></form><button id="next" disabled type="button">Next page</button>
+<p id="page-info"></p><table><caption>Native records (select a detail)</caption><thead><tr><th scope="col">Identity / status</th><th scope="col">Detail</th></tr></thead><tbody id="rows"></tbody></table></section>
+<section aria-labelledby="detail-title"><h2 id="detail-title" tabindex="-1">Detail</h2><pre id="detail">No selection</pre></section>
+<section aria-labelledby="download-title"><h2 id="download-title">Download captured bytes</h2>
+<p>Use the selected workflow, source_snapshot or file result record ID, and exact blob digest from retained records. Downloads are attachments, never application pages. Bytes exceeding the native query budget refuse.</p>
+<form id="download"><label for="record">Record ID</label><input id="record" required spellcheck="false">
+<label for="digest">Blob digest</label><input id="digest" required spellcheck="false"><button>Download attachment</button></form></section>
+</main></body></html>

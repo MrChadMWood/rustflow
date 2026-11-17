@@ -1,0 +1,407 @@
+//! Read-only adapter: HTTP input never selects a path, SQL, writer or worker.
+use super::Success;
+use flow_inspect::server::{Config, Reply, Server, random_capability};
+use flow_model::{Error, command, identity, profile::OperationalProfile, value::exact_fields};
+use flow_store::Snapshot;
+use rustix::fs::{self, AtFlags, Mode, OFlags};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::File,
+    io::Read,
+    net::SocketAddr,
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+struct CapabilityFile {
+    directory: File,
+    file: File,
+    name: OsString,
+    removed: bool,
+}
+impl CapabilityFile {
+    fn create(path: &Path) -> Result<Self, Error> {
+        let path = std::path::absolute(path).map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?;
+        let parent = path.parent().ok_or(Error("UNSAFE_CAPABILITY_PATH"))?;
+        let name = path
+            .file_name()
+            .ok_or(Error("UNSAFE_CAPABILITY_PATH"))?
+            .to_owned();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut directory: File = fs::open("/", flags, Mode::empty())
+            .map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?
+            .into();
+        for component in parent.components() {
+            match component {
+                Component::RootDir => (),
+                Component::Normal(name) => {
+                    directory = fs::openat(&directory, name, flags, Mode::empty())
+                        .map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?
+                        .into()
+                }
+                _ => return Err(Error("UNSAFE_CAPABILITY_PATH")),
+            }
+        }
+        let info = fs::fstat(&directory).map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?;
+        if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
+            return Err(Error("UNSAFE_CAPABILITY_PATH"));
+        }
+        let file: File = fs::openat(
+            &directory,
+            &name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|_| Error("CAPABILITY_CREATE_FAILED"))?
+        .into();
+        let held = Self {
+            directory,
+            file,
+            name,
+            removed: false,
+        };
+        let info = fs::fstat(&held.file).map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?;
+        if info.st_mode & 0o777 != 0o600 || info.st_uid != rustix::process::geteuid().as_raw() {
+            return Err(Error("UNSAFE_CAPABILITY_PATH"));
+        }
+        Ok(held)
+    }
+    fn remove(&mut self) -> Result<(), Error> {
+        if self.removed {
+            return Ok(());
+        }
+        let held = fs::fstat(&self.file).map_err(|_| Error("CAPABILITY_CLEANUP_FAILED"))?;
+        let current = fs::statat(&self.directory, &self.name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| Error("CAPABILITY_CLEANUP_FAILED"))?;
+        if held.st_dev != current.st_dev || held.st_ino != current.st_ino {
+            return Err(Error("CAPABILITY_CLEANUP_FAILED"));
+        }
+        fs::unlinkat(&self.directory, &self.name, AtFlags::empty())
+            .map_err(|_| Error("CAPABILITY_CLEANUP_FAILED"))?;
+        self.removed = true;
+        Ok(())
+    }
+}
+impl Drop for CapabilityFile {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
+}
+
+pub fn execute(args: &[OsString]) -> Result<Success, Error> {
+    let mut options = BTreeMap::new();
+    let mut candidate = false;
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        if flag == "--candidate-profile" && !candidate {
+            candidate = true;
+            continue;
+        }
+        let flag = flag.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
+        if ![
+            "--workspace",
+            "--profile",
+            "--bind",
+            "--session-cap-file",
+            "--session-ms",
+            "--request-ms",
+            "--max-requests",
+        ]
+        .contains(&flag)
+            || options
+                .insert(flag, iter.next().ok_or(Error("INVALID_ARGUMENTS"))?)
+                .is_some()
+        {
+            return Err(Error("INVALID_ARGUMENTS"));
+        }
+    }
+    let get = |key| options.get(key).copied().ok_or(Error("INVALID_ARGUMENTS"));
+    let number = |key| -> Result<u64, Error> {
+        flow_inspect::query::counter(get(key)?.to_str().ok_or(Error("INVALID_ARGUMENTS"))?)
+    };
+    let profile = flow_inspect::profile::load(
+        File::open(get("--profile")?).map_err(|_| Error("READ_FAILED"))?,
+        candidate,
+    )?;
+    let workspace = PathBuf::from(get("--workspace")?);
+    let address: SocketAddr = get("--bind")?
+        .to_str()
+        .ok_or(Error("INVALID_ARGUMENTS"))?
+        .parse()
+        .map_err(|_| Error("LOOPBACK_REQUIRED"))?;
+    if address.port() == 0 {
+        return Err(Error("FIXED_PORT_REQUIRED"));
+    }
+    let lifetime = Duration::from_millis(number("--session-ms")?);
+    let request_timeout = Duration::from_millis(number("--request-ms")?);
+    let native_timeout = Duration::from_millis(profile.limit("reader_lifetime_ms")? as u64);
+    let requests =
+        usize::try_from(number("--max-requests")?).map_err(|_| Error("RESOURCE_LIMIT"))?;
+    if lifetime > Duration::from_millis(profile.limit("invocation_deadline_ms")? as u64)
+        || requests > profile.limit("ui_rows")?
+    {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let server = Server::bind(Config {
+        address,
+        lifetime,
+        request_timeout,
+        native_timeout,
+        requests,
+        limits: profile.limits,
+        response_bytes: profile.query_bytes,
+    })?;
+    let cap_path = PathBuf::from(get("--session-cap-file")?);
+    // No workspace is opened until an authenticated, typed query arrives.
+    let cap_parent = cap_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if cap_parent
+        .canonicalize()
+        .map_err(|_| Error("UNSAFE_CAPABILITY_PATH"))?
+        .starts_with(
+            workspace
+                .canonicalize()
+                .map_err(|_| Error("UNSAFE_WORKSPACE_PATH"))?,
+        )
+    {
+        return Err(Error("UNSAFE_CAPABILITY_PATH"));
+    }
+    let mut cap = CapabilityFile::create(&cap_path)?;
+    server.write_capability(&cap.file)?;
+    eprintln!(
+        "Read-only inspection: {}\nCapability file: {}\nPress Enter (or close stdin) to stop; session also expires automatically.",
+        server.origin(),
+        cap_path.display()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let input_stop = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        let mut byte = [0];
+        let _ = std::io::stdin().read(&mut byte);
+        input_stop.store(true, Ordering::Relaxed);
+    });
+    let mut adapter = Reader {
+        workspace: &workspace,
+        profile: &profile,
+        cursor: None,
+    };
+    let result = server.run(&stop, |route, value| adapter.query(route, value));
+    drop(adapter);
+    drop(server);
+    cap.remove()?;
+    result?;
+    Ok(Success {
+        data: json!({"status":"STOPPED"}),
+        outcomes: command::no_domain_outcomes(),
+    })
+}
+
+/// One opaque continuation, not a read registry/cache. No guard survives a
+/// request. Reopening must match the exact native cut/incarnation/profile;
+/// concurrent writes conservatively expire the cursor instead of mixing cuts.
+struct Cursor {
+    token: String,
+    query: Value,
+    context: Value,
+    offset: usize,
+    expires: Instant,
+}
+struct Reader<'a> {
+    workspace: &'a Path,
+    profile: &'a OperationalProfile,
+    cursor: Option<Cursor>,
+}
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Error> {
+    value[field]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or(Error("INVALID_QUERY"))
+}
+impl Reader<'_> {
+    fn query(&mut self, route: &str, value: Value) -> Result<Reply, Error> {
+        let map = value.as_object().ok_or(Error("INVALID_QUERY"))?;
+        if route == "/artifact" {
+            exact_fields(map, &["workflow", "record_id", "digest"])?;
+            let workflow = text(&value, "workflow")?;
+            if !identity::is_event_id("command", workflow) {
+                return Err(Error("INVALID_QUERY"));
+            }
+            let record_id = text(&value, "record_id")?;
+            let digest = text(&value, "digest")?;
+            // IDs/digests only, never a user-supplied native path.
+            if !(record_id.starts_with("result:sha256:")
+                || record_id.starts_with("source_snapshot:sha256:"))
+                || !digest.strip_prefix("sha256:").is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+            {
+                return Err(Error("INVALID_QUERY"));
+            }
+            let snapshot = Snapshot::open(self.workspace, self.profile)?;
+            let archive = snapshot.archive_workflow(workflow, true, true)?;
+            let record = &archive.view()["records"][record_id];
+            let field = match record["record_type"].as_str() {
+                Some("source_snapshot") => "source_blob",
+                Some("result") if record["payload"]["codec"] == "file" => "blob_digest",
+                _ => return Err(Error("ARTIFACT_UNAVAILABLE")),
+            };
+            if record["payload"][field] != digest {
+                return Err(Error("ARTIFACT_UNAVAILABLE"));
+            }
+            for index in 0..archive.payload_count() {
+                let (_, selected_digest, size, mut reader) = archive.payload(index)?;
+                if selected_digest != digest {
+                    continue;
+                }
+                let size = usize::try_from(size).map_err(|_| Error("RESOURCE_LIMIT"))?;
+                if size > self.profile.query_bytes {
+                    return Err(Error("RESOURCE_LIMIT"));
+                }
+                let mut bytes = vec![0; size];
+                reader
+                    .read_exact(&mut bytes)
+                    .map_err(|_| Error("ARTIFACT_IO"))?;
+                if reader.read(&mut [0]).map_err(|_| Error("ARTIFACT_IO"))? != 0
+                    || identity::blob_digest(&bytes) != digest
+                {
+                    return Err(Error("CORRUPT_ARTIFACT"));
+                }
+                archive.ensure_live()?;
+                return Ok(Reply::Attachment(bytes));
+            }
+            return Err(Error("ARTIFACT_UNAVAILABLE"));
+        }
+        let kind = text(&value, "query")?;
+        match kind {
+            "summary" => exact_fields(map, &["query"]),
+            "page" => exact_fields(map, &["query", "workflow", "section", "limit", "cursor"]),
+            "workflow" | "task" | "source" | "logs" | "provenance" | "retention" | "capture" => {
+                exact_fields(map, &["query", "id"])
+            }
+            _ => return Err(Error("UNSUPPORTED_QUERY")),
+        }?;
+        if kind == "page" {
+            return self.page(value);
+        }
+        let id = if kind == "summary" {
+            ""
+        } else {
+            text(&value, "id")?
+        };
+        if matches!(kind, "workflow" | "task" | "source" | "logs" | "provenance")
+            && !identity::is_event_id("command", id)
+        {
+            return Err(Error("INVALID_QUERY"));
+        }
+        let snapshot = Snapshot::open(self.workspace, self.profile)?;
+        let data = match kind {
+            "summary" => snapshot.summary()?,
+            "workflow" => snapshot.workflow_outcome(id)?.unwrap_or(Value::Null),
+            "task" => snapshot.task_completion(id)?.unwrap_or(Value::Null),
+            "source" => snapshot.source_outcome(id)?.unwrap_or(Value::Null),
+            "logs" => snapshot.task_logs(id)?,
+            "provenance" => snapshot.blueprint_provenance(id)?,
+            "retention" => serde_json::to_value(snapshot.deletion_preview(id)?)
+                .map_err(|_| Error("INVALID_QUERY"))?,
+            "capture" => snapshot.blob_availability(id)?,
+            _ => return Err(Error("UNSUPPORTED_QUERY")),
+        };
+        Ok(Reply::Json(json!({"data":data})))
+    }
+    fn page(&mut self, mut query: Value) -> Result<Reply, Error> {
+        let workflow = text(&query, "workflow")?.to_owned();
+        let section = text(&query, "section")?.to_owned();
+        if !identity::is_event_id("command", &workflow)
+            || !["tasks", "records", "payloads", "plan", "history"].contains(&section.as_str())
+        {
+            return Err(Error("INVALID_QUERY"));
+        }
+        let limit = query["limit"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(Error("INVALID_QUERY"))?;
+        if limit == 0 || limit > self.profile.query_rows.min(self.profile.limit("ui_rows")?) {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        let token = query["cursor"].take();
+        let prior = if token.is_null() {
+            None
+        } else {
+            let token = token.as_str().ok_or(Error("INVALID_QUERY"))?;
+            let cursor = self.cursor.as_ref().ok_or(Error("STALE_CURSOR"))?;
+            if cursor.token != token || cursor.query != query || Instant::now() >= cursor.expires {
+                return Err(Error("STALE_CURSOR"));
+            }
+            Some(cursor)
+        };
+        let snapshot = Snapshot::open(self.workspace, self.profile)?;
+        let summary = snapshot.summary()?;
+        let context = json!({"workspace_id":summary["workspace_id"],"incarnation":summary["incarnation"],
+            "read_cut":summary["read_cut"],"profile_id":summary["profile_id"]});
+        if prior.is_some_and(|cursor| cursor.context != context) {
+            return Err(Error("STALE_CURSOR"));
+        }
+        let offset = prior.map_or(0, |cursor| cursor.offset);
+        let expires = prior.map_or(
+            Instant::now()
+                + Duration::from_millis(self.profile.limit("reader_lifetime_ms")? as u64),
+            |cursor| cursor.expires,
+        );
+        let archive = snapshot.archive_workflow(&workflow, false, false)?;
+        let view = archive.view();
+        // Native inventory is already bounded by aggregate query_bytes/rows and
+        // native proof work. This is presentation paging, not a scalable SQL page.
+        let rows: Vec<Value> = match section.as_str() {
+            "tasks" | "records" => view[&section]
+                .as_object()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .iter()
+                .map(|(id, data)| json!({"id":id,"detail":data}))
+                .collect(),
+            "payloads" => view["payloads"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .clone(),
+            "plan" => vec![json!({"id":"initial","detail":view["initial"]})],
+            "history" => vec![json!({"id":"terminal","detail":view["terminal"]})],
+            _ => return Err(Error("INVALID_QUERY")),
+        };
+        let total = rows.len();
+        if offset > total {
+            return Err(Error("STALE_CURSOR"));
+        }
+        let end = offset.saturating_add(limit).min(total);
+        let next = if end < total {
+            Some(random_capability()?)
+        } else {
+            None
+        };
+        let data = json!({"context":context,"section":section,"rows":rows.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),
+            "total":total,"next_cursor":next,"scope":"ordinary-workflow/1","paging":"bounded-native-inventory"});
+        identity::canonical_size(
+            &data,
+            flow_model::Limits {
+                bytes: self.profile.query_bytes,
+                ..self.profile.limits
+            },
+        )?;
+        self.cursor = next.map(|token| Cursor {
+            token,
+            query,
+            context,
+            offset: end,
+            expires,
+        });
+        Ok(Reply::Json(data))
+    }
+}

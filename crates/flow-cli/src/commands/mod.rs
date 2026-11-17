@@ -8,6 +8,8 @@ mod frontend;
 mod init;
 mod publication;
 mod source;
+#[cfg(target_os = "linux")]
+mod serve;
 use flow_model::{Error, command, identity, json, value};
 use serde_json::{Value, json as object};
 use std::{ffi::OsString, fs::File, path::PathBuf};
@@ -23,6 +25,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("version" | "--version") => "version",
         Some("capabilities") => "capabilities",
         Some("inspect") => "inspect",
+        Some("serve") => "serve",
         Some("identity") => "identity",
         Some("value") => "value",
         Some("identifiers") => "identifiers",
@@ -44,6 +47,10 @@ pub fn operation(args: &[OsString]) -> &'static str {
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    #[cfg(target_os = "linux")]
+    if operation == "serve" {
+        return serve::execute(&args[1..]);
+    }
     if operation == "archive" {
         return archive::execute(&args[1..]);
     }
