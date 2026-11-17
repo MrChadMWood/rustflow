@@ -2166,13 +2166,13 @@ pub(super) mod completed_owner_witness {
                         observation.history_cut = cut;
                         observation.current_prefix = current;
                         if let Some(receipt) = receipt {
-                            observation.owner_pointer = receipt as *const Value as usize;
-                            observation.owner_sequence = receipt["committed_sequence"]
-                                .as_str()
-                                .unwrap()
-                                .parse()
-                                .unwrap();
-                            assert_eq!(receipt["command_id"], id);
+                            observation.owner_pointer = receipt.backing_identity();
+                            observation.owner_sequence = receipt.sequence();
+                            assert_eq!(
+                                receipt.view().member("command_id").unwrap().unwrap()
+                                    .text(Error("CORRUPT_STORE")).unwrap(),
+                                id
+                            );
                         }
                     });
                 }
@@ -2392,6 +2392,60 @@ pub(super) fn memo_shared(
     })
 }
 
+fn prepared_frame(state: &Arc<State>, name: &str) -> Result<CompletionFrame, Error> {
+    // Share the same proof stack for owned and raw completion readers. Only the
+    // native completion-frame exception can enter a waiting completion proof.
+    let nested_completion = if let Some(id) = name.strip_prefix("completion:") {
+        state
+            .frames
+            .lock()
+            .map_err(|_| Error("CORRUPT_STORE"))?
+            .is_reading(id)
+    } else {
+        false
+    };
+    let mut proofs = state.proofs.lock().map_err(|_| Error("CORRUPT_STORE"))?;
+    if let Err(error) = proofs.enter(name, nested_completion, state.depth) {
+        if error == Error("RESOURCE_LIMIT") {
+            state.stopped.store(1, Ordering::Relaxed);
+        }
+        return Err(error);
+    }
+    drop(proofs);
+    Ok(CompletionFrame {
+        state: Some(Arc::clone(state)),
+        id: name.to_owned(),
+        proof: true,
+    })
+}
+
+/// The existing cohort route never caches immutable rows as current authority.
+/// Permit a raw DATA return through that same route without forcing ReadValue
+/// hydration merely to pass through the ordinary owned memo interface.
+pub(super) fn cohort_prepared<T>(
+    connection: &Connection,
+    name: &str,
+    load: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let state = active(connection).ok_or(Error("INVALID_READ_OPERATION"))?;
+    state.step(1)?;
+    if !state.cohort_bound.load(Ordering::Relaxed) {
+        return Err(Error("INVALID_READ_OPERATION"));
+    }
+    if state
+        .memo_changes
+        .swap(connection.total_changes(), Ordering::Relaxed)
+        != connection.total_changes()
+    {
+        clear_context_cache(&state);
+    }
+    let _context = cohort_context(connection)?;
+    let _frame = prepared_frame(&state, name)?;
+    let result = load()?;
+    state.check()?;
+    Ok(result)
+}
+
 pub(super) fn memo_prepared(
     connection: &Connection,
     name: &str,
@@ -2443,31 +2497,7 @@ pub(super) fn memo_prepared(
             }));
         }
     }
-    {
-        // Only the already-qualified nested completion frame can enter its
-        // waiting proof. Arbitrary memo callers cannot borrow that exception.
-        let nested_completion = if let Some(id) = name.strip_prefix("completion:") {
-            state
-                .frames
-                .lock()
-                .map_err(|_| Error("CORRUPT_STORE"))?
-                .is_reading(id)
-        } else {
-            false
-        };
-        let mut proofs = state.proofs.lock().map_err(|_| Error("CORRUPT_STORE"))?;
-        if let Err(error) = proofs.enter(name, nested_completion, state.depth) {
-            if error == Error("RESOURCE_LIMIT") {
-                state.stopped.store(1, Ordering::Relaxed);
-            }
-            return Err(error);
-        }
-    }
-    let _frame = CompletionFrame {
-        state: Some(Arc::clone(&state)),
-        id: name.to_owned(),
-        proof: true,
-    };
+    let _frame = prepared_frame(&state, name)?;
     let mut result = load()?;
     state.check()?;
     if let Some(value) = &mut result {

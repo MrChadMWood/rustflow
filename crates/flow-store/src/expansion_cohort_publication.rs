@@ -1696,7 +1696,7 @@ impl CohortContext {
     pub(in crate::workspace) fn observe_last_completion(
         &self,
         id: &str,
-        observe: impl FnOnce(&str, i64, bool, Option<&Value>),
+        observe: impl FnOnce(&str, i64, bool, Option<&task_completions::CompletionData>),
     ) {
         if let Some(history) = self.histories.last() {
             history.observe_completion(id, |workflow, cut, receipt| {

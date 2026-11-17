@@ -12,11 +12,11 @@ pub(in crate::workspace) struct ValidatedHistory {
     segment: Option<invocation_segments::Segment>,
 }
 
-// The capacity result belongs to this exact immutable owner. An ancestor can
-// lend the pair, but origin/sequence checks still establish native admissibility.
-// Every descendant reserves the full tree again, not a discounted shared bound.
+// The raw/compatibility reservation belongs to this exact immutable owner. An
+// ancestor can lend the pair, but fresh sequence/origin checks remain required.
+// Descendants conservatively reserve the full component again.
 struct CompletionEntry {
-    data: read_operation::CompactPlainReadData,
+    data: task_completions::CompletionData,
     tree_bytes: usize,
 }
 
@@ -40,10 +40,13 @@ impl ValidatedHistory {
     pub(in crate::workspace) fn observe_completion(
         &self,
         id: &str,
-        observe: impl FnOnce(&str, i64, Option<&Value>),
+        observe: impl FnOnce(&str, i64, Option<&task_completions::CompletionData>),
     ) {
-        observe(&self.workflow, self.evidence_cut, self.completions.get(id)
-            .and_then(Option::as_ref).map(|entry| entry.data.value()));
+        observe(
+            &self.workflow,
+            self.evidence_cut,
+            self.completions.get(id).and_then(Option::as_ref).map(|entry| &entry.data),
+        );
     }
 
     pub(in crate::workspace) fn load(
@@ -130,9 +133,9 @@ impl ValidatedHistory {
             let (receipt, tree_bytes) =
                 if let Some(sequence) = completion_sequences(c, id, evidence_cut)?.0 {
                     if let Some(receipt) = dependencies.completion(id, evidence_cut)? {
-                        (Some(receipt.data.shared_read_value()), receipt.tree_bytes)
+                        (Some(receipt.data.clone()), receipt.tree_bytes)
                     } else {
-                        let receipt = task_completions::read_for_history(
+                        let receipt = task_completions::read_data_for_history(
                             c,
                             p,
                             id,
@@ -141,8 +144,8 @@ impl ValidatedHistory {
                             sequence,
                         )?;
                         let tree_bytes = receipt
-                            .as_deref()
-                            .map(|value| retained_value_bytes(c, p, value, 0))
+                            .as_ref()
+                            .map(task_completions::CompletionData::retained_bytes)
                             .transpose()?
                             .unwrap_or(0);
                         (receipt, tree_bytes)
@@ -151,10 +154,7 @@ impl ValidatedHistory {
                     (None, 0)
                 };
             history.retain(c, p, id, tree_bytes, RetainedEntry::Completion)?;
-            let receipt = receipt
-                .map(read_operation::CompactPlainReadData::from_read_value)
-                .transpose()?
-                .map(|data| CompletionEntry { data, tree_bytes });
+            let receipt = receipt.map(|data| CompletionEntry { data, tree_bytes });
             if history.completions.insert(id.to_owned(), receipt).is_some() {
                 return Err(Error("CORRUPT_STORE"));
             }
@@ -268,7 +268,7 @@ impl ValidatedHistory {
     ) -> Result<Option<read_operation::ReadValue>, Error> {
         let receipt = self.completion_data(c, p, id)?;
         read_operation::step(c, std::mem::size_of::<read_operation::ReadValue>())?;
-        Ok(receipt.map(read_operation::CompactPlainReadData::shared_read_value))
+        receipt.map(|data| data.shared_read_value(c)).transpose()
     }
     pub(in crate::workspace) fn completion_ref(
         &self,
@@ -276,9 +276,9 @@ impl ValidatedHistory {
         p: &OperationalProfile,
         id: &str,
     ) -> Result<Option<&Value>, Error> {
-        Ok(self
-            .completion_data(c, p, id)?
-            .map(read_operation::CompactPlainReadData::value))
+        self.completion_data(c, p, id)?
+            .map(|data| data.value(c))
+            .transpose()
     }
 
     fn completion_data(
@@ -286,7 +286,7 @@ impl ValidatedHistory {
         c: &Connection,
         p: &OperationalProfile,
         id: &str,
-    ) -> Result<Option<&read_operation::CompactPlainReadData>, Error> {
+    ) -> Result<Option<&task_completions::CompletionData>, Error> {
         self.origin.check_profile(c, p)?;
         read_operation::step(c, id.len() + std::mem::size_of::<&Value>())?;
         self.completions
@@ -432,10 +432,7 @@ impl HistoryDependencies<'_> {
                 id.len() + std::mem::size_of::<read_operation::ReadValue>(),
             )?;
             if let Some(Some(receipt)) = history.completions.get(id) {
-                let sequence = receipt.data.value()["committed_sequence"]
-                    .as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .ok_or(Error("CORRUPT_STORE"))?;
+                let sequence = receipt.data.sequence();
                 if sequence <= self.cut && sequence <= cut {
                     return Ok(Some(receipt));
                 }
@@ -565,17 +562,14 @@ mod controls {
         ] {
             let tree_bytes = retained_value_bytes(&c, &p, &value, 0).unwrap();
             let bytes = canonical(&value, &p).unwrap().len();
-            let entry = CompletionEntry {
-                data: read_operation::CompactPlainReadData::from_read_value(
-                    read_operation::ReadValue::with_size_bound(value, bytes),
-                )
-                .unwrap(),
-                tree_bytes,
-            };
-            let shared = entry.data.shared_read_value();
-            assert!(std::ptr::eq(entry.data.value(), &*shared));
+            let data = read_operation::CompactPlainReadData::from_read_value(
+                read_operation::ReadValue::with_size_bound(value, bytes),
+            )
+            .unwrap();
+            let shared = data.shared_read_value();
+            assert!(std::ptr::eq(data.value(), &*shared));
             assert_eq!(
-                entry.tree_bytes,
+                tree_bytes,
                 retained_value_bytes(&c, &p, &shared, 0).unwrap()
             );
             assert_eq!(
@@ -669,8 +663,8 @@ mod controls {
                     &[history.clone()],
                     |dependencies| {
                         let inherited_entry = dependencies.completion(id, cut)?.unwrap();
-                        let inherited = inherited_entry.data.shared_read_value();
-                        assert!(std::ptr::eq(&*inherited, entry.data.value()));
+                        let inherited = inherited_entry.data.shared_read_value(&c)?;
+                        assert!(std::ptr::eq(&*inherited, entry.data.value(&c)?));
                         assert_eq!(inherited_entry.tree_bytes, entry.tree_bytes);
                         assert_eq!(inherited.encoded_bytes()?, owned.encoded_bytes()?);
                         assert!(dependencies.completion(id, 1)?.is_none());
