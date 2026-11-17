@@ -52,6 +52,7 @@ pub(super) fn command_reserved(
     p: &OperationalProfile,
     id: &str,
 ) -> Result<bool, Error> {
+    valid_intent(id)?;
     // Initialization reserves its first receipt before the singleton exists.
     // That genuinely empty cut has no saved-plan authority to consume.
     let cut = c
@@ -61,6 +62,18 @@ pub(super) fn command_reserved(
             |r| r.get(0),
         )
         .map_err(db_error)?;
+    if cut == 0 {
+        return Ok(false);
+    }
+    // A default workspace cannot create a native saved reservation. Authenticate
+    // that immutable capability boundary rather than rescan all historical user
+    // metadata on every ordinary task/launch namespace check. Capable workspaces
+    // retain the full independent fact/receipt/projection proof below. Explicit
+    // saved-plan reads and retention inventories never take this namespace-only
+    // shortcut, and a saved request still requires its exact native binding.
+    if !expansion_families::capability(c, p, crate::storage_format::SAVED_WORKFLOW_PLANS)? {
+        return Ok(false);
+    }
     Ok(read(c, p, id, cut)?.is_some())
 }
 

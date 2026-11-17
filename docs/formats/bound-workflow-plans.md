@@ -118,6 +118,12 @@ requires retention/deletion. Prior readers refuse the unknown required capabilit
 before writer admission, while ordinary new/default stores remain readable. There
 is no in-place header upgrade. The separate saved-plan receipt schemas use the
 current authenticated central records schema without changing its JSON meaning.
+Ordinary command namespace checks authenticate the immutable native capability
+boundary: default stores cannot create saved reservations. Opted-in stores still
+authenticate every saved fact/receipt/projection witness. This avoids rescanning
+all historical ordinary metadata for each task/launch reservation; passive saved
+lookup and retention inventory retain their independent witness checks in both
+modes. It grants no exception for consuming a saved command on a capable store.
 
 Future identity descriptors must join exact captured code/environment and fresh
 validator-subject comparisons; current legacy IDs are unchanged, not frozen.
