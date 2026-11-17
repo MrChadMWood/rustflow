@@ -203,6 +203,22 @@ fn saved_plan_independent_witnesses_and_sole_historical_root() {
             "DELETE FROM facts WHERE sequence=?2; DELETE FROM intents WHERE intent_id=?1",
         ),
         (
+            "projection_only_invalid",
+            "DELETE FROM facts WHERE sequence=?2; DELETE FROM intents WHERE intent_id=?1; UPDATE read_projection_versions SET body=CAST('invalid-json' AS BLOB) WHERE entity_key=?1",
+        ),
+        (
+            "projection_only_oversized",
+            "DELETE FROM facts WHERE sequence=?2; DELETE FROM intents WHERE intent_id=?1; UPDATE read_projection_versions SET body=zeroblob(?3) WHERE entity_key=?1",
+        ),
+        (
+            "receipt_only_invalid",
+            "DELETE FROM facts WHERE sequence=?2; DELETE FROM read_projection_versions WHERE entity_key=?1; UPDATE intents SET receipt_body=CAST('invalid-json' AS BLOB) WHERE intent_id=?1",
+        ),
+        (
+            "receipt_only_oversized",
+            "DELETE FROM facts WHERE sequence=?2; DELETE FROM read_projection_versions WHERE entity_key=?1; UPDATE intents SET receipt_body=zeroblob(?3) WHERE intent_id=?1",
+        ),
+        (
             "receipt_only",
             "DELETE FROM facts WHERE sequence=?2; DELETE FROM read_projection_versions WHERE entity_key=?1",
         ),
@@ -225,6 +241,13 @@ fn saved_plan_independent_witnesses_and_sole_historical_root() {
             }
             if statement.contains("?2") {
                 q.raw_bind_parameter(2, sequence).unwrap();
+            }
+            if statement.contains("?3") {
+                q.raw_bind_parameter(
+                    3,
+                    i64::try_from(p.limits.bytes.checked_add(1).unwrap()).unwrap(),
+                )
+                .unwrap();
             }
             q.raw_execute().unwrap();
         }

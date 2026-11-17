@@ -25,20 +25,24 @@ pub(super) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Erro
 }
 
 // Each lane is independently discoverable. CASE bounds SQLite JSON inspection
-// before parsing; malformed/oversized save receipts produce an invalid witness,
-// never an empty inventory. No new operation or allowance is started here.
+// before parsing; malformed/oversized save receipts or metadata produce an
+// invalid witness, never an empty inventory. Every extraction is guarded even
+// if SQLite pushes a consumer's workflow predicate into a UNION lane.
+// No new operation or allowance is started here.
 fn witnesses(p: &OperationalProfile) -> String {
     format!(
         "SELECT 0 AS lane,entity_id AS key,entity_id AS workflow,sequence FROM facts \
          WHERE kind='WORKFLOW_PLAN_SAVED' AND sequence<=?2 \
          UNION ALL SELECT 1,intent_id,CASE WHEN length(receipt_body)<={limit} \
-         AND json_valid(CAST(receipt_body AS TEXT)) THEN \
-         coalesce(json_extract(CAST(receipt_body AS TEXT),'$.command.command_id'),'!') ELSE '!' END,committed_sequence \
+         THEN CASE WHEN json_valid(CAST(receipt_body AS TEXT)) THEN \
+         coalesce(json_extract(CAST(receipt_body AS TEXT),'$.command.command_id'),'!') ELSE '!' END ELSE '!' END,committed_sequence \
          FROM intents WHERE operation='save_workflow_plan' AND committed_sequence<=?2 \
-         UNION ALL SELECT 2,entity_key,coalesce(json_extract(CAST(body AS TEXT),'$.command.command_id'),'!'),valid_from \
+         UNION ALL SELECT 2,entity_key,CASE WHEN length(body)<={limit} THEN \
+         CASE WHEN json_valid(CAST(body AS TEXT)) THEN coalesce(json_extract(CAST(body AS TEXT),'$.command.command_id'),'!') ELSE '!' END ELSE '!' END,valid_from \
          FROM read_projection_versions WHERE valid_from<=?2 AND CASE \
-         WHEN length(body)<={limit} AND json_valid(CAST(body AS TEXT)) THEN \
-         json_extract(CAST(body AS TEXT),'$.readiness_policy.payload.kind')='SAVED_WORKFLOW_READINESS_V1' ELSE 0 END",
+         WHEN length(body)<={limit} THEN CASE WHEN json_valid(CAST(body AS TEXT)) THEN \
+         json_extract(CAST(body AS TEXT),'$.readiness_policy.payload.kind')='SAVED_WORKFLOW_READINESS_V1' \
+         ELSE projection_name='metadata' END ELSE projection_name='metadata' END",
         limit = p.limits.bytes,
     )
 }
