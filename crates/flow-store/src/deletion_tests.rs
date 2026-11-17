@@ -16,6 +16,10 @@ fn profile() -> OperationalProfile {
 }
 
 fn fresh(p: &OperationalProfile, successor: bool) -> PathBuf {
+    fresh_contracts(p, successor, false)
+}
+
+fn fresh_contracts(p: &OperationalProfile, successor: bool, effects: bool) -> PathBuf {
     let path = PathBuf::from("/tmp/opencode").join(format!(
         "retention-fixture-{}",
         event_id("command").unwrap()
@@ -25,6 +29,10 @@ fn fresh(p: &OperationalProfile, successor: bool) -> PathBuf {
         // Fresh initialization only: never amend an existing workspace header.
         init.request["record_contracts"]["required_contracts"]
             [crate::storage_format::RETENTION_DELETION] = object!(1);
+        if effects {
+            init.request["record_contracts"]["required_contracts"]
+                [crate::storage_format::EXTERNAL_EFFECTS] = object!(1);
+        }
         let contracts = crate::storage_format::digest(&init.request["record_contracts"]).unwrap();
         init.request["record_contracts_digest"] = contracts.clone().into();
         let semantic = object!({"operation":"init","profile_id":p.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest().unwrap(),"record_contracts_digest":contracts});
@@ -264,7 +272,11 @@ fn retention_deletion_initializer_for_native_journey() {
         return;
     };
     let p = flow_model::profile::parse(&std::fs::read(profile_path).unwrap(), true).unwrap();
-    let path = fresh(&p, true);
+    let path = fresh_contracts(
+        &p,
+        true,
+        std::env::var("RF_RETENTION_INIT_EFFECTS").as_deref() == Ok("1"),
+    );
     println!("RETENTION_FRESH_ROOT {}", path.display());
 }
 
