@@ -100,7 +100,9 @@ pub(super) fn retain(
     }
     if input["arm_after_pause"] == true {
         if let Err(error) = store.arm_external_effect(&admitted) {
-            return Ok(json!({"gate":"native_effect_arm","error":error.0,"admission":admitted.receipt()}));
+            return Ok(
+                json!({"gate":"native_effect_arm","error":error.0,"admission":admitted.receipt()}),
+            );
         }
     }
     let permit = match store.permit_launch(&launch) {
