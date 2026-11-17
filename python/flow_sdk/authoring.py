@@ -239,7 +239,7 @@ class TaskRef:
         self._identity = graph._call_tokens.get(path)
         self._symbolic = False
         if hasattr(graph, "_blueprint_references"):
-            graph._blueprint_references.append(self)
+            graph._blueprint_track(self)
 
     def _validate(self):
         if self._symbolic:
@@ -273,17 +273,19 @@ class TaskRef:
         return self
 
     def _control(self, other, reverse=False):
+        self._validate()
+        refs = other if type(other) in (list, tuple) else (other,)
         active = _active.get()
+        graph = active if hasattr(active, "_blueprint_reference") else self._dag
+        # Keep the ordinary cardinality gate before endpoint/type processing and
+        # before any transaction-owned adaptation list or reference copies.
+        _require(len(refs) + len(graph._edges) <= graph._budget.edges, _LIMIT)
         if hasattr(active, "_blueprint_reference"):
-            refs = other if type(other) in (list, tuple) else (other,)
             _require(all(isinstance(ref, (TaskRef, TaskGroupRef)) for ref in refs))
             if self._dag is not active or any(ref._dag is not active for ref in refs):
                 return active._blueprint_reference(self)._control(
-                    [active._blueprint_reference(ref) for ref in refs], reverse
+                    active._blueprint_reference_batch(refs), reverse
                 )
-        self._validate()
-        refs = other if type(other) in (list, tuple) else (other,)
-        _require(len(refs) + len(self._dag._edges) <= self._dag._budget.edges, _LIMIT)
         _require(
             all(
                 isinstance(ref, (TaskRef, TaskGroupRef)) and ref._dag is self._dag
@@ -340,7 +342,7 @@ class TaskGroupRef:
         self._members = ()
         self._closed = False
         if hasattr(graph, "_blueprint_references"):
-            graph._blueprint_references.append(self)
+            graph._blueprint_track(self)
 
     @property
     def member_paths(self):
@@ -2560,18 +2562,20 @@ def TaskGroup(group_id):
     _require(sum(map(len, parts)) + len(parts) - 1 <= 1024, _LIMIT)
     path = "/".join(parts)
     _require(path not in graph._groups)
-    graph._groups.add(path)
     reference = TaskGroupRef(graph, path)
+    graph._groups.add(path)
     start = len(graph._calls)
     previous, graph._group = graph._group, parts
     try:
         yield reference
     finally:
-        reference._members = tuple(
-            TaskRef(graph, member) for member, _, _ in graph._calls[start:]
-        )
-        reference._closed = True
-        graph._group = previous
+        try:
+            reference._members = tuple(
+                TaskRef(graph, member) for member, _, _ in graph._calls[start:]
+            )
+            reference._closed = True
+        finally:
+            graph._group = previous
 
 
 def dag(function=None, *, dag_id=None):

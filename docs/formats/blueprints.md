@@ -106,6 +106,14 @@ again from the same invocation balance. Installation separately admits its state
 reference and observer-map copying before allocation or public mutation. These
 conservative graph-copy units supplement the literal traversal/copy units; exact
 fit tests include both. They are not a byte/RSS or whole-process-memory claim.
+Reference tracking also admits one unit before each retained handle entry,
+including output/mapped/collection selectors and group members. Ancestor-reference
+adaptation admits one unit before each shallow handle copy; temporary adaptation
+collections admit their header and slots before allocation. The control-edge
+cardinality check precedes adaptation. Task-call argument adaptation admits its
+dictionary header/entries; input-subject validation uses the original reference
+without copying. These costs use the same invocation balance and are not refunded
+by caught failures. Strong tracking preserves valid escaped-handle rebinding.
 Native proof-shape and path-depth validation are separate
 bounded checks. These are scoped bounds, not a whole-process memory measurement.
 

@@ -131,20 +131,38 @@ class _ExpansionGraph(a.DAG):
         self._blueprint_parent = parent
         self._blueprint_references = []
 
-    def _blueprint_reference(self, reference):
+    def _blueprint_track(self, reference):
+        # Public selectors may create arbitrarily many handles without tasks.
+        # Keep escaped handles strongly reachable for rebinding, but admit every
+        # retained entry before growth, even when expansion later fails.
+        _charge(1)
+        self._blueprint_references.append(reference)
+
+    def _blueprint_check_reference(self, reference):
         owner = self
         while reference._dag is not owner:
             owner = getattr(owner, "_blueprint_parent", None)
             a._require(owner is not None, "BLUEPRINT_INPUT_MISMATCH")
         reference._validate()
+
+    def _blueprint_reference(self, reference):
+        self._blueprint_check_reference(reference)
         if reference._dag is self:
             return reference
+        _charge(1)
         adapted = copy.copy(reference)
         adapted._dag = self
         adapted._validate()
         return adapted
 
+    def _blueprint_reference_batch(self, references):
+        # A collection header and each slot, then each ancestor copy is admitted
+        # centrally by _blueprint_reference. No per-input/nested fresh allowance.
+        _charge(1 + len(references))
+        return [self._blueprint_reference(reference) for reference in references]
+
     def _call(self, declaration, arguments):
+        _charge(1 + len(arguments))
         return super()._call(
             declaration,
             {
@@ -618,7 +636,8 @@ class Registry:
     @staticmethod
     def _input(value, graph, budget):
         if isinstance(value, a.OutputRef):
-            graph._blueprint_reference(value)
+            # Subject validation needs identity, not an ephemeral adapted copy.
+            graph._blueprint_check_reference(value)
             _charge(1)
             return dict(
                 kind="output", task_path=value.task_path, output_name=value.output_name
