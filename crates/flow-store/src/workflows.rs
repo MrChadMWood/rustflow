@@ -2411,6 +2411,13 @@ fn completion_header(
         }
     }
     let frontier = classified_frontier(c, p, value, completed.iter(), &classifications)?;
+    let branch_decisions = workflow_branches::completion_decisions(
+        c,
+        p,
+        value,
+        sequence,
+        authority.map(|a| a.evidence_cut()),
+    )?;
     if !frontier.ready().is_empty()
         || completed
             .len()
@@ -2451,30 +2458,8 @@ fn completion_header(
     }
     let (_, blocked) = frontier.into_parts();
     result["blocked_tasks"] = Value::Array(blocked.into_iter().map(Value::String).collect());
-    if !branch_states.is_empty()
-        || value["construction"]["definition"]["payload"]["tasks"]
-            .as_array()
-            .is_some_and(|tasks| {
-                tasks
-                    .iter()
-                    .any(|task| !task["branch_contract_id"].is_null())
-            })
-    {
-        let decisions = workflow_branches::decisions(c, p, value)?;
-        for decision in decisions.values() {
-            let last = decision["committed_sequence"]
-                .as_str()
-                .and_then(|s| s.parse::<i64>().ok())
-                .and_then(|n| n.checked_add(decision["skipped"].as_array()?.len() as i64))
-                .ok_or(Error("CORRUPT_STORE"))?;
-            if last >= sequence
-                || authority.is_some_and(|authority| last > authority.evidence_cut())
-            {
-                return Err(Error("CORRUPT_STORE"));
-            }
-        }
-        result["branch_decisions"] =
-            serde_json::to_value(decisions).map_err(|_| Error("CORRUPT_STORE"))?;
+    if let Some(decisions) = branch_decisions {
+        result["branch_decisions"] = decisions;
     }
     drop(classifications);
     if !canceled.is_empty() {

@@ -44,6 +44,7 @@ pub struct PythonWorkflow<'a, 'p> {
     reused_group: bool,
     expansion_scheduling: bool,
     declared_activation_pending: bool,
+    branches_declared: bool,
     grants: crate::secrets::EnvironmentGrants,
     in_flight: BTreeMap<String, Flight>,
     stop: Arc<AtomicBool>,
@@ -90,6 +91,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         let resumed = replay.is_none() && store.workflow_execution_resumed(command)?;
         let mut reused_group = false;
         let mut declared_activation_pending = false;
+        let mut branches_declared = false;
         if replay.is_none() {
             let observed = python_builder::environment_record(interpreter, profile)?;
             let construction = store.review_workflow(command)?;
@@ -119,6 +121,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                 if !selected.contains(task["path"].as_str().ok_or(Error("INVALID_RECORD"))?) {
                     continue;
                 }
+                branches_declared |= flow_model::workflow_branches::selector(task)?;
                 let references = flow_model::binding::secret_references(task, profile.limits)?;
                 grants.check(&references)?;
                 if !resumed {
@@ -155,6 +158,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
             reused_group,
             expansion_scheduling,
             declared_activation_pending,
+            branches_declared,
             grants,
             in_flight: BTreeMap::new(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -351,6 +355,12 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
     /// Commit completed ordinary selector decisions without dispatching work.
     /// Useful at a finite controller checkpoint; the Store retains all authority.
     pub fn resolve_branches(&mut self) -> Result<(), Error> {
+        // Immutable definition hint only; native decisions still authenticate
+        // fresh completion/provenance and ownership. Ordinary workflows incur
+        // no extra Store operation or history reconstruction.
+        if !self.branches_declared {
+            return Ok(());
+        }
         self.store.resolve_workflow_branches(
             self.command["command_id"]
                 .as_str()
@@ -380,7 +390,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                 {
                     self.declared_activation_pending = false;
                 }
-                self.store.resolve_workflow_branches(&id)?;
+                self.resolve_branches()?;
                 let progress = self.store.workflow_progress_view(&id)?;
                 if progress.has_unresolved_tasks() {
                     return Err(Error("WORKFLOW_TASK_UNCERTAIN"));

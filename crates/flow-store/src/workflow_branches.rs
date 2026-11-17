@@ -405,6 +405,50 @@ pub(super) fn classifications(
     Ok(states.into_iter().collect())
 }
 
+/// Finalization cannot bypass an undecided successful selector merely because
+/// another parent has already blocked all its descendants.
+pub(super) fn completion_decisions(
+    c: &Connection,
+    p: &OperationalProfile,
+    initial: &WorkflowInitialView,
+    before: i64,
+    evidence_cut: Option<i64>,
+) -> Result<Option<Value>, Error> {
+    let tasks = initial["construction"]["definition"]["payload"]["tasks"]
+        .as_array()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    if !tasks
+        .iter()
+        .any(|task| !task["branch_contract_id"].is_null())
+    {
+        return Ok(None);
+    }
+    let decisions = decisions(c, p, initial)?;
+    for task in tasks {
+        let path = task["path"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        if model::selector(task)?
+            && initial["task_commands"].get(path).is_some()
+            && !decisions.contains_key(path)
+            && proposal(c, p, initial, path)?.is_some()
+        {
+            return Err(Error("WORKFLOW_BRANCH_DECISION_REQUIRED"));
+        }
+    }
+    for decision in decisions.values() {
+        let last = decision["committed_sequence"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .and_then(|n| n.checked_add(decision["skipped"].as_array()?.len() as i64))
+            .ok_or(Error("CORRUPT_STORE"))?;
+        if last >= before || evidence_cut.is_some_and(|cut| last > cut) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+    }
+    serde_json::to_value(decisions)
+        .map(Some)
+        .map_err(|_| Error("CORRUPT_STORE"))
+}
+
 impl Store<'_> {
     /// Passive, source-free explanations for committed selector decisions.
     pub fn workflow_branch_decisions(&self, workflow: &str) -> Result<Value, Error> {

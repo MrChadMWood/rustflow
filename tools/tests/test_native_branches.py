@@ -251,6 +251,27 @@ def join(): return 3
         self.assertEqual(outcome["tasks"]["join"]["execution"], "SUCCEEDED")
         self.assert_cold(outcome)
 
+    def test_failed_other_parent_cannot_bypass_invalid_undecided_selector_at_finish(self):
+        self.construct(source="""from flow_sdk import DAG, task
+@task
+def a_failed(): raise ValueError('production')
+@task(branch=True)
+def z_selector(): return None
+@task
+def child(): raise AssertionError('must not launch')
+with DAG('invalid_decision') as workflow:
+    [a_failed(), z_selector()] >> child()
+""")
+        self.enable_branches()
+        result = self.run_workflow("finish-after-two-tasks")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("INVALID_BRANCH_SELECTION", result.stdout + result.stderr)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0], 2)
+            self.assertIsNone(connection.execute("SELECT terminal_sequence FROM workflows").fetchone()[0])
+            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind LIKE 'WORKFLOW_BRANCH%'").fetchone()[0], 0)
+        self.passed = True
+
     def test_nested_selector_preserves_shared_outer_join(self):
         self.construct(source="""from flow_sdk import DAG, task
 @task(branch=True)
