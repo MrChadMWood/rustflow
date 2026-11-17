@@ -19,10 +19,13 @@ class SdkHandle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations = []
-        result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle'],
-            cwd=ROOT, env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if result.returncode: raise AssertionError(result.stderr)
-        cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
+        if os.environ.get('RUSTFLOW_SDK_SENDER'):
+            cls.sender = Path(os.environ['RUSTFLOW_SDK_SENDER']).resolve(strict=True)
+        else:
+            result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle'],
+                cwd=ROOT, env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            if result.returncode: raise AssertionError(result.stderr)
+            cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
         cls.receiver = (ROOT/'python/rustflow_worker/sdk_handle.py').read_text()
         cls.interpreter = json.loads((ROOT/'contracts/python-bootstrap-location.json').read_text())['executable']
 
@@ -37,9 +40,42 @@ class SdkHandle(unittest.TestCase):
                 stream.write('\n')
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=ROOT/'target',prefix='sdk-handle-')
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        if os.environ.get('RUSTFLOW_SDK_FIXTURE_ROOT'):
+            self.root = Path(tempfile.mkdtemp(dir=os.environ['RUSTFLOW_SDK_FIXTURE_ROOT'], prefix='sdk-handle-'))
+        else:
+            self.temp = tempfile.TemporaryDirectory(dir=ROOT/'target',prefix='sdk-handle-')
+            self.addCleanup(self.temp.cleanup)
+            self.root = Path(self.temp.name)
+
+    def test_shipped_observations_client_prepare_blueprint_import_signature_parity(self):
+        probe = '''
+import importlib,inspect,json
+surfaces={'observations':['publish_completed_event','publish_empty_list'],
+          'client':['compile_definition','run','declare_asset_alias','declare_external_asset','resolve_asset_binding'],
+          'prepare':['prepare','prepare_yaml'],
+          'blueprint':['prepared_permission','validate_requests','Registry']}
+result={}
+for module,names in surfaces.items():
+    loaded=importlib.import_module('flow_sdk.'+module)
+    result[module]={name:str(inspect.signature(getattr(loaded,name))) for name in names}
+print(json.dumps(result,sort_keys=True))
+'''
+        parent, child = socket.socketpair()
+        self.addCleanup(parent.close)
+        self.addCleanup(child.close)
+        worker = self.child(child, "verified=receive_sdk_handle(connection,description)\nwith load_sdk_handle(verified).install('builder'):\n" +
+                            '\n'.join('    ' + line for line in probe.splitlines()))
+        sender = subprocess.run([str(self.sender)], stdin=parent, capture_output=True, timeout=10,
+                                cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
+        output, error = worker.communicate(timeout=10)
+        self.assertEqual(sender.returncode, 0, sender.stderr)
+        self.assertEqual(worker.returncode, 0, error)
+        installed = subprocess.run([self.interpreter, '-I', '-S', '-c',
+            'import sys;sys.path.insert(0,sys.argv[1]);' + probe, str(ROOT/'python')],
+            capture_output=True, timeout=10)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(json.loads(output), json.loads(installed.stdout))
+        (self.root/'module-signatures.json').write_bytes(output)
 
     def child(self, connection, body):
         code = self.receiver + '''

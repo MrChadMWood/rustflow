@@ -3,6 +3,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -42,9 +43,12 @@ class SdkBundle(unittest.TestCase):
         spec.loader.exec_module(cls.loader)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        if os.environ.get('RUSTFLOW_SDK_FIXTURE_ROOT'):
+            self.root = Path(tempfile.mkdtemp(dir=os.environ['RUSTFLOW_SDK_FIXTURE_ROOT'], prefix='sdk-bundle-'))
+        else:
+            self.temp = tempfile.TemporaryDirectory()
+            self.addCleanup(self.temp.cleanup)
+            self.root = Path(self.temp.name)
         self.marker = self.root / 'loaded'
         self.sources = [('flow_sdk/__init__.py', b'from .authoring import answer\n'),
             ('flow_sdk/authoring.py', ('from pathlib import Path\nPath(' + repr(str(self.marker)) + ').write_text("loaded")\nanswer=42\n' + '#' * 20000).encode())]
@@ -71,6 +75,22 @@ with bundle.install('builder') as sdk:
 assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
 ''')
         self.assertEqual(self.marker.read_text(),'loaded')
+
+    def test_shipped_observations_module_admission_and_changed_bytes_refusal(self):
+        sources = [('flow_sdk/' + path.name, path.read_bytes())
+                   for path in sorted((ROOT/'python/flow_sdk').glob('*.py'))]
+        budget = json.loads((ROOT/'contracts/sdk-bundle-budget.json').read_text())['limits']
+        value = manifest(sources)
+        self.verify(value, sources, budget)
+        index = next(i for i, (name, _) in enumerate(sources) if name == 'flow_sdk/observations.py')
+        for mode in ('changed', 'missing', 'order'):
+            with self.subTest(mode=mode):
+                changed = list(sources)
+                if mode == 'changed': changed[index] = (changed[index][0], b'raise AssertionError("executed")\n')
+                if mode == 'missing': changed.pop(index)
+                if mode == 'order': changed[index], changed[index+1] = changed[index+1], changed[index]
+                with self.assertRaises(ValueError):
+                    self.verify(value, changed, budget)
 
     def test_wrong_version_identity_order_duplicate_length_and_content_refuse_before_code(self):
         original = manifest(self.sources)
