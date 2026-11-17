@@ -490,6 +490,36 @@ fn validate_view(
     remaining_work: &mut usize,
     deadline: Instant,
 ) -> Result<(), Error> {
+    fn spend(left: &mut usize, deadline: Instant, amount: usize) -> Result<(), Error> {
+        if Instant::now() >= deadline {
+            return Err(Error("ARTIFACT_DEADLINE"));
+        }
+        *left = left.checked_sub(amount).ok_or(Error("RESOURCE_LIMIT"))?;
+        Ok(())
+    }
+    fn comparison(value: &Value, left: &mut usize, deadline: Instant) -> Result<(), Error> {
+        spend(left, deadline, 2)?; // This walk plus the subsequent immutable equality.
+        match value {
+            Value::String(text) => spend(left, deadline, text.len())?,
+            Value::Array(items) => {
+                for item in items {
+                    comparison(item, left, deadline)?;
+                }
+            }
+            Value::Object(items) => {
+                for (key, item) in items {
+                    spend(
+                        left,
+                        deadline,
+                        key.len().checked_add(2).ok_or(Error("RESOURCE_LIMIT"))?,
+                    )?;
+                    comparison(item, left, deadline)?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
     charge_tree(view, remaining_work)?;
     exact_fields(
         view.as_object().ok_or(Error("INVALID_ARCHIVE"))?,
@@ -528,7 +558,9 @@ fn validate_view(
             .ok_or(Error("RESOURCE_LIMIT"))?;
         Ok(())
     })?;
-    let capabilities = flow_model::archive::capabilities(view)?;
+    let capabilities = flow_model::archive::capabilities_with_meter(view, &mut |amount| {
+        spend(remaining_work, deadline, amount)
+    })?;
     if view["capabilities"] != capabilities || view["integrity"] != "CHECKSUM_NOT_AUTHENTICITY" {
         return Err(Error("INVALID_ARCHIVE_CAPABILITIES"));
     }
@@ -561,33 +593,15 @@ fn validate_view(
     if records.len() > p.query_rows {
         return Err(Error("RESOURCE_LIMIT"));
     }
-    for (id, record) in records {
-        exact_fields(
-            record.as_object().ok_or(Error("INVALID_ARCHIVE"))?,
-            &["schema_version", "record_type", "record_id", "payload"],
-        )?;
-        let domain = record["record_type"]
-            .as_str()
-            .ok_or(Error("INVALID_ARCHIVE"))?;
-        if record["schema_version"] != 1 || record["record_id"] != *id {
-            return Err(Error("INVALID_ARCHIVE"));
-        }
-        if id.contains(":sha256:")
-            && identity::content_id(domain, &record["payload"], p.limits)? != *id
-        {
-            return Err(Error("ARCHIVE_INTEGRITY"));
-        }
-        match domain {
-            "definition" => flow_model::definition::validate(record, p.limits)?,
-            "environment" => flow_model::environment::validate(record, p.limits)?,
-            "source_snapshot" => flow_model::source::validate_snapshot(record, p.limits)?,
-            "source_map" => flow_model::source::validate_map(record, p.limits)?,
-            "result" | "profile" | "policy" | "candidate" | "acceptance" | "run" | "attempt"
-            | "segment" | "plan" | "fingerprint" => (),
-            _ => return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
-        }
-    }
-    fn embedded(value: &Value, records: &serde_json::Map<String, Value>) -> Result<(), Error> {
+    // The same immutable records have just passed portable closed grammar,
+    // identity and domain validation under the shared invocation meter.
+    fn embedded(
+        value: &Value,
+        records: &serde_json::Map<String, Value>,
+        left: &mut usize,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        spend(left, deadline, 1)?;
         match value {
             Value::Object(map) => {
                 // Tagged application values are DATA, not record envelopes.
@@ -595,17 +609,27 @@ fn validate_view(
                     return Ok(());
                 }
                 if let Some(id) = map.get("record_id").and_then(Value::as_str) {
+                    spend(
+                        left,
+                        deadline,
+                        (id.len() + 1)
+                            .checked_mul(records.len() + 1)
+                            .ok_or(Error("RESOURCE_LIMIT"))?,
+                    )?;
+                    if map.contains_key("record_type") {
+                        comparison(value, left, deadline)?;
+                    }
                     if map.contains_key("record_type") && records.get(id) != Some(value) {
                         return Err(Error("ARCHIVE_INTEGRITY"));
                     }
                 }
                 for value in map.values() {
-                    embedded(value, records)?;
+                    embedded(value, records, left, deadline)?;
                 }
             }
             Value::Array(values) => {
                 for value in values {
-                    embedded(value, records)?;
+                    embedded(value, records, left, deadline)?;
                 }
             }
             _ => (),
@@ -613,19 +637,7 @@ fn validate_view(
         Ok(())
     }
     for key in ["initial", "tasks", "terminal"] {
-        embedded(&view[key], records)?;
-    }
-    let tasks = view["tasks"].as_object().ok_or(Error("INVALID_ARCHIVE"))?;
-    let commands = view["initial"]["task_commands"]
-        .as_object()
-        .ok_or(Error("INVALID_ARCHIVE"))?;
-    for (path, receipt) in tasks {
-        if commands.get(path) != receipt.get("command_id") {
-            return Err(Error("ARCHIVE_INTEGRITY"));
-        }
-    }
-    if !view["terminal"].is_null() && view["terminal"]["tasks"] != view["tasks"] {
-        return Err(Error("ARCHIVE_INTEGRITY"));
+        embedded(&view[key], records, remaining_work, deadline)?;
     }
     let profile = records
         .get(&p.profile_id)
@@ -637,10 +649,12 @@ fn validate_view(
         value: &Value,
         records: &serde_json::Map<String, Value>,
         left: &mut usize,
+        deadline: Instant,
     ) -> Result<(), Error> {
-        *left = left.checked_sub(1).ok_or(Error("RESOURCE_LIMIT"))?;
+        spend(left, deadline, 1)?;
         match value {
             Value::String(text) => {
+                spend(left, deadline, text.len())?;
                 if let Some((domain, tail)) = text.split_once(':') {
                     if identity::CONTENT_DOMAINS.contains(&domain)
                         && domain != "message"
@@ -655,7 +669,7 @@ fn validate_view(
             }
             Value::Array(values) => {
                 for value in values {
-                    references(value, records, left)?;
+                    references(value, records, left, deadline)?;
                 }
             }
             Value::Object(values) => {
@@ -664,7 +678,7 @@ fn validate_view(
                 }
                 for (key, value) in values {
                     if key != "interpreter_identity" {
-                        references(value, records, left)?;
+                        references(value, records, left, deadline)?;
                     }
                 }
             }
@@ -673,7 +687,7 @@ fn validate_view(
         Ok(())
     }
     for key in ["initial", "tasks", "terminal", "records"] {
-        references(&view[key], records, remaining_work)?;
+        references(&view[key], records, remaining_work, deadline)?;
     }
     let payloads = view["payloads"]
         .as_array()
@@ -684,6 +698,7 @@ fn validate_view(
     let mut names = BTreeSet::new();
     let mut expected_payloads = std::collections::BTreeMap::new();
     for record in records.values() {
+        spend(remaining_work, deadline, 1)?;
         let source = record["record_type"] == "source_snapshot";
         if source || (record["record_type"] == "result" && record["payload"]["codec"] == "file") {
             let body = &record["payload"];
@@ -699,6 +714,13 @@ fn validate_view(
             } else {
                 format!("objects/sha256/{hash}")
             };
+            spend(
+                remaining_work,
+                deadline,
+                256usize
+                    .checked_mul(expected_payloads.len() + 1)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             expected_payloads.insert(
                 path,
                 (
@@ -711,6 +733,7 @@ fn validate_view(
     }
     let mut included = 0;
     for payload in payloads {
+        spend(remaining_work, deadline, 32)?;
         exact_fields(
             payload.as_object().ok_or(Error("INVALID_ARCHIVE"))?,
             &["path", "digest", "size", "included", "role", "reason"],

@@ -40,9 +40,23 @@ fn validate_request_with_meter(
     parsed_assignments: Option<&partitions::TaskPartitionAssignments>,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    validate_request_composed(command, profile, parsed_assignments, charge, false)
+}
+
+fn validate_request_composed(
+    command: &Value,
+    profile: &OperationalProfile,
+    parsed_assignments: Option<&partitions::TaskPartitionAssignments>,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    composed: bool,
+) -> Result<(), Error> {
     // Admit the original target-inclusive request before cloning a compatibility
     // view for the ordinary task-intent grammar.
-    let bytes = identity::canonical(command, profile.limits)?;
+    let bytes = if composed {
+        identity::canonical_with_meter(command, profile.limits, charge)?
+    } else {
+        identity::canonical(command, profile.limits)?
+    };
     if command["operation"] != "run_workflow" {
         return Err(Error("INVALID_WORKFLOW_REQUEST"));
     }
@@ -90,6 +104,10 @@ fn validate_request_with_meter(
             .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?,
         &fields,
     )?;
+    if composed {
+        identity::admit_value_copy(command, charge)?;
+        charge(128)?;
+    }
     let mut selected = command.clone();
     selected["arguments"]
         .as_object_mut()
@@ -116,7 +134,11 @@ fn validate_request_with_meter(
     if selected["arguments"].get("partition").is_some() {
         selected["arguments"]["workflow_id"] = command["command_id"].clone();
     }
-    task_context::validate_run_intent(&selected, profile.limits)
+    if composed {
+        task_context::validate_run_intent_with_meter(&selected, profile.limits, charge)
+    } else {
+        task_context::validate_run_intent(&selected, profile.limits)
+    }
 }
 pub fn validate_definition(record: &Value, profile: &OperationalProfile) -> Result<(), Error> {
     admit_definition_graph(record, profile, &mut |_| Ok(())).map(|_| ())
@@ -434,6 +456,62 @@ fn records_inner<'d>(
         &mut dyn FnMut(usize) -> Result<(), Error>,
     ) -> Result<Value, Error>,
 ) -> Result<(Value, BTreeSet<&'d str>), Error> {
+    records_inner_composed(
+        command,
+        outcome,
+        baseline,
+        run,
+        generation,
+        profile,
+        charge,
+        task_partitions,
+        emit,
+        false,
+    )
+}
+
+/// Ordinary archive reconstruction through the common planner. Native callers
+/// retain their existing units; this entry admits the nested portable work too.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn records_for_archive<'d>(
+    command: &Value,
+    outcome: &'d Value,
+    baseline: &str,
+    run: &str,
+    generation: &str,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(Value, BTreeSet<&'d str>), Error> {
+    records_inner_composed(
+        command,
+        outcome,
+        baseline,
+        run,
+        generation,
+        profile,
+        charge,
+        None,
+        &mut |unit, _| unit.wire(UnitResolution::execute()),
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn records_inner_composed<'d>(
+    command: &Value,
+    outcome: &'d Value,
+    baseline: &str,
+    run: &str,
+    generation: &str,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    task_partitions: Option<&partitions::TaskPartitionAssignments>,
+    emit: &mut impl FnMut(
+        &PlanUnit<'_>,
+        &mut dyn FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Value, Error>,
+    composed: bool,
+) -> Result<(Value, BTreeSet<&'d str>), Error> {
     let mut remaining = profile.limit("parser_work")?;
     let mut spend = |amount| {
         remaining = remaining
@@ -441,8 +519,43 @@ fn records_inner<'d>(
             .ok_or(Error("RESOURCE_LIMIT"))?;
         charge(amount)
     };
-    validate_request_with_meter(command, profile, task_partitions, &mut spend)?;
-    validate_definition(&outcome["definition"], profile)?;
+    validate_request_composed(command, profile, task_partitions, &mut spend, composed)?;
+    if composed {
+        definition::admit_archive_graph(&outcome["definition"], profile, &mut spend)?;
+        for task in outcome["definition"]["payload"]["tasks"]
+            .as_array()
+            .ok_or(Error("INVALID_RECORD"))?
+        {
+            spend(256)?;
+            identity::admit_value_copy(&task["implementation"], &mut spend)?;
+            for value in task["implementation"]
+                .as_object()
+                .ok_or(Error("INVALID_RECORD"))?
+                .values()
+            {
+                if let Some(text) = value.as_str() {
+                    spend(text.len().checked_mul(2).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                }
+            }
+            spend(
+                task["bindings"]
+                    .as_object()
+                    .ok_or(Error("INVALID_RECORD"))?
+                    .len(),
+            )?;
+            let ports = task["outputs"].as_array().ok_or(Error("INVALID_RECORD"))?;
+            for port in ports {
+                spend(
+                    (port["name"].as_str().map(str::len).unwrap_or(0) + 32)
+                        .checked_mul(4 * (ports.len() + 1))
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
+            validate_supported_task(task, profile)?;
+        }
+    } else {
+        validate_definition(&outcome["definition"], profile)?;
+    }
     let paths = selected_paths_with_meter(command, &outcome["definition"], profile, &mut spend)?;
     let requested = command["arguments"]
         .get("targets")
@@ -453,6 +566,14 @@ fn records_inner<'d>(
         .transpose()?;
     if !identity::is_event_id("run", run) {
         return Err(Error("INVALID_WORKFLOW_RUN"));
+    }
+    if composed {
+        spend(
+            2048usize
+                .checked_add(baseline.len())
+                .and_then(|n| n.checked_add(generation.len()))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
     }
     let mut policy_payload = json!({"kind":"WORKFLOW_OWNER_V1","workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],
         "owner_generation":generation,"profile_id":profile.profile_id,"baseline_acceptance_event":baseline,"resume":"FORBIDDEN_AFTER_OWNER_CHANGE",
@@ -467,7 +588,15 @@ fn records_inner<'d>(
     if command["arguments"].get("reuse_eligible").is_some() {
         policy_payload["request_id"] = command["command_id"].clone();
     }
-    let expiry = json!({"schema_version":1,"record_type":"policy","record_id":identity::content_id("policy",&policy_payload,profile.limits)?,"payload":policy_payload});
+    let expiry_id = if composed {
+        identity::content_id_with_meter("policy", &policy_payload, profile.limits, &mut spend)?
+    } else {
+        identity::content_id("policy", &policy_payload, profile.limits)?
+    };
+    if composed {
+        identity::admit_value_copy(&policy_payload, &mut spend)?;
+    }
+    let expiry = json!({"schema_version":1,"record_type":"policy","record_id":expiry_id,"payload":policy_payload});
     let partition_key = command["arguments"]
         .get("partition")
         .map(|raw| {
@@ -541,7 +670,7 @@ fn records_inner<'d>(
                     .or(partition_key.as_deref())
             };
             let ports = task["outputs"].as_array().ok_or(Error("INVALID_RECORD"))?;
-            if requested.is_some() {
+            if composed || requested.is_some() {
                 spend(
                     (path.len() + partition_key.map(str::len).unwrap_or(0) + 128)
                         .checked_mul(ports.len().max(1))
@@ -551,7 +680,7 @@ fn records_inner<'d>(
             let mut units = Vec::new();
             for port in ports {
                 let name = port["name"].as_str().ok_or(Error("INVALID_RECORD"))?;
-                if requested.is_some() {
+                if composed || requested.is_some() {
                     spend(name.len() * 4 + 128)?;
                 }
                 units.push(OutputUnit {
@@ -579,7 +708,7 @@ fn records_inner<'d>(
         .ok_or(Error("INVALID_RECORD"))?
     {
         let child = edge["to_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
-        if requested.is_some() {
+        if composed || requested.is_some() {
             spend(
                 (child.len() + 32)
                     .checked_mul(2 + paths.len().max(1).ilog2() as usize)
@@ -604,7 +733,7 @@ fn records_inner<'d>(
         }
         let mut dependencies = std::collections::BTreeMap::new();
         for &(parent, dependency) in incoming.get(path).into_iter().flatten() {
-            if requested.is_some() {
+            if composed || requested.is_some() {
                 spend(32)?;
             }
             for unit in names.get(parent).ok_or(Error("INVALID_RECORD"))? {
@@ -612,7 +741,7 @@ fn records_inner<'d>(
                     completion::Dependency::Data(name) => Some(name),
                     completion::Dependency::Control => None,
                 };
-                if requested.is_some() {
+                if composed || requested.is_some() {
                     spend(
                         unit.output_name.map(str::len).unwrap_or(0)
                             + port.map(str::len).unwrap_or(0)
@@ -621,7 +750,7 @@ fn records_inner<'d>(
                 }
                 if matches!(dependency, completion::Dependency::Control) || unit.output_name == port
                 {
-                    if requested.is_some() {
+                    if composed || requested.is_some() {
                         spend(unit.copy_work()?)?;
                     }
                     dependencies.insert((parent, unit.output_name), *unit);
@@ -632,11 +761,24 @@ fn records_inner<'d>(
             sum.checked_add(unit.copy_work()?)
                 .ok_or(Error("RESOURCE_LIMIT"))
         })?;
-        if requested.is_some() {
+        if composed || requested.is_some() {
             spend(dependency_work)?;
         }
         let dependency_units = dependencies.values().copied().collect::<Vec<_>>();
         for current in names.get(path).ok_or(Error("INVALID_RECORD"))? {
+            if composed && requested.is_none() {
+                spend(
+                    current
+                        .copy_work()?
+                        .checked_mul(4)
+                        .and_then(|n| {
+                            dependency_work
+                                .checked_mul(2)
+                                .and_then(|d| n.checked_add(d))
+                        })
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
             let (explicit, root, port_goal) = if let Some(targets) = &requested {
                 spend(
                     current
@@ -674,20 +816,52 @@ fn records_inner<'d>(
             units.push(emit(&unit, &mut spend)?);
         }
     }
-    if requested.is_some() {
+    if composed || requested.is_some() {
         spend(2048)?;
+    }
+    if composed {
+        for unit in selected.iter().chain(&units) {
+            identity::admit_value_copy(unit, &mut spend)?;
+        }
+        for value in [
+            &outcome["source_map"]["record_id"],
+            &outcome["bindings"]["environment_id"],
+            &outcome["definition"]["record_id"],
+        ] {
+            identity::admit_value_copy(value, &mut spend)?;
+        }
     }
     let payload = json!({"workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],"definition_id":outcome["definition"]["record_id"],
         "source_map_id":outcome["source_map"]["record_id"],"environment_id":outcome["bindings"]["environment_id"],"baseline_acceptance_event":baseline,
         "request_id":command["command_id"],"selected_units":selected,"units":units,"observation_ids":[],"approval_ids":[],"profile_id":profile.profile_id,
         "expansion_contract_ids":[],"effect_scope_ids":[],"expires_policy_id":expiry["record_id"]});
-    let plan_record = json!({"schema_version":1,"record_type":"plan","record_id":identity::content_id("plan",&payload,profile.limits)?,"payload":payload});
-    plan::validate(&plan_record, profile.limits)?;
+    let plan_id = if composed {
+        identity::content_id_with_meter("plan", &payload, profile.limits, &mut spend)?
+    } else {
+        identity::content_id("plan", &payload, profile.limits)?
+    };
+    if composed {
+        identity::admit_value_copy(&payload, &mut spend)?;
+    }
+    let plan_record =
+        json!({"schema_version":1,"record_type":"plan","record_id":plan_id,"payload":payload});
+    if composed {
+        plan::validate_with_meter(&plan_record, profile.limits, &mut spend)?;
+    } else {
+        plan::validate(&plan_record, profile.limits)?;
+    }
     let run_payload = json!({"workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],"request_id":command["command_id"],"plan_id":plan_record["record_id"],
         "parent_run_id":null,"mode":"RUN","definition_id":outcome["definition"]["record_id"],"environment_id":outcome["bindings"]["environment_id"],"expansion_ids":[]});
     let run_record =
         json!({"schema_version":1,"record_type":"run","record_id":run,"payload":run_payload});
-    definition::validate_shape(&run_record, "run", profile.limits)?;
+    if composed {
+        definition::validate_shape_with_meter(&run_record, "run", profile.limits, &mut spend)?;
+        for record in [&expiry, &plan_record, &run_record] {
+            identity::admit_value_copy(record, &mut spend)?;
+        }
+    } else {
+        definition::validate_shape(&run_record, "run", profile.limits)?;
+    }
     Ok((
         json!({"expiry_policy":expiry,"plan":plan_record,"run":run_record}),
         paths,

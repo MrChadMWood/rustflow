@@ -168,6 +168,15 @@ fn valid_structural_number(number: &serde_json::Number) -> bool {
 // neither hook can fail, emit bytes, allocate, or alter validation/sink order.
 trait EncodeObservation<W> {
     fn node(&mut self, _depth: usize) {}
+    fn admit(&mut self, _value: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+    fn object(&mut self, _fields: usize) -> Result<(), Error> {
+        Ok(())
+    }
+    fn key(&mut self, _key: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn root_field_start(&mut self, _name: &str, _out: &W) {}
     fn root_field_end(&mut self, _name: &str, _out: &W) {}
 }
@@ -236,6 +245,7 @@ fn encode<W: Write, O: EncodeObservation<W>>(
         return Err(Error("RESOURCE_LIMIT"));
     }
     *left -= 1;
+    observation.admit(value)?;
     observation.node(depth);
     let write =
         |out: &mut W, bytes: &[u8]| out.write_all(bytes).map_err(|_| Error("RESOURCE_LIMIT"));
@@ -279,7 +289,13 @@ fn encode_object<'a, W: Write, O: EncodeObservation<W>>(
     if fields.len() > *left {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    observation.object(fields.len())?;
+    #[cfg(test)]
+    SORTING_SCRATCH.with(|count| count.set(count.get() + 1));
     let mut entries: Vec<_> = fields.collect();
+    for (key, _) in &entries {
+        observation.key(key)?;
+    }
     entries.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
     if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(Error("INVALID_CANONICAL_OBJECT"));
@@ -304,6 +320,71 @@ fn encode_object<'a, W: Write, O: EncodeObservation<W>>(
 
 pub fn canonical(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
     canonical_observed(value, limits, &mut NoObservation)
+}
+
+/// Archive composition hook. Existing callers retain their original encoder and
+/// error order; this variant admits each node/text and sorting scratch before use.
+/// Units are nodes + object entries + decoded key/string bytes, as in
+/// CanonicalMeasurement. Object sorting uses the existing bounded encoder scratch;
+/// this is a work proxy, not CPU instructions or allocator/RSS accounting.
+pub(crate) fn canonical_with_meter(
+    value: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
+    struct Meter<'a, F>(&'a mut F);
+    impl<F: FnMut(usize) -> Result<(), Error>> EncodeObservation<BoundedBytes> for Meter<'_, F> {
+        fn admit(&mut self, value: &Value) -> Result<(), Error> {
+            (self.0)(1 + value.as_str().map(str::len).unwrap_or(0))
+        }
+        fn object(&mut self, fields: usize) -> Result<(), Error> {
+            (self.0)(fields)
+        }
+        fn key(&mut self, key: &str) -> Result<(), Error> {
+            (self.0)(key.len())
+        }
+    }
+    canonical_observed(value, limits, &mut Meter(charge))
+}
+
+pub(crate) fn content_id_with_meter(
+    domain: &str,
+    payload: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<String, Error> {
+    if !CONTENT_DOMAINS.contains(&domain) {
+        return Err(Error("UNKNOWN_IDENTITY_DOMAIN"));
+    }
+    let body = canonical_with_meter(payload, limits, charge)?;
+    charge(body.len())?;
+    content_id_for_canonical_body(domain, &body)
+}
+
+/// Pre-admit one owned Value clone without allocating proportional scratch. The
+/// two node/entry visits cover this admission walk and the clone; byte units cover
+/// the copied strings/keys. Called before json!/selected_scalar_owner clones.
+pub(crate) fn admit_value_copy(
+    value: &Value,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    charge(2)?;
+    match value {
+        Value::String(text) => charge(text.len())?,
+        Value::Array(items) => {
+            for item in items {
+                admit_value_copy(item, charge)?;
+            }
+        }
+        Value::Object(items) => {
+            for (key, item) in items {
+                charge(key.len().checked_add(2).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                admit_value_copy(item, charge)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
 }
 
 /// Observe selected root ranges during the original canonical emission, without
@@ -624,8 +705,31 @@ fn content_id_for_canonical_body(domain: &str, body: &[u8]) -> Result<String, Er
 
 #[cfg(test)]
 thread_local! {
+    static SORTING_SCRATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CANONICAL_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ENCODER_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[test]
+fn archive_object_work_refuses_before_sorting_scratch_allocation() {
+    let input = serde_json::json!({"a":1,"b":2});
+    let limits = Limits {
+        bytes: 4096,
+        nodes: 100,
+        depth: 16,
+        integer_digits: 128,
+    };
+    let before = SORTING_SCRATCH.with(|count| count.get());
+    let mut remaining = 1usize; // Root admitted, object-entry scratch not admitted.
+    assert_eq!(
+        canonical_with_meter(&input, limits, &mut |n| {
+            remaining = remaining.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
+            Ok(())
+        }),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(SORTING_SCRATCH.with(|count| count.get()), before);
 }
 
 pub fn normalized_identifiers(values: &[String], limits: Limits) -> Result<Vec<String>, Error> {

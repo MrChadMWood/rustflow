@@ -124,7 +124,17 @@ fn tag_is(item: FieldRead<'_>, expected: &str) -> Result<bool, Error> {
     }))
 }
 
-fn matches_type(item: FieldRead<'_>, kind: &str) -> Result<bool, Error> {
+fn matches_type(
+    item: FieldRead<'_>,
+    kind: &str,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    charge(1)?;
+    for field in ["value", "decimal"] {
+        if let Some(text) = item.as_value().and_then(|v| v[field].as_str()) {
+            charge(text.len())?;
+        }
+    }
     if let Some(child_kind) = kind.strip_prefix("list:") {
         if !tag_is(item, "list")? {
             return Ok(false);
@@ -138,7 +148,7 @@ fn matches_type(item: FieldRead<'_>, kind: &str) -> Result<bool, Error> {
         let mut valid = true;
         items.visit_array(&mut |_, item| {
             if valid {
-                valid = matches_type(item, child_kind)?;
+                valid = matches_type(item, child_kind, charge)?;
             }
             Ok(())
         })?;
@@ -190,7 +200,21 @@ pub fn validate_payload_read(
     payload: FieldRead<'_>,
     limits: Limits,
 ) -> Result<(), Error> {
-    value::validate_read(payload, limits)?;
+    validate_payload_read_with_meter(kind, sender, payload, limits, &mut |_| Ok(()))
+}
+
+fn validate_payload_read_with_meter(
+    kind: &str,
+    sender: Sender,
+    payload: FieldRead<'_>,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if let Some(value) = payload.as_value() {
+        value::validate_with_meter(value, limits, charge)?;
+    } else {
+        value::validate_read(payload, limits)?;
+    }
     if !tag_is(payload, "map")? {
         return Err(Error("INVALID_MESSAGE_PAYLOAD"));
     }
@@ -220,6 +244,7 @@ pub fn validate_payload_read(
         None => &empty,
     };
     entries.visit_object(&mut |name, _| {
+        charge(name.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         if !fields.contains_key(name) && !optional.contains_key(name) {
             return Err(Error("INVALID_MESSAGE_PAYLOAD"));
         }
@@ -232,13 +257,21 @@ pub fn validate_payload_read(
         let item = entries
             .member(name)?
             .ok_or(Error("INVALID_MESSAGE_PAYLOAD"))?;
-        if !matches_type(item, kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?)? {
+        if !matches_type(
+            item,
+            kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?,
+            charge,
+        )? {
             return Err(Error("INVALID_MESSAGE_PAYLOAD"));
         }
     }
     for (name, kind) in optional {
         if let Some(item) = entries.member(name)?
-            && !matches_type(item, kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?)?
+            && !matches_type(
+                item,
+                kind.as_str().ok_or(Error("UNSUPPORTED_PROTOCOL"))?,
+                charge,
+            )?
         {
             return Err(Error("INVALID_MESSAGE_PAYLOAD"));
         }
@@ -273,6 +306,34 @@ pub fn validate_read(
     expected_sequence: u64,
     limits: Limits,
 ) -> Result<MessageMetadata, Error> {
+    validate_read_with_meter(
+        envelope,
+        binding,
+        sender,
+        expected_sequence,
+        limits,
+        &mut |_| Ok(()),
+    )
+}
+
+/// Archive composition uses owned fields; native SOURCE callers retain the
+/// original public entry and ordering. No budget is renewed here.
+pub(crate) fn validate_read_with_meter(
+    envelope: FieldRead<'_>,
+    binding: &Binding,
+    sender: Sender,
+    expected_sequence: u64,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<MessageMetadata, Error> {
+    charge(
+        binding
+            .task_path
+            .len()
+            .checked_mul(12)
+            .and_then(|n| n.checked_add(512))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     binding.validate(limits)?;
     const NAMES: [&str; 13] = [
         "major",
@@ -337,8 +398,14 @@ pub fn validate_read(
         return Err(Error("MESSAGE_IDENTITY_MISMATCH"));
     }
     let kind = field("type")?.text(Error("INVALID_FRAME"))?;
-    validate_payload_read(&kind, sender, field("payload")?, limits)?;
-    let canonical_digest = identity::blob_digest(&envelope.canonical_bytes(limits)?);
+    validate_payload_read_with_meter(&kind, sender, field("payload")?, limits, charge)?;
+    let bytes = if let Some(value) = envelope.as_value() {
+        std::borrow::Cow::Owned(identity::canonical_with_meter(value, limits, charge)?)
+    } else {
+        envelope.canonical_bytes(limits)?
+    };
+    charge(bytes.len())?;
+    let canonical_digest = identity::blob_digest(&bytes);
     Ok(MessageMetadata {
         kind: kind.into_owned(),
         canonical_digest,

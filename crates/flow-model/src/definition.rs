@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 #[path = "definition_graph.rs"]
 mod graph;
-pub(crate) use graph::{AdmittedGraph, admit_graph_with_meter};
+pub(crate) use graph::{AdmittedGraph, admit_archive_graph, admit_graph_with_meter};
 pub use graph::{GraphRejection, validate_graph, validate_graph_detailed};
 
 #[cfg(test)]
@@ -85,10 +85,22 @@ fn check_read(
     limits: Limits,
     left: &mut usize,
 ) -> Result<(), Error> {
+    check_read_with_meter(input, schema, root, limits, left, &mut |_| Ok(()))
+}
+
+fn check_read_with_meter(
+    input: FieldRead<'_>,
+    schema: &Value,
+    root: &Value,
+    limits: Limits,
+    left: &mut usize,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
     if *left == 0 {
         return Err(Error("RESOURCE_LIMIT"));
     }
     *left -= 1;
+    charge(1)?;
     if schema == &Value::Bool(true) {
         return Ok(());
     }
@@ -123,26 +135,33 @@ fn check_read(
     }
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
         if reference == "#/$defs/Value" {
+            if let Some(value) = input.as_value() {
+                return value::validate_with_meter(value, limits, charge);
+            }
             return value::validate_read(input, limits);
         }
         let pointer = reference
             .strip_prefix('#')
             .ok_or(Error("UNSUPPORTED_SCHEMA"))?;
-        return check_read(
+        return check_read_with_meter(
             input,
             root.pointer(pointer).ok_or(Error("UNSUPPORTED_SCHEMA"))?,
             root,
             limits,
             left,
+            charge,
         );
     }
     for alternatives in ["oneOf", "anyOf"] {
         if let Some(branches) = schema.get(alternatives).and_then(Value::as_array) {
             let mut successes = 0;
             for branch in branches {
-                match check_read(input, branch, root, limits, left) {
+                match check_read_with_meter(input, branch, root, limits, left, charge) {
                     Ok(()) => successes += 1,
-                    Err(error @ Error("RESOURCE_LIMIT" | "UNSUPPORTED_SCHEMA")) => {
+                    Err(
+                        error
+                        @ Error("RESOURCE_LIMIT" | "ARTIFACT_DEADLINE" | "UNSUPPORTED_SCHEMA"),
+                    ) => {
                         return Err(error);
                     }
                     Err(_) => (),
@@ -187,6 +206,7 @@ fn check_read(
     if input.object_len()?.is_some() {
         if let Some(required) = schema.get("required").and_then(Value::as_array) {
             for key in required {
+                charge(1)?;
                 if input
                     .member(key.as_str().ok_or(Error("UNSUPPORTED_SCHEMA"))?)?
                     .is_none()
@@ -196,10 +216,11 @@ fn check_read(
             }
         }
         input.visit_object(&mut |key, item| {
+            charge(key.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
             if let Some(child) = schema.get("properties").and_then(|p| p.get(key)) {
-                check_read(item, child, root, limits, left)?;
+                check_read_with_meter(item, child, root, limits, left, charge)?;
             } else if let Some(child) = schema.get("additionalProperties") {
-                check_read(item, child, root, limits, left)?;
+                check_read_with_meter(item, child, root, limits, left, charge)?;
             }
             Ok(())
         })?;
@@ -213,11 +234,14 @@ fn check_read(
             return Err(Error("INVALID_RECORD"));
         }
         if let Some(item_schema) = schema.get("items") {
-            input.visit_array(&mut |_, item| check_read(item, item_schema, root, limits, left))?;
+            input.visit_array(&mut |_, item| {
+                check_read_with_meter(item, item_schema, root, limits, left, charge)
+            })?;
         }
     }
     if input.is_string() {
         let text = input.text(Error("INVALID_RECORD"))?;
+        charge(text.len())?;
         let length = text.chars().count() as u64;
         if schema
             .get("minLength")
@@ -233,6 +257,7 @@ fn check_read(
     }
     if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
         let text = input.text(Error("INVALID_RECORD"))?;
+        charge(text.len())?;
         let valid = match pattern {
             "^[a-z][a-z0-9_]*:(sha256:[0-9a-f]{64}|r128:[0-9a-f]{32})$" => id(&text),
             "^contract:sha256:[0-9a-f]{64}$"
@@ -276,6 +301,34 @@ pub(crate) fn validate_shape(record: &Value, kind: &str, limits: Limits) -> Resu
     validate_shape_read(FieldRead::Value(record), kind, limits)
 }
 
+/// Archive-owned Value seam into the same compiled schema walker. The callback
+/// must be the caller's remaining invocation work/deadline gate, not a fresh cap.
+pub(crate) fn validate_shape_with_meter(
+    record: &Value,
+    kind: &str,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let schema = record_schema()?;
+    let selected = schema["oneOf"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["properties"]["record_type"]["const"] == kind)
+        })
+        .ok_or(Error("UNSUPPORTED_SCHEMA"))?;
+    let mut left = limits.nodes;
+    check_read_with_meter(
+        FieldRead::Value(record),
+        selected,
+        schema,
+        limits,
+        &mut left,
+        charge,
+    )
+}
+
 /// Portable schema checking only; a SOURCE view confers no native authority.
 pub(crate) fn validate_result_shape_read(
     record: FieldRead<'_>,
@@ -315,9 +368,28 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
 /// Canonical input retains its SOURCE witness; current limits apply at the same
 /// schema, binding and parameter gates as for the Value adapter.
 pub fn validate_read(record: FieldRead<'_>, limits: Limits) -> Result<(), Error> {
-    validate_shape_read(record, "definition", limits)?;
+    validate_read_with_meter(record, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_read_with_meter(
+    record: FieldRead<'_>,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if let Some(value) = record.as_value() {
+        validate_shape_with_meter(value, "definition", limits, charge)?;
+    } else {
+        validate_shape_read(record, "definition", limits)?;
+    }
     let payload = record.member("payload")?.ok_or(Error("INVALID_RECORD"))?;
     let dag_id = payload.member("dag_id")?.ok_or(Error("INVALID_RECORD"))?;
+    charge(
+        dag_id
+            .text(Error("INVALID_RECORD"))?
+            .len()
+            .checked_mul(12)
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     identity::normalized_identifiers(
         &[dag_id.text(Error("INVALID_RECORD"))?.into_owned()],
         limits,
@@ -331,6 +403,12 @@ pub fn validate_read(record: FieldRead<'_>, limits: Limits) -> Result<(), Error>
     tasks.visit_array(&mut |_, task| {
         let path = task.member("path")?.ok_or(Error("INVALID_RECORD"))?;
         let path = path.text(Error("INVALID_RECORD"))?;
+        charge(
+            path.len()
+                .checked_mul(12 + paths.len())
+                .and_then(|n| n.checked_add(1))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !paths.insert(normalized_task_path(&path, limits)?) {
             return Err(Error("IDENTIFIER_COLLISION"));
         }
@@ -339,14 +417,14 @@ pub fn validate_read(record: FieldRead<'_>, limits: Limits) -> Result<(), Error>
             return Err(Error("INVALID_RECORD"));
         }
         bindings.visit_object(&mut |_, declaration| {
-            if crate::binding::validate_read(declaration, limits)?
+            if crate::binding::validate_read_with_meter(declaration, limits, charge)?
                 == crate::binding::BindingKind::Parameter
                 && !parameters_checked
             {
                 let parameters = payload
                     .member("parameters")?
                     .ok_or(Error("INVALID_RECORD"))?;
-                crate::binding::validate_parameters_read(parameters, limits)?;
+                crate::binding::validate_parameters_read_with_meter(parameters, limits, charge)?;
                 parameters_checked = true;
             }
             Ok(())

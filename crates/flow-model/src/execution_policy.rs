@@ -3,7 +3,7 @@ use crate::{Error, identity, profile::OperationalProfile, value::exact_fields};
 use serde_json::{Value, json};
 
 pub const KIND: &str = "FRESH_TASK_EXECUTION_V1";
-fn payload(profile: &OperationalProfile) -> Result<Value, Error> {
+pub(crate) fn payload(profile: &OperationalProfile) -> Result<Value, Error> {
     let deadline = profile.limit("task_deadline_ms")?;
     let invocation = profile.limit("invocation_deadline_ms")?;
     let grace = profile.limit("grace_stop_ms")?;

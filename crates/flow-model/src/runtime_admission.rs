@@ -90,6 +90,29 @@ pub fn task_records(
     task_records_with_key(binding, profile, partition_key)
 }
 
+/// Closed ordinary archive path: partitions have already been refused by its
+/// command grammar. Retains the original constructors and schema predicates.
+pub(crate) fn archive_task_records(
+    command: &Value,
+    binding: &Binding,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<[Value; 2], Error> {
+    if command["arguments"].get("partition").is_some() {
+        return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+    }
+    charge(
+        binding
+            .task_path
+            .len()
+            .checked_mul(12)
+            .and_then(|n| n.checked_add(1024))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    binding.validate(profile.limits)?;
+    task_records_with_key_metered(binding, profile, Value::Null, charge)
+}
+
 /// Build task-local records from an optional canonical partition selection.
 /// The caller selects these bytes from a complete canonical command already
 /// admitted at its original source limits. This is not whole-command parsing.
@@ -119,6 +142,23 @@ fn task_records_with_key(
     profile: &OperationalProfile,
     partition_key: Value,
 ) -> Result<[Value; 2], Error> {
+    task_records_with_key_metered(binding, profile, partition_key, &mut |_| Ok(()))
+}
+
+fn task_records_with_key_metered(
+    binding: &Binding,
+    profile: &OperationalProfile,
+    partition_key: Value,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<[Value; 2], Error> {
+    charge(
+        binding
+            .task_path
+            .len()
+            .checked_add(1024)
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    identity::admit_value_copy(&partition_key, charge)?;
     let attempt = json!({"schema_version":1,"record_type":"attempt","record_id":binding.attempt_id,"payload":{
         "run_id":binding.run_id,"task_path":binding.task_path,"mapped_key":null,"partition_key":partition_key,"retry_index":"0", "previous_attempt_id":null,
         "computation_fingerprint":null}});
@@ -126,7 +166,7 @@ fn task_records_with_key(
         "attempt_id":binding.attempt_id,"segment_index":"0","continuation_id":null,"process_registration_id":null,
         "owner_generation":binding.owner_generation.to_string()}});
     for (record, kind) in [(&attempt, "attempt"), (&segment, "segment")] {
-        definition::validate_shape(record, kind, profile.limits)?;
+        definition::validate_shape_with_meter(record, kind, profile.limits, charge)?;
     }
     Ok([attempt, segment])
 }

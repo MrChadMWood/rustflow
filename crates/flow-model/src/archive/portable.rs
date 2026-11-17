@@ -2,6 +2,10 @@
 use crate::{Error, identity, profile::OperationalProfile, value::exact_fields};
 use serde_json::{Value, json};
 
+#[cfg(test)]
+#[path = "accounting_tests.rs"]
+mod accounting_tests;
+
 fn fields(v: &Value, names: &[&str]) -> Result<(), Error> {
     exact_fields(
         v.as_object().ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?,
@@ -11,9 +15,40 @@ fn fields(v: &Value, names: &[&str]) -> Result<(), Error> {
 fn text(v: &Value) -> Result<&str, Error> {
     v.as_str().ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))
 }
-fn equal(a: &Value, b: &Value) -> Result<(), Error> {
-    if a != b {
-        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+fn equal(
+    a: &Value,
+    b: &Value,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    charge(1)?;
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            for (a, b) in a.iter().zip(b) {
+                equal(a, b, charge)?;
+            }
+        }
+        (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
+            for ((ak, av), (bk, bv)) in a.iter().zip(b) {
+                charge(
+                    ak.len()
+                        .min(bk.len())
+                        .checked_add(1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+                if ak != bk {
+                    return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+                }
+                equal(av, bv, charge)?;
+            }
+        }
+        (Value::String(a), Value::String(b)) => {
+            charge(a.len().min(b.len()))?;
+            if a != b {
+                return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+            }
+        }
+        _ if a == b => (),
+        _ => return Err(Error("INVALID_ARCHIVE_SEMANTICS")),
     }
     Ok(())
 }
@@ -24,7 +59,13 @@ fn event(v: &Value, domain: &str) -> Result<(), Error> {
     Ok(())
 }
 fn count(v: &Value) -> Result<u64, Error> {
-    crate::worker::unsigned(text(v)?)
+    let value = text(v)?;
+    // Every valid unsigned u64 has at most twenty digits. Preserve the counter
+    // error while bounding the subsequent scanner by a fixed-size dispatch.
+    if value.len() > 20 {
+        return Err(Error("INVALID_COUNTER"));
+    }
+    crate::worker::unsigned(value)
 }
 fn digest(v: &Value) -> Result<(), Error> {
     let s = text(v)?
@@ -39,9 +80,28 @@ fn digest(v: &Value) -> Result<(), Error> {
     }
     Ok(())
 }
-fn common(v: &Value, workspace: &Value, p: &OperationalProfile) -> Result<(), Error> {
-    equal(&v["profile_id"], &json!(p.profile_id))?;
-    equal(&v["incarnation"], &workspace["incarnation"])?;
+fn encoded_digest(
+    value: &Value,
+    p: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<String, Error> {
+    let bytes = identity::canonical_with_meter(value, p.limits, charge)?;
+    charge(bytes.len())?;
+    Ok(identity::blob_digest(&bytes))
+}
+fn common(
+    v: &Value,
+    workspace: &Value,
+    p: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    macro_rules! equal {
+        ($a:expr, $b:expr $(,)?) => {
+            equal($a, $b, charge)
+        };
+    }
+    equal!(&v["profile_id"], &json!(p.profile_id))?;
+    equal!(&v["incarnation"], &workspace["incarnation"])?;
     let generation = count(&v["owner_generation"])?;
     let sequence = count(&v["committed_sequence"])?;
     if generation == 0
@@ -59,7 +119,13 @@ fn process(
     workspace: &Value,
     p: &OperationalProfile,
     task: Option<&Value>,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    macro_rules! equal {
+        ($a:expr, $b:expr $(,)?) => {
+            equal($a, $b, charge)
+        };
+    }
     let mut names = vec![
         "committed_sequence",
         "incarnation",
@@ -75,12 +141,12 @@ fn process(
         names.push("admission_command_id");
     }
     fields(v, &names)?;
-    common(v, workspace, p)?;
+    common(v, workspace, p, charge)?;
     event(&v["launch_id"], "command")?;
     digest(&v["request_digest"])?;
-    equal(&v["state"], &json!("QUIESCENT"))?;
+    equal!(&v["state"], &json!("QUIESCENT"))?;
     if let Some(task) = task {
-        equal(&v["admission_command_id"], &task["command_id"])?;
+        equal!(&v["admission_command_id"], &task["command_id"])?;
     }
     let proc = &v["process"];
     fields(
@@ -98,7 +164,7 @@ fn process(
     }
     count(&proc["start_ticks"])?;
     fields(&v["observed_exit"], &["exit_code", "process", "signal"])?;
-    equal(&v["observed_exit"]["process"], proc)?;
+    equal!(&v["observed_exit"]["process"], proc)?;
     for key in ["exit_code", "signal"] {
         let field = &v["observed_exit"][key];
         if !field.is_null() && field.as_i64().and_then(|n| i32::try_from(n).ok()).is_none() {
@@ -115,8 +181,13 @@ pub fn validate(
     p: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    macro_rules! equal {
+        ($a:expr, $b:expr $(,)?) => {
+            equal($a, $b, charge)
+        };
+    }
     charge(1)?;
-    equal(
+    equal!(
         &view["capability_reasons"],
         &json!([
             "PASSIVE_ARCHIVE_NOT_EXECUTION_AUTHORITY",
@@ -140,7 +211,7 @@ pub fn validate(
     if count(&workspace["generation"])? == 0 || count(&workspace["read_cut"])? == 0 {
         return Err(Error("INVALID_ARCHIVE_CUT"));
     }
-    equal(&workspace["profile_id"], &json!(p.profile_id))?;
+    equal!(&workspace["profile_id"], &json!(p.profile_id))?;
     let initial = &view["initial"];
     fields(
         initial,
@@ -157,20 +228,23 @@ pub fn validate(
             "task_commands",
         ],
     )?;
-    common(initial, workspace, p)?;
-    crate::workflow::validate_request(&initial["command"], p)?;
-    equal(&initial["command"]["command_id"], &view["workflow_id"])?;
-    equal(&initial["command"]["workspace"], &workspace["workspace_id"])?;
-    equal(
+    common(initial, workspace, p, charge)?;
+    super::validate_scope(
+        &initial["command"],
+        &initial["construction"]["definition"],
+        false,
+        false,
+    )?;
+    // records_for_archive below validates this same immutable request once.
+    equal!(&initial["command"]["command_id"], &view["workflow_id"])?;
+    equal!(&initial["command"]["workspace"], &workspace["workspace_id"])?;
+    equal!(
         &initial["command"]["expected_incarnation"],
         &workspace["incarnation"],
     )?;
-    equal(
+    equal!(
         &initial["request_digest"],
-        &json!(identity::blob_digest(&identity::canonical(
-            &initial["command"],
-            p.limits
-        )?)),
+        &json!(encoded_digest(&initial["command"], p, charge)?),
     )?;
     let construction = &initial["construction"];
     fields(
@@ -195,22 +269,22 @@ pub fn validate(
             "validation",
         ],
     )?;
-    common(construction, workspace, p)?;
-    equal(
+    common(construction, workspace, p, charge)?;
+    equal!(
         &construction["intent_id"],
         &initial["command"]["arguments"]["construction_id"],
     )?;
-    equal(
+    equal!(
         &construction["request_digest"],
         &initial["command"]["arguments"]["construction_request_digest"],
     )?;
-    equal(&construction["state"], &json!("COMMITTED"))?;
-    equal(&construction["execution_authorized"], &json!(false))?;
-    equal(
+    equal!(&construction["state"], &json!("COMMITTED"))?;
+    equal!(&construction["execution_authorized"], &json!(false))?;
+    equal!(
         &construction["validation"],
         &json!("SHAPE_AND_BINDINGS_ONLY"),
     )?;
-    equal(
+    equal!(
         &construction["construction_status"],
         &json!("OPAQUE_NONCACHEABLE"),
     )?;
@@ -225,17 +299,18 @@ pub fn validate(
             "source_id",
         ],
     )?;
+    identity::admit_value_copy(&construction["bindings"], charge)?;
     event(&construction["bindings"]["approval_id"], "approval")?;
-    process(&construction["process_receipt"], workspace, p, None)?;
-    equal(
+    process(&construction["process_receipt"], workspace, p, None, charge)?;
+    equal!(
         &construction["process_receipt"]["owner_generation"],
         &construction["owner_generation"],
     )?;
-    equal(
+    equal!(
         &construction["process_receipt"]["observed_exit"]["exit_code"],
         &json!(0),
     )?;
-    equal(
+    equal!(
         &construction["process_receipt"]["observed_exit"]["signal"],
         &Value::Null,
     )?;
@@ -245,11 +320,11 @@ pub fn validate(
     {
         return Err(Error("INVALID_ARCHIVE_CUT"));
     }
-    equal(
+    equal!(
         &construction["bindings"]["launch_id"],
         &construction["process_receipt"]["launch_id"],
     )?;
-    equal(
+    equal!(
         &construction["bindings"]["launch_request_digest"],
         &construction["process_receipt"]["request_digest"],
     )?;
@@ -259,18 +334,15 @@ pub fn validate(
         &construction["command"],
         &["arguments", "operation", "profile_id", "trust_project"],
     )?;
-    equal(
+    equal!(
         &construction["command"]["operation"],
         &json!("trusted_builder"),
     )?;
-    equal(&construction["command"]["profile_id"], &json!(p.profile_id))?;
-    equal(&construction["command"]["trust_project"], &json!(true))?;
-    equal(
+    equal!(&construction["command"]["profile_id"], &json!(p.profile_id))?;
+    equal!(&construction["command"]["trust_project"], &json!(true))?;
+    equal!(
         &construction["request_digest"],
-        &json!(identity::blob_digest(&identity::canonical(
-            &construction["command"],
-            p.limits
-        )?)),
+        &json!(encoded_digest(&construction["command"], p, charge)?),
     )?;
     fields(
         &construction["command"]["arguments"],
@@ -279,14 +351,13 @@ pub fn validate(
     for key in ["cwd", "interpreter", "source"] {
         text(&construction["command"]["arguments"][key])?;
     }
-    equal(
+    equal!(
         &construction["command"]["arguments"]["trust_project"],
         &json!(true),
     )?;
     let definition = &construction["definition"];
-    crate::workflow::validate_definition(definition, p)?;
     super::validate_scope(&initial["command"], definition, false, false)?;
-    let (expected, selected) = crate::workflow::records_and_selection_with_assignments(
+    let (expected, selected) = crate::workflow::records_for_archive(
         &initial["command"],
         construction,
         text(&initial["baseline"])?,
@@ -294,10 +365,8 @@ pub fn validate(
         text(&initial["owner_generation"])?,
         p,
         charge,
-        None,
-        &mut |_, _| Ok(crate::workflow::UnitResolution::execute()),
     )?;
-    equal(&initial["records"], &expected)?;
+    equal!(&initial["records"], &expected)?;
     let records = view["records"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
@@ -306,19 +375,19 @@ pub fn validate(
             .get(text(id)?)
             .ok_or(Error("ARCHIVE_REFERENCE_UNAVAILABLE"))
     };
-    equal(
+    equal!(
         &get(&construction["implementation_identity"])?["payload"],
         &construction["implementation_descriptor"],
     )?;
-    equal(
+    equal!(
         &get(&construction["bindings"]["environment_id"])?["payload"]["interpreter_identity"],
         &construction["implementation_descriptor"]["interpreter_identity"],
     )?;
-    equal(
+    equal!(
         &definition["payload"]["operational_policy_id"],
         &construction["bindings"]["policy_id"],
     )?;
-    equal(
+    equal!(
         &construction["source_map"]["payload"]["source_snapshot_ids"],
         &json!([construction["bindings"]["source_id"]]),
     )?;
@@ -326,15 +395,15 @@ pub fn validate(
         .as_array()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
     {
-        equal(
+        equal!(
             &declared["implementation"]["source_identity"],
             &construction["implementation_identity"],
         )?;
-        equal(
+        equal!(
             &declared["implementation"]["environment_id"],
             &construction["bindings"]["environment_id"],
         )?;
-        equal(
+        equal!(
             &declared["execution_policy_id"],
             &construction["bindings"]["policy_id"],
         )?;
@@ -349,6 +418,11 @@ pub fn validate(
     let mut ids = std::collections::BTreeSet::new();
     for id in commands.values() {
         event(id, "command")?;
+        charge(
+            (text(id)?.len() + 1)
+                .checked_mul(ids.len() + 1)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !ids.insert(text(id)?) {
             return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
         }
@@ -361,70 +435,95 @@ pub fn validate(
             record,
             &["schema_version", "record_type", "record_id", "payload"],
         )?;
-        equal(&record["schema_version"], &json!(1))?;
-        if !matches!(domain, "profile" | "fingerprint" | "policy" | "candidate") {
-            crate::definition::validate_shape(record, domain, p.limits)?;
+        equal!(&record["schema_version"], &json!(1))?;
+        let delegated = matches!(domain, "environment" | "source_snapshot" | "source_map");
+        // Exact immutable constructor equality below discharges the same grammar
+        // and identity for Plan/Run and task-local events. Do not run both proofs.
+        let reconstructed = matches!(domain, "plan" | "run" | "attempt" | "segment");
+        if !delegated
+            && !reconstructed
+            && !matches!(
+                domain,
+                "definition" | "profile" | "fingerprint" | "policy" | "candidate"
+            )
+        {
+            crate::definition::validate_shape_with_meter(record, domain, p.limits, charge)?;
         }
-        equal(&record["record_id"], &json!(id))?;
+        equal!(&record["record_id"], &json!(id))?;
         if matches!(domain, "run" | "attempt" | "segment" | "acceptance") {
             event(&record["record_id"], domain)?;
-        } else if identity::content_id(domain, &record["payload"], p.limits)? != *id {
+        } else if !delegated
+            && !reconstructed
+            && domain != "profile"
+            && identity::content_id_with_meter(domain, &record["payload"], p.limits, charge)? != *id
+        {
             return Err(Error("ARCHIVE_INTEGRITY"));
         }
         let body = &record["payload"];
         match domain {
-            "definition" => equal(record, definition)?,
+            "definition" => equal!(record, definition)?,
             "environment" => {
-                crate::environment::validate(record, p.limits)?;
-                equal(&body["platform_profile_id"], &json!(p.profile_id))?;
-                equal(
+                crate::environment::validate_with_meter(record, p.limits, charge)?;
+                equal!(&body["platform_profile_id"], &json!(p.profile_id))?;
+                equal!(
                     &record["record_id"],
                     &construction["bindings"]["environment_id"],
                 )?;
             }
             "source_snapshot" => {
-                crate::source::validate_snapshot(record, p.limits)?;
-                equal(&record["record_id"], &construction["bindings"]["source_id"])?;
+                crate::source::validate_snapshot_with_meter(record, p.limits, charge)?;
+                equal!(&record["record_id"], &construction["bindings"]["source_id"])?;
             }
             "source_map" => {
-                crate::source::validate_map(record, p.limits)?;
-                equal(record, &construction["source_map"])?;
+                crate::source::validate_map_with_meter(record, p.limits, charge)?;
+                equal!(record, &construction["source_map"])?;
             }
-            "profile" => equal(body, &p.payload)?,
+            "profile" => {
+                equal!(&record["record_id"], &json!(p.profile_id))?;
+                equal!(body, &p.payload)?;
+            }
             "fingerprint" => {
                 fields(body, &["kind", "ast_digest", "interpreter_identity"])?;
-                equal(&body["kind"], &json!("PYTHON_AST_V1"))?;
+                equal!(&body["kind"], &json!("PYTHON_AST_V1"))?;
                 digest(&body["ast_digest"])?;
                 crate::asset::content_ref(text(&body["interpreter_identity"])?, "fingerprint")?;
-                equal(body, &construction["implementation_descriptor"])?;
-                equal(
+                equal!(body, &construction["implementation_descriptor"])?;
+                equal!(
                     &record["record_id"],
                     &construction["implementation_identity"],
                 )?;
             }
             "plan" => {
-                crate::plan::validate(record, p.limits)?;
-                equal(record, &expected["plan"])?;
+                // Reconstruction already validated this exact expected Plan.
+                equal!(record, &expected["plan"])?;
             }
-            "run" => equal(record, &expected["run"])?,
+            "run" => equal!(record, &expected["run"])?,
             "policy" => match body["kind"].as_str() {
                 Some(crate::execution_policy::KIND) => {
-                    crate::execution_policy::validate(record, p)?
+                    charge(2048)?;
+                    identity::admit_value_copy(
+                        &p.payload["limits"]["external_resource_units"],
+                        charge,
+                    )?;
+                    equal!(body, &crate::execution_policy::payload(p)?)?;
                 }
-                Some(crate::capture_policy::KIND) => crate::capture_policy::validate(record, p)?,
-                Some("WORKFLOW_OWNER_V1") => equal(record, &expected["expiry_policy"])?,
-                Some("EMPTY_GENESIS_ONLY") => equal(
+                Some(crate::capture_policy::KIND) => {
+                    charge(1024)?;
+                    equal!(body, &crate::capture_policy::payload(p)?)?;
+                }
+                Some("WORKFLOW_OWNER_V1") => equal!(record, &expected["expiry_policy"])?,
+                Some("EMPTY_GENESIS_ONLY") => equal!(
                     body,
                     &json!({"kind":"EMPTY_GENESIS_ONLY","profile_id":p.profile_id}),
                 )?,
                 _ => return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
             },
             "acceptance" => {
-                equal(&record["record_id"], &initial["baseline"])?;
-                equal(&body["workspace_id"], &workspace["workspace_id"])?;
-                equal(&body["incarnation"], &workspace["incarnation"])?;
-                equal(&body["reason"], &json!("GENESIS"))?;
-                equal(&body["parent_event"], &Value::Null)?;
+                equal!(&record["record_id"], &initial["baseline"])?;
+                equal!(&body["workspace_id"], &workspace["workspace_id"])?;
+                equal!(&body["incarnation"], &workspace["incarnation"])?;
+                equal!(&body["reason"], &json!("GENESIS"))?;
+                equal!(&body["parent_event"], &Value::Null)?;
                 event(&body["intent_id"], "command")?;
                 digest(&body["intent_payload_digest"])?;
                 if count(&body["committed_sequence"])? == 0
@@ -434,53 +533,64 @@ pub fn validate(
                 }
             }
             "candidate" => {
-                equal(
+                identity::admit_value_copy(&body["policy_id"], charge)?;
+                equal!(
                     &get(&initial["baseline"])?["payload"]["candidate_id"],
                     &record["record_id"],
                 )?;
-                equal(
+                equal!(
                     body,
                     &json!({"base_acceptance_event":null,"check_ids":[],"definition_id":null,"environment_id":null,
                     "incarnation":workspace["incarnation"],"policy_id":body["policy_id"],"result_set":[],"workspace_id":workspace["workspace_id"]}),
                 )?;
-                equal(
+                equal!(
                     &get(&body["policy_id"])?["payload"]["kind"],
                     &json!("EMPTY_GENESIS_ONLY"),
                 )?;
             }
             "result" => {
                 if body["codec"] == "json" {
-                    crate::value::validate(&body["value"], p.limits)?;
-                    equal(
+                    crate::value::validate_with_meter(&body["value"], p.limits, charge)?;
+                    equal!(
                         &body["byte_count"],
-                        &json!(identity::canonical_size(&body["value"], p.limits)?.to_string()),
+                        &json!(
+                            identity::canonical_with_meter(&body["value"], p.limits, charge)?
+                                .len()
+                                .to_string()
+                        ),
                     )?;
-                    equal(&body["blob_digest"], &Value::Null)?;
+                    equal!(&body["blob_digest"], &Value::Null)?;
                 } else if body["codec"] == "file" {
                     digest(&body["blob_digest"])?;
-                    equal(&body["value"], &Value::Null)?;
+                    equal!(&body["value"], &Value::Null)?;
                     count(&body["byte_count"])?;
                 } else {
                     return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
                 }
-                equal(&body["codec_version"], &json!("1"))?;
-                equal(&body["schema_id"], &Value::Null)?;
+                equal!(&body["codec_version"], &json!("1"))?;
+                equal!(&body["schema_id"], &Value::Null)?;
             }
             "attempt" | "segment" => {
                 // Every event record is attached to a completed task in this
                 // selected inventory. Its exact constructor is compared below.
-                if !view["tasks"]
+                let mut found = false;
+                for task in view["tasks"]
                     .as_object()
                     .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
                     .values()
-                    .any(|task| {
-                        task[if domain == "attempt" {
-                            "attempt_id"
-                        } else {
-                            "segment_id"
-                        }] == *id
-                    })
                 {
+                    charge(id.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                    if task[if domain == "attempt" {
+                        "attempt_id"
+                    } else {
+                        "segment_id"
+                    }] == *id
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
                     return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
                 }
             }
@@ -528,6 +638,11 @@ fn validate_task(
     p: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    macro_rules! equal {
+        ($a:expr, $b:expr $(,)?) => {
+            equal($a, $b, charge)
+        };
+    }
     charge(1)?;
     fields(
         task,
@@ -562,15 +677,14 @@ fn validate_task(
             "committed_sequence",
         ],
     )?;
-    common(task, &view["workspace"], p)?;
+    common(task, &view["workspace"], p, charge)?;
     let initial = &view["initial"];
     let command = &task["command"];
-    equal(&task["owner_generation"], &initial["owner_generation"])?;
-    equal(
+    equal!(&task["owner_generation"], &initial["owner_generation"])?;
+    equal!(
         &task["process_receipt"]["owner_generation"],
         &task["owner_generation"],
     )?;
-    crate::task_context::validate_run_intent(command, p.limits)?;
     fields(
         &command["arguments"],
         &[
@@ -581,27 +695,36 @@ fn validate_task(
             "workflow_id",
         ],
     )?;
-    equal(&command["arguments"]["workflow_id"], &view["workflow_id"])?;
-    equal(&command["arguments"]["task_path"], &json!(path))?;
+    crate::task_context::validate_run_intent_with_meter(command, p.limits, charge)?;
+    equal!(&command["arguments"]["workflow_id"], &view["workflow_id"])?;
+    equal!(&command["arguments"]["task_path"], &json!(path))?;
     for key in ["workspace", "expected_incarnation", "profile_id"] {
-        equal(&command[key], &initial["command"][key])?;
+        equal!(&command[key], &initial["command"][key])?;
     }
     for key in ["construction_id", "construction_request_digest"] {
-        equal(
+        equal!(
             &command["arguments"][key],
             &initial["command"]["arguments"][key],
         )?;
     }
-    equal(&task["command_id"], &initial["task_commands"][path])?;
-    equal(&command["command_id"], &task["command_id"])?;
-    equal(&task["run_id"], &initial["records"]["run"]["record_id"])?;
-    equal(
+    equal!(&task["command_id"], &initial["task_commands"][path])?;
+    equal!(&command["command_id"], &task["command_id"])?;
+    equal!(&task["run_id"], &initial["records"]["run"]["record_id"])?;
+    equal!(
         &task["request_digest"],
-        &json!(identity::blob_digest(&identity::canonical(
-            command, p.limits
-        )?)),
+        &json!(encoded_digest(command, p, charge)?),
     )?;
     let proposal = &task["completion_proposal"];
+    for value in [
+        &proposal["channel_id"],
+        &task["incarnation"],
+        &task["run_id"],
+        &task["attempt_id"],
+        &task["segment_id"],
+    ] {
+        identity::admit_value_copy(value, charge)?;
+    }
+    charge(path.len())?;
     let binding = crate::worker::Binding {
         channel_id: text(&proposal["channel_id"])?.into(),
         incarnation: text(&task["incarnation"])?.into(),
@@ -611,42 +734,58 @@ fn validate_task(
         segment_id: text(&task["segment_id"])?.into(),
         task_path: path.into(),
     };
-    let metadata = crate::worker::validate_read(
+    let metadata = crate::worker::validate_read_with_meter(
         crate::json::FieldRead::Value(proposal),
         &binding,
         crate::worker::Sender::Worker,
         count(&proposal["sequence"])?,
         p.limits,
+        charge,
     )?;
-    equal(&proposal["type"], &json!("COMPLETION_PROPOSED"))?;
-    equal(
+    equal!(&proposal["type"], &json!("COMPLETION_PROPOSED"))?;
+    equal!(
         &task["completion_digest"],
         &json!(metadata.canonical_digest),
     )?;
-    equal(&task["completion_message_id"], &proposal["message_id"])?;
+    equal!(&task["completion_message_id"], &proposal["message_id"])?;
     let definition = &initial["construction"]["definition"];
-    let declared = crate::task_context::select_task(definition, path, p.limits)?;
-    let slots = crate::task_output::DeclaredOutputSet::parse(
+    // Definition identity, grammar and graph were admitted once above. A lookup
+    // must not reconstruct/revalidate the complete Definition for every receipt.
+    let mut declared = None;
+    for candidate in definition["payload"]["tasks"]
+        .as_array()
+        .ok_or(Error("INVALID_RECORD"))?
+    {
+        charge(path.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        if candidate["path"] == path {
+            declared = Some(candidate);
+            break;
+        }
+    }
+    let declared = declared.ok_or(Error("TASK_NOT_FOUND"))?;
+    let slots = crate::task_output::DeclaredOutputSet::parse_with_meter(
         &declared["outputs"],
         p.limits.nodes,
         p.limits,
+        charge,
     )?;
-    let outputs = slots.propose(
+    let outputs = slots.propose_with_meter(
         &proposal["payload"]["entries"],
         p.limits,
         p.limit("inline_value_bytes")?,
+        charge,
     )?;
-    crate::task_failure::TaskFailureDiagnostic::parse(&proposal["payload"]["entries"])?;
+    // propose_with_meter already applies the same optional failure diagnostic.
     let succeeded = outputs.succeeded();
-    equal(
+    equal!(
         &task["execution"],
         &json!(if succeeded { "SUCCEEDED" } else { "FAILED" }),
     )?;
-    equal(
+    equal!(
         &task["required_outputs"],
         &json!(if succeeded { "COMPLETE" } else { "MISSING" }),
     )?;
-    equal(
+    equal!(
         &task["output_commit"],
         &json!(if succeeded {
             "COMMITTED"
@@ -661,23 +800,29 @@ fn validate_task(
         ("release_scope", "LOCAL_RUNTIME_RESERVATION"),
         ("external_effects", "NOT_RECONCILED"),
     ] {
-        equal(&task[key], &json!(value))?;
+        equal!(&task[key], &json!(value))?;
     }
     for key in ["resources_released", "completion_committed"] {
-        equal(&task[key], &json!(true))?;
+        equal!(&task[key], &json!(true))?;
     }
-    equal(&task["provider_observation"], &Value::Null)?;
-    process(&task["process_receipt"], &view["workspace"], p, Some(task))?;
-    equal(
+    equal!(&task["provider_observation"], &Value::Null)?;
+    process(
+        &task["process_receipt"],
+        &view["workspace"],
+        p,
+        Some(task),
+        charge,
+    )?;
+    equal!(
         &task["process_receipt"]["process"]["channel_id"],
         &proposal["channel_id"],
     )?;
     if succeeded {
-        equal(
+        equal!(
             &task["process_receipt"]["observed_exit"]["exit_code"],
             &json!(0),
         )?;
-        equal(
+        equal!(
             &task["process_receipt"]["observed_exit"]["signal"],
             &Value::Null,
         )?;
@@ -690,9 +835,9 @@ fn validate_task(
     {
         return Err(Error("INVALID_ARCHIVE_CUT"));
     }
-    for record in crate::runtime_admission::task_records(command, &binding, p)? {
+    for record in crate::runtime_admission::archive_task_records(command, &binding, p, charge)? {
         charge(1)?;
-        equal(&view["records"][text(&record["record_id"])?], &record)?;
+        equal!(&view["records"][text(&record["record_id"])?], &record)?;
     }
     let retained = task["outputs"]
         .as_object()
@@ -723,21 +868,21 @@ fn validate_task(
                 .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
             {
                 crate::task_output::OutputSlot::Absent => {
-                    equal(&slot["presence"], &json!("ABSENT"))?;
-                    equal(&slot["result"], &Value::Null)?;
+                    equal!(&slot["presence"], &json!("ABSENT"))?;
+                    equal!(&slot["result"], &Value::Null)?;
                 }
                 crate::task_output::OutputSlot::Scalar(_) => {
-                    equal(&slot["presence"], &json!("PRESENT"))?;
-                    equal(
+                    equal!(&slot["presence"], &json!("PRESENT"))?;
+                    equal!(
                         &slot["result"],
                         &outputs
-                            .inline_result(name, p.limits)?
+                            .inline_result_with_meter(name, p.limits, charge)?
                             .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?,
                     )?;
                 }
                 crate::task_output::OutputSlot::FilePending => {
-                    equal(&slot["presence"], &json!("PRESENT"))?;
-                    equal(&slot["result"]["payload"]["codec"], &json!("file"))?;
+                    equal!(&slot["presence"], &json!("PRESENT"))?;
+                    equal!(&slot["result"]["payload"]["codec"], &json!("file"))?;
                 }
             }
         }
@@ -745,7 +890,20 @@ fn validate_task(
     let stages = task["file_stages"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    let ports = declared["outputs"]
+        .as_array()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    // file_names and file_limit each validate and sort the fixed port grammar.
+    // Reserve both scans/borrowed vectors and at most n comparisons per name.
+    for port in ports {
+        charge(
+            (port["name"].as_str().map(str::len).unwrap_or(0) + 32)
+                .checked_mul(4 * (ports.len() + 1))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+    }
     let file_names = crate::task_output::file_names(&declared["outputs"])?;
+    let file_limit = crate::task_output::file_limit(&declared["outputs"], &declared["resources"])?;
     if stages.len() != file_names.len() || file_names.iter().any(|name| !stages.contains_key(*name))
     {
         return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
@@ -765,11 +923,11 @@ fn validate_task(
                 "retained_byte_count",
             ],
         )?;
-        equal(&stage["output_name"], &json!(name))?;
-        equal(
+        equal!(&stage["output_name"], &json!(name))?;
+        equal!(
             &stage["byte_limit"],
             &json!(
-                crate::task_output::file_limit(&declared["outputs"], &declared["resources"])?
+                file_limit
                     .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
                     .to_string()
             ),
@@ -777,12 +935,13 @@ fn validate_task(
         for key in ["byte_limit", "device", "inode", "registration_sequence"] {
             count(&stage[key])?;
         }
-        let locator = identity::content_id(
+        let locator = identity::content_id_with_meter(
             "fingerprint",
             &json!({"kind":"TASK_STAGE_LOCATOR_V1","command_id":task["command_id"],"output_name":name}),
             p.limits,
+            charge,
         )?;
-        equal(
+        equal!(
             &stage["locator"],
             &json!(format!(
                 "artifact.stage-{}.pending",
@@ -797,7 +956,7 @@ fn validate_task(
             return Err(Error("INVALID_ARCHIVE_CUT"));
         }
         let installed = succeeded && task["outputs"][name]["presence"] == "PRESENT";
-        equal(
+        equal!(
             &stage["disposition"],
             &json!(if installed {
                 "INSTALLED"
@@ -808,7 +967,7 @@ fn validate_task(
             }),
         )?;
         if installed {
-            equal(&stage["retained_byte_count"], &Value::Null)?;
+            equal!(&stage["retained_byte_count"], &Value::Null)?;
             if count(&task["outputs"][name]["result"]["payload"]["byte_count"])?
                 > count(&stage["byte_limit"])?
             {
@@ -822,8 +981,10 @@ fn validate_task(
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
         .values()
-        .filter(|binding| binding["kind"] == "output")
-        .count();
+        .try_fold(0usize, |count, binding| {
+            charge(1)?;
+            Ok::<_, Error>(count + usize::from(binding["kind"] == "output"))
+        })?;
     if command["arguments"]["input_results"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
@@ -839,11 +1000,11 @@ fn validate_task(
         charge(name.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         fields(input, &["output_name", "producer_command_id", "result_id"])?;
         let edge = &declared["bindings"][name];
-        equal(&edge["kind"], &json!("output"))?;
-        equal(&input["output_name"], &edge["output_name"])?;
+        equal!(&edge["kind"], &json!("output"))?;
+        equal!(&input["output_name"], &edge["output_name"])?;
         let producer = &view["tasks"][text(&edge["task_path"])?];
-        equal(&input["producer_command_id"], &producer["command_id"])?;
-        equal(
+        equal!(&input["producer_command_id"], &producer["command_id"])?;
+        equal!(
             &input["result_id"],
             &producer["outputs"][text(&edge["output_name"])?]["result"]["record_id"],
         )?;
@@ -860,6 +1021,11 @@ fn validate_terminal(
     selected: &std::collections::BTreeSet<&str>,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    macro_rules! equal {
+        ($a:expr, $b:expr $(,)?) => {
+            equal($a, $b, charge)
+        };
+    }
     charge(1)?;
     let terminal = &view["terminal"];
     if terminal.is_null() {
@@ -888,9 +1054,9 @@ fn validate_terminal(
             "workflow_id",
         ],
     )?;
-    common(terminal, &view["workspace"], p)?;
+    common(terminal, &view["workspace"], p, charge)?;
     let initial = &view["initial"];
-    equal(&terminal["workflow_id"], &view["workflow_id"])?;
+    equal!(&terminal["workflow_id"], &view["workflow_id"])?;
     for key in [
         "command",
         "request_digest",
@@ -898,16 +1064,16 @@ fn validate_terminal(
         "owner_generation",
         "profile_id",
     ] {
-        equal(&terminal[key], &initial[key])?;
+        equal!(&terminal[key], &initial[key])?;
     }
     for key in ["plan", "run"] {
-        equal(&terminal[key], &initial["records"][key])?;
+        equal!(&terminal[key], &initial["records"][key])?;
     }
-    equal(
+    equal!(
         &terminal["intended_sequence"],
         &initial["committed_sequence"],
     )?;
-    equal(&terminal["tasks"], &view["tasks"])?;
+    equal!(&terminal["tasks"], &view["tasks"])?;
     let tasks = view["tasks"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
@@ -927,7 +1093,10 @@ fn validate_terminal(
     {
         return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
     }
-    equal(&terminal["blocked_tasks"], &json!(blocked))?;
+    for path in &blocked {
+        charge(path.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+    }
+    equal!(&terminal["blocked_tasks"], &json!(blocked))?;
     let requested_present = crate::workflow_selection::requested_outputs_present(
         initial["command"]["arguments"].get("targets"),
         tasks,
@@ -935,16 +1104,16 @@ fn validate_terminal(
         p.limit("parser_work")?,
         charge,
     )?;
-    let success = blocked.is_empty()
-        && requested_present
-        && tasks
-            .values()
-            .all(|t| t["execution"] == "SUCCEEDED" && t["required_outputs"] == "COMPLETE");
-    equal(
+    let mut success = blocked.is_empty() && requested_present;
+    for task in tasks.values() {
+        charge(1)?;
+        success &= task["execution"] == "SUCCEEDED" && task["required_outputs"] == "COMPLETE";
+    }
+    equal!(
         &terminal["execution"],
         &json!(if success { "SUCCEEDED" } else { "FAILED" }),
     )?;
-    equal(
+    equal!(
         &terminal["required_outputs"],
         &json!(if success { "COMPLETE" } else { "MISSING" }),
     )?;
@@ -954,7 +1123,7 @@ fn validate_terminal(
         ("shutdown", "QUIESCENT"),
         ("external_effects", "NOT_RECONCILED"),
     ] {
-        equal(&terminal[key], &json!(value))?;
+        equal!(&terminal[key], &json!(value))?;
     }
     if count(&terminal["committed_sequence"])? <= count(&initial["committed_sequence"])?
         || tasks.values().any(|t| {

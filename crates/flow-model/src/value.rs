@@ -45,10 +45,21 @@ fn visit_read(
     depth: usize,
     left: &mut usize,
 ) -> Result<(), Error> {
+    visit_read_with_meter(value, limits, depth, left, &mut |_| Ok(()))
+}
+
+fn visit_read_with_meter(
+    value: FieldRead<'_>,
+    limits: Limits,
+    depth: usize,
+    left: &mut usize,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
     if depth > limits.depth || *left == 0 {
         return Err(Error("RESOURCE_LIMIT"));
     }
     *left -= 1;
+    charge(1)?;
     if value.object_len()?.is_none() {
         return Err(Error("INVALID_VALUE"));
     }
@@ -70,6 +81,9 @@ fn visit_read(
     };
     value.exact_fields(&["tag", field])?;
     let item = value.member(field)?.ok_or(Error("INVALID_FIELDS"))?;
+    if let Some(text) = item.as_value().and_then(Value::as_str) {
+        charge(text.len())?;
+    }
     let valid = match tag.as_ref() {
         "bool" => item.is_boolean(),
         "text" => item.is_string(),
@@ -89,7 +103,9 @@ fn visit_read(
             if item.array_len()?.is_none() {
                 return Err(Error("INVALID_VALUE"));
             }
-            item.visit_array(&mut |_, value| visit_read(value, limits, depth + 1, left))?;
+            item.visit_array(&mut |_, value| {
+                visit_read_with_meter(value, limits, depth + 1, left, charge)
+            })?;
             true
         }
         "map" => {
@@ -97,7 +113,10 @@ fn visit_read(
                 return Err(Error("INVALID_VALUE"));
             }
             // The adapter visits in Value's Rust string order, not UTF16 wire order.
-            item.visit_object(&mut |_, value| visit_read(value, limits, depth + 1, left))?;
+            item.visit_object(&mut |key, value| {
+                charge(key.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                visit_read_with_meter(value, limits, depth + 1, left, charge)
+            })?;
             true
         }
         _ => false,
@@ -111,6 +130,25 @@ fn visit_read(
 
 pub fn validate(value: &Value, limits: Limits) -> Result<(), Error> {
     validate_read(FieldRead::Value(value), limits)
+}
+
+/// Owned-DATA composition seam; no new allowance is created. Original tagged
+/// semantics still precede encoding, and callers supply the shared invocation gate.
+pub(crate) fn validate_with_meter(
+    value: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    limits.validate()?;
+    let mut remaining_nodes = limits.nodes;
+    visit_read_with_meter(
+        FieldRead::Value(value),
+        limits,
+        0,
+        &mut remaining_nodes,
+        charge,
+    )?;
+    crate::identity::canonical_with_meter(value, limits, charge).map(|_| ())
 }
 
 /// Validate either representation with the owned API's semantic-before-encoding order.

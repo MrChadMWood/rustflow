@@ -102,11 +102,62 @@ pub fn validate_scope(
 }
 
 pub fn capabilities(view: &Value) -> Result<Value, Error> {
+    capabilities_with_meter(view, &mut |_| Ok(()))
+}
+
+/// Passive projection using the same invocation gate as archive validation.
+pub fn capabilities_with_meter(
+    view: &Value,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Value, Error> {
     let payloads = view["payloads"]
         .as_array()
         .ok_or(Error("INVALID_ARCHIVE"))?;
-    let available = |role: &str| -> Result<bool, Error> {
+    let label = |yes| if yes { "AVAILABLE" } else { "UNAVAILABLE" };
+    let mut inputs = "AVAILABLE";
+    for task in view["tasks"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE"))?
+        .values()
+    {
+        charge(1)?;
+        for input in task["command"]["arguments"]["input_results"]
+            .as_object()
+            .ok_or(Error("INVALID_ARCHIVE"))?
+            .values()
+        {
+            charge(1)?;
+            let id = input["result_id"]
+                .as_str()
+                .ok_or(Error("INVALID_ARCHIVE"))?;
+            let record = &view["records"][id];
+            if record.is_null() {
+                return Err(Error("ARCHIVE_REFERENCE_UNAVAILABLE"));
+            }
+            if record["payload"]["codec"] == "file" {
+                let mut found = false;
+                for payload in payloads {
+                    charge(80)?;
+                    if payload["role"] == "output"
+                        && payload["digest"] == record["payload"]["blob_digest"]
+                        && payload["included"] == true
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    inputs = "UNAVAILABLE";
+                }
+            }
+        }
+    }
+    if inputs == "AVAILABLE" && view["terminal"]["execution"] != "SUCCEEDED" {
+        inputs = "UNKNOWN";
+    }
+    let mut available = |role: &str| -> Result<bool, Error> {
         for payload in payloads {
+            charge(1)?;
             if payload["role"] == role
                 && !payload["included"]
                     .as_bool()
@@ -117,45 +168,15 @@ pub fn capabilities(view: &Value) -> Result<Value, Error> {
         }
         Ok(true)
     };
-    let label = |yes| if yes { "AVAILABLE" } else { "UNAVAILABLE" };
-    let mut inputs = "AVAILABLE";
-    for task in view["tasks"]
-        .as_object()
-        .ok_or(Error("INVALID_ARCHIVE"))?
-        .values()
-    {
-        for input in task["command"]["arguments"]["input_results"]
-            .as_object()
-            .ok_or(Error("INVALID_ARCHIVE"))?
-            .values()
-        {
-            let id = input["result_id"]
-                .as_str()
-                .ok_or(Error("INVALID_ARCHIVE"))?;
-            let record = &view["records"][id];
-            if record.is_null() {
-                return Err(Error("ARCHIVE_REFERENCE_UNAVAILABLE"));
-            }
-            if record["payload"]["codec"] == "file"
-                && !payloads.iter().any(|payload| {
-                    payload["role"] == "output"
-                        && payload["digest"] == record["payload"]["blob_digest"]
-                        && payload["included"] == true
-                })
-            {
-                inputs = "UNAVAILABLE";
-            }
-        }
-    }
-    if inputs == "AVAILABLE" && view["terminal"]["execution"] != "SUCCEEDED" {
-        inputs = "UNKNOWN";
-    }
+    let sources = available("source")?;
+    let outputs = available("output")?;
+    charge(1024)?;
     Ok(json!({
         "metadata_inspection":"AVAILABLE", "report_regeneration":"AVAILABLE",
         "logical_replay":"UNAVAILABLE", "environment_reconstruction":"UNAVAILABLE",
         "numerical_repeatability":"UNKNOWN", "statistical_reproduction":"UNKNOWN",
-        "captured_sources":label(available("source")?),
-        "captured_output_payloads":label(available("output")?),
+        "captured_sources":label(sources),
+        "captured_output_payloads":label(outputs),
         "input_completeness":inputs
     }))
 }

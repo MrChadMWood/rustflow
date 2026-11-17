@@ -2,7 +2,7 @@
 use crate::{Error, identity, profile::OperationalProfile, value::exact_fields};
 use serde_json::{Value, json};
 pub const KIND: &str = "NONSECRET_UTF8_SOURCE_CAPTURE_V1";
-fn payload(profile: &OperationalProfile) -> Result<Value, Error> {
+pub(crate) fn payload(profile: &OperationalProfile) -> Result<Value, Error> {
     let maximum = profile.limit("source_bytes")?;
     if maximum == 0
         || maximum > profile.limit("staging_bytes")?

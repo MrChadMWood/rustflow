@@ -115,7 +115,34 @@ pub fn parse(input: &Value, limits: Limits) -> Result<Binding<'_>, Error> {
 /// Validate portable binding DATA without materializing literals or containers.
 /// This does not establish producer, mapping-relation or secret authority.
 pub fn validate_read(input: FieldRead<'_>, limits: Limits) -> Result<BindingKind, Error> {
-    input.canonical_bytes(limits)?;
+    validate_read_with_meter(input, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_read_with_meter(
+    input: FieldRead<'_>,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<BindingKind, Error> {
+    if let Some(value) = input.as_value() {
+        identity::canonical_with_meter(value, limits, charge)?;
+    } else {
+        input.canonical_bytes(limits)?;
+    }
+    charge(16)?;
+    // The fixed grammar has at most two identifier normalization passes (mapped
+    // bindings validate both the mapping and ordinary references). Same 12-byte
+    // normalization bound as the existing Targets admission, before allocation.
+    for key in [
+        "task_path",
+        "output_name",
+        "name",
+        "field",
+        "mapping_relation_id",
+    ] {
+        if let Some(text) = input.as_value().and_then(|v| v[key].as_str()) {
+            charge(text.len().checked_mul(24).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        }
+    }
     if input.object_len()?.is_none() {
         return Err(Error("INVALID_BINDING"));
     }
@@ -124,7 +151,12 @@ pub fn validate_read(input: FieldRead<'_>, limits: Limits) -> Result<BindingKind
     match kind.as_deref() {
         Some("literal") => {
             input.exact_fields(&["kind", "value"])?;
-            value::validate_read(field(input, "value")?, limits)?;
+            let literal = field(input, "value")?;
+            if let Some(value) = literal.as_value() {
+                value::validate_with_meter(value, limits, charge)?;
+            } else {
+                value::validate_read(literal, limits)?;
+            }
             Ok(BindingKind::Literal)
         }
         Some("output") | Some("collection") => {
@@ -231,7 +263,19 @@ pub fn parameters(
 
 /// Complete parameter DATA validation, retaining the borrowed API's order.
 pub fn validate_parameters_read(parameters: FieldRead<'_>, limits: Limits) -> Result<(), Error> {
-    value::validate_read(parameters, limits)?;
+    validate_parameters_read_with_meter(parameters, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_parameters_read_with_meter(
+    parameters: FieldRead<'_>,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if let Some(value) = parameters.as_value() {
+        value::validate_with_meter(value, limits, charge)?;
+    } else {
+        value::validate_read(parameters, limits)?;
+    }
     let tag = parameters
         .member("tag")?
         .ok_or(Error("INVALID_PARAMETERS"))?;
@@ -244,5 +288,13 @@ pub fn validate_parameters_read(parameters: FieldRead<'_>, limits: Limits) -> Re
     if entries.object_len()?.is_none() {
         return Err(Error("INVALID_PARAMETERS"));
     }
-    entries.visit_object(&mut |key, _| identifier(key, limits))
+    entries.visit_object(&mut |key, _| {
+        charge(
+            key.len()
+                .checked_mul(12)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        identifier(key, limits)
+    })
 }

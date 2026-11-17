@@ -16,7 +16,16 @@ fn blob(value: &Value) -> bool {
         })
 }
 pub fn validate_run_intent(command: &Value, limits: Limits) -> Result<(), Error> {
-    identity::canonical(command, limits)?;
+    validate_run_intent_with_meter(command, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_run_intent_with_meter(
+    command: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    identity::canonical_with_meter(command, limits, charge)?;
+    charge(512)?;
     value::exact_fields(
         command.as_object().ok_or(Error("INVALID_COMMAND_INTENT"))?,
         &[
@@ -117,6 +126,20 @@ pub fn validate_run_intent(command: &Value, limits: Limits) -> Result<(), Error>
     )?;
     if let Some(results) = args.get("input_results") {
         for (name, reference) in results.as_object().ok_or(Error("INVALID_INPUT_RESULTS"))? {
+            charge(
+                name.len()
+                    .checked_mul(12)
+                    .and_then(|n| n.checked_add(256))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            if let Some(output) = reference["output_name"].as_str() {
+                charge(
+                    output
+                        .len()
+                        .checked_mul(12)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
             identity::normalized_identifiers(std::slice::from_ref(name), limits)?;
             value::exact_fields(
                 reference
@@ -159,6 +182,7 @@ pub fn validate_run_intent(command: &Value, limits: Limits) -> Result<(), Error>
     let path = args["task_path"]
         .as_str()
         .ok_or(Error("INVALID_TASK_PATH"))?;
+    charge(path.len().checked_mul(12).ok_or(Error("RESOURCE_LIMIT"))?)?;
     for part in path.split('/') {
         if identity::normalized_identifiers(&[part.to_owned()], limits)?[0] != part {
             return Err(Error("INVALID_TASK_PATH"));

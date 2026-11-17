@@ -18,7 +18,7 @@ pub fn validate_graph_detailed(
     profile: &OperationalProfile,
 ) -> Result<(), GraphRejection> {
     let mut cycle_paths = Vec::new();
-    validate_graph_inner(record, profile, &mut cycle_paths, &mut |_| Ok(()))
+    validate_graph_inner(record, profile, &mut cycle_paths, &mut |_| Ok(()), false)
         .map(|_| ())
         .map_err(|error| GraphRejection { error, cycle_paths })
 }
@@ -36,7 +36,15 @@ pub(crate) fn admit_graph_with_meter<'a>(
     profile: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<AdmittedGraph<'a>, Error> {
-    validate_graph_inner(record, profile, &mut Vec::new(), charge)
+    validate_graph_inner(record, profile, &mut Vec::new(), charge, false)
+}
+
+pub(crate) fn admit_archive_graph<'a>(
+    record: &'a Value,
+    profile: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<AdmittedGraph<'a>, Error> {
+    validate_graph_inner(record, profile, &mut Vec::new(), charge, true)
 }
 
 fn validate_graph_inner<'a>(
@@ -44,9 +52,14 @@ fn validate_graph_inner<'a>(
     profile: &OperationalProfile,
     cycle_paths: &mut Vec<String>,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    composed: bool,
 ) -> Result<AdmittedGraph<'a>, Error> {
     charge(1)?;
-    validate(record, profile.limits)?;
+    if composed {
+        validate_read_with_meter(FieldRead::Value(record), profile.limits, charge)?;
+    } else {
+        validate(record, profile.limits)?;
+    }
     let payload = &record["payload"];
     let tasks = payload["tasks"].as_array().ok_or(Error("INVALID_RECORD"))?;
     let edges = payload["edges"].as_array().ok_or(Error("INVALID_RECORD"))?;
@@ -72,17 +85,33 @@ fn validate_graph_inner<'a>(
             .min(profile.limit("inline_value_bytes")?),
         ..profile.limits
     };
-    crate::value::validate(&payload["parameters"], data_limits)?;
+    let mut data = |value: &Value| {
+        if composed {
+            crate::value::validate_with_meter(value, data_limits, charge)
+        } else {
+            crate::value::validate(value, data_limits)
+        }
+    };
+    data(&payload["parameters"])?;
+    drop(data);
     for task in tasks {
         charge(1)?;
-        crate::value::validate(&task["configuration"], data_limits)?;
+        if composed {
+            crate::value::validate_with_meter(&task["configuration"], data_limits, charge)?;
+        } else {
+            crate::value::validate(&task["configuration"], data_limits)?;
+        }
         for binding in task["bindings"]
             .as_object()
             .ok_or(Error("INVALID_RECORD"))?
             .values()
         {
             if binding["kind"] == "literal" {
-                crate::value::validate(&binding["value"], data_limits)?;
+                if composed {
+                    crate::value::validate_with_meter(&binding["value"], data_limits, charge)?;
+                } else {
+                    crate::value::validate(&binding["value"], data_limits)?;
+                }
             }
         }
     }
@@ -99,7 +128,7 @@ fn validate_graph_inner<'a>(
                 profile.limits,
                 &mut |n| {
                     window_work = window_work.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
-                    Ok(())
+                    if composed { charge(n) } else { Ok(()) }
                 },
             )?;
         }
@@ -111,7 +140,7 @@ fn validate_graph_inner<'a>(
             profile.limits,
             &mut |n| {
                 window_work = window_work.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
-                Ok(())
+                if composed { charge(n) } else { Ok(()) }
             },
         )?;
     }
@@ -119,6 +148,13 @@ fn validate_graph_inner<'a>(
         .iter()
         .enumerate()
         .map(|(i, task)| {
+            if composed {
+                charge(
+                    (task["path"].as_str().map(str::len).unwrap_or(0) + 1)
+                        .checked_mul(tasks.len() + 1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
             task["path"]
                 .as_str()
                 .map(|name| (name, i))
@@ -132,6 +168,13 @@ fn validate_graph_inner<'a>(
     let mut ports = BTreeSet::new();
     for (i, task) in tasks.iter().enumerate() {
         for port in task["outputs"].as_array().ok_or(Error("INVALID_RECORD"))? {
+            if composed {
+                charge(
+                    (port["name"].as_str().map(str::len).unwrap_or(0) + 1)
+                        .checked_mul(ports.len() + 1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
             if !ports.insert((i, port["name"].as_str().ok_or(Error("INVALID_RECORD"))?)) {
                 return Err(Error("IDENTIFIER_COLLISION"));
             }
@@ -139,6 +182,15 @@ fn validate_graph_inner<'a>(
     }
     for edge in edges {
         charge(1)?;
+        if composed {
+            for key in ["from_task", "to_task", "output_name", "input_name"] {
+                charge(
+                    (edge[key].as_str().map(str::len).unwrap_or(0) + 1)
+                        .checked_mul(tasks.len() + edges.len() + ports.len() + 1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )?;
+            }
+        }
         let from = edge["from_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         let to = edge["to_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         let producer = *index.get(from).ok_or(Error("UNKNOWN_TASK_REFERENCE"))?;
@@ -175,6 +227,13 @@ fn validate_graph_inner<'a>(
         pairs.insert((producer, consumer));
     }
     for task in tasks {
+        if composed {
+            charge(
+                (task["path"].as_str().map(str::len).unwrap_or(0) + 1)
+                    .checked_mul(tasks.len() + edges.len() + 1)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+        }
         let rule = crate::workflow::supported_control_rule(task)?;
         let path = task["path"].as_str().ok_or(Error("INVALID_RECORD"))?;
         if !control_children.contains(path) && !rule.allows_root() {
@@ -184,6 +243,15 @@ fn validate_graph_inner<'a>(
             .as_object()
             .ok_or(Error("INVALID_RECORD"))?
         {
+            if composed {
+                for key in ["task_path", "output_name"] {
+                    charge(
+                        (binding[key].as_str().map(str::len).unwrap_or(0) + input.len() + 1)
+                            .checked_mul(edges.len() + 1)
+                            .ok_or(Error("RESOURCE_LIMIT"))?,
+                    )?;
+                }
+            }
             if matches!(binding["kind"].as_str(), Some("output" | "collection"))
                 && !data.contains(&(
                     binding["task_path"]
@@ -205,6 +273,9 @@ fn validate_graph_inner<'a>(
     } else {
         tasks.len()
     };
+    if composed {
+        charge(nodes.checked_mul(4).ok_or(Error("RESOURCE_LIMIT"))?)?;
+    }
     let mut outgoing = vec![Vec::new(); nodes];
     let mut incoming = vec![Vec::new(); nodes];
     let mut counts = vec![0usize; nodes];

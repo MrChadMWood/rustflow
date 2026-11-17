@@ -118,10 +118,23 @@ admission cut, with only receipts completed strictly before that admission. This
 covers CONTROL as well as DATA dependencies; the final completion map alone cannot
 prove readiness. The validated static selection is reused for these projections.
 
-Composition remains on HOLD. Workflow reconstruction, frontier projections and
-requested-output checks now debit the caller's shared work/deadline callback, but
-this does not yet cover all nested schema, canonicalization and comparison work.
-It is not a complete aggregate validation-budget guarantee.
+Composition remains on HOLD. The archive path now forwards its shared work and
+deadline gate into nested canonical/hash, compiled schema/D03, proposal/output,
+Definition/graph, Plan and task-record validation. Equality is traversed under that
+gate. Ordinary graph reconstruction has a crate-private composed entry; native
+callers retain their existing charging policy. Immutable constructor equality and
+the already-validated Definition replace repeated record validation and task lookup
+revalidation. No source profile or allowance is enlarged.
+
+Work units retain the existing node/entry/decoded-text canonical proxy and existing
+graph/target charges. Hash bytes and new owned copies are admitted before use;
+fixed constructors and port scans use explicit conservative reservations. This is
+not CPU-instruction accounting or process RSS qualification. Nested schema tests
+exercise deadline interruption and combined individually valid records exhaust the
+one shared gate; canonical object scratch refuses before allocation. The original
+100,000-work retained two-task archive currently refuses RESOURCE_LIMIT with these
+checks: earlier positive evidence does not qualify this changed source. Its resource
+obligation remains visible pending composed native observations and review.
 
 Destination creation retains the parent handle and observed directory identity
 across open/create failures. A failed NOREPLACE install grants no ownership of the
