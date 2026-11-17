@@ -31,9 +31,10 @@ fn opaque_authentication_uses_one_exact_processed_byte_allowance_and_shared_nati
     );
     drop(writer);
     let snapshot = Snapshot::open(&source, &p).unwrap();
-    let bytes: u64 = snapshot.connection.query_row(
+    let bytes: i64 = snapshot.connection.query_row(
         "SELECT (SELECT sum(length(canonical_body)) FROM records)+(SELECT sum(length(canonical_body)) FROM facts)+(SELECT sum(length(body)) FROM read_projection_versions)",
         [], |r| r.get(0)).unwrap();
+    let bytes = u64::try_from(bytes).unwrap();
     let mut short = Budget::new(&p, Instant::now()).unwrap();
     short.remaining = bytes - 1;
     assert_eq!(
