@@ -180,11 +180,11 @@ pub(super) fn with_expansion_blob<T>(
     count: u64,
     validate: impl FnOnce(&mut File) -> Result<T, Error>,
 ) -> Result<(T, ExpansionBlobObservation), Error> {
-    retention_state::check_available(connection, profile, digest)?;
     if count > profile.limit("staging_bytes")? as u64 {
         return Err(Error("RESOURCE_LIMIT"));
     }
     let name = object_name(digest)?;
+    retention_state::check_available(connection, profile, digest)?;
     let mut file = root
         .open_file(&name, false, false)?
         .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;

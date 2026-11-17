@@ -269,6 +269,120 @@ fn retention_deletion_initializer_for_native_journey() {
 }
 
 #[test]
+fn retention_deletion_phases_do_not_renew_the_invocation_meter() {
+    let p = profile();
+    let path = fresh(&p, true);
+    let digest = install(&path, &p, b"one-finite-invocation");
+    let plan = preview(&path, &p, &digest);
+    let work = BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).unwrap();
+    let remaining = read_operation::remaining_work(&work.connection);
+    assert!(remaining > 0 && remaining < p.limit("parser_work").unwrap());
+    read_operation::step(&work.connection, remaining).unwrap();
+    assert_eq!(work.unlink(), Err(Error("RESOURCE_LIMIT")));
+    assert!(path.join(artifacts::object_name(&digest).unwrap()).exists());
+    drop(work);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    assert_eq!(
+        snapshot.blob_availability(&digest).unwrap()["current_availability"],
+        "DELETING"
+    );
+    drop(snapshot);
+    let work = BlobDeletion::resume(&path, &p, &digest, &plan.confirmation).unwrap();
+    work.unlink().unwrap();
+    work.finish().unwrap();
+}
+
+#[test]
+fn retention_deletion_orphan_effect_and_proposal_roots_refuse() {
+    let p = profile();
+    for key in [
+        "effect:command:r128:11111111111111111111111111111111:EXTERNAL_EFFECT_OBSERVED_V1",
+        "task-proposal:command:r128:11111111111111111111111111111111",
+    ] {
+        let path = fresh(&p, true);
+        let digest = install(&path, &p, b"orphan-root-control");
+        let plan = preview(&path, &p, &digest);
+        let store = Store::open(&path, &p).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO read_projection_versions VALUES('metadata','1',?1,?2,NULL,0,?3,?4)",
+                params![
+                    key,
+                    publication::cut(&store.connection).unwrap(),
+                    b"{}".as_slice(),
+                    identity::blob_digest(b"{}")
+                ],
+            )
+            .unwrap();
+        drop(store);
+        assert!(
+            Snapshot::open(&path, &p)
+                .unwrap()
+                .deletion_preview(&digest)
+                .is_err()
+        );
+        assert!(BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).is_err());
+        assert!(path.join(artifacts::object_name(&digest).unwrap()).exists());
+    }
+}
+
+#[test]
+fn retention_deletion_replacement_after_intent_is_never_unlinked() {
+    let p = profile();
+    let path = fresh(&p, true);
+    let digest = install(&path, &p, b"before-replacement");
+    let plan = preview(&path, &p, &digest);
+    let work = BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).unwrap();
+    let name = artifacts::object_name(&digest).unwrap();
+    std::fs::rename(path.join(&name), path.join("owned-original-preserved")).unwrap();
+    work.root
+        .install(&name, b"replacement-after-deleting")
+        .unwrap();
+    assert_eq!(work.unlink(), Err(Error("ARTIFACT_INSTALL_REPLACED")));
+    assert_eq!(work.synchronize(), Err(Error("ARTIFACT_INSTALL_REPLACED")));
+    drop(work);
+    assert_eq!(
+        std::fs::read(path.join(&name)).unwrap(),
+        b"replacement-after-deleting"
+    );
+    assert_eq!(
+        Snapshot::open(&path, &p)
+            .unwrap()
+            .blob_availability(&digest)
+            .unwrap()["current_availability"],
+        "DELETING"
+    );
+}
+
+#[test]
+fn retention_deletion_foreign_workspace_preview_never_authorizes_equal_bytes() {
+    let p = profile();
+    let first = fresh(&p, true);
+    let second = fresh(&p, true);
+    let digest = install(&first, &p, b"equal-independent-bytes");
+    assert_eq!(install(&second, &p, b"equal-independent-bytes"), digest);
+    let plan = preview(&first, &p, &digest);
+    assert!(matches!(
+        BlobDeletion::confirm(&second, &p, &plan, &plan.confirmation),
+        Err(Error("RETENTION_WORKSPACE_MISMATCH"))
+    ));
+    for path in [&first, &second] {
+        assert_eq!(
+            std::fs::read(path.join(artifacts::object_name(&digest).unwrap())).unwrap(),
+            b"equal-independent-bytes"
+        );
+        assert_eq!(
+            Snapshot::open(path, &p)
+                .unwrap()
+                .blob_availability(&digest)
+                .unwrap()["current_availability"],
+            "AVAILABLE_VERIFIED"
+        );
+    }
+}
+
+#[test]
 fn retention_deletion_crash_child() {
     let Some(path) = std::env::var_os("RF_RETENTION_CHILD_ROOT") else {
         return;

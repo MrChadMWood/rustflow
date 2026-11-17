@@ -4,6 +4,31 @@ use super::*;
 
 const KIND: &str = "TASK_COMPLETION_PROPOSAL_RETAINED";
 
+pub(super) fn validate_retention_inventory(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<(), Error> {
+    retention::visit_ids(
+        c,
+        p,
+        "SELECT id FROM (SELECT entity_id AS id FROM facts WHERE kind='TASK_COMPLETION_PROPOSAL_RETAINED' AND sequence<=?2 UNION SELECT substr(entity_key,15) AS id FROM read_projection_versions WHERE entity_key GLOB 'task-proposal:*' AND valid_from<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
+        cut,
+        |id| {
+            valid_intent(id)?;
+            let foreign: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE entity_key=?1 AND valid_from<=?2 AND (projection_name!='metadata' OR projection_version!='1'))",
+                params![key(id),cut],|row|row.get(0)).map_err(db_error)?;
+            if foreign {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            runtime_admissions::load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )
+}
+
 #[cfg(test)]
 #[path = "task_proposal_controls.rs"]
 pub(super) mod controls;

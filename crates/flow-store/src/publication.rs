@@ -548,6 +548,15 @@ fn required_history(error: Error) -> Error {
 }
 
 fn head(c: &Connection, p: &OperationalProfile, at: i64) -> Result<Head, Error> {
+    head_with_candidates(c, p, at, &mut |_, _, _| Ok(()))
+}
+
+fn head_with_candidates(
+    c: &Connection,
+    p: &OperationalProfile,
+    at: i64,
+    accepted: &mut impl FnMut(&str, &str, i64) -> Result<(), Error>,
+) -> Result<Head, Error> {
     let mut event:String=c.query_row("SELECT event_id FROM accepted_events WHERE committed_sequence<=?1 ORDER BY committed_sequence DESC LIMIT 1",[at],|row|row.get(0)).map_err(db_error)?;
     let mut before = at;
     let mut latest = None;
@@ -586,6 +595,11 @@ fn head(c: &Connection, p: &OperationalProfile, at: i64) -> Result<Head, Error> 
             {
                 return Err(Error("CORRUPT_STORE"));
             }
+            accepted(
+                body["candidate_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,
+                &event,
+                sequence,
+            )?;
             return Ok(latest.unwrap_or(Head {
                 event,
                 policy: None,
@@ -615,6 +629,7 @@ fn head(c: &Connection, p: &OperationalProfile, at: i64) -> Result<Head, Error> 
         let (root, born) = stored(c, p, candidate.root_id(), "publication_root", at, false)
             .map_err(required_history)?;
         validate_group_birth(c, p, candidate.root_id(), born, at)?;
+        accepted(id, &event, sequence)?;
         if latest.is_none() {
             latest = Some(Head {
                 event: event.clone(),
@@ -673,33 +688,141 @@ pub(super) fn visit_retained_results(
     p: &OperationalProfile,
     cut: i64,
     selection: Option<(&str, bool)>,
-    visit: &mut impl FnMut(&str) -> Result<(), Error>,
+    visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let (root, at) = match selection {
         Some((id, true)) => {
             let at = acceptance_cut(c, cut, id)?;
             let selected = head(c, p, at)?;
-            if selected.event != id { return Err(Error("CORRUPT_STORE")); }
+            if selected.event != id {
+                return Err(Error("CORRUPT_STORE"));
+            }
             (selected.root, at)
         }
         Some((id, false)) => {
-            let (record, birth) = stored(c,p,id,"candidate",cut,false)?;
-            validate_group_birth(c,p,id,birth,cut)?;
-            let candidate = flow_model::publication::parse_candidate(&record,p.limits)?;
-            let (record,birth) = stored(c,p,candidate.root_id(),"publication_root",cut,false)?;
-            validate_group_birth(c,p,candidate.root_id(),birth,cut)?;
-            (flow_model::release::parse_root(&record,p.limits)?,cut)
+            let (record, birth) = stored(c, p, id, "candidate", cut, false)?;
+            validate_group_birth(c, p, id, birth, cut)?;
+            let candidate = flow_model::publication::parse_candidate(&record, p.limits)?;
+            let (record, birth) =
+                stored(c, p, candidate.root_id(), "publication_root", cut, false)?;
+            validate_group_birth(c, p, candidate.root_id(), birth, cut)?;
+            (flow_model::release::parse_root(&record, p.limits)?, cut)
         }
-        None => (head(c,p,cut)?.root,cut),
+        None => (head(c, p, cut)?.root, cut),
     };
+    visit_retained_root_results(c, p, at, &root, visit)
+}
+
+fn visit_retained_root_results(
+    c: &Connection,
+    p: &OperationalProfile,
+    at: i64,
+    root: &PublicationRoot,
+    visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
     let owner = stamp(c)?;
-    let mut nodes = Nodes { c,p,at,overlay:BTreeMap::new() };
-    let verified = publication_map::verify(&root,budget(p)?,&mut nodes)?;
-    publication_map::export(&verified,budget(p)?,&mut nodes,|selected| {
-        let native = materialization(c,p,&owner,at,&selected.materialization_id)?;
-        if binding(&native,&selected.materialization_id) != *selected { return Err(Error("CORRUPT_STORE")); }
-        visit(&selected.result_id)
-    }).map(|_| ())
+    let mut nodes = Nodes {
+        c,
+        p,
+        at,
+        overlay: BTreeMap::new(),
+    };
+    let verified = publication_map::verify(root, budget(p)?, &mut nodes)?;
+    publication_map::export(&verified, budget(p)?, &mut nodes, |selected| {
+        let native = materialization(c, p, &owner, at, &selected.materialization_id)?;
+        if binding(&native, &selected.materialization_id) != *selected {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        visit(&selected.result_id, &native.producer_command_id)
+    })
+    .map(|_| ())
+}
+
+pub(super) struct RetainedCandidates<'a> {
+    c: &'a Connection,
+    p: &'a OperationalProfile,
+    cut: i64,
+    accepted: Vec<(String, String, i64)>,
+}
+
+pub(super) fn visit_current_retained_results<'a>(
+    c: &'a Connection,
+    p: &'a OperationalProfile,
+    cut: i64,
+    visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<RetainedCandidates<'a>, Error> {
+    let bytes = p
+        .query_rows
+        .checked_mul(512 + std::mem::size_of::<(String, String, i64)>())
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    if bytes > p.limits.bytes {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let mut accepted = Vec::with_capacity(p.query_rows);
+    let selected = head_with_candidates(c, p, cut, &mut |id, event, sequence| {
+        if accepted.len() >= p.query_rows || id.len() > 256 || event.len() > 256 {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        read_operation::step(c, id.len() + event.len() + 1)?;
+        accepted.push((id.to_owned(), event.to_owned(), sequence));
+        Ok(())
+    })?;
+    visit_retained_root_results(c, p, cut, &selected.root, visit)?;
+    Ok(RetainedCandidates {
+        c,
+        p,
+        cut,
+        accepted,
+    })
+}
+
+/// Exclusion from pending roots requires a native accepted receipt, not a bare
+/// EXISTS over a mutable index. Include record-only candidates to detect a lost
+/// candidate projection instead of silently dropping its root.
+pub(super) fn visit_pending_retained_results(
+    proof: &RetainedCandidates<'_>,
+    visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let RetainedCandidates { c, p, cut, accepted } = proof;
+    let cut = *cut;
+    if self::cut(c)? != cut {
+        return Err(Error("RETENTION_CUT_CHANGED"));
+    }
+    retention::visit_ids(
+        c,
+        p,
+        "SELECT id FROM (SELECT candidate_id AS id FROM candidates UNION SELECT record_id AS id FROM records WHERE domain='candidate' AND created_sequence<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
+        cut,
+        |id| {
+            read_operation::step(c, accepted.len() + 1)?;
+            if accepted.iter().any(|(candidate, _, _)| candidate == id) {
+                Ok(())
+            } else {
+                visit_retained_results(c, p, cut, Some((id, false)), visit)
+            }
+        },
+    )
+}
+
+/// Reuse the already authenticated current ancestry, while proving selected
+/// candidate/root birth at the historical event's cut and visiting its whole map.
+pub(super) fn visit_retained_ancestor_results(
+    proof: &RetainedCandidates<'_>,
+    event: &str,
+    visit: &mut impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let RetainedCandidates { c, p, cut, accepted } = proof;
+    if self::cut(c)? != *cut {
+        return Err(Error("RETENTION_CUT_CHANGED"));
+    }
+    read_operation::step(c, accepted.len() + 1)?;
+    let Some((id, _, at)) = accepted.iter().find(|(_, id, _)| id == event) else {
+        return visit_retained_results(c, p, *cut, Some((event, true)), visit);
+    };
+    if *at == 2 {
+        return visit_retained_results(c, p, *cut, Some((event, true)), visit);
+    }
+    visit_retained_results(c, p, *at, Some((id, false)), visit)
 }
 
 pub(super) fn validate_policy_references(

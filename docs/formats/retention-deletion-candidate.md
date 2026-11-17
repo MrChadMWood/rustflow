@@ -34,6 +34,36 @@ file outputs because cold native expansion proofs still require those bytes.
 Unsupported root shapes and failed/incomplete proof return errors, never an
 unreachable verdict. RESOURCE_LIMIT means UNKNOWN and no deletion authorization.
 
+Publication retention follows the exact materialization producer, including
+transitive managed-file inputs behind published JSON. It authenticates the
+accepted chain, complete radix roots, pending candidates, active workflow
+baselines, admissions, effects/proposals and additive operator roots. The
+invocation-local result closure table is bound to the existing operation,
+connection, profile and unchanged metadata. It cannot survive an operation or
+authorize a write. Historical producer proofs and current inode availability are
+checked separately. The deletion handle keeps a single meter and a stable-address
+connection across confirmation, unlink, synchronization and tombstone completion.
+
+Native terminal-task verification is reused without assembling an inspection
+report. Root inventories stream under the shared SQLite meter and explicit row
+caps. A checked ancestry list avoids replaying every accepted prefix. These are
+read-only proof reuse within one guarded cut, not durable reachability indexes.
+
+The capture composition seam protects the entire exact prepared root/archive,
+including registry, builder/task and validator modules. Diagnostic registry,
+YAML and module source bytes remain available whenever their native proofs need
+them. No construction receipt, `map_sources` proof or execution permission can
+be obtained from metadata-only availability. Source IDs remain the existing
+native IDs; this candidate adds no blueprint API or source-erasure shortcut.
+
+Important refusals include `CONTENT_PROTECTED`, `STALE_RETENTION_PREVIEW`,
+`RETENTION_WORKSPACE_MISMATCH`, `CONTENT_ROOT_UNAVAILABLE`,
+`ARTIFACT_INSTALL_REPLACED`, `DELETION_PENDING`, and `RESOURCE_LIMIT`.
+Corrupt or missing immutable/index evidence refuses rather than dropping a root.
+Inspect current availability after a failed apply; if it is `DELETING`, retain
+the original confirmation and explicitly resume. Replacement-file refusal needs
+operator investigation; recovery never deletes an adopted replacement inode.
+
 CLI (all commands additionally require `--workspace`, `--profile`, and the
 existing candidate-profile flag where applicable):
 

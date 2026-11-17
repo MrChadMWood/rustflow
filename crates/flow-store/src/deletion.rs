@@ -42,6 +42,44 @@ pub struct DeletionPreview {
 }
 impl DeletionPreview {
     fn seal(&self, p: &OperationalProfile) -> Result<String, Error> {
+        // Admit the complete caller-owned representation before cloning it.
+        let mut bytes = 1024usize;
+        for text in [
+            &self.workspace_id,
+            &self.incarnation,
+            &self.profile_id,
+            &self.digest,
+            &self.confirmation,
+        ]
+        .into_iter()
+        .chain(self.protected_by.iter())
+        .chain(self.capability_loss.iter())
+        .chain(self.not_erased.iter())
+        {
+            bytes = bytes
+                .checked_add(text.len().checked_mul(4).ok_or(Error("RESOURCE_LIMIT"))?)
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+            if bytes > p.limits.bytes {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+        }
+        if self.cut < 1
+            || self.capability_loss
+                != [
+                    "PAYLOAD_INSPECTION",
+                    "REPLAY_USING_THIS_BLOB",
+                    "REUSE_USING_THIS_BLOB",
+                ]
+            || self.not_erased
+                != [
+                    "EXPORTS",
+                    "BACKUPS",
+                    "EXTERNAL_STORES",
+                    "USER_AND_DEVICE_COPIES",
+                ]
+        {
+            return Err(Error("INVALID_DELETION_PREVIEW"));
+        }
         let mut unsigned = self.clone();
         unsigned.confirmation.clear();
         Ok(identity::blob_digest(&canonical(
@@ -73,7 +111,7 @@ impl Snapshot<'_> {
                 return Err(Error("ARTIFACT_INSTALL_REPLACED"));
             }
             let protected_by =
-                retention::protected(&self.connection, self.profile, self.cut, digest)?;
+                retention::protected(&operation, &self.connection, self.profile, self.cut, digest)?;
             let mut preview = DeletionPreview {
                 workspace_id: self.header["workspace_id"]
                     .as_str()
@@ -134,7 +172,10 @@ impl Snapshot<'_> {
 }
 
 pub struct BlobDeletion<'p> {
-    connection: Connection,
+    // Operation is dropped before its stable-address connection. The same
+    // allowance covers open, final root proof and every durable deletion step.
+    operation: Option<read_operation::Operation>,
+    connection: Box<Connection>,
     guard: ContentGuard,
     owner: Owner,
     root: Root,
@@ -161,13 +202,7 @@ impl<'p> BlobDeletion<'p> {
             return Err(Error("CONTENT_PROTECTED"));
         }
         let mut work = Self::open(path, p, &preview.digest)?;
-        let operation = read_operation::Operation::begin_at_root(
-            &work.connection,
-            p,
-            &work.root,
-            work.started,
-        )?;
-        let result = (|| {
+        (|| {
             let header = header(&work.root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
             if header["workspace_id"] != preview.workspace_id
                 || header["incarnation"] != preview.incarnation
@@ -179,7 +214,15 @@ impl<'p> BlobDeletion<'p> {
                 return Err(Error("DELETION_PENDING"));
             }
             let cut = publication::cut(&work.connection)?;
-            let reasons = retention::protected(&work.connection, p, cut, &preview.digest)?;
+            let reasons = retention::protected(
+                work.operation
+                    .as_ref()
+                    .ok_or(Error("INVALID_READ_OPERATION"))?,
+                &work.connection,
+                p,
+                cut,
+                &preview.digest,
+            )?;
             if !reasons.is_empty() {
                 return Err(Error("CONTENT_PROTECTED"));
             }
@@ -194,9 +237,8 @@ impl<'p> BlobDeletion<'p> {
             work.state.availability = BlobAvailability::Deleting;
             work.state.deletion = Some(confirmation.into());
             work.commit_state()?;
-            Ok(())
-        })();
-        operation.finish(&work.connection, result)?;
+            work.check()
+        })()?;
         Ok(work)
     }
 
@@ -231,7 +273,7 @@ impl<'p> BlobDeletion<'p> {
             return Err(Error("PROFILE_CONFLICT"));
         }
         root.validate_database_files()?;
-        let connection = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
+        let connection = Box::new(sqlite::connect(&root.sqlite_path()?, p, true, false)?);
         sqlite::validate_schema(&connection)?;
         check_header(&connection, &header)?;
         let operation = read_operation::Operation::begin_at_root(&connection, p, &root, started)?;
@@ -240,9 +282,10 @@ impl<'p> BlobDeletion<'p> {
             retention_state::blob(&connection, p, digest, publication::cut(&connection)?)?
                 .ok_or(Error("ARTIFACT_UNREGISTERED"))
         })();
-        let state = operation.finish(&connection, result)?;
+        let state = result?;
         let stamp = stamp(&connection)?;
         Ok(Self {
+            operation: Some(operation),
             connection,
             guard,
             owner,
@@ -255,6 +298,10 @@ impl<'p> BlobDeletion<'p> {
     }
 
     fn check(&self) -> Result<(), Error> {
+        self.operation
+            .as_ref()
+            .ok_or(Error("INVALID_READ_OPERATION"))?
+            .check(&self.connection)?;
         self.owner.verify(&self.root)?;
         self.guard.verify(&self.root)?;
         if self.started.elapsed().as_millis()
@@ -347,8 +394,10 @@ impl<'p> BlobDeletion<'p> {
             self.state.availability = BlobAvailability::Erased;
             self.commit_state()?;
         }
-        Ok(
-            object!({"blob_digest":self.state.digest,"availability":"ERASED","confirmation":self.state.deletion,"secure_erasure":false,"not_erased":["EXPORTS","BACKUPS","EXTERNAL_STORES","USER_AND_DEVICE_COPIES"]}),
-        )
+        let result = object!({"blob_digest":self.state.digest,"availability":"ERASED","confirmation":self.state.deletion,"secure_erasure":false,"not_erased":["EXPORTS","BACKUPS","EXTERNAL_STORES","USER_AND_DEVICE_COPIES"]});
+        self.operation
+            .take()
+            .ok_or(Error("INVALID_READ_OPERATION"))?
+            .finish(&self.connection, Ok(result))
     }
 }

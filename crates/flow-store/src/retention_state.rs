@@ -127,6 +127,15 @@ pub(super) fn load(
     {
         return Err(Error("CORRUPT_STORE"));
     }
+    let current = stamp(c)?;
+    if body["incarnation"] != current.incarnation
+        || body["owner_generation"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_none_or(|n| n < 1 || n > current.generation)
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
     exact_fields(
         body.as_object().ok_or(Error("CORRUPT_STORE"))?,
         &[
@@ -149,9 +158,16 @@ pub(super) fn blob(
     artifacts::object_name(digest)?;
     load(c, p, BLOB, digest, cut)?
         .map(|body| {
+            exact_fields(
+                body["value"].as_object().ok_or(Error("CORRUPT_STORE"))?,
+                &["digest", "availability", "file", "launch_id", "deletion"],
+            )?;
             let state: BlobState = serde_json::from_value(body["value"].clone())
                 .map_err(|_| Error("CORRUPT_STORE"))?;
             valid_intent(&state.launch_id)?;
+            if let Some(confirmation) = &state.deletion {
+                artifacts::object_name(confirmation)?;
+            }
             if state.digest != digest
                 || (state.availability == BlobAvailability::AvailableVerified)
                     != state.deletion.is_none()
@@ -283,7 +299,7 @@ pub(super) fn reject_pending(c: &Connection, p: &OperationalProfile) -> Result<(
     let result = retention::visit_ids(
         c,
         p,
-        "SELECT id FROM (SELECT entity_id AS id FROM facts WHERE kind='RETENTION_BLOB_STATE' AND sequence<=?2 UNION SELECT entity_key AS id FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND valid_from<=?2) WHERE id>?1 ORDER BY id LIMIT 1",
+        "SELECT id FROM (SELECT entity_id AS id FROM facts WHERE kind='RETENTION_BLOB_STATE' AND sequence<=?2 UNION SELECT entity_key AS id FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND valid_from<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
         cut,
         |id| {
             if blob(c, p, id, cut)?
