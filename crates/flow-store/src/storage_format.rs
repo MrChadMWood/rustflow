@@ -5,6 +5,7 @@ use serde_json::Value;
 #[path = "m7_compatibility_tests.rs"]
 mod m7_compatibility_tests;
 pub const HEADER_MAGIC: &[u8; 5] = b"lf/2\n";
+pub const EXTERNAL_EFFECTS: &str = "external-effect-intents";
 pub const MANIFEST_SOURCE: &str = include_str!("../../../contracts/storage-contracts-v1.json");
 pub const UNSTARTED_CANCEL: &str = "workflow-unstarted-cancel";
 pub const CANCEL_OUTCOME: &str = "workflow-cancel-outcome";
@@ -96,6 +97,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.
     supported["required_contracts"][EXPANSION_CHILDREN] = serde_json::json!(1);
+    supported["required_contracts"][EXTERNAL_EFFECTS] = serde_json::json!(1);
     supported["required_contracts"][EXPANSION_FAMILIES] = serde_json::json!(1);
     supported["required_contracts"][FINALIZATION_RECOVERY] = serde_json::json!(1);
     supported["required_contracts"][CLOSED_FINALIZATION_RECOVERY] = serde_json::json!(1);
@@ -139,6 +141,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         if matches!(
             name.as_str(),
             UNSTARTED_CANCEL
+                | EXTERNAL_EFFECTS
                 | CANCEL_OUTCOME
                 | KEYED_DISCOVERY
                 | EXPANSION_SEAL

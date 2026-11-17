@@ -134,6 +134,8 @@ pub use stage_quarantine::{
 };
 #[path = "cleanup.rs"]
 mod cleanup;
+#[path = "effects.rs"]
+mod effects;
 #[path = "collection_inputs.rs"]
 mod collection_inputs;
 #[path = "data_inputs.rs"]

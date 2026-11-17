@@ -59,7 +59,9 @@ pub(super) fn classifications(
         read_operation::step(c, path.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         states.push((path.clone(), workflow::NonExecutionState::Canceled));
     }
-    if !enabled(c, p)? {
+    let terminal_handlers = enabled(c, p)?;
+    if !terminal_handlers
+        && !expansion_families::capability(c, p, crate::storage_format::EXTERNAL_EFFECTS)? {
         return Ok(states);
     }
     let cut = publication::cut(c)?;
@@ -69,7 +71,8 @@ pub(super) fn classifications(
     {
         read_operation::step(c, path.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         let id = id.as_str().ok_or(Error("CORRUPT_STORE"))?;
-        if task_unknown::read(c, p, initial, path, id, cut)?.is_some() {
+        let external_uncertain = effects::quiescent_uncertain(c, p, id, cut)?;
+        if external_uncertain || (terminal_handlers && task_unknown::read(c, p, initial, path, id, cut)?.is_some()) {
             if canceled.contains_key(path) {
                 return Err(Error("CORRUPT_STORE"));
             }

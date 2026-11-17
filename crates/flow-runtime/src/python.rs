@@ -57,6 +57,9 @@ struct PendingTask {
     private_files: bool,
     resources: flow_model::task_context::ResourceUsage,
 }
+#[path = "effects.rs"]
+mod effects;
+
 struct Flight {
     task: PendingTask,
     worker: JoinHandle<Result<ObservedTask, TaskExecutionFailure>>,
@@ -507,6 +510,16 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         if self.stop.load(Ordering::Acquire) {
             return Err(Error("LOCAL_TASK_STOP_REQUESTED"));
         }
+        let (command, run_id) = self.selected_task_command(progress, path, task)?;
+        self.dispatch_command(command, path, &run_id)
+    }
+
+    fn selected_task_command(
+        &self,
+        progress: &flow_store::WorkflowProgressView,
+        path: &str,
+        task: &Value,
+    ) -> Result<(Value, String), Error> {
         let id = self.command["command_id"]
             .as_str()
             .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?;
@@ -533,7 +546,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         if let Some(partition) = progress.task_partition(path)? {
             command["arguments"]["partition"] = partition.clone();
         }
-        self.dispatch_command(command, path, references.run_id)
+        Ok((command, references.run_id.to_owned()))
     }
 
     fn dispatch_command(
@@ -679,6 +692,7 @@ impl TaskDispatcher<'_, '_> {
             },
         )?;
         let launch = self.store.admitted_task_launch(&admitted, &spawn)?;
+        self.store.arm_external_effect(&admitted)?;
         let stages = self.store.prepare_task_file_stages(&admitted, &launch)?;
         let mut gate =
             GatedChild::spawn_with_stop(self.executable, &launch, &spawn, self.profile, self.stop)?;
@@ -771,6 +785,7 @@ fn collect_flight(store: &mut Store<'_>, path: &str, flight: Flight) -> Result<V
     match worker.join().map_err(|_| Error("SHUTDOWN_INCOMPLETE"))? {
         Ok(observed) => {
             let local = observed.observe_local_exit(store, &task.launch)?;
+            store.observe_external_effect_completion(&task.admitted, local.proposal(), local.process_receipt())?;
             local.commit_outputs(store, &task.admitted, &task.launch, task.stages)
         }
         Err(failure) => Err(task_failure(store, path, &task, &failure)),

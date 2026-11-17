@@ -1,0 +1,81 @@
+//! Development driver through PythonWorkflow; never an alternate executor.
+use flow_model::{Error, effects::EffectRequest, json, profile};
+use flow_runtime::{python::PythonWorkflow, supervisor};
+use flow_store::{Snapshot, Store};
+use serde_json::{Value, json};
+use std::{io::Read, path::Path};
+
+fn read(path: &str) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| Error("INPUT_IO"))?
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error("INPUT_IO"))?;
+    if bytes.len() > 65536 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    Ok(bytes)
+}
+
+fn run(args: &[String]) -> Result<Value, Error> {
+    if args.len() != 5 {
+        return Err(Error("ARGUMENTS"));
+    }
+    let p = profile::parse(&read(&args[3])?, true)?;
+    let input = json::parse(&read(&args[4])?, p.limits)?;
+    if args[1] == "inspect" {
+        return Ok(Snapshot::open(Path::new(&args[2]), &p)?
+            .external_effect(input["command_id"].as_str().ok_or(Error("ARGUMENTS"))?)?
+            .unwrap_or(Value::Null));
+    }
+    if args[1] == "reconcile" {
+        return Store::reconcile_external_effect_at(
+            Path::new(&args[2]),
+            &p,
+            input["command_id"].as_str().ok_or(Error("ARGUMENTS"))?,
+            input["operation_id"].as_str().ok_or(Error("ARGUMENTS"))?,
+            flow_model::effects::EffectCertainty::parse(
+                input["certainty"].as_str().ok_or(Error("ARGUMENTS"))?,
+            )?,
+            &input["evidence"],
+        );
+    }
+    if args[1] != "run" {
+        return Err(Error("ARGUMENTS"));
+    }
+    let mut store = Store::open(Path::new(&args[2]), &p)?;
+    let request = EffectRequest::parse(&input["effect"], p.limits)?;
+    let mut workflow = PythonWorkflow::prepare(
+        &mut store,
+        &p,
+        &input["command"],
+        Path::new(input["interpreter"].as_str().ok_or(Error("ARGUMENTS"))?),
+        &std::env::current_exe().map_err(|_| Error("INPUT_IO"))?,
+    )?;
+    let approval = workflow.approve_external_effect(
+        input["task_path"].as_str().ok_or(Error("ARGUMENTS"))?,
+        &request,
+    )?;
+    let outcome = (|| {
+        while workflow.step()?.is_some() {}
+        workflow.finish()
+    })();
+    Ok(
+        json!({"approval":approval,"outcome":match outcome { Ok(value)=>value,Err(error)=>json!({"error":error.0}) }}),
+    )
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("__native_gate") {
+        std::process::exit(supervisor::gate_entry().unwrap_or(125));
+    }
+    match run(&args) {
+        Ok(value) => println!("{value}"),
+        Err(error) => {
+            eprintln!("{}", error.0);
+            std::process::exit(1);
+        }
+    }
+}

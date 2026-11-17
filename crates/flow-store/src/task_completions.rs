@@ -44,6 +44,7 @@ pub(super) fn prepare_retained<'a>(
     let process = &retained["process_receipt"];
     let (outcome, message_digest) = validate_proposal(admission, proposal, p)?;
     let results = output_results(admission, proposal, p, &serde_json::Map::new())?;
+    effects::require_resolved(c, p, admission["command_id"].as_str().ok_or(Error("CORRUPT_STORE"))?, publication::cut(c)?)?;
     PreparedCompletion::prepare(
         c,
         p,
@@ -1081,6 +1082,8 @@ fn read_uncached(
     .map_err(|_| Error("CORRUPT_STORE"))?;
     #[cfg(test)]
     source_commands::mark_rejection_capacity_phase(connection, "capacity:completion_exit");
+    effects::require_resolved(connection, profile, id, sequence)
+        .map_err(|_| Error("CORRUPT_STORE"))?;
     // Every original body consumer has finished. Release reconstruction scratch
     // before the explicit owned receipt boundary; no unvalidated lazy candidate
     // enters ReadValue/memo. Valid scalar/native/history owners still need an
@@ -1478,6 +1481,7 @@ impl Store<'_> {
         if stamp(&tx)? != self.stamp {
             return Err(Error("STALE_OWNER"));
         }
+        effects::require_resolved(&tx, profile, id, publication::cut(&tx)?)?;
         let mut prepared = PreparedCompletion::prepare(
             &tx,
             profile,
