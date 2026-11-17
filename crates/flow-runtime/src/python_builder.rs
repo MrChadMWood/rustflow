@@ -565,6 +565,14 @@ impl BuilderSession {
         let package = crate::sdk_bundle::SdkPackage::shipped(profile)?;
         let source =
             std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
+        let semantic_descriptor = flow_model::prepared_identity::derive(
+            source,
+            &env["payload"]["interpreter_identity"],
+            profile.limits,
+        )?;
+        if let Some(descriptor) = &semantic_descriptor {
+            grant["semantic_descriptor"] = descriptor.clone();
+        }
         crate::source_handle::admit_payloads(
             source,
             if flow_model::prepared_project::is_prepared(source) {
@@ -636,26 +644,32 @@ impl BuilderSession {
             return Err(Error("BUILDER_BINDING_MISMATCH"));
         }
         let descriptor = &code["descriptor"];
-        exact_fields(
-            descriptor
-                .as_object()
-                .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?,
-            &["kind", "interpreter_identity", "ast_digest"],
-        )?;
-        if !matches!(
-            descriptor["kind"].as_str(),
-            Some("PYTHON_AST_V1" | "PYTHON_PREPARED_AST_V1" | "PYTHON_PREPARED_AST_V2")
-        ) || descriptor["interpreter_identity"] != env["payload"]["interpreter_identity"]
-            || !descriptor["ast_digest"]
-                .as_str()
-                .and_then(|s| s.strip_prefix("sha256:"))
-                .is_some_and(|s| {
-                    s.len() == 64
-                        && s.bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
-        {
-            return Err(Error("BUILDER_BINDING_MISMATCH"));
+        if let Some(expected) = &semantic_descriptor {
+            if descriptor != expected {
+                return Err(Error("BUILDER_BINDING_MISMATCH"));
+            }
+        } else {
+            exact_fields(
+                descriptor
+                    .as_object()
+                    .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?,
+                &["kind", "interpreter_identity", "ast_digest"],
+            )?;
+            if !matches!(
+                descriptor["kind"].as_str(),
+                Some("PYTHON_AST_V1" | "PYTHON_PREPARED_AST_V1" | "PYTHON_PREPARED_AST_V2")
+            ) || descriptor["interpreter_identity"] != env["payload"]["interpreter_identity"]
+                || !descriptor["ast_digest"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("sha256:"))
+                    .is_some_and(|s| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+            {
+                return Err(Error("BUILDER_BINDING_MISMATCH"));
+            }
         }
         let implementation_id = identity::content_id("fingerprint", descriptor, profile.limits)?;
         let mut proposal = self.receive()?;
@@ -812,6 +826,18 @@ impl BuilderSession {
             .as_array()
             .ok_or(Error("INVALID_RECORD"))?
         {
+            if semantic_descriptor.is_some() {
+                if task["implementation"]["kind"] != "python" {
+                    return Err(Error("BUILDER_BINDING_MISMATCH"));
+                }
+                flow_model::prepared_identity::verify_callable(
+                    descriptor,
+                    &object!({
+                        "module":task["implementation"]["module"],
+                        "qualname":task["implementation"]["qualname"]
+                    }),
+                )?;
+            }
             if task["implementation"]["kind"] == "python"
                 && !task["implementation"]["module"]
                     .as_str()

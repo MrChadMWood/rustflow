@@ -322,7 +322,8 @@ def main():
             "context",
         }
         | ({"source_handle"} if "source_handle" in grant else {"source_utf8"})
-        | ({"prepared_archive"} if "prepared_archive" in grant else set()),
+        | ({"prepared_archive"} if "prepared_archive" in grant else set())
+        | ({"semantic_descriptor"} if "semantic_descriptor" in grant else set()),
     )
     if "source_handle" in grant:
         require(channel.remaining >= 1)
@@ -378,6 +379,10 @@ def evaluate_build(channel, initial, sdk_grant, grant, slot, verified_sdk):
         "interpreter_identity": grant["context"]["interpreter_identity"],
         "ast_digest": ast_digest,
     }
+    if "semantic_descriptor" in grant:
+        # The native controller derives eligibility from retained bytes. This is
+        # a grant, never a Python purity assertion or Python-selected identity.
+        descriptor = grant["semantic_descriptor"]
     canonical = json.dumps(
         descriptor, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode()

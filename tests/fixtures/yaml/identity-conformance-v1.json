@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "status": "PROVISIONAL_LF_T013_NOT_Q11_FREEZE",
+  "derivation": "Canonical strings hand-written from D03 typed records and UTF-16 key ordering; SHA-256 independently calculated with openssl dgst over the D03 preimage, not with the Rust or Python encoder under test.",
+  "vectors": [
+    {
+      "name": "bool-not-integer", "yaml": "true",
+      "typed": {"tag": "bool", "value": true},
+      "canonical_utf8": "{\"tag\":\"bool\",\"value\":true}",
+      "record_id": "result:sha256:1883dd0ef0eb82c6a8d3b1131657d7a003885d934c2b9f6a9061f92f249082e8"
+    },
+    {
+      "name": "integer-not-float", "yaml": "1",
+      "typed": {"tag": "int", "decimal": "1"},
+      "canonical_utf8": "{\"decimal\":\"1\",\"tag\":\"int\"}",
+      "record_id": "result:sha256:74ad13248ae2bc53ad2f67abb95e5c3c9f357a741ac68d18bc87cd41371e095c"
+    },
+    {
+      "name": "float-not-integer", "yaml": "1.0",
+      "typed": {"tag": "f64", "bits": "3ff0000000000000"},
+      "canonical_utf8": "{\"bits\":\"3ff0000000000000\",\"tag\":\"f64\"}",
+      "record_id": "result:sha256:5f51ebc86258fe252124671caf3c78e496f26a2ea7febcc497ae88682d40c4a9"
+    },
+    {
+      "name": "typed-integer-beyond-structural-range", "yaml": "9007199254740992",
+      "typed": {"tag": "int", "decimal": "9007199254740992"},
+      "canonical_utf8": "{\"decimal\":\"9007199254740992\",\"tag\":\"int\"}",
+      "record_id": "result:sha256:00f779d21aa90a86204f38aad1e7bfffd00576409c9efa6876cd2cf957491cee"
+    },
+    {
+      "name": "data-keys-preserve-nfc-difference-and-sort-utf16", "yaml": "{\"\": null, \"😀\": false, \"é\": \"é\", \"é\": \"é\"}",
+      "typed": {"tag": "map", "entries": {"": {"tag": "null"}, "😀": {"tag": "bool", "value": false}, "é": {"tag": "text", "value": "é"}, "é": {"tag": "text", "value": "é"}}},
+      "canonical_utf8": "{\"entries\":{\"é\":{\"tag\":\"text\",\"value\":\"é\"},\"é\":{\"tag\":\"text\",\"value\":\"é\"},\"😀\":{\"tag\":\"bool\",\"value\":false},\"\":{\"tag\":\"null\"}},\"tag\":\"map\"}",
+      "record_id": "result:sha256:50075eb8c583fecee32531988988f2c4f8204ff88d4fba05da0ea0a3a3b67142"
+    },
+    {
+      "name": "bytes-not-text", "yaml": null,
+      "typed": {"tag": "bytes", "base64url": "AP8"},
+      "canonical_utf8": "{\"base64url\":\"AP8\",\"tag\":\"bytes\"}",
+      "record_id": "result:sha256:e32c81c9d2223a455d69f196f1284e41ad059b09443f91c03564061ffc9e135b"
+    },
+    {
+      "name": "text-not-bytes", "yaml": "'AP8'",
+      "typed": {"tag": "text", "value": "AP8"},
+      "canonical_utf8": "{\"tag\":\"text\",\"value\":\"AP8\"}",
+      "record_id": "result:sha256:e1f18d5025af863a99c1545c1afe000734d0fce9879fb798fdaac5a01e0e22b4"
+    },
+    {
+      "name": "ordered-present-null-and-false", "yaml": "[null, false]",
+      "typed": {"tag": "list", "items": [{"tag": "null"}, {"tag": "bool", "value": false}]},
+      "canonical_utf8": "{\"items\":[{\"tag\":\"null\"},{\"tag\":\"bool\",\"value\":false}],\"tag\":\"list\"}",
+      "record_id": "result:sha256:39c63f81785e1ab7e19ea09deceb5211de35019875171e80ad8ab97842114faf"
+    }
+  ]
+}

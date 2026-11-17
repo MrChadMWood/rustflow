@@ -1,5 +1,6 @@
 """LF-T003 independent bytes and native passive-process boundary tests."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Independent, frozen E0 implementation, not the SDK or a wrapper around Rust.
+_spec = importlib.util.spec_from_file_location(
+    'identity_reference', ROOT / 'docs/baseline/validation/reference_codec.py')
+assert hashlib.sha256(Path(_spec.origin).read_bytes()).hexdigest() == (
+    'c8fc09f1e0cafbe24a11dddf7629d2c45c0ea2c527520e3c3b24e567c61e8351')
+reference = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(reference)
 
 
 class NativeIdentity(unittest.TestCase):
@@ -26,13 +35,19 @@ class NativeIdentity(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def call(self, operation, raw):
+    def call(self, operation, raw, profile='native-read.json'):
         source = self.root / 'input'
         source.write_bytes(raw)
         before = source.read_bytes()
         result = subprocess.run([str(self.binary), operation, str(source), '--profile',
-                                 str(ROOT / 'profiles/candidates/native-read.json'), '--candidate-profile'],
-                                cwd=self.root, env={'PATH': '/nonexistent'}, capture_output=True)
+                                 str(ROOT / 'profiles/candidates' / profile), '--candidate-profile'],
+                                 cwd=self.root, env={'PATH': '/nonexistent'}, capture_output=True)
+        evidence = os.environ.get('FRONTEND_IDENTITY_VALUE_EVIDENCE')
+        if evidence:
+            with Path(evidence).open('a') as stream:
+                stream.write(json.dumps(dict(case=self.id(), operation=operation, profile=profile,
+                    input_hex=raw.hex(), exit_code=result.returncode,
+                    stdout=result.stdout.decode(), stderr=result.stderr.decode())) + '\n')
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(set(self.root.iterdir()), {source})
         return result
@@ -41,12 +56,59 @@ class NativeIdentity(unittest.TestCase):
         vectors = json.loads((ROOT / 'docs/baseline/examples/identity-vectors.json').read_text())['vectors']
         for vector in vectors:
             with self.subTest(vector=vector['name']):
+                self.assertEqual(reference.canonical(vector['input']).hex(), vector['canonical_utf8_hex'])
+                self.assertEqual(reference.content_id(vector['domain'], vector['input']), vector['content_id'])
                 request = {'domain': vector['domain'], 'payload': vector['input']}
                 result = self.call('identity', json.dumps(request, ensure_ascii=False).encode())
                 self.assertEqual(result.returncode, 0, result.stderr)
                 actual = json.loads(result.stdout)
                 self.assertEqual(actual['record_id'], vector['content_id'])
                 self.assertEqual(actual['canonical_utf8_hex'], vector['canonical_utf8_hex'])
+
+    def test_typed_python_yaml_rust_exact_bytes_and_hashes(self):
+        """Join scalar parsing to identity, rather than comparing Rust wrappers."""
+        corpus = json.loads((ROOT / 'tests/fixtures/yaml/identity-conformance-v1.json').read_text())
+        for vector in corpus['vectors']:
+            with self.subTest(vector=vector['name']):
+                expected = vector['typed']
+                canonical = vector['canonical_utf8'].encode()
+                self.assertTrue(reference.validate_value(expected))
+                self.assertEqual(reference.canonical(expected), canonical)
+                self.assertEqual(reference.content_id('result', expected), vector['record_id'])
+                native = self.call('value', json.dumps(expected, ensure_ascii=False).encode())
+                self.assertEqual(native.returncode, 0, native.stderr)
+                actual = json.loads(native.stdout)
+                self.assertEqual(actual['canonical_utf8_hex'], canonical.hex())
+                self.assertEqual(actual['record_id'], vector['record_id'])
+                if vector['yaml'] is not None:
+                    source = ('schema_version: 1\ndag_id: parity\nsteps: {}\nparameters:\n  v: '
+                              + vector['yaml'] + '\n').encode()
+                    parsed = self.call('validate-yaml', source, 'builder-linux.json')
+                    self.assertEqual(parsed.returncode, 0, parsed.stderr)
+                    value = json.loads(parsed.stdout)['value']['entries']['parameters']['entries']['v']
+                    self.assertEqual(value, expected)
+                    # Independent Python encoder consumes the native typed parse,
+                    # never a native digest as its expected value.
+                    self.assertEqual(reference.canonical(value), canonical)
+                    self.assertEqual(reference.content_id('result', value), vector['record_id'])
+
+    def test_structural_numeric_domain_and_typed_digit_boundaries(self):
+        for number in (2**53 - 1, -(2**53 - 1)):
+            payload = {'domain': 'result', 'payload': number}
+            result = self.call('identity', json.dumps(payload).encode())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['record_id'], reference.content_id('result', number))
+        for number in (2**53, -(2**53), 1.0):
+            result = self.call('identity', json.dumps({'domain': 'result', 'payload': number}).encode())
+            self.assertEqual(result.returncode, 2, result.stdout)
+        for domain in ('unknown', 'Result', 'workspace'):
+            result = self.call('identity', json.dumps({'domain': domain, 'payload': None}).encode())
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        profile = json.loads((ROOT / 'profiles/candidates/native-read.json').read_text())
+        digits = int(profile['limits']['integer_digits'])
+        for count, status in ((digits, 0), (digits + 1, 2)):
+            result = self.call('value', json.dumps({'tag': 'int', 'decimal': '9' * count}).encode())
+            self.assertEqual(result.returncode, status, result.stderr)
 
     def test_typed_null_absence_and_numbers_stay_distinct(self):
         values = [{'tag': 'null'}, {'tag': 'int', 'decimal': '1'},
@@ -136,7 +198,9 @@ class NativeIdentity(unittest.TestCase):
                             'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md',
                             'docs/decisions/RF-SDK-FIRST-002/MAPPED_DATA_INPUTS.md',
                              'docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md',
-                             'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md'])
+                             'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md',
+                             'docs/formats/declared-expansion-generations-model-v2.md',
+                             'docs/formats/expansion-cohort-contract-model-v3.md'])
                     self.assertTrue(all((ROOT/path).is_file() for path in binding['successor_adaptations']))
                 self.assertEqual(hashlib.sha256(source).hexdigest(), binding['source_sha256'])
                 for path, digest in binding.get('adaptation_inputs', {}).items():
@@ -147,7 +211,8 @@ class NativeIdentity(unittest.TestCase):
             self.assertEqual(hashlib.sha256(raw).hexdigest(), binding['sha256'])
 
     def test_nonempty_python_definition_is_passive_and_strict(self):
-        ref = lambda domain: domain + ':sha256:' + '1' * 64
+        def ref(domain):
+            return domain + ':sha256:' + '1' * 64
         task = {'path': 'group/task', 'implementation': {'kind': 'python', 'module': 'must_not_import',
                 'qualname': 'must_not_run', 'source_identity': ref('source_snapshot'), 'environment_id': ref('environment')},
                 'bindings': {'x': {'kind': 'literal', 'value': {'tag': 'int', 'decimal': '9'}}},

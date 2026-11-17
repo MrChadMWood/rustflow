@@ -43,6 +43,7 @@ pub const INVOCATION_MAPPED_RECOVERY: &str = "workflow-invocation-mapped-recover
 pub const INVOCATION_CANCEL_RECOVERY: &str = "workflow-invocation-cancel-recovery";
 pub const BUILDER_CYCLE_DIAGNOSTIC: &str = "builder-cycle-diagnostic";
 pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
+pub const PREPARED_MODULE_IDENTITY: &str = "prepared-module-identity";
 pub fn manifest() -> Result<Value, Error> {
     // Explicit additive candidate successor. The retained base catalogue bytes
     // and existing workspace genesis/header digests are never rewritten.
@@ -117,6 +118,38 @@ pub fn limits() -> Limits {
         integer_digits: 32,
     }
 }
+
+#[cfg(test)]
+#[test]
+fn module_identity_capability_has_exact_version_and_legacy_absence() {
+    let mut legacy = manifest().unwrap();
+    assert!(
+        legacy["required_contracts"]
+            .get(PREPARED_MODULE_IDENTITY)
+            .is_none()
+    );
+    legacy["required_contracts"]
+        .as_object_mut()
+        .unwrap()
+        .remove(PREPARED_MODULE_IDENTITY);
+    validate_manifest(&legacy).unwrap();
+    let mut selected = legacy.clone();
+    selected["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
+    validate_manifest(&selected).unwrap();
+    for version in [
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!("1"),
+        serde_json::json!(2),
+    ] {
+        let mut malformed = legacy.clone();
+        malformed["required_contracts"][PREPARED_MODULE_IDENTITY] = version;
+        assert_eq!(
+            validate_manifest(&malformed),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+    }
+}
 pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     identity::canonical(manifest, limits())?;
     value::exact_fields(
@@ -134,6 +167,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
+    supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.
@@ -220,6 +254,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | INVOCATION_CANCEL_RECOVERY
                 | BUILDER_CYCLE_DIAGNOSTIC
                 | BLUEPRINT_PROVENANCE
+                | PREPARED_MODULE_IDENTITY
         ) && !required.contains_key(name)
         {
             continue;
