@@ -238,6 +238,9 @@ class FrontendIdentity(unittest.TestCase):
         report = native['construction']
         definition = report['definition']
         self.assertEqual(definition['record_id'], reference.content_id('definition', definition['payload']))
+        self.assertEqual(report['construction_status'], 'OPAQUE_NONCACHEABLE')
+        self.assertTrue(all(task['dependency_contract']['mode'] == 'OPAQUE_NONCACHEABLE'
+                            for task in definition['payload']['tasks']))
         (root / 'native-construction.json').write_text(json.dumps(report, indent=2))
         return report
 
@@ -411,6 +414,11 @@ class FrontendIdentity(unittest.TestCase):
         request.write_text(json.dumps(dict(command=command, interpreter=sys.executable)))
         driver = self.build / 'debug/examples/task_context'
         workspace = self.root / 'worker-proof/workspace'
+        from store_fixtures import database
+        def execution_tables(path):
+            with database(f'file:{path}/metadata.sqlite?mode=ro', uri=True) as connection:
+                return {name: sorted(map(repr, connection.execute('SELECT * FROM ' + name).fetchall()))
+                        for name in ('runtime_admissions', 'task_completions', 'launches')}
         for name, corrupt in (('retained-positive', False), ('retained-corrupt', True)):
             clone = self.root / name
             shutil.copytree(workspace, clone)
@@ -419,10 +427,20 @@ class FrontendIdentity(unittest.TestCase):
                 # Same-size byte corruption, preserving native file mode and all
                 # immutable records. Only this fresh private negative clone changes.
                 capture.write_bytes(original.replace(b'return value', b'return False', 1))
+            before = execution_tables(clone)
             result = self.invoke([driver, 'run-task', clone, PROFILE, request])
             if corrupt:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stderr.strip(), 'CORRUPT_SOURCE_BYTES')
+                self.assertEqual(execution_tables(clone), before)
+                (self.root / 'worker-capture-refusal.json').write_text(json.dumps(dict(
+                    before=before, after=execution_tables(clone), error=result.stderr.strip(),
+                    claim='No task admission/completion/launch; owner bookkeeping excluded'), indent=2))
+                capture.write_bytes(original)
+                restored = self.invoke([driver, 'run-task', clone, PROFILE, request])
+                self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+                self.assertEqual(json.loads(restored.stdout)['receipt']['execution'], 'SUCCEEDED')
+                self.assertIs(json.loads(restored.stdout)['replayed'], False)
             else:
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(result.stdout)['receipt']['execution'], 'SUCCEEDED')
@@ -615,6 +633,7 @@ blueprints:
                     report = self.captured(name, yaml=yaml if language == 'yaml' else None,
                                            entry=entry, module=module, registry=registry)
                     definition = report['definition']
+                    self.assertEqual(report['implementation_descriptor']['kind'], 'PYTHON_PREPARED_AST_V1')
                     records.append(definition)
                     payload = definition['payload']
                     self.assertEqual([task['path'] for task in payload['tasks']],
