@@ -46,6 +46,33 @@ class ReaderControls(unittest.TestCase):
         with database(workspace / "metadata.sqlite") as connection:
             self.assertEqual(connection.execute("SELECT sequence,kind,canonical_body,body_digest FROM facts ORDER BY sequence").fetchall(),before)
 
+    def test_unknown_can_be_resolved_without_rewriting_history_or_task_outcome(self):
+        self.journey("unavailable")
+        input_path = self.root / "effect.json"
+        request = json.loads(input_path.read_text())
+        with database(self.root / "remote.sqlite") as remote:
+            self.assertEqual(remote.execute("SELECT state FROM operations").fetchall(), [("CONFIRMED_APPLIED",)])
+        with database(self.workspace / "metadata.sqlite") as connection:
+            unknown = connection.execute("SELECT sequence,canonical_body,body_digest FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_UNKNOWN_V1'").fetchall()
+            unchanged = {table: connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in ("runtime_admissions", "launches", "workflows", "workflow_tasks", "records")}
+        request["certainty"] = "CONFIRMED_APPLIED"
+        request["evidence"] = {"source": "independent-durable-ledger", "state": "CONFIRMED_APPLIED"}
+        input_path.write_text(json.dumps(request))
+        resolved = self.inspect(self.workspace, "reconcile")
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        self.assertEqual(json.loads(resolved.stdout)["certainty"], "CONFIRMED_APPLIED")
+        request["certainty"] = "CONFIRMED_NOT_APPLIED"
+        input_path.write_text(json.dumps(request))
+        conflict = self.inspect(self.workspace, "reconcile")
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("EFFECT_OBSERVATION_CONFLICT", conflict.stderr)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            self.assertEqual(connection.execute("SELECT sequence,canonical_body,body_digest FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_UNKNOWN_V1'").fetchall(), unknown)
+            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='EXTERNAL_EFFECT_OBSERVED_V1'").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT count(*) FROM task_completions").fetchone()[0], 0)
+            for table, rows in unchanged.items():
+                self.assertEqual(connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall(), rows, table)
+
     def test_later_observation_cannot_legitimize_an_earlier_completion(self):
         workspace = self.prepared_copy()
         with database(workspace / "metadata.sqlite") as connection:
