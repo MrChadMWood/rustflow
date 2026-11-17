@@ -201,3 +201,42 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a fresh private clone of a genuine 200k ordinary native workflow"]
+fn composed_archive_inventory_requires_fact_projection_and_record_closure() {
+    let workspace = PathBuf::from(std::env::var_os("FLOW_ARCHIVE_INVENTORY_FIXTURE").unwrap());
+    let profile = flow_model::profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"), true,
+    ).unwrap();
+    let snapshot = Snapshot::open(&workspace, &profile).unwrap();
+    let id: String = snapshot.connection.query_row(
+        "SELECT entity_id FROM facts WHERE kind='WORKFLOW_INTENDED'", [], |row| row.get(0),
+    ).unwrap();
+    let before = snapshot.archive_workflow(&id, false, false).unwrap();
+    assert!(!before.view()["tasks"].as_object().unwrap().is_empty());
+    let store = Store::open(&workspace, &profile).unwrap();
+    // Use real executed rows, never a SQL-created positive. Every destructive
+    // control below is confined to the explicitly supplied private fixture clone.
+    for (table, condition) in [
+        ("facts", " WHERE kind='TASK_COMPLETED'"),
+        ("task_completions", ""),
+        ("records", " WHERE domain='definition'"),
+    ] {
+        let mut query = store.connection.prepare(&format!("SELECT * FROM {table}{condition}")).unwrap();
+        let columns = query.column_count();
+        let rows = query.query_map([], |row| {
+            (0..columns).map(|i| row.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>()
+        }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        drop(query);
+        assert!(store.connection.execute(&format!("DELETE FROM {table}{condition}"), []).unwrap() > 0);
+        let error = snapshot.archive_workflow(&id, false, false).err().unwrap();
+        eprintln!("archive missing {table}: {}", error.0);
+        assert_eq!(error, Error("CORRUPT_STORE"));
+        let placeholders = vec!["?"; columns].join(",");
+        for row in rows {
+            store.connection.execute(&format!("INSERT INTO {table} VALUES({placeholders})"), rusqlite::params_from_iter(row)).unwrap();
+        }
+        assert_eq!(snapshot.archive_workflow(&id, false, false).unwrap().view(), before.view());
+    }
+}

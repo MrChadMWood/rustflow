@@ -229,6 +229,13 @@ impl<'p> Snapshot<'p> {
             if controlled {
                 return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
             }
+            // Enrollment is native history, not necessarily a Definition field:
+            // ordinary OPAQUE Python can carry a declared external operation.
+            // Authenticate the exact-cut effect view, including its projections,
+            // rather than dropping that meaning from a generic record closure.
+            if effects::read(c, p, task_id, self.cut)?.is_some() {
+                return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+            }
             // Use the common authenticated inventory before interpreting absence.
             // Snapshot's scalar receipt adapter alone selects TASK_COMPLETED at
             // the cut and cannot detect an orphan projection or enrollment.
@@ -237,7 +244,9 @@ impl<'p> Snapshot<'p> {
                 return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
             }
             if physical.is_some() {
-                let receipt = self.task_completion(task_id)?.ok_or(Error("CORRUPT_STORE"))?;
+                let receipt = self
+                    .task_completion(task_id)?
+                    .ok_or(Error("CORRUPT_STORE"))?;
                 retain(&receipt)?;
                 tasks.insert(path.clone(), receipt);
             }
