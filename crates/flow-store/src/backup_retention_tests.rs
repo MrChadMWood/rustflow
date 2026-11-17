@@ -164,6 +164,9 @@ fn clone_flat(source: &Path, destination: &Path) {
 
 fn corrupt(path: &Path, p: &OperationalProfile, mode: &str) {
     let c = Connection::open(path).unwrap();
+    // Deliberately break only an owned negative clone. Native writer connections
+    // and all functional positives retain their normal foreign-key enforcement.
+    c.pragma_update(None, "foreign_keys", false).unwrap();
     let first: i64 = c
         .query_row(
             "SELECT min(sequence) FROM facts WHERE kind='RETENTION_BLOB_STATE'",
