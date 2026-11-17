@@ -45,7 +45,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
         return Err(Error("ARGUMENTS"));
     }
     let p = profile::parse(&read(&args[3])?, true)?;
-    let input = json::parse(&read(&args[4])?, p.limits)?;
+    let mut input = json::parse(&read(&args[4])?, p.limits)?;
     if args[1] == "inspect" {
         return Ok(Snapshot::open(Path::new(&args[2]), &p)?
             .external_effect(input["command_id"].as_str().ok_or(Error("ARGUMENTS"))?)?
@@ -94,6 +94,57 @@ fn run(args: &[String]) -> Result<Value, Error> {
     } else {
         Store::open(Path::new(&args[2]), &p)?
     };
+    // Compose the existing SOURCE compiler and workflow under one owner. A
+    // reopened store must not implicitly renew validator-generation authority.
+    if let Some(source) = input.get("source_command") {
+        if source["operation"] == "run_source" {
+            let grants = flow_runtime::secrets::EnvironmentGrants::new(
+                input.get("secret_grants").unwrap_or(&json!([])),
+                p.limits,
+            )?
+            .with_result_reporting(
+                flow_model::result_reporting::ResultReporting::parse(
+                    input.get("result_reporting"),
+                )?,
+            );
+            let enrollment = (
+                input["task_path"]
+                    .as_str()
+                    .ok_or(Error("ARGUMENTS"))?
+                    .to_owned(),
+                EffectRequest::parse(&input["effect"], p.limits)?,
+            );
+            return flow_runtime::source::execute_with_effects(
+                &mut store,
+                &p,
+                source,
+                &std::env::current_exe().map_err(|_| Error("INPUT_IO"))?,
+                grants,
+                &[enrollment],
+            );
+        }
+        if source["operation"] != "compile_source" {
+            return Err(Error("ARGUMENTS"));
+        }
+        let grants = flow_runtime::secrets::EnvironmentGrants::new(
+            input.get("secret_grants").unwrap_or(&json!([])),
+            p.limits,
+        )?
+        .with_result_reporting(flow_model::result_reporting::ResultReporting::parse(
+            input.get("result_reporting"),
+        )?);
+        let compiled = flow_runtime::source::execute_with_grants(
+            &mut store,
+            &p,
+            source,
+            &std::env::current_exe().map_err(|_| Error("INPUT_IO"))?,
+            grants,
+        )?;
+        input["command"]["arguments"]["construction_id"] =
+            compiled["definition_ref"]["construction_id"].clone();
+        input["command"]["arguments"]["construction_request_digest"] =
+            compiled["definition_ref"]["construction_request_digest"].clone();
+    }
     let grants = flow_runtime::secrets::EnvironmentGrants::new(
         input.get("secret_grants").unwrap_or(&json!([])),
         p.limits,

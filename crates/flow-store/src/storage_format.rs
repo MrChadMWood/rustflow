@@ -41,11 +41,13 @@ pub const INVOCATION_RECOVERY: &str = "workflow-invocation-recovery";
 pub const INVOCATION_MAPPED_RECOVERY: &str = "workflow-invocation-mapped-recovery";
 pub const INVOCATION_CANCEL_RECOVERY: &str = "workflow-invocation-cancel-recovery";
 pub const BUILDER_CYCLE_DIAGNOSTIC: &str = "builder-cycle-diagnostic";
+pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
 pub fn manifest() -> Result<Value, Error> {
     // Explicit additive candidate successor. The retained base catalogue bytes
     // and existing workspace genesis/header digests are never rewritten.
     let mut manifest = json::parse(MANIFEST_SOURCE.as_bytes(), limits())?;
     manifest["required_contracts"][BUILDER_CYCLE_DIAGNOSTIC] = serde_json::json!(1);
+    manifest["required_contracts"][BLUEPRINT_PROVENANCE] = serde_json::json!(1);
     Ok(manifest)
 }
 
@@ -70,6 +72,41 @@ fn cycle_diagnostic_successor_is_explicit_and_legacy_manifests_remain_readable()
         validate_manifest(&current),
         Err(Error("UNSUPPORTED_STORE_CONTRACT"))
     );
+}
+
+#[cfg(test)]
+#[test]
+fn blueprint_capability_is_additive_and_versions_are_exact() {
+    let mut legacy = manifest().unwrap();
+    legacy["required_contracts"]
+        .as_object_mut()
+        .unwrap()
+        .remove(BLUEPRINT_PROVENANCE);
+    validate_manifest(&legacy).unwrap();
+    for version in [
+        serde_json::json!(2),
+        serde_json::json!(null),
+        serde_json::json!(false),
+    ] {
+        let mut unsupported = legacy.clone();
+        unsupported["required_contracts"][BLUEPRINT_PROVENANCE] = version;
+        assert_eq!(
+            validate_manifest(&unsupported),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+    }
+    // The blueprint successor activates no unrelated development capability.
+    for name in [
+        WORKFLOW_BRANCHES,
+        DECLARED_EXPANSIONS,
+        DECLARED_EXPANSION_GENERATIONS,
+    ] {
+        assert!(
+            manifest().unwrap()["required_contracts"]
+                .get(name)
+                .is_none()
+        );
+    }
 }
 pub fn limits() -> Limits {
     Limits {
@@ -179,6 +216,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | INVOCATION_MAPPED_RECOVERY
                 | INVOCATION_CANCEL_RECOVERY
                 | BUILDER_CYCLE_DIAGNOSTIC
+                | BLUEPRINT_PROVENANCE
         ) && !required.contains_key(name)
         {
             continue;

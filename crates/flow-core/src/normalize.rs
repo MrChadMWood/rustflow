@@ -102,12 +102,13 @@ fn definition_inner(
         payload["asset_graph"] =
             serde_json::to_value(graph).map_err(|_| Error("INVALID_ASSET_DECLARATION"))?;
     }
-    for field in [
-        "component_lock_ids",
-        "construction_observation_ids",
-        "partition_policy_ids",
-        "required_outputs",
-    ] {
+    let blueprint = payload.get("blueprint_provenance").is_some();
+    for field in ["component_lock_ids", "construction_observation_ids"] {
+        if !blueprint && payload[field] != object!([]) {
+            return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
+        }
+    }
+    for field in ["partition_policy_ids", "required_outputs"] {
         if payload[field] != object!([]) {
             return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
         }
@@ -208,7 +209,7 @@ fn definition_inner(
             && !(task["dependency_contract"]["mode"] == "DECLARED_TRUSTED"
                 && task["dependency_contract"]["context_fields"] == object!(["runtime_context"])))
             || task["dependency_contract"]["scope_observation_ids"] != object!([])
-            || task["required_validator_ids"] != object!([])
+            || (!blueprint && task["required_validator_ids"] != object!([]))
         {
             return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
         }

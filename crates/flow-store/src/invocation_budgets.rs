@@ -456,37 +456,52 @@ pub(super) fn task_deadline_with_history(
     let workflow = command["arguments"]["workflow_id"]
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
-    let initial =
-        workflows::initial(&store.connection, profile, workflow)?.ok_or(Error("CORRUPT_STORE"))?;
-    let (start, index, lower) = if let Some(history) = history {
-        let segment =
-            history.current_segment(&store.connection, profile, &initial, &store.stamp)?;
-        if segment.reference != *reference {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        match segment {
-            std::borrow::Cow::Owned(segment) => (segment.start, segment.index, segment.deadline),
-            std::borrow::Cow::Borrowed(segment) => {
-                read_operation::copy_value(
-                    &store.connection,
-                    profile,
-                    segment.start.observation(),
-                    0,
-                )?;
-                (segment.start.clone(), segment.index, segment.deadline)
+    // A standalone deadline read also authenticates construction history. Keep
+    // the owning root available for exact captured blueprint bytes, just as in
+    // admission/permission reads. Nested callers share their existing operation.
+    let operation = read_operation::Operation::begin_at_root(
+        &store.connection,
+        profile,
+        &store.root,
+        std::time::Instant::now(),
+    )?;
+    let result = (|| {
+        let initial = workflows::initial(&store.connection, profile, workflow)?
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let (start, index, lower) = if let Some(history) = history {
+            let segment =
+                history.current_segment(&store.connection, profile, &initial, &store.stamp)?;
+            if segment.reference != *reference {
+                return Err(Error("CORRUPT_STORE"));
             }
-        }
-    } else {
-        let segment =
-            invocation_segments::current(&store.connection, profile, &initial, &store.stamp)?;
-        if segment.reference != *reference {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        (segment.start, segment.index, segment.deadline)
-    };
-    require_execution(&store.connection, profile)?;
-    initial_reference(&initial, profile)?;
-    deadline_from_observation(&store.connection, profile, &initial, start, index, lower).map(Some)
+            match segment {
+                std::borrow::Cow::Owned(segment) => {
+                    (segment.start, segment.index, segment.deadline)
+                }
+                std::borrow::Cow::Borrowed(segment) => {
+                    read_operation::copy_value(
+                        &store.connection,
+                        profile,
+                        segment.start.observation(),
+                        0,
+                    )?;
+                    (segment.start.clone(), segment.index, segment.deadline)
+                }
+            }
+        } else {
+            let segment =
+                invocation_segments::current(&store.connection, profile, &initial, &store.stamp)?;
+            if segment.reference != *reference {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            (segment.start, segment.index, segment.deadline)
+        };
+        require_execution(&store.connection, profile)?;
+        initial_reference(&initial, profile)?;
+        deadline_from_observation(&store.connection, profile, &initial, start, index, lower)
+            .map(Some)
+    })();
+    operation.finish(&store.connection, result)
 }
 
 /// Admission's final read consumer transfers the actual segment observation

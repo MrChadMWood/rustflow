@@ -192,6 +192,9 @@ fn report(
     let spans = value["source_spans"]
         .as_array()
         .ok_or(Error("CORRUPT_STORE"))?;
+    if value["details"].get("blueprint_diagnostic").is_some() {
+        return blueprints::verify_diagnostic(c, p, start, sequence, value);
+    }
     if spans.len() > 2 {
         return Err(Error("CORRUPT_STORE"));
     }

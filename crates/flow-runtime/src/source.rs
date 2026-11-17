@@ -125,8 +125,49 @@ pub fn execute_with_completed_task_retention<'p>(
     command: &Value,
     executable: &Path,
     grants: crate::secrets::EnvironmentGrants,
+    diagnostics: Option<&mut TaskLogCapture>,
+    retained: Option<&mut CompletedTaskLogCapture>,
+) -> Result<Value, Error> {
+    execute_with_enrollments(
+        store,
+        profile,
+        command,
+        executable,
+        grants,
+        diagnostics,
+        retained,
+        &[],
+    )
+}
+
+/// Explicit native enrollment after captured construction and before scheduling.
+/// Each approval uses the existing immutable workflow/task effect subject. The
+/// caller still supplies SOURCE execution trust and private credential grants.
+pub fn execute_with_effects<'p>(
+    store: &mut Store<'p>,
+    profile: &'p OperationalProfile,
+    command: &Value,
+    executable: &Path,
+    grants: crate::secrets::EnvironmentGrants,
+    effects: &[(String, flow_model::effects::EffectRequest)],
+) -> Result<Value, Error> {
+    if command["operation"] != "run_source" {
+        return Err(Error("INVALID_COMMAND_INTENT"));
+    }
+    execute_with_enrollments(
+        store, profile, command, executable, grants, None, None, effects,
+    )
+}
+
+fn execute_with_enrollments<'p>(
+    store: &mut Store<'p>,
+    profile: &'p OperationalProfile,
+    command: &Value,
+    executable: &Path,
+    grants: crate::secrets::EnvironmentGrants,
     mut diagnostics: Option<&mut TaskLogCapture>,
     mut retained: Option<&mut CompletedTaskLogCapture>,
+    effects: &[(String, flow_model::effects::EffectRequest)],
 ) -> Result<Value, Error> {
     if flow_model::result_reporting::ResultReporting::parse(
         command["arguments"].get("result_reporting"),
@@ -328,6 +369,9 @@ pub fn execute_with_completed_task_retention<'p>(
             }
             Err(error) => return Err(error),
         };
+        for (path, request) in effects {
+            workflow.approve_external_effect(path, request)?;
+        }
         while let Some(completion) = workflow.step()? {
             if let Some(capture) = diagnostics.as_deref_mut() {
                 capture.observe(&completion);

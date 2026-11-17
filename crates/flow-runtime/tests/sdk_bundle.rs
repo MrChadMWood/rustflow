@@ -32,6 +32,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             "flow_sdk/_native.py",
             "flow_sdk/_prepared.py",
             "flow_sdk/authoring.py",
+            "flow_sdk/blueprint.py",
             "flow_sdk/client.py",
             "flow_sdk/prepare.py"
         ]
@@ -62,6 +63,27 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
     let length = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let retained: Value = serde_json::from_slice(&bytes[12..12 + length]).unwrap();
     assert_eq!(&retained, manifest);
+    let mut offset = 12 + length;
+    for module in manifest["modules"].as_array().unwrap() {
+        let size = module["size_bytes"]
+            .as_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let raw = &bytes[offset..offset + size];
+        assert_eq!(module["sha256"], identity::blob_digest(raw));
+        match module["path"].as_str().unwrap() {
+            "flow_sdk/authoring.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/authoring.py"))
+            }
+            "flow_sdk/blueprint.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/blueprint.py"))
+            }
+            _ => {}
+        }
+        offset += size;
+    }
+    assert_eq!(offset, bytes.len());
 }
 
 #[test]

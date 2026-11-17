@@ -29,6 +29,7 @@ def prepare(
     entry_text=None,
     native_extensions=False,
     _yaml_source=None,
+    blueprint_registry=None,
 ):
     """Write a retained source closure from explicit modules and hashed wheels.
 
@@ -45,6 +46,15 @@ def prepare(
     if Path(interpreter).resolve() != Path(sys.executable).resolve():
         raise ValueError("PREPARATION_INTERPRETER_MISMATCH")
     contents, resources, extensions = {}, {}, []
+    if blueprint_registry is not None:
+        with Path(blueprint_registry).open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        from .blueprint import Registry
+
+        Registry(json.loads(raw))
+        resources["rustflow-blueprints.json"] = raw
 
     def add(name, text, package):
         if name in contents:
@@ -243,6 +253,7 @@ def prepare_yaml(
     interpreter=sys.executable,
     uv="uv",
     source_locations=False,
+    blueprint_registry=None,
 ):
     """Prepare native-parsed YAML plus explicit ordinary task implementations.
 
@@ -329,6 +340,7 @@ def prepare_yaml(
         entry_text=entry,
         native_extensions=native_extensions,
         _yaml_source=raw if source_locations else None,
+        blueprint_registry=blueprint_registry,
     )
 
 

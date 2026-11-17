@@ -501,12 +501,18 @@ fn read_uncached(
     let body = std::sync::Arc::new(body);
     if committed {
         if let Some(identity) = identity {
-            let positive =
-                verify_outputs_with_identity(connection, profile, &body, sequence, Some(&body))?;
+            let positive = verify_outputs_with_identity(
+                connection,
+                profile,
+                &body,
+                sequence,
+                Some(&body),
+                None,
+            )?;
             // All native member and remaining output checks completed first.
             *identity = positive;
         } else {
-            verify_outputs_after_configuration(connection, profile, &body, sequence)?;
+            verify_outputs_after_configuration(connection, profile, &body, sequence, None)?;
         }
     }
     Ok(Some(read_operation::ReadValue::with_shared_logical_shape(
@@ -521,6 +527,7 @@ fn verify_outputs(
     profile: &OperationalProfile,
     receipt: &Value,
     sequence: i64,
+    root: &Root,
 ) -> Result<(), Error> {
     verify_configuration(
         profile,
@@ -529,7 +536,7 @@ fn verify_outputs(
             .get("configuration_resolutions")
             .map(json::FieldRead::Value),
     )?;
-    verify_outputs_after_configuration(connection, profile, receipt, sequence)
+    verify_outputs_after_configuration(connection, profile, receipt, sequence, Some(root))
 }
 
 fn verify_configuration(
@@ -554,8 +561,9 @@ fn verify_outputs_after_configuration(
     profile: &OperationalProfile,
     receipt: &Value,
     sequence: i64,
+    root: Option<&Root>,
 ) -> Result<(), Error> {
-    verify_outputs_with_identity(connection, profile, receipt, sequence, None).map(|_| ())
+    verify_outputs_with_identity(connection, profile, receipt, sequence, None, root).map(|_| ())
 }
 
 pub(super) fn validate_map_members(
@@ -603,6 +611,7 @@ fn verify_outputs_with_identity(
     receipt: &Value,
     sequence: i64,
     mut owner: Option<&std::sync::Arc<Value>>,
+    root: Option<&Root>,
 ) -> Result<Option<flow_model::keyed_expansions::ConstructionDefinitionIdentity>, Error> {
     let mut positive = None;
     let definition = &receipt["definition"];
@@ -793,6 +802,7 @@ fn verify_outputs_with_identity(
             return Err(Error("CORRUPT_STORE"));
         }
     }
+    blueprints::verify_receipt(connection, profile, receipt, sequence, root)?;
     Ok(positive)
 }
 
@@ -1046,6 +1056,26 @@ impl Store<'_> {
             self.profile,
         )?;
         definition::validate_graph(&proposal["definition"], self.profile)?;
+        blueprints::require_contract(&self.connection, self.profile, &proposal["definition"])?;
+        flow_model::blueprint::validate_definition(
+            &proposal["definition"]["payload"],
+            self.profile.limits,
+        )?;
+        if proposal["definition"]["payload"]
+            .get("blueprint_provenance")
+            .is_some()
+        {
+            let root = captures
+                .iter()
+                .find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
+                .ok_or(Error("BLUEPRINT_SUBJECT_MISMATCH"))?;
+            blueprints::validate_captured(
+                &proposal["definition"],
+                &outcome["bindings"],
+                root,
+                self.profile,
+            )?;
+        }
         asset_pins::definition(
             &self.connection,
             self.profile,
@@ -1172,7 +1202,7 @@ impl Store<'_> {
                 self.profile,
             )?);
         }
-        verify_outputs(&tx, self.profile, &outcome, next)?;
+        verify_outputs(&tx, self.profile, &outcome, next, &self.root)?;
         append(&tx, self.profile, &self.stamp, next, &stored, added)?;
         let bytes = write_canonical(&outcome, self.profile)?;
         receipt(

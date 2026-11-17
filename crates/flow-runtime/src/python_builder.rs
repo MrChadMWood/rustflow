@@ -558,6 +558,7 @@ impl BuilderSession {
             "source_bytes":profile.limit("source_bytes")?.to_string(),
             "candidate_slot":candidate_slot.as_ref().map(|slot|slot.description()),
             "authoring_budget":{"schema_version":1,"graph_nodes":profile.limit("graph_nodes")?.to_string(),"graph_edges":profile.limit("graph_edges")?.to_string()},
+            "blueprint_budget":{"depth":profile.limit("blueprint_depth")?.to_string(),"work":profile.limit("blueprint_work")?.to_string()},
             "source_digest":capture.record()["payload"]["original_digest"],"source_utf8":std::str::from_utf8(capture.bytes()).map_err(|_|Error("INVALID_SOURCE_ENCODING"))?,
             "environment_id":env["record_id"],"context":{"module_name":MODULE,"source_id":capture.record()["record_id"],
                 "environment_id":env["record_id"],"interpreter_identity":env["payload"]["interpreter_identity"],"policy_id":policy_id,"resources":resources}});
@@ -764,7 +765,18 @@ impl BuilderSession {
         {
             return Err(Error("BUILDER_BINDING_MISMATCH"));
         }
-        let mut candidate = proposal["definition"].clone();
+        let mut candidate = flow_core::blueprint::bind(
+            proposal["definition"].clone(),
+            source,
+            capture.record()["record_id"]
+                .as_str()
+                .ok_or(Error("INVALID_RECORD"))?,
+            env["record_id"].as_str().ok_or(Error("INVALID_RECORD"))?,
+            self.config["builder_inputs"]["approval_id"]
+                .as_str()
+                .ok_or(Error("INVALID_RECORD"))?,
+            profile,
+        )?;
         let requests = candidate
             .as_object_mut()
             .ok_or(Error("INVALID_RECORD"))?
