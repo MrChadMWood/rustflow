@@ -34,6 +34,19 @@ extended controls are explicitly refused. OPAQUE effects remain the original
 `NOT_RECONCILED` testimony; capture does not prove that Python caused no effects.
 Unsupported required reference domains refuse rather than disappear.
 
+Blueprint provenance (including mixed ordinary/blueprint workflows), component
+locks, construction observations and required custom validators are outside this
+closed archive scope. Native export returns `UNSUPPORTED_ARCHIVE_SCOPE` without
+publishing a destination after authenticating the native initial history. It does
+not strip proof or flatten the Definition. The portable single-source contract
+does not establish captured registry/module/configuration/validator proof closure;
+generic JSON/reference traversal cannot supply it. The composed model path refuses
+blueprint proof before calling its native validator, retaining the archive's one
+shared work budget. Ordinary empty-reference Definitions remain supported.
+Source-free `inspect --blueprint-provenance` remains available on native stores.
+Enrolled external effects likewise require explicit unsupported-scope refusal;
+missing or inconsistent native facts/projections are not evidence of absence.
+
 The selected logical closure retains Definition, construction descriptor and map,
 source/environment/policy/profile metadata, Run/Plan, captured attempts/segments,
 Results and baseline acceptance/candidate references. Record rows are bounded

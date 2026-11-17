@@ -560,7 +560,7 @@ fn records_inner_composed<'d>(
                         .ok_or(Error("RESOURCE_LIMIT"))?,
                 )?;
             }
-            validate_supported_task(task, profile)?;
+            validate_supported_task(task, profile, false)?;
         }
     } else {
         validate_definition(&outcome["definition"], profile)?;

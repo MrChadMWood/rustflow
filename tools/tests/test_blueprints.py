@@ -339,6 +339,47 @@ class NativeBlueprints(unittest.TestCase):
         )
         self.inspect_provenance()
 
+    def test_mixed_blueprint_archive_refuses_without_artifact_after_cold_inspect(self):
+        self.prepare(mixed=True)
+        executed = self.call("run")
+        self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
+        workflow = json.loads(executed.stdout)["data"]["workflow"]
+        self.assertEqual(workflow["execution"], "SUCCEEDED")
+        self.source.unlink()
+        self.tasks.unlink()
+        self.registry.unlink()
+        self.inspect_provenance()
+        destination = self.root / "unsupported-export"
+        result = subprocess.run(
+            [
+                str(self.flow),
+                "archive",
+                "export",
+                "--workspace",
+                str(self.workspace),
+                "--profile",
+                str(self.profile),
+                "--candidate-profile",
+                "--workflow",
+                workflow["workflow_id"],
+                "--output",
+                str(destination),
+                "--archive-budget",
+                "development-20261116",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, PATH="/nonexistent"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            json.loads(result.stdout)["error"]["code"],
+            "UNSUPPORTED_ARCHIVE_SCOPE",
+            result.stdout + result.stderr,
+        )
+        self.assertFalse(destination.exists())
+
     def test_yaml_python_builder_native_compile(self):
         self.prepare("python_four", yaml=True)
         result = self.call("compile")

@@ -62,6 +62,12 @@ fn validate_graph_inner<'a>(
     }
     let payload = &record["payload"];
     if payload.get("blueprint_provenance").is_some() {
+        // The portable archive contract has no captured blueprint proof closure.
+        // Do not enter the native blueprint validator with a fresh local budget
+        // from the archive's composed, single-budget reconstruction path.
+        if composed {
+            return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+        }
         crate::blueprint::validate_definition(payload, profile.limits)?;
     }
     let tasks = payload["tasks"].as_array().ok_or(Error("INVALID_RECORD"))?;

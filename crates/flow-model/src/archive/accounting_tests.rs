@@ -14,6 +14,35 @@ fn fixture() -> (Value, OperationalProfile) {
     (view, profile)
 }
 
+#[test]
+fn portable_scope_never_flattens_blueprint_proof_or_ignores_required_references() {
+    let (view, p) = fixture();
+    let command = &view["initial"]["command"];
+    let original = &view["initial"]["construction"]["definition"];
+    crate::archive::validate_scope(command, original, false, false).unwrap();
+    for field in [
+        "blueprint_provenance",
+        "component_lock_ids",
+        "construction_observation_ids",
+    ] {
+        let mut changed = view.clone();
+        changed["initial"]["construction"]["definition"]["payload"][field] =
+            json!({"retained": "must not disappear"});
+        assert_eq!(
+            validate(&changed, &p, &mut |_| Ok(())),
+            Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
+            "{field}"
+        );
+    }
+    let mut changed = view;
+    changed["initial"]["construction"]["definition"]["payload"]["tasks"][0]["required_validator_ids"] =
+        json!(["check:required"]);
+    assert_eq!(
+        validate(&changed, &p, &mut |_| Ok(())),
+        Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"))
+    );
+}
+
 fn result(index: usize, p: &OperationalProfile) -> Value {
     let value = json!({"tag":"text","value":format!("{index}:{}", "x".repeat(512))});
     let payload = json!({"codec":"json","codec_version":"1","schema_id":null,

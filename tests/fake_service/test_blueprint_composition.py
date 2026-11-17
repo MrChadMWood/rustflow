@@ -51,7 +51,14 @@ class BlueprintEffects(unittest.TestCase):
         self.addCleanup(preserve)
 
     def construct(
-        self, *, yaml=False, lost=False, retained=False, private=False, trusted=True
+        self,
+        *,
+        yaml=False,
+        lost=False,
+        retained=False,
+        private=False,
+        trusted=True,
+        mixed=False,
     ):
         self.enable_effects()
         self.token = "paired-private-" + uuid.uuid4().hex if private else None
@@ -74,6 +81,9 @@ def mutate({"credential" if private else ""}):
     return {{"operation_id":{operation!r}, "account_scope":"account-a", "destination":"resource-a", "arguments":{{"amount":1}}, "effect_certainty":certainty, "evidence":{{"service":"local-fake-v1"}}}}
 def valid(config, inputs):
     return config == {{}} and inputs == {{}}
+@task
+def leaf():
+    return 7
 def build(config, inputs, construction_inputs):
     from flow_sdk import secret_ref
     return {{"result": mutate(secret_ref("credential", "account-a"))}}
@@ -105,6 +115,10 @@ def build(config, inputs, construction_inputs):
                     "source_digest": digest,
                 },
             }
+        if mixed:
+            manifest["builder"]["tasks"][0]["id"] = "leaf"
+            manifest["builder"]["tasks"][0]["implementation"]["callable"] = "leaf"
+            manifest["builder"]["outputs"]["result"]["output"][0] = "leaf"
         self.registry.write_text(json.dumps([manifest]))
         if yaml:
             entry = self.root / "entry.yaml"
@@ -127,6 +141,13 @@ def build(config, inputs, construction_inputs):
             entry.write_text(
                 "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\ndef build_definition(context):\n    with DAG('coupled') as graph:\n        Registry.captured().instantiate('local.effect@v1', instance_id='component', config={}, inputs={}, construction_inputs={})\n    return graph.definition(context)\n"
             )
+            if mixed:
+                entry.write_text(
+                    entry.read_text().replace(
+                        "    return graph.definition(context)",
+                        "        from tasks import mutate\n        mutate()\n    return graph.definition(context)",
+                    )
+                )
             prepare(
                 entry,
                 [("tasks", self.tasks)],
@@ -178,7 +199,7 @@ def build(config, inputs, construction_inputs):
             "source_command": source,
             "command": command,
             "interpreter": sys.executable,
-            "task_path": "component/mutate",
+            "task_path": "mutate" if mixed else "component/mutate",
             "effect": request,
         }
         if private:
@@ -256,6 +277,26 @@ def build(config, inputs, construction_inputs):
 
     def test_yaml_required_validator_and_effect_execute_once(self):
         self.positive(True)
+
+    def test_mixed_ordinary_effect_and_required_blueprint_execute_once(self):
+        self.construct(mixed=True)
+        result = self.invoke("run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        value = json.loads(result.stdout)
+        self.assertEqual(value["outcome"]["execution"], "SUCCEEDED", value)
+        self.assertEqual(self.remote_commits(), [("account-a", "one")])
+        self.source.unlink()
+        with database(self.workspace / "metadata.sqlite") as connection:
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM task_completions").fetchone()[
+                    0
+                ],
+                2,
+            )
+        inspected = self.invoke(
+            "inspect-completion", {"command_id": value["approval"]["command_id"]}
+        )
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
 
     def credential(self, trusted):
         self.construct(private=True, trusted=trusted)

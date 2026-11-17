@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Development LFAR/1 ordinary-workflow manifest (not a released format freeze)",
+  "description": "Closed ordinary-workflow scope excludes blueprint provenance, component locks, construction observations, required custom validators and enrolled external effects. Native export rejects unsupported scope without publishing an archive; generic JSON acceptance is not proof closure.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "scope", "budget_policy", "source_profile_id", "source_workspace_id", "source_incarnation", "read_cut", "capabilities", "required_records", "capture_policy", "payload_inventory", "members"],

@@ -143,6 +143,9 @@ pub fn execute_with_completed_task_retention<'p>(
 /// Explicit native enrollment after captured construction and before scheduling.
 /// Each approval uses the existing immutable workflow/task effect subject. The
 /// caller still supplies SOURCE execution trust and private credential grants.
+/// Enrollment is atomic per approval, not per slice: a later refusal may leave
+/// an explicitly approved prefix. The loop completes before `workflow.step`, so
+/// such a refusal dispatches no tasks through this execution call.
 pub fn execute_with_effects<'p>(
     store: &mut Store<'p>,
     profile: &'p OperationalProfile,
