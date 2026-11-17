@@ -7,6 +7,50 @@ use std::collections::BTreeMap;
 type Tables = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
 #[test]
+#[ignore = "owned correction controller supplies a fresh private negative copy"]
+fn observation_h1_child() {
+    let path = std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap();
+    let input: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
+    let before = tables(&store.connection);
+    for action in ["hit", "miss", "register"] {
+        let result = store.observation_invocation(|store, budget| {
+            if action == "register" {
+                let registration = Registration::parse(&input["registration"], profile.limits)?;
+                store
+                    .observation_register(
+                        "command:r128:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        &registration,
+                        input["root"].clone(),
+                        budget,
+                    )
+                    .map(Some)
+            } else {
+                store.observation_read(
+                    if action == "hit" {
+                        input["hit"].as_str().unwrap()
+                    } else {
+                        "command:r128:ffffffffffffffffffffffffffffffff"
+                    },
+                    budget,
+                )
+            }
+        });
+        if input["valid"] == true {
+            assert!(result.is_ok(), "{action}: {result:?}");
+        } else {
+            assert_eq!(result.unwrap_err().0, "CORRUPT_STORE", "{action}");
+        }
+        assert_eq!(tables(&store.connection), before, "{action} changed tables");
+    }
+}
+
+#[test]
 fn source_and_sql_use_the_same_nonrenewing_operation() {
     let profile = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/builder-linux-dx008.json"),
@@ -45,6 +89,145 @@ struct Control {
     phase: String,
     marker: std::path::PathBuf,
     before: Option<Tables>,
+}
+
+#[test]
+#[ignore = "owned correction controller supplies a genuine public-writer history"]
+fn observation_writers_child() {
+    let path = std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap();
+    let input: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
+    let raw = std::fs::read(input["raw"].as_str().unwrap()).unwrap();
+    let before = tables(&store.connection);
+    for case in [
+        "exact",
+        "source",
+        "entry",
+        "scan",
+        "raw",
+        "malformed",
+        "alias-check",
+    ] {
+        let mut reached = false;
+        let result = store.observation_invocation(|store, budget| {
+            let registration = Registration::parse(&input["registration"], profile.limits)?;
+            let list = model::CompletedList::parse(
+                &canonical(&input["data"]["list"], &profile)?,
+                &registration,
+                budget,
+            )?;
+            let mut data = input["data"].clone();
+            match case {
+                "source" => {
+                    data["source_intent"] = object!("command:r128:dddddddddddddddddddddddddddddddd")
+                }
+                "entry" => data["entry_index"] = object!("1"),
+                "scan" => data["scan_intent"] = input["other_scan"].clone(),
+                _ => (),
+            }
+            let mut changed = raw.clone();
+            if case == "raw" {
+                changed.push(b' ');
+            }
+            if case == "malformed" {
+                changed = b"{".to_vec();
+            }
+            store.observation_ingest(
+                if case == "alias-check" {
+                    "command:r128:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                } else {
+                    input["intent"].as_str().unwrap()
+                },
+                data,
+                &changed,
+                &list,
+                budget,
+                || {
+                    reached = true;
+                    Err(Error("OBSERVATION_SOURCE_CHANGED"))
+                },
+            )
+        });
+        match case {
+            "exact" => {
+                assert!(result.is_ok(), "{result:?}");
+                assert!(!reached);
+            }
+            "alias-check" => {
+                assert!(reached, "final ALIAS recheck was bypassed: {result:?}");
+                assert_eq!(result.unwrap_err().0, "OBSERVATION_SOURCE_CHANGED");
+            }
+            "scan" => {
+                assert_eq!(result.unwrap_err().0, "INTENT_COLLISION");
+                assert!(!reached);
+            }
+            _ => {
+                assert!(result.is_err(), "{case} accepted changed request");
+                assert!(!reached);
+            }
+        }
+        assert_eq!(tables(&store.connection), before, "{case} changed tables");
+    }
+    for case in ["root", "previous-kind", "previous-self"] {
+        let result = store.observation_invocation(|store, budget| {
+            let scan = store
+                .observation_read(input["data"]["scan_intent"].as_str().unwrap(), budget)?
+                .unwrap();
+            let mut page = scan["record"]["payload"]["data"].clone();
+            if case == "root" {
+                page["directory_version"]["root"]["inode"] = object!("1");
+            }
+            let next = "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            let previous = match case {
+                "previous-kind" => Some(input["data"]["source_intent"].as_str().unwrap()),
+                "previous-self" => Some(next),
+                _ => None,
+            };
+            store.observation_scan(
+                next,
+                input["data"]["source_intent"].as_str().unwrap(),
+                page,
+                previous,
+                128,
+                budget,
+            )
+        });
+        assert_eq!(
+            result.unwrap_err().0,
+            "INVALID_OBSERVATION_CURSOR",
+            "{case}"
+        );
+        assert_eq!(tables(&store.connection), before, "{case} changed tables");
+    }
+    let mut reached = false;
+    let result = store
+        .observation_invocation(|store, budget| {
+            let registration = Registration::parse(&input["registration"], profile.limits)?;
+            let list = model::CompletedList::parse(
+                &canonical(&input["data"]["list"], &profile)?,
+                &registration,
+                budget,
+            )?;
+            store.observation_ingest(
+                "command:r128:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                input["data"].clone(),
+                &raw,
+                &list,
+                budget,
+                || {
+                    reached = true;
+                    Ok(())
+                },
+            )
+        })
+        .unwrap();
+    assert!(reached);
+    assert_eq!(result["record"]["payload"]["kind"], "ALIAS");
 }
 
 thread_local! {

@@ -415,29 +415,7 @@ fn read_uncached(
     }
     validate_payload(&payload, p)?;
     if payload["kind"] == "SCAN" {
-        let d = &payload["data"];
-        let source = older(
-            c,
-            p,
-            model::text(&d["source_intent"])?,
-            sequence,
-            "SOURCE",
-            b,
-        )?;
-        if d["epoch"] != intent
-            || d["directory_version"]["root"] != source["record"]["payload"]["data"]["root"]
-        {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        if let Some(previous) = d["previous_scan"].as_str() {
-            let previous = older(c, p, previous, sequence, "SCAN", b)?;
-            let previous = &previous["record"]["payload"]["data"];
-            if previous["source_intent"] != d["source_intent"]
-                || previous["directory_version"] != d["directory_version"]
-            {
-                return Err(Error("CORRUPT_STORE"));
-            }
-        }
+        validate_scan_bindings(c, p, intent, &payload["data"], sequence, b)?;
     }
     if payload["kind"] == "STAGE" {
         let d = &payload["data"];
@@ -656,7 +634,8 @@ fn read_uncached(
 }
 // Keys encode explicit typed native lookup subjects, without hashing arbitrary
 // event/facet data. Immutable primary facts and derived projections both carry
-// the exact keys; either side independently enumerates hits and misses.
+// the exact keys. These are candidate indexes, not independent absence proofs:
+// journal_structure authenticates every native subject before selection.
 fn lookup_key(parts: Value, p: &OperationalProfile) -> Result<String, Error> {
     String::from_utf8(canonical(&parts, p)?).map_err(|_| Error("CORRUPT_STORE"))
 }
@@ -699,6 +678,28 @@ fn lookup_keys(
     values.into_iter().map(|v| lookup_key(v, p)).collect()
 }
 fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> Result<(), Error> {
+    // Reuse only a completed proof in the existing operation-local memo. The
+    // key binds the exact cut and connection mutation count; failure never caches
+    // an inventory, and eviction merely causes full reauthentication. This stores
+    // no subject index or asserted absence and does not renew any allowance.
+    read_operation::scratch_meter(c)?(0)?;
+    let key = format!(
+        "observation-inventory:{}:{}",
+        publication::cut(c)?,
+        c.total_changes()
+    );
+    read_operation::memo_shared(c, &key, || {
+        authenticate_journal(c, p, b)?;
+        Ok(Some(Value::Null))
+    })?
+    .ok_or(Error("CORRUPT_STORE"))?;
+    Ok(())
+}
+fn authenticate_journal(
+    c: &Connection,
+    p: &OperationalProfile,
+    b: &mut Budget,
+) -> Result<(), Error> {
     // Metadata-only anti-joins catch records or receipts orphaned from BOTH key
     // enumerators. VM work remains charged by the enclosing native operation.
     let (size,max):(i64,i64)=c.query_row("SELECT coalesce(sum(length(canonical_body)),0),coalesce(max(length(canonical_body)),0) FROM facts WHERE kind='OBSERVATION_V1'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
@@ -755,10 +756,33 @@ fn journal_structure(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> 
     }
     let missing:bool=c.query_row("WITH expected AS MATERIALIZED (SELECT f.sequence birth,f.sequence+CAST(k.key AS INTEGER)+1 sequence,k.value entity FROM facts f,json_each(CAST(f.canonical_body AS TEXT),'$.lookup_keys') k WHERE f.kind='OBSERVATION_V1') SELECT EXISTS(SELECT 1 FROM expected e LEFT JOIN facts x ON x.sequence=e.sequence AND x.kind='OBSERVATION_KEY_V2' AND x.entity_id=e.entity AND x.causal_sequence=e.birth WHERE x.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts x LEFT JOIN expected e ON e.sequence=x.sequence AND e.entity=x.entity_id AND e.birth=x.causal_sequence WHERE x.kind='OBSERVATION_KEY_V2' AND e.sequence IS NULL)",[],|r|r.get(0)).map_err(db_error)?;
     if missing {
-        Err(Error("CORRUPT_STORE"))
-    } else {
-        Ok(())
+        return Err(Error("CORRUPT_STORE"));
     }
+    native_subject_inventory(c, p, b)
+}
+
+fn native_subject_inventory(
+    c: &Connection,
+    p: &OperationalProfile,
+    b: &mut Budget,
+) -> Result<(), Error> {
+    // Deliberately enumerate primary births, never asserted lookup keys. Borrow
+    // authenticated proofs; read_uncached derives keys from native SOURCE/STAGE
+    // payloads and their older bindings, then checks all asserted key rows.
+    // Streaming bounds inventory memory, while the inherited meter bounds total
+    // work. No per-row/per-query entitlement is created and no partial inventory
+    // may establish absence. Memo entries are cut + total_changes scoped.
+    let mut query = c
+        .prepare("SELECT entity_id FROM facts WHERE kind='OBSERVATION_V1' ORDER BY sequence")
+        .map_err(db_error)?;
+    let mut rows = query.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let value = row.get_ref(0).map_err(db_error)?;
+        let intent = value.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+        valid_intent(intent).map_err(|_| Error("CORRUPT_STORE"))?;
+        read_shared(c, p, intent, b)?.ok_or(Error("CORRUPT_STORE"))?;
+    }
+    Ok(())
 }
 fn selected(
     c: &Connection,
@@ -771,6 +795,7 @@ fn selected(
     if limit == 0 || limit > p.query_rows {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    journal_structure(c, p, b)?;
     // Exact-key native fact index plus independent projection union. The global
     // metadata/primary-key membership proof ran once at invocation entry.
     let encoded = canonical(&object!(keys), p)?;
@@ -847,6 +872,40 @@ fn selected(
 }
 fn native_bytes(c: &Connection, bytes: usize, passes: usize) -> Result<(), Error> {
     read_operation::step(c, bytes.checked_mul(passes).ok_or(Error("RESOURCE_LIMIT"))?)
+}
+
+// The same native relationship check gates cold reads and public publication.
+fn validate_scan_bindings(
+    c: &Connection,
+    p: &OperationalProfile,
+    intent: &str,
+    data: &Value,
+    birth: i64,
+    b: &mut Budget,
+) -> Result<(), Error> {
+    let source = older(
+        c,
+        p,
+        model::text(&data["source_intent"])?,
+        birth,
+        "SOURCE",
+        b,
+    )?;
+    if data["epoch"] != intent
+        || data["directory_version"]["root"] != source["record"]["payload"]["data"]["root"]
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    if let Some(previous) = data["previous_scan"].as_str() {
+        let previous = older(c, p, previous, birth, "SCAN", b)?;
+        let previous = &previous["record"]["payload"]["data"];
+        if previous["source_intent"] != data["source_intent"]
+            || previous["directory_version"] != data["directory_version"]
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
+    }
+    Ok(())
 }
 fn observation_data(record: &Value) -> &Value {
     if record["record"]["payload"]["kind"] == "RECEIPT" {
@@ -1172,6 +1231,7 @@ impl Store<'_> {
     }
     pub fn observation_read(&self, intent: &str, b: &mut Budget) -> Result<Option<Value>, Error> {
         require(&self.root, self.profile)?;
+        journal_structure(&self.connection, self.profile, b)?;
         read(&self.connection, self.profile, intent, b)
     }
     pub fn observation_register(
@@ -1243,13 +1303,24 @@ impl Store<'_> {
         if source["record"]["payload"]["kind"] != "SOURCE" {
             return Err(Error("OBSERVATION_SOURCE_NOT_REGISTERED"));
         }
-        append(
-            self,
-            intent,
-            "SCAN",
-            object!({"source_intent":source_intent,"epoch":intent,"candidates":page["candidates"],"completeness":"INCOMPLETE","directory_version":page["directory_version"],"next_offset":page["next_offset"],"previous_scan":previous,"page_limit":page_limit.to_string()}),
-            b,
-        )
+        let data = object!({"source_intent":source_intent,"epoch":intent,"candidates":page["candidates"],"completeness":"INCOMPLETE","directory_version":page["directory_version"],"next_offset":page["next_offset"],"previous_scan":previous,"page_limit":page_limit.to_string()});
+        validate_payload(
+            &object!({"kind":"SCAN","intent_id":intent,"data":data}),
+            self.profile,
+        )?;
+        let birth = publication::cut(&self.connection)?
+            .checked_add(1)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        validate_scan_bindings(&self.connection, self.profile, intent, &data, birth, b).map_err(
+            |error| {
+                if error.0 == "CORRUPT_STORE" {
+                    Error("INVALID_OBSERVATION_CURSOR")
+                } else {
+                    error
+                }
+            },
+        )?;
+        append(self, intent, "SCAN", data, b)
     }
     pub fn observation_outcome(
         &mut self,
@@ -1316,12 +1387,10 @@ impl Store<'_> {
     ) -> Result<Value, Error> {
         require(&self.root, self.profile)?;
         self.artifact_owner()?;
-        if let Some(old) = read(&self.connection, self.profile, intent, b)? {
-            if old["record"]["payload"]["kind"] != "RECEIPT" {
-                return Err(Error("INTENT_COLLISION"));
-            }
-            return Ok(old);
-        }
+        validate_payload(
+            &object!({"kind":"STAGE","intent_id":intent,"data":data}),
+            self.profile,
+        )?;
         let source_intent = model::text(&data["source_intent"])?;
         let source = read(&self.connection, self.profile, source_intent, b)?
             .ok_or(Error("OBSERVATION_SOURCE_NOT_REGISTERED"))?;
@@ -1430,6 +1499,24 @@ impl Store<'_> {
                 return Err(Error("INVALID_OBSERVATION_PROGRESS"));
             }
         }
+        if let Some(old) = read(&self.connection, self.profile, intent, b)? {
+            if old["record"]["payload"]["kind"] == "RECEIPT" {
+                // This API accepts a submitted request, not a source-free lookup.
+                // Every member (including scan/index/progress) binds the retry.
+                if observation_data(&old) != &data {
+                    return Err(Error("INTENT_COLLISION"));
+                }
+                if verify_raw_bytes(&self.root, &self.connection, self.profile, &data, b)? != raw {
+                    return Err(Error("IDENTITY_COLLISION"));
+                }
+                return Ok(old);
+            }
+            if old["record"]["payload"]["kind"] != "ALIAS" {
+                return Err(Error("INTENT_COLLISION"));
+            }
+            // ALIAS equality is checked by append_known against the fully
+            // validated request below; original offline retrieval uses read.
+        }
         for prior in &all {
             let payload = &prior["record"]["payload"];
             if payload["kind"] != "RECEIPT" && payload["kind"] != "STAGE" {
@@ -1466,6 +1553,7 @@ impl Store<'_> {
                         object!({"list":data["list"],"locator":data["list_locator"],"witness":data["list_witness"]})
                     };
                     let alias = object!({"receipt_intent":prior["receipt"]["intent_id"],"scan_intent":data["scan_intent"],"candidate_index":data["candidate_index"],"entry_index":data["entry_index"],"list_complete":data["list_complete"],"previous_receipts":data["previous_receipts"],"list_capture":capture});
+                    recheck()?;
                     let mut result = append_known(self, intent, "ALIAS", alias, b, &all)?;
                     result["target"] = prior.clone();
                     return Ok(result);
