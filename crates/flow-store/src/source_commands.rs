@@ -2648,6 +2648,10 @@ impl Snapshot<'_> {
     /// Exact immutable terminal replay needs no writer generation. This grants
     /// no permission to resume an incomplete command or execute a new one.
     pub fn replay_source_command(&self, command: &Value) -> Result<Option<Value>, Error> {
+        self._root.reject_historical_layout()?;
+        if restore::is_restored(&self._root)? {
+            return Err(Error("INACTIVE_WORKSPACE"));
+        }
         let operation = self.read_operation()?;
         let result = (|| {
             self.summary_fields()?;

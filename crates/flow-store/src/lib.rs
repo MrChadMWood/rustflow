@@ -7,6 +7,8 @@ pub mod expansion_spool;
 mod owner;
 #[cfg(target_os = "linux")]
 mod path;
+#[cfg(target_os = "linux")]
+pub mod protected_publication;
 pub mod publication_map;
 pub mod sqlite;
 pub mod storage_format;
@@ -25,4 +27,5 @@ pub use workspace::{
     PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage, Snapshot,
     Store, TaskExecutionPermit, VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView,
     initialize, inspect, prepare_stage_quarantine, source_capture_budget,
+    backup, restore,
 };

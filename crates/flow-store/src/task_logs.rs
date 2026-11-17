@@ -339,6 +339,26 @@ impl Store<'_> {
 }
 
 impl Snapshot<'_> {
+    /// Exact immutable diagnostic files after their existing native read proof.
+    /// The caller holds one read operation and the source content guard.
+    pub(super) fn backup_diagnostics(&self) -> Result<Vec<backup::Payload>, Error> {
+        let inventory = self.task_logs.as_ref().map_err(|e| *e)?;
+        let mut result = Vec::new();
+        for item in &inventory.files {
+            read_operation::step(&self.connection, 1)?;
+            let subject = item.name.strip_suffix(".report").ok_or(Error("CORRUPT_TASK_LOGS"))?;
+            let source = if item.version == 2 { subject.split_once('.').ok_or(Error("CORRUPT_TASK_LOGS"))?.0 } else { subject };
+            self.task_logs_version(source, item.version == 2)?;
+            let directory = self._root.diagnostic_directory_version(item.version, false)?.ok_or(Error("CORRUPT_TASK_LOGS"))?;
+            if &versioned_receipt(&directory, item.name.clone(), item.version)? != item { return Err(Error("TASK_LOGS_CHANGED_SINCE_SNAPSHOT")); }
+            let bytes = directory.read(&item.name, self.profile.limit("log_spool_bytes")?)?.ok_or(Error("CORRUPT_TASK_LOGS"))?;
+            read_operation::step(&self.connection, bytes.len())?;
+            if bytes.len() as u64 != item.identity.2 || &versioned_receipt(&directory, item.name.clone(), item.version)? != item { return Err(Error("TASK_LOGS_CHANGED_SINCE_SNAPSHOT")); }
+            result.push(backup::Payload { subject: subject.into(), role: "diagnostic".into(), locator: format!("task-logs-v{}/{}", item.version, item.name), digest: identity::blob_digest(&bytes), byte_count: bytes.len() as u64, availability: "AVAILABLE".into() });
+        }
+        Ok(result)
+    }
+
     /// Passive bounded data only. No source, interpreter, credentials or writer.
     pub fn task_logs(&self, id: &str) -> Result<Value, Error> {
         let operation = self.read_operation()?;

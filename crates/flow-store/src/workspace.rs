@@ -13,6 +13,12 @@ use std::{fs::File, io::Read, path::Path};
 #[path = "archive_inventory.rs"]
 mod archive_inventory;
 pub use archive_inventory::{ArchiveWorkflow, ArchivePayloadReader};
+#[path = "backup.rs"]
+mod backup;
+#[path = "restore.rs"]
+mod restore;
+pub use backup::backup;
+pub use restore::restore;
 
 #[path = "launch.rs"]
 mod launch;
@@ -251,7 +257,7 @@ fn native_context_reply(
     }
 }
 
-fn event_id(domain: &str) -> Result<String, Error> {
+pub(crate) fn event_id(domain: &str) -> Result<String, Error> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))
@@ -304,9 +310,13 @@ fn read_json(
 }
 
 fn header(root: &Root, profile: &OperationalProfile) -> Result<Option<Value>, Error> {
-    let Some(mut file) = root.open_file("format.json", false, false)? else {
+    let Some(file) = root.open_file("format.json", false, false)? else {
         return Ok(None);
     };
+    decode_header(file, profile).map(Some)
+}
+
+fn decode_header(mut file: File, profile: &OperationalProfile) -> Result<Value, Error> {
     let mut prefix = [0; 5];
     file.read_exact(&mut prefix)
         .map_err(|_| Error("CORRUPT_STORE"))?;
@@ -350,7 +360,7 @@ fn header(root: &Root, profile: &OperationalProfile) -> Result<Option<Value>, Er
     {
         return Err(Error("CORRUPT_STORE"));
     }
-    Ok(Some(data))
+    Ok(data)
 }
 
 fn canonical(body: &Value, profile: &OperationalProfile) -> Result<Vec<u8>, Error> {
@@ -1147,7 +1157,7 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
-        Self::prepare_identity(path, intent, profile, false)
+        Self::prepare_contracts(path, intent, profile, None)
     }
 
     /// Explicit candidate initializer for prepared module identity v1. Ordinary
@@ -1158,14 +1168,18 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
-        Self::prepare_identity(path, intent, profile, true)
+        let mut contracts = crate::storage_format::manifest()?;
+        contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] = object!(1);
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
 
-    fn prepare_identity(
+    // Private selection seam for native conformance fixtures. Public/default
+    // initialization still selects exactly storage_format::manifest().
+    fn prepare_contracts(
         path: &Path,
         intent: &str,
         profile: &'a OperationalProfile,
-        module_identity: bool,
+        selected_contracts: Option<Value>,
     ) -> Result<Self, Error> {
         // Phase 1: profile/identity/owner checks followed by durable bootstrap
         // intent and database creation/configuration. Preparation has effects;
@@ -1179,16 +1193,19 @@ impl<'a> Initializer<'a> {
                 .checked_add(profile.limit("wal_growth_bytes")?)
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;
+        root.reject_historical_layout()?;
         let prior_header = header(&root, profile)?;
         let has_intent = root.open_file("init-request.json", false, false)?.is_some();
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
         owner.verify(&root)?;
         let existing_header = header(&root, profile)?;
-        let mut contracts = crate::storage_format::manifest()?;
-        if module_identity {
-            contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] =
-                object!(1);
-        }
+        let contracts = match selected_contracts {
+            Some(contracts) => {
+                crate::storage_format::validate_manifest(&contracts)?;
+                contracts
+            }
+            None => crate::storage_format::manifest()?,
+        };
         let contracts_digest = crate::storage_format::digest(&contracts)?;
         let semantic = object!({"operation":"init","profile_id":profile.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest()?,"record_contracts_digest":contracts_digest});
         let digest = identity::blob_digest(&canonical(&semantic, profile)?);
@@ -1955,6 +1972,10 @@ impl<'a> Snapshot<'a> {
     fn open_root(root: Root, profile: &'a OperationalProfile) -> Result<Self, Error> {
         let opened_at = std::time::Instant::now();
         root.filesystem(0)?;
+        if restore::is_restored(&root)? {
+            return restore::open(root, profile, opened_at);
+        }
+        root.reject_historical_layout()?;
         let header = header(&root, profile)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
         if header["profile_id"] != profile.profile_id {
             return Err(Error("PROFILE_CONFLICT"));
@@ -1990,6 +2011,10 @@ impl<'a> Snapshot<'a> {
         let operation = self.read_operation()?;
         let result = self.summary_fields().and_then(|mut data| {
             data["engine"] = sqlite::preflight_connection(&self.connection)?.as_json();
+            if let Some(restoration) = restore::identity(&self._root, self.profile)? {
+                data["restoration"] = restoration;
+                data["identity_scope"] = "HISTORICAL_SOURCE_WITH_SEPARATE_INACTIVE_RESTORE".into();
+            }
             read_operation::response(self.profile, &data)?;
             Ok(data)
         });

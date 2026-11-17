@@ -122,6 +122,38 @@ impl Root {
     }
 
     pub fn sqlite_path(&self) -> Result<PathBuf, Error> {
+        self.reject_historical_layout()?;
+        self.sqlite_named_path("metadata.sqlite")
+    }
+
+    /// A historical container has no ordinary native database/header pair.
+    pub fn reject_historical_layout(&self) -> Result<(), Error> {
+        if self.database_file_size("historical.sqlite")?.is_some() {
+            return Err(Error("INACTIVE_WORKSPACE"));
+        }
+        Ok(())
+    }
+
+    pub fn historical_sqlite_path(&self) -> Result<PathBuf, Error> {
+        if self.database_file_size("historical.sqlite")?.is_none() {
+            return Err(Error("INCOMPLETE_BACKUP"));
+        }
+        for name in [
+            "metadata.sqlite",
+            "metadata.sqlite-wal",
+            "metadata.sqlite-shm",
+            "historical.sqlite-wal",
+            "historical.sqlite-shm",
+            "historical.sqlite-journal",
+        ] {
+            if self.database_file_size(name)?.is_some() {
+                return Err(Error("INVALID_BACKUP"));
+            }
+        }
+        self.sqlite_named_path("historical.sqlite")
+    }
+
+    fn sqlite_named_path(&self, name: &str) -> Result<PathBuf, Error> {
         // SQLite NOFOLLOW rejects even the trusted /proc descriptor link. Resolve
         // that kernel-owned link, then re-open every directory component without
         // following links and verify the held directory identity. NOFOLLOW stays
@@ -135,7 +167,7 @@ impl Root {
         if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino) {
             return Err(Error("UNSAFE_WORKSPACE_PATH"));
         }
-        Ok(native.join("metadata.sqlite"))
+        Ok(native.join(name))
     }
 
     pub fn open_file(&self, name: &str, write: bool, create: bool) -> Result<Option<File>, Error> {
@@ -144,7 +176,13 @@ impl Root {
         // Those files must be opened and closed only by SQLite's VFS.
         if matches!(
             name,
-            "metadata.sqlite" | "metadata.sqlite-wal" | "metadata.sqlite-shm"
+            "metadata.sqlite"
+                | "metadata.sqlite-wal"
+                | "metadata.sqlite-shm"
+                | "historical.sqlite"
+                | "historical.sqlite-wal"
+                | "historical.sqlite-shm"
+                | "historical.sqlite-journal"
         ) {
             return Err(Error("SQLITE_FILE_ACCESS_REQUIRES_VFS"));
         }
@@ -285,7 +323,13 @@ impl Root {
     pub fn database_file_size(&self, name: &str) -> Result<Option<u64>, Error> {
         if !matches!(
             name,
-            "metadata.sqlite" | "metadata.sqlite-wal" | "metadata.sqlite-shm"
+            "metadata.sqlite"
+                | "metadata.sqlite-wal"
+                | "metadata.sqlite-shm"
+                | "historical.sqlite"
+                | "historical.sqlite-wal"
+                | "historical.sqlite-shm"
+                | "historical.sqlite-journal"
         ) {
             return Err(Error("UNSAFE_WORKSPACE_PATH"));
         }

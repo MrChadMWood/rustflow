@@ -101,6 +101,94 @@ pub(super) fn validate_retention_inventory(
     )
 }
 
+/// Read-only bridge for complete copied-cut inventory. The owning recovery
+/// helper authenticates observer roles independently of publication eligibility.
+pub(super) fn validate_backup_observer(
+    c: &Connection,
+    p: &OperationalProfile,
+    command: &str,
+    sequence: i64,
+) -> Result<(), Error> {
+    recovery::validate_observer_role(c, p, command, sequence)
+}
+
+/// Enumerate effect commands from their native fact/projection grammars.
+/// Approval entities are operation IDs; the authenticated body owns command_id.
+/// No generic JSON reference walking or caller-selected new allowance.
+pub(super) fn backup_commands(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<Vec<String>, Error> {
+    let mut commands = std::collections::BTreeSet::new();
+    let mut insert = |command: &str| -> Result<(), Error> {
+        if !identity::is_event_id("command", command) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if !commands.contains(command) && commands.len() >= p.query_rows {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        commands.insert(command.to_owned());
+        Ok(())
+    };
+    let mut statement = c.prepare("SELECT sequence,kind,entity_id FROM facts WHERE kind LIKE 'EXTERNAL_EFFECT_%' AND sequence<=?1 ORDER BY sequence").map_err(db_error)?;
+    let mut rows = statement.query([cut]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let sequence: i64 = row.get(0).map_err(db_error)?;
+        let kind = row
+            .get_ref(1)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let entity = row
+            .get_ref(2)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if kind.len() > 128 || entity.len() > 256 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if kind == APPROVED {
+            let approval = file_outputs::read_fact(c, p, sequence, APPROVED, entity)?;
+            if approval["operation_id"] != entity {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            insert(
+                approval["command_id"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?,
+            )?;
+        } else if matches!(
+            kind,
+            DISPATCH | OBSERVED | UNKNOWN | "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1"
+        ) {
+            insert(entity)?;
+        } else {
+            return Err(Error("UNSUPPORTED_EFFECT_HISTORY"));
+        }
+    }
+    let mut statement = c.prepare("SELECT entity_key FROM read_projection_versions WHERE projection_name='metadata' AND entity_key LIKE 'effect:%' AND valid_from<=?1 ORDER BY entity_key").map_err(db_error)?;
+    let mut rows = statement.query([cut]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let key = row
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let (command, kind) = key
+            .strip_prefix("effect:")
+            .and_then(|s| s.rsplit_once(':'))
+            .ok_or(Error("CORRUPT_STORE"))?;
+        if key.len() > 512 || !matches!(kind, APPROVED | DISPATCH | OBSERVED | UNKNOWN) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        insert(command)?;
+    }
+    Ok(commands.into_iter().collect())
+}
+
 fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
     if !expansion_families::capability(c, p, crate::storage_format::EXTERNAL_EFFECTS)? {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));

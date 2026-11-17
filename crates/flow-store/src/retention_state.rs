@@ -142,6 +142,82 @@ pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) ->
     Ok(())
 }
 
+/// Native backups retain this history, unlike ordinary portable archives.
+/// Discover both sides and authenticate every version, including superseded
+/// installations. Return only the selected copied-cut states, never GC roots.
+pub(super) fn backup_states(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+) -> Result<Vec<BlobState>, Error> {
+    let unknown: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence<=?1 AND kind GLOB 'RETENTION_*' AND kind NOT IN ('RETENTION_BLOB_STATE','RETENTION_PIN_STATE')) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from<=?1 AND projection_name GLOB 'retention*' AND (projection_name!='retention-v1' OR projection_version NOT IN ('RETENTION_BLOB_STATE','RETENTION_PIN_STATE')))",
+        [cut], |r| r.get(0),
+    ).map_err(db_error)?;
+    if unknown {
+        return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
+    }
+    let mut states = Vec::new();
+    let mut required = false;
+    for kind in [BLOB, PIN] {
+        let mut query = c.prepare("SELECT entity_id,sequence FROM facts WHERE kind=?1 AND sequence<=?2 UNION SELECT entity_key,valid_from FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version=?1 AND valid_from<=?2 ORDER BY 1,2").map_err(db_error)?;
+        let mut rows = query.query(params![kind, cut]).map_err(db_error)?;
+        let mut count = 0usize;
+        let mut previous = String::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            read_operation::step(c, 1)?;
+            count += 1;
+            if count > p.query_rows {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            let key = row
+                .get_ref(0)
+                .map_err(db_error)?
+                .as_str()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if key.len() > 256 {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            if !required {
+                require(c, p)?;
+                required = true;
+            }
+            let sequence: i64 = row.get(1).map_err(db_error)?;
+            let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE sequence=?1 AND kind=?2 AND entity_id=?3)", params![sequence,kind,key], |r| r.get(0)).map_err(db_error)?;
+            if !exact {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            // Independently derive interval ends from facts, not another index
+            // row that could itself be an orphan or have an incorrect birth.
+            let interval: bool = c.query_row("SELECT valid_to IS (SELECT min(sequence) FROM facts WHERE kind=?1 AND entity_id=?2 AND sequence>?3 AND sequence<=?4) FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version=?1 AND entity_key=?2 AND valid_from=?3", params![kind,key,sequence,cut], |r| r.get(0)).optional().map_err(db_error)?.unwrap_or(false);
+            if !interval {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            if kind == BLOB {
+                let state = blob(c, p, key, sequence)?.ok_or(Error("CORRUPT_STORE"))?;
+                if previous != key {
+                    if states.len() >= backup::entry_limit(p)? {
+                        return Err(Error("RESOURCE_LIMIT"));
+                    }
+                    states.push(state);
+                } else {
+                    *states.last_mut().ok_or(Error("CORRUPT_STORE"))? = state;
+                }
+            } else {
+                let body = load(c, p, PIN, key, sequence)?.ok_or(Error("CORRUPT_STORE"))?;
+                let pin: retention::PinState = serde_json::from_value(body["value"].clone())
+                    .map_err(|_| Error("CORRUPT_STORE"))?;
+                if retention::pin_key(&pin.root, p)? != key {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+            }
+            previous.clear();
+            previous.push_str(key);
+        }
+    }
+    Ok(states)
+}
+
 /// Read the selected immutable fact and independently require exactly its index
 /// version. Missing projection is corruption, never an absent/unpinned object.
 pub(super) fn load(
@@ -187,6 +263,7 @@ pub(super) fn load(
     if !valid
         || indexed.unwrap().1 != identity::blob_digest(&encoded)
         || body["profile_id"] != p.profile_id
+        || body["committed_sequence"].as_str() != Some(sequence.to_string().as_str())
     {
         return Err(Error("CORRUPT_STORE"));
     }

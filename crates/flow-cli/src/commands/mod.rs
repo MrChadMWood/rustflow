@@ -1,6 +1,7 @@
 //! Command composition; no scheduling or persistent mutation authority.
 mod asset;
 mod archive;
+mod backup;
 mod check;
 mod cleanup;
 mod config;
@@ -37,6 +38,8 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("bindings") => "bindings",
         Some("asset") => "asset",
         Some("archive") => "archive",
+        Some("backup") => "backup",
+        Some("restore") => "restore",
         Some("check") => "check",
         Some("cleanup") => "cleanup",
         Some("validate-yaml") => "validate-yaml",
@@ -50,6 +53,9 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     #[cfg(target_os = "linux")]
     if operation == "serve" {
         return serve::execute(&args[1..]);
+    }
+    if matches!(operation, "backup" | "restore") {
+        return backup::execute(operation, &args[1..]);
     }
     if operation == "archive" {
         return archive::execute(&args[1..]);
