@@ -7,6 +7,171 @@ use std::io::{self, Write};
 
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/archive/native-ordinary.lfar");
 
+// Independent container resealing: negative controls must pass checksum gates.
+fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
+    use flow_model::identity;
+    let p = profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    let length = u64::from_be_bytes(FIXTURE[8..16].try_into().unwrap()) as usize;
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&FIXTURE[16..16 + length]).unwrap();
+    let offset = 16 + length;
+    let length = u64::from_be_bytes(FIXTURE[offset..offset + 8].try_into().unwrap()) as usize;
+    let mut view: serde_json::Value =
+        serde_json::from_slice(&FIXTURE[offset + 8..offset + 8 + length]).unwrap();
+    change(&mut view);
+    let member = identity::canonical(&view, p.limits).unwrap();
+    manifest["members"][0]["size"] = member.len().to_string().into();
+    manifest["members"][0]["digest"] = identity::blob_digest(&member).into();
+    manifest["source_workspace_id"] = view["workspace"]["workspace_id"].clone();
+    manifest["source_incarnation"] = view["workspace"]["incarnation"].clone();
+    manifest["capabilities"] = view["capabilities"].clone();
+    manifest["required_records"] = serde_json::json!(
+        view["records"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    let header = identity::canonical(&manifest, p.limits).unwrap();
+    let mut bytes = b"LFAR1\r\n\x1a".to_vec();
+    bytes.extend_from_slice(&(header.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(&(member.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(&member);
+    bytes.extend_from_slice(b"LFEND1\r\n");
+    let hash = identity::blob_digest(&bytes);
+    for pair in hash[7..].as_bytes().chunks_exact(2) {
+        bytes.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+    }
+    bytes
+}
+
+#[test]
+fn resealed_required_receipt_semantics_reject_at_portable_gates() {
+    let p = profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    for case in [
+        "foreign-workflow",
+        "unknown-outcome",
+        "null-workspace",
+        "unknown-terminal-field",
+        "task-proposal-conflict",
+        "foreign-task-run",
+        "unknown-process-field",
+        "unknown-initial-field",
+    ] {
+        let bytes = resealed(|view| match case {
+            "foreign-workflow" => {
+                view["terminal"]["workflow_id"] =
+                    "command:r128:ffffffffffffffffffffffffffffffff".into()
+            }
+            "unknown-outcome" => {
+                view["terminal"]["execution"] = "UNRECOGNIZED".into();
+                view["capabilities"]["input_completeness"] = "UNKNOWN".into();
+            }
+            "null-workspace" => view["workspace"]["workspace_id"] = serde_json::Value::Null,
+            "unknown-terminal-field" => view["terminal"]["future_required_semantics"] = true.into(),
+            "unknown-initial-field" => view["initial"]["future_required_semantics"] = true.into(),
+            "task-proposal-conflict" => {
+                view["tasks"]["consume"]["execution"] = "FAILED".into();
+                view["terminal"]["tasks"] = view["tasks"].clone();
+            }
+            "foreign-task-run" => {
+                view["tasks"]["consume"]["run_id"] =
+                    "run:r128:ffffffffffffffffffffffffffffffff".into();
+                view["terminal"]["tasks"] = view["tasks"].clone();
+            }
+            "unknown-process-field" => {
+                view["tasks"]["consume"]["process_receipt"]["future_required_semantics"] =
+                    true.into();
+                view["terminal"]["tasks"] = view["tasks"].clone();
+            }
+            _ => unreachable!(),
+        });
+        let expected = if case.starts_with("unknown-") && case != "unknown-outcome" {
+            "INVALID_FIELDS"
+        } else {
+            "INVALID_ARCHIVE_SEMANTICS"
+        };
+        assert_eq!(
+            archive::read(bytes.as_slice(), &p, BudgetPolicy::Development20261116),
+            Err(Error(expected)),
+            "{case}"
+        );
+    }
+    assert!(
+        archive::read(
+            resealed(|_| {}).as_slice(),
+            &p,
+            BudgetPolicy::Development20261116
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn every_declared_record_domain_has_closed_payload_semantics() {
+    let p = profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    for domain in [
+        "result",
+        "policy",
+        "candidate",
+        "acceptance",
+        "run",
+        "attempt",
+        "segment",
+        "plan",
+        "fingerprint",
+        "definition",
+        "environment",
+        "source_snapshot",
+        "source_map",
+        "profile",
+    ] {
+        let bytes = resealed(|view| {
+            let records = view["records"].as_object_mut().unwrap();
+            let original = records
+                .values()
+                .find(|r| r["record_type"] == domain)
+                .unwrap()
+                .clone();
+            let mut invalid = original.clone();
+            invalid["payload"]["unknown_required_semantics"] = true.into();
+            let id = if original["record_id"].as_str().unwrap().contains(":r128:") {
+                original["record_id"].as_str().unwrap().to_owned()
+            } else {
+                flow_model::identity::content_id(domain, &invalid["payload"], p.limits).unwrap()
+            };
+            invalid["record_id"] = id.clone().into();
+            records.insert(id, invalid);
+        });
+        let error =
+            archive::read(bytes.as_slice(), &p, BudgetPolicy::Development20261116).unwrap_err();
+        assert!(
+            matches!(
+                error.0,
+                "INVALID_FIELDS"
+                    | "INVALID_RECORD"
+                    | "INVALID_ARCHIVE_SEMANTICS"
+                    | "EXECUTION_POLICY_PROFILE_MISMATCH"
+                    | "CAPTURE_POLICY_PROFILE_MISMATCH"
+            ),
+            "{domain}: {error:?}"
+        );
+    }
+}
+
 #[test]
 fn retained_native_fixture_roundtrips_and_regenerates_escaped_report() {
     let p = profile::parse(

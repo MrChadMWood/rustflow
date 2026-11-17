@@ -46,6 +46,62 @@ def bind_view(manifest, view):
 
 
 class PassiveArchives(unittest.TestCase):
+    def test_application_values_are_not_registered_record_references(self):
+        source = self.directory / "data-workflow.py"
+        source.write_text("""from flow_sdk import DAG, task
+@task
+def produce():
+    return {'record_id': 'definition:sha256:' + 'f' * 64,
+            'record_type': 'definition', 'interpreter_identity': 'user data'}
+@task
+def consume(value):
+    return value
+with DAG('data') as workflow:
+    consume(produce())
+""")
+        workspace = self.directory / "workspace"
+        common = ["--workspace", workspace, "--profile", PROFILE, "--candidate-profile"]
+        self.assertEqual(
+            self.command("init", *common, "--intent", "command:r128:" + "1" * 32)[0], 0
+        )
+        code, result = self.command(
+            "run",
+            source,
+            *common,
+            "--interpreter",
+            ROOT / ".venv-dev/bin/python",
+            "--trust-project",
+            "--intent",
+            "command:r128:" + "2" * 32,
+        )
+        self.assertEqual(code, 0, result)
+        code, result = self.command(
+            "archive",
+            "export",
+            *common,
+            "--workflow",
+            result["data"]["workflow"]["command"]["command_id"],
+            "--output",
+            self.directory / "export",
+            "--archive-budget",
+            "development-20261116",
+        )
+        self.assertEqual(code, 0, result)
+        code, result = self.command(
+            "archive",
+            "inspect",
+            "--input",
+            self.directory / "export/archive.lfar",
+            "--profile",
+            PROFILE,
+            "--candidate-profile",
+            "--archive-budget",
+            "development-20261116",
+            path="/nonexistent",
+        )
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["data"]["terminal"]["execution"], "SUCCEEDED")
+
     def command(self, *args, path=None):
         env = dict(os.environ)
         if path is not None:

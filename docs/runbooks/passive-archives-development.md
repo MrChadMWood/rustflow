@@ -41,6 +41,12 @@ directory to compare identical report bytes. Inspection success does not change
 a retained FAILED execution outcome. There is no import, activation or replay
 command in this lane.
 
+`INVALID_ARCHIVE_SEMANTICS` rejects contradictory portable identities or outcomes;
+closed schema errors reject unknown required fields even in correctly sealed input.
+`ARCHIVE_CLEANUP_INCOMPLETE` means owned staging cleanup could not fully finish,
+for example because a colliding final name or substituted directory was preserved.
+Inspect the destination manually rather than deleting another process's data.
+
 `UNSUPPORTED_ARCHIVE_SCOPE` identifies a selection beyond the closed ordinary
 subset. `RESOURCE_LIMIT` is a real admission failure, not permission to enlarge
 source execution limits. `ARCHIVE_REFERENCE_UNAVAILABLE` or a domain-specific

@@ -1,0 +1,916 @@
+//! Closed passive ordinary-workflow DATA contract. No store proof or authenticity.
+use crate::{Error, identity, profile::OperationalProfile, value::exact_fields};
+use serde_json::{Value, json};
+
+fn fields(v: &Value, names: &[&str]) -> Result<(), Error> {
+    exact_fields(
+        v.as_object().ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?,
+        names,
+    )
+}
+fn text(v: &Value) -> Result<&str, Error> {
+    v.as_str().ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))
+}
+fn equal(a: &Value, b: &Value) -> Result<(), Error> {
+    if a != b {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    Ok(())
+}
+fn event(v: &Value, domain: &str) -> Result<(), Error> {
+    if !identity::is_event_id(domain, text(v)?) {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    Ok(())
+}
+fn count(v: &Value) -> Result<u64, Error> {
+    crate::worker::unsigned(text(v)?)
+}
+fn digest(v: &Value) -> Result<(), Error> {
+    let s = text(v)?
+        .strip_prefix("sha256:")
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    if s.len() != 64
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    Ok(())
+}
+fn common(v: &Value, workspace: &Value, p: &OperationalProfile) -> Result<(), Error> {
+    equal(&v["profile_id"], &json!(p.profile_id))?;
+    equal(&v["incarnation"], &workspace["incarnation"])?;
+    let generation = count(&v["owner_generation"])?;
+    let sequence = count(&v["committed_sequence"])?;
+    if generation == 0
+        || generation > count(&workspace["generation"])?
+        || sequence == 0
+        || sequence > count(&workspace["read_cut"])?
+    {
+        return Err(Error("INVALID_ARCHIVE_CUT"));
+    }
+    Ok(())
+}
+
+fn process(
+    v: &Value,
+    workspace: &Value,
+    p: &OperationalProfile,
+    task: Option<&Value>,
+) -> Result<(), Error> {
+    let mut names = vec![
+        "committed_sequence",
+        "incarnation",
+        "launch_id",
+        "observed_exit",
+        "owner_generation",
+        "process",
+        "profile_id",
+        "request_digest",
+        "state",
+    ];
+    if task.is_some() {
+        names.push("admission_command_id");
+    }
+    fields(v, &names)?;
+    common(v, workspace, p)?;
+    event(&v["launch_id"], "command")?;
+    digest(&v["request_digest"])?;
+    equal(&v["state"], &json!("QUIESCENT"))?;
+    if let Some(task) = task {
+        equal(&v["admission_command_id"], &task["command_id"])?;
+    }
+    let proc = &v["process"];
+    fields(
+        proc,
+        &["boot_id", "channel_id", "containment", "pid", "start_ticks"],
+    )?;
+    event(&proc["channel_id"], "channel")?;
+    for key in ["boot_id", "containment"] {
+        if text(&proc[key])?.is_empty() {
+            return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+        }
+    }
+    if count(&proc["pid"])? == 0 {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    count(&proc["start_ticks"])?;
+    fields(&v["observed_exit"], &["exit_code", "process", "signal"])?;
+    equal(&v["observed_exit"]["process"], proc)?;
+    for key in ["exit_code", "signal"] {
+        let field = &v["observed_exit"][key];
+        if !field.is_null() && field.as_i64().and_then(|n| i32::try_from(n).ok()).is_none() {
+            return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate all retained records, receipts and their portable relationships before
+/// deriving labels. Native publication/provenance verification remains the exporter.
+pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
+    equal(
+        &view["capability_reasons"],
+        &json!([
+            "PASSIVE_ARCHIVE_NOT_EXECUTION_AUTHORITY",
+            "ENVIRONMENT_BYTES_NOT_CAPTURED",
+            "OUTPUTS_ARE_NOT_CORRECTNESS_ORACLES"
+        ]),
+    )?;
+    let workspace = &view["workspace"];
+    fields(
+        workspace,
+        &[
+            "workspace_id",
+            "incarnation",
+            "generation",
+            "profile_id",
+            "read_cut",
+        ],
+    )?;
+    event(&workspace["workspace_id"], "workspace")?;
+    event(&workspace["incarnation"], "incarnation")?;
+    if count(&workspace["generation"])? == 0 || count(&workspace["read_cut"])? == 0 {
+        return Err(Error("INVALID_ARCHIVE_CUT"));
+    }
+    equal(&workspace["profile_id"], &json!(p.profile_id))?;
+    let initial = &view["initial"];
+    fields(
+        initial,
+        &[
+            "baseline",
+            "command",
+            "committed_sequence",
+            "construction",
+            "incarnation",
+            "owner_generation",
+            "profile_id",
+            "records",
+            "request_digest",
+            "task_commands",
+        ],
+    )?;
+    common(initial, workspace, p)?;
+    crate::workflow::validate_request(&initial["command"], p)?;
+    equal(&initial["command"]["command_id"], &view["workflow_id"])?;
+    equal(&initial["command"]["workspace"], &workspace["workspace_id"])?;
+    equal(
+        &initial["command"]["expected_incarnation"],
+        &workspace["incarnation"],
+    )?;
+    equal(
+        &initial["request_digest"],
+        &json!(identity::blob_digest(&identity::canonical(
+            &initial["command"],
+            p.limits
+        )?)),
+    )?;
+    let construction = &initial["construction"];
+    fields(
+        construction,
+        &[
+            "bindings",
+            "command",
+            "committed_sequence",
+            "construction_status",
+            "definition",
+            "execution_authorized",
+            "implementation_descriptor",
+            "implementation_identity",
+            "incarnation",
+            "intent_id",
+            "owner_generation",
+            "process_receipt",
+            "profile_id",
+            "request_digest",
+            "source_map",
+            "state",
+            "validation",
+        ],
+    )?;
+    common(construction, workspace, p)?;
+    equal(
+        &construction["intent_id"],
+        &initial["command"]["arguments"]["construction_id"],
+    )?;
+    equal(
+        &construction["request_digest"],
+        &initial["command"]["arguments"]["construction_request_digest"],
+    )?;
+    equal(&construction["state"], &json!("COMMITTED"))?;
+    equal(&construction["execution_authorized"], &json!(false))?;
+    equal(
+        &construction["validation"],
+        &json!("SHAPE_AND_BINDINGS_ONLY"),
+    )?;
+    equal(
+        &construction["construction_status"],
+        &json!("OPAQUE_NONCACHEABLE"),
+    )?;
+    fields(
+        &construction["bindings"],
+        &[
+            "approval_id",
+            "environment_id",
+            "launch_id",
+            "launch_request_digest",
+            "policy_id",
+            "source_id",
+        ],
+    )?;
+    event(&construction["bindings"]["approval_id"], "approval")?;
+    process(&construction["process_receipt"], workspace, p, None)?;
+    equal(
+        &construction["process_receipt"]["owner_generation"],
+        &construction["owner_generation"],
+    )?;
+    equal(
+        &construction["process_receipt"]["observed_exit"]["exit_code"],
+        &json!(0),
+    )?;
+    equal(
+        &construction["process_receipt"]["observed_exit"]["signal"],
+        &Value::Null,
+    )?;
+    if count(&construction["process_receipt"]["committed_sequence"])?
+        >= count(&construction["committed_sequence"])?
+        || count(&construction["committed_sequence"])? >= count(&initial["committed_sequence"])?
+    {
+        return Err(Error("INVALID_ARCHIVE_CUT"));
+    }
+    equal(
+        &construction["bindings"]["launch_id"],
+        &construction["process_receipt"]["launch_id"],
+    )?;
+    equal(
+        &construction["bindings"]["launch_request_digest"],
+        &construction["process_receipt"]["request_digest"],
+    )?;
+    // This subset captures the ordinary prepared Python builder, not arbitrary
+    // future construction protocols. Paths are passive strings, never opened.
+    fields(
+        &construction["command"],
+        &["arguments", "operation", "profile_id", "trust_project"],
+    )?;
+    equal(
+        &construction["command"]["operation"],
+        &json!("trusted_builder"),
+    )?;
+    equal(&construction["command"]["profile_id"], &json!(p.profile_id))?;
+    equal(&construction["command"]["trust_project"], &json!(true))?;
+    fields(
+        &construction["command"]["arguments"],
+        &["cwd", "interpreter", "source", "trust_project"],
+    )?;
+    for key in ["cwd", "interpreter", "source"] {
+        text(&construction["command"]["arguments"][key])?;
+    }
+    equal(
+        &construction["command"]["arguments"]["trust_project"],
+        &json!(true),
+    )?;
+    let definition = &construction["definition"];
+    crate::workflow::validate_definition(definition, p)?;
+    super::validate_scope(&initial["command"], definition, false, false)?;
+    let expected = crate::workflow::records(
+        &initial["command"],
+        construction,
+        text(&initial["baseline"])?,
+        text(&initial["records"]["run"]["record_id"])?,
+        text(&initial["owner_generation"])?,
+        p,
+    )?;
+    equal(&initial["records"], &expected)?;
+    let records = view["records"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    let get = |id: &Value| -> Result<&Value, Error> {
+        records
+            .get(text(id)?)
+            .ok_or(Error("ARCHIVE_REFERENCE_UNAVAILABLE"))
+    };
+    equal(
+        &get(&construction["implementation_identity"])?["payload"],
+        &construction["implementation_descriptor"],
+    )?;
+    equal(
+        &get(&construction["bindings"]["environment_id"])?["payload"]["interpreter_identity"],
+        &construction["implementation_descriptor"]["interpreter_identity"],
+    )?;
+    equal(
+        &definition["payload"]["operational_policy_id"],
+        &construction["bindings"]["policy_id"],
+    )?;
+    equal(
+        &construction["source_map"]["payload"]["source_snapshot_ids"],
+        &json!([construction["bindings"]["source_id"]]),
+    )?;
+    for declared in definition["payload"]["tasks"]
+        .as_array()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+    {
+        equal(
+            &declared["implementation"]["source_identity"],
+            &construction["implementation_identity"],
+        )?;
+        equal(
+            &declared["implementation"]["environment_id"],
+            &construction["bindings"]["environment_id"],
+        )?;
+        equal(
+            &declared["execution_policy_id"],
+            &construction["bindings"]["policy_id"],
+        )?;
+    }
+    let commands = initial["task_commands"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    let selected = crate::workflow::selected_paths(&initial["command"], definition, p)?;
+    if commands.len() != selected.len() || selected.iter().any(|path| !commands.contains_key(*path))
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for id in commands.values() {
+        event(id, "command")?;
+        if !ids.insert(text(id)?) {
+            return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+        }
+    }
+    for (id, record) in records {
+        let domain = text(&record["record_type"])?;
+        // Compiled closed record catalog, including nested D03 Result DATA.
+        fields(
+            record,
+            &["schema_version", "record_type", "record_id", "payload"],
+        )?;
+        equal(&record["schema_version"], &json!(1))?;
+        if !matches!(domain, "profile" | "fingerprint" | "policy" | "candidate") {
+            crate::definition::validate_shape(record, domain, p.limits)?;
+        }
+        equal(&record["record_id"], &json!(id))?;
+        if matches!(domain, "run" | "attempt" | "segment" | "acceptance") {
+            event(&record["record_id"], domain)?;
+        } else if identity::content_id(domain, &record["payload"], p.limits)? != *id {
+            return Err(Error("ARCHIVE_INTEGRITY"));
+        }
+        let body = &record["payload"];
+        match domain {
+            "definition" => equal(record, definition)?,
+            "environment" => {
+                crate::environment::validate(record, p.limits)?;
+                equal(&body["platform_profile_id"], &json!(p.profile_id))?;
+                equal(
+                    &record["record_id"],
+                    &construction["bindings"]["environment_id"],
+                )?;
+            }
+            "source_snapshot" => {
+                crate::source::validate_snapshot(record, p.limits)?;
+                equal(&record["record_id"], &construction["bindings"]["source_id"])?;
+            }
+            "source_map" => {
+                crate::source::validate_map(record, p.limits)?;
+                equal(record, &construction["source_map"])?;
+            }
+            "profile" => equal(body, &p.payload)?,
+            "fingerprint" => {
+                fields(body, &["kind", "ast_digest", "interpreter_identity"])?;
+                equal(&body["kind"], &json!("PYTHON_AST_V1"))?;
+                digest(&body["ast_digest"])?;
+                crate::asset::content_ref(text(&body["interpreter_identity"])?, "fingerprint")?;
+                equal(body, &construction["implementation_descriptor"])?;
+                equal(
+                    &record["record_id"],
+                    &construction["implementation_identity"],
+                )?;
+            }
+            "plan" => {
+                crate::plan::validate(record, p.limits)?;
+                equal(record, &expected["plan"])?;
+            }
+            "run" => equal(record, &expected["run"])?,
+            "policy" => match body["kind"].as_str() {
+                Some(crate::execution_policy::KIND) => {
+                    crate::execution_policy::validate(record, p)?
+                }
+                Some(crate::capture_policy::KIND) => crate::capture_policy::validate(record, p)?,
+                Some("WORKFLOW_OWNER_V1") => equal(record, &expected["expiry_policy"])?,
+                Some("EMPTY_GENESIS_ONLY") => equal(
+                    body,
+                    &json!({"kind":"EMPTY_GENESIS_ONLY","profile_id":p.profile_id}),
+                )?,
+                _ => return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
+            },
+            "acceptance" => {
+                equal(&record["record_id"], &initial["baseline"])?;
+                equal(&body["workspace_id"], &workspace["workspace_id"])?;
+                equal(&body["incarnation"], &workspace["incarnation"])?;
+                equal(&body["reason"], &json!("GENESIS"))?;
+                equal(&body["parent_event"], &Value::Null)?;
+                event(&body["intent_id"], "command")?;
+                digest(&body["intent_payload_digest"])?;
+                if count(&body["committed_sequence"])? == 0
+                    || count(&body["committed_sequence"])? >= count(&initial["committed_sequence"])?
+                {
+                    return Err(Error("INVALID_ARCHIVE_CUT"));
+                }
+            }
+            "candidate" => {
+                equal(
+                    &get(&initial["baseline"])?["payload"]["candidate_id"],
+                    &record["record_id"],
+                )?;
+                equal(
+                    body,
+                    &json!({"base_acceptance_event":null,"check_ids":[],"definition_id":null,"environment_id":null,
+                    "incarnation":workspace["incarnation"],"policy_id":body["policy_id"],"result_set":[],"workspace_id":workspace["workspace_id"]}),
+                )?;
+                equal(
+                    &get(&body["policy_id"])?["payload"]["kind"],
+                    &json!("EMPTY_GENESIS_ONLY"),
+                )?;
+            }
+            "result" => {
+                if body["codec"] == "json" {
+                    crate::value::validate(&body["value"], p.limits)?;
+                    equal(
+                        &body["byte_count"],
+                        &json!(identity::canonical_size(&body["value"], p.limits)?.to_string()),
+                    )?;
+                    equal(&body["blob_digest"], &Value::Null)?;
+                } else if body["codec"] == "file" {
+                    digest(&body["blob_digest"])?;
+                    equal(&body["value"], &Value::Null)?;
+                    count(&body["byte_count"])?;
+                } else {
+                    return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+                }
+                equal(&body["codec_version"], &json!("1"))?;
+                equal(&body["schema_id"], &Value::Null)?;
+            }
+            "attempt" | "segment" => {
+                // Every event record is attached to a completed task in this
+                // selected inventory. Its exact constructor is compared below.
+                if !view["tasks"]
+                    .as_object()
+                    .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+                    .values()
+                    .any(|task| {
+                        task[if domain == "attempt" {
+                            "attempt_id"
+                        } else {
+                            "segment_id"
+                        }] == *id
+                    })
+                {
+                    return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+                }
+            }
+            _ => return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
+        }
+    }
+    for (path, task) in view["tasks"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+    {
+        validate_task(path, task, view, p)?;
+    }
+    validate_terminal(view, p)
+}
+
+fn validate_task(
+    path: &str,
+    task: &Value,
+    view: &Value,
+    p: &OperationalProfile,
+) -> Result<(), Error> {
+    fields(
+        task,
+        &[
+            "command_id",
+            "request_digest",
+            "command",
+            "admission_sequence",
+            "run_id",
+            "attempt_id",
+            "segment_id",
+            "completion_proposal",
+            "completion_message_id",
+            "completion_digest",
+            "process_receipt",
+            "execution",
+            "required_outputs",
+            "output_commit",
+            "outputs",
+            "file_stages",
+            "provider_observation",
+            "checks",
+            "publication",
+            "shutdown",
+            "resources_released",
+            "release_scope",
+            "external_effects",
+            "completion_committed",
+            "profile_id",
+            "incarnation",
+            "owner_generation",
+            "committed_sequence",
+        ],
+    )?;
+    common(task, &view["workspace"], p)?;
+    let initial = &view["initial"];
+    let command = &task["command"];
+    equal(&task["owner_generation"], &initial["owner_generation"])?;
+    equal(
+        &task["process_receipt"]["owner_generation"],
+        &task["owner_generation"],
+    )?;
+    crate::task_context::validate_run_intent(command, p.limits)?;
+    fields(
+        &command["arguments"],
+        &[
+            "construction_id",
+            "construction_request_digest",
+            "input_results",
+            "task_path",
+            "workflow_id",
+        ],
+    )?;
+    equal(&command["arguments"]["workflow_id"], &view["workflow_id"])?;
+    equal(&command["arguments"]["task_path"], &json!(path))?;
+    for key in ["workspace", "expected_incarnation", "profile_id"] {
+        equal(&command[key], &initial["command"][key])?;
+    }
+    for key in ["construction_id", "construction_request_digest"] {
+        equal(
+            &command["arguments"][key],
+            &initial["command"]["arguments"][key],
+        )?;
+    }
+    equal(&task["command_id"], &initial["task_commands"][path])?;
+    equal(&command["command_id"], &task["command_id"])?;
+    equal(&task["run_id"], &initial["records"]["run"]["record_id"])?;
+    equal(
+        &task["request_digest"],
+        &json!(identity::blob_digest(&identity::canonical(
+            command, p.limits
+        )?)),
+    )?;
+    let proposal = &task["completion_proposal"];
+    let binding = crate::worker::Binding {
+        channel_id: text(&proposal["channel_id"])?.into(),
+        incarnation: text(&task["incarnation"])?.into(),
+        owner_generation: count(&task["owner_generation"])?,
+        run_id: text(&task["run_id"])?.into(),
+        attempt_id: text(&task["attempt_id"])?.into(),
+        segment_id: text(&task["segment_id"])?.into(),
+        task_path: path.into(),
+    };
+    let metadata = crate::worker::validate_read(
+        crate::json::FieldRead::Value(proposal),
+        &binding,
+        crate::worker::Sender::Worker,
+        count(&proposal["sequence"])?,
+        p.limits,
+    )?;
+    equal(&proposal["type"], &json!("COMPLETION_PROPOSED"))?;
+    equal(
+        &task["completion_digest"],
+        &json!(metadata.canonical_digest),
+    )?;
+    equal(&task["completion_message_id"], &proposal["message_id"])?;
+    let definition = &initial["construction"]["definition"];
+    let declared = crate::task_context::select_task(definition, path, p.limits)?;
+    let slots = crate::task_output::DeclaredOutputSet::parse(
+        &declared["outputs"],
+        p.limits.nodes,
+        p.limits,
+    )?;
+    let outputs = slots.propose(
+        &proposal["payload"]["entries"],
+        p.limits,
+        p.limit("inline_value_bytes")?,
+    )?;
+    crate::task_failure::TaskFailureDiagnostic::parse(&proposal["payload"]["entries"])?;
+    let succeeded = outputs.succeeded();
+    equal(
+        &task["execution"],
+        &json!(if succeeded { "SUCCEEDED" } else { "FAILED" }),
+    )?;
+    equal(
+        &task["required_outputs"],
+        &json!(if succeeded { "COMPLETE" } else { "MISSING" }),
+    )?;
+    equal(
+        &task["output_commit"],
+        &json!(if succeeded {
+            "COMMITTED"
+        } else {
+            "NOT_COMMITTED"
+        }),
+    )?;
+    for (key, value) in [
+        ("checks", "NOT_RUN"),
+        ("publication", "NOT_PUBLISHED"),
+        ("shutdown", "QUIESCENT"),
+        ("release_scope", "LOCAL_RUNTIME_RESERVATION"),
+        ("external_effects", "NOT_RECONCILED"),
+    ] {
+        equal(&task[key], &json!(value))?;
+    }
+    for key in ["resources_released", "completion_committed"] {
+        equal(&task[key], &json!(true))?;
+    }
+    equal(&task["provider_observation"], &Value::Null)?;
+    process(&task["process_receipt"], &view["workspace"], p, Some(task))?;
+    equal(
+        &task["process_receipt"]["process"]["channel_id"],
+        &proposal["channel_id"],
+    )?;
+    if succeeded {
+        equal(
+            &task["process_receipt"]["observed_exit"]["exit_code"],
+            &json!(0),
+        )?;
+        equal(
+            &task["process_receipt"]["observed_exit"]["signal"],
+            &Value::Null,
+        )?;
+    }
+    let start = count(&task["admission_sequence"])?;
+    let exit = count(&task["process_receipt"]["committed_sequence"])?;
+    if start <= count(&initial["committed_sequence"])?
+        || exit <= start
+        || count(&task["committed_sequence"])? <= exit
+    {
+        return Err(Error("INVALID_ARCHIVE_CUT"));
+    }
+    for record in crate::runtime_admission::task_records(command, &binding, p)? {
+        equal(&view["records"][text(&record["record_id"])?], &record)?;
+    }
+    let retained = task["outputs"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    if retained.len()
+        != if succeeded {
+            outputs.names().count()
+        } else {
+            0
+        }
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    if succeeded {
+        for name in outputs.names() {
+            let slot = retained
+                .get(name)
+                .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+            fields(slot, &["committed_sequence", "presence", "result"])?;
+            if count(&slot["committed_sequence"])? <= exit
+                || count(&slot["committed_sequence"])? >= count(&task["committed_sequence"])?
+            {
+                return Err(Error("INVALID_ARCHIVE_CUT"));
+            }
+            match outputs
+                .slot(name)
+                .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+            {
+                crate::task_output::OutputSlot::Absent => {
+                    equal(&slot["presence"], &json!("ABSENT"))?;
+                    equal(&slot["result"], &Value::Null)?;
+                }
+                crate::task_output::OutputSlot::Scalar(_) => {
+                    equal(&slot["presence"], &json!("PRESENT"))?;
+                    equal(
+                        &slot["result"],
+                        &outputs
+                            .inline_result(name, p.limits)?
+                            .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?,
+                    )?;
+                }
+                crate::task_output::OutputSlot::FilePending => {
+                    equal(&slot["presence"], &json!("PRESENT"))?;
+                    equal(&slot["result"]["payload"]["codec"], &json!("file"))?;
+                }
+            }
+        }
+    }
+    let stages = task["file_stages"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    let file_names = crate::task_output::file_names(&declared["outputs"])?;
+    if stages.len() != file_names.len() || file_names.iter().any(|name| !stages.contains_key(*name))
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    for (name, stage) in stages {
+        fields(
+            stage,
+            &[
+                "byte_limit",
+                "device",
+                "disposition",
+                "inode",
+                "locator",
+                "output_name",
+                "registration_sequence",
+                "retained_byte_count",
+            ],
+        )?;
+        equal(&stage["output_name"], &json!(name))?;
+        equal(
+            &stage["byte_limit"],
+            &json!(
+                crate::task_output::file_limit(&declared["outputs"], &declared["resources"])?
+                    .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+                    .to_string()
+            ),
+        )?;
+        for key in ["byte_limit", "device", "inode", "registration_sequence"] {
+            count(&stage[key])?;
+        }
+        let locator = identity::content_id(
+            "fingerprint",
+            &json!({"kind":"TASK_STAGE_LOCATOR_V1","command_id":task["command_id"],"output_name":name}),
+            p.limits,
+        )?;
+        equal(
+            &stage["locator"],
+            &json!(format!(
+                "artifact.stage-{}.pending",
+                locator
+                    .strip_prefix("fingerprint:sha256:")
+                    .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+            )),
+        )?;
+        if count(&stage["registration_sequence"])? <= start
+            || count(&stage["registration_sequence"])? >= exit
+        {
+            return Err(Error("INVALID_ARCHIVE_CUT"));
+        }
+        let installed = succeeded && task["outputs"][name]["presence"] == "PRESENT";
+        equal(
+            &stage["disposition"],
+            &json!(if installed {
+                "INSTALLED"
+            } else if succeeded {
+                "OMITTED_RETAINED"
+            } else {
+                "FAILED_RETAINED"
+            }),
+        )?;
+        if installed {
+            equal(&stage["retained_byte_count"], &Value::Null)?;
+            if count(&task["outputs"][name]["result"]["payload"]["byte_count"])?
+                > count(&stage["byte_limit"])?
+            {
+                return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+            }
+        } else if count(&stage["retained_byte_count"])? > count(&stage["byte_limit"])? {
+            return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+        }
+    }
+    let expected_inputs = declared["bindings"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+        .values()
+        .filter(|binding| binding["kind"] == "output")
+        .count();
+    if command["arguments"]["input_results"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+        .len()
+        != expected_inputs
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    for (name, input) in command["arguments"]["input_results"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+    {
+        fields(input, &["output_name", "producer_command_id", "result_id"])?;
+        let edge = &declared["bindings"][name];
+        equal(&edge["kind"], &json!("output"))?;
+        equal(&input["output_name"], &edge["output_name"])?;
+        let producer = &view["tasks"][text(&edge["task_path"])?];
+        equal(&input["producer_command_id"], &producer["command_id"])?;
+        equal(
+            &input["result_id"],
+            &producer["outputs"][text(&edge["output_name"])?]["result"]["record_id"],
+        )?;
+        if count(&producer["committed_sequence"])? >= start {
+            return Err(Error("INVALID_ARCHIVE_CUT"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_terminal(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
+    let terminal = &view["terminal"];
+    if terminal.is_null() {
+        return Ok(());
+    }
+    fields(
+        terminal,
+        &[
+            "blocked_tasks",
+            "checks",
+            "command",
+            "committed_sequence",
+            "execution",
+            "external_effects",
+            "incarnation",
+            "intended_sequence",
+            "owner_generation",
+            "plan",
+            "profile_id",
+            "publication",
+            "request_digest",
+            "required_outputs",
+            "run",
+            "shutdown",
+            "tasks",
+            "workflow_id",
+        ],
+    )?;
+    common(terminal, &view["workspace"], p)?;
+    let initial = &view["initial"];
+    equal(&terminal["workflow_id"], &view["workflow_id"])?;
+    for key in [
+        "command",
+        "request_digest",
+        "incarnation",
+        "owner_generation",
+        "profile_id",
+    ] {
+        equal(&terminal[key], &initial[key])?;
+    }
+    for key in ["plan", "run"] {
+        equal(&terminal[key], &initial["records"][key])?;
+    }
+    equal(
+        &terminal["intended_sequence"],
+        &initial["committed_sequence"],
+    )?;
+    equal(&terminal["tasks"], &view["tasks"])?;
+    let tasks = view["tasks"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    let frontier = crate::workflow::frontier_for(
+        &initial["command"],
+        &initial["construction"]["definition"],
+        tasks,
+        p,
+    )?;
+    let (ready, blocked) = frontier;
+    if !ready.is_empty()
+        || tasks.len() + blocked.len()
+            != initial["task_commands"]
+                .as_object()
+                .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
+                .len()
+    {
+        return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
+    }
+    equal(&terminal["blocked_tasks"], &json!(blocked))?;
+    let requested_present = crate::workflow_selection::requested_outputs_present(
+        initial["command"]["arguments"].get("targets"),
+        tasks,
+        p.limits,
+        p.limit("parser_work")?,
+        &mut |_| Ok(()),
+    )?;
+    let success = blocked.is_empty()
+        && requested_present
+        && tasks
+            .values()
+            .all(|t| t["execution"] == "SUCCEEDED" && t["required_outputs"] == "COMPLETE");
+    equal(
+        &terminal["execution"],
+        &json!(if success { "SUCCEEDED" } else { "FAILED" }),
+    )?;
+    equal(
+        &terminal["required_outputs"],
+        &json!(if success { "COMPLETE" } else { "MISSING" }),
+    )?;
+    for (key, value) in [
+        ("checks", "NOT_RUN"),
+        ("publication", "NOT_PUBLISHED"),
+        ("shutdown", "QUIESCENT"),
+        ("external_effects", "NOT_RECONCILED"),
+    ] {
+        equal(&terminal[key], &json!(value))?;
+    }
+    if count(&terminal["committed_sequence"])? <= count(&initial["committed_sequence"])?
+        || tasks.values().any(|t| {
+            count(&t["committed_sequence"])
+                .is_ok_and(|n| n >= count(&terminal["committed_sequence"]).unwrap_or(0))
+        })
+    {
+        return Err(Error("INVALID_ARCHIVE_CUT"));
+    }
+    Ok(())
+}

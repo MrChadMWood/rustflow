@@ -536,6 +536,7 @@ fn validate_view(
     if planned != initial["records"] {
         return Err(Error("ARCHIVE_INTEGRITY"));
     }
+    flow_model::archive::validate_portable(view, p)?;
     let capabilities = flow_model::archive::capabilities(view)?;
     if view["capabilities"] != capabilities || view["integrity"] != "CHECKSUM_NOT_AUTHENTICITY" {
         return Err(Error("INVALID_ARCHIVE_CAPABILITIES"));
@@ -598,6 +599,10 @@ fn validate_view(
     fn embedded(value: &Value, records: &serde_json::Map<String, Value>) -> Result<(), Error> {
         match value {
             Value::Object(map) => {
+                // Tagged application values are DATA, not record envelopes.
+                if map.contains_key("tag") {
+                    return Ok(());
+                }
                 if let Some(id) = map.get("record_id").and_then(Value::as_str) {
                     if map.contains_key("record_type") && records.get(id) != Some(value) {
                         return Err(Error("ARCHIVE_INTEGRITY"));
@@ -663,6 +668,9 @@ fn validate_view(
                 }
             }
             Value::Object(values) => {
+                if values.contains_key("tag") {
+                    return Ok(());
+                }
                 for (key, value) in values {
                     if key != "interpreter_identity" {
                         references(value, records, left)?;

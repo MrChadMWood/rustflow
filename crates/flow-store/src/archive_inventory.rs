@@ -143,6 +143,10 @@ fn references(
             }
         }
         Value::Object(values) => {
+            // D03 strings/maps are application DATA, not registered references.
+            if values.contains_key("tag") {
+                return Ok(());
+            }
             for (key, value) in values {
                 // Environment and implementation descriptors retain this observed
                 // fingerprint as a scalar identity, not a registered record ID.

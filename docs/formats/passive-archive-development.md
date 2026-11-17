@@ -95,6 +95,32 @@ the archive. Reports contain escaped data and no script/network resources.
 
 ## Capability and claim limits
 
+The offline reader applies `flow_model::archive::validate_portable` before
+capability derivation. It checks closed initial/construction/task/process/terminal
+receipt fields, source/workspace/incarnation/profile/run membership, sequence
+ordering, reconstructed Plan/Run/attempt/segment records, worker proposal grammar,
+declared output slots and inline Result equality, file-stage metadata, producer
+references, and the shared frontier/target outcome calculation. Every declared
+record gets its compiled record grammar or an exact supported constructor/policy
+comparison; content hashes alone do not admit required semantics. Tagged D03
+application values remain data, including strings that look like record IDs.
+
+This portable contract currently admits ordinary `PYTHON_AST_V1` construction and
+the empty genesis baseline. Prepared multi-source construction protocols,
+configuration-proof extensions, non-genesis publication baselines and additional
+receipt/record fields require an explicit portable contract extension; they are
+refused, not interpreted as arbitrary JSON. Native export proofs remain necessary
+and are not simulated by this portable consistency check. Internally consistent
+replacement testimony is still not authenticated.
+
+Destination creation now retains the parent handle and directory identity across
+open/create failures. Cleanup removes only the inode created by this invocation;
+a failed NOREPLACE install never grants ownership of the final name. Colliding
+objects and substituted directory paths are preserved. When they prevent removing
+the owned empty directory, `ARCHIVE_CLEANUP_INCOMPLETE` reports that cleanup could
+not complete. No recursive deletion is attempted. Gate-injected ENOSPC tests are
+not physical filesystem-exhaustion or process-kill qualification.
+
 Metadata inspection/report regeneration are AVAILABLE after verification.
 Captured source/output payload availability and input completeness are separately
 derived from the inventory. A pending or failed workflow cannot assert complete
