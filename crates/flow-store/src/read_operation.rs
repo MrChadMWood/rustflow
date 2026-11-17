@@ -2169,8 +2169,13 @@ pub(super) mod completed_owner_witness {
                             observation.owner_pointer = receipt.backing_identity();
                             observation.owner_sequence = receipt.sequence();
                             assert_eq!(
-                                receipt.view().member("command_id").unwrap().unwrap()
-                                    .text(Error("CORRUPT_STORE")).unwrap(),
+                                receipt
+                                    .view()
+                                    .member("command_id")
+                                    .unwrap()
+                                    .unwrap()
+                                    .text(Error("CORRUPT_STORE"))
+                                    .unwrap(),
                                 id
                             );
                         }

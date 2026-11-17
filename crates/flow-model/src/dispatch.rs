@@ -1,9 +1,9 @@
 //! Borrowed dispatch references, not producer proofs or execution capabilities.
+use crate::json::FieldRead;
 use crate::{Error, binding, identity, profile::OperationalProfile};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use crate::json::FieldRead;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 struct Input<'a> {
     producer_command_id: &'a str,
@@ -88,8 +88,15 @@ impl<'a> DispatchReferences<'a> {
         mut completed: impl FnMut(&str) -> Option<&'a Value>,
         spend: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        Self::parse_fields_with_meter(task, invocation, path, profile, completed_count,
-            |path| Ok(completed(path).map(FieldRead::Value)), spend)
+        Self::parse_fields_with_meter(
+            task,
+            invocation,
+            path,
+            profile,
+            completed_count,
+            |path| Ok(completed(path).map(FieldRead::Value)),
+            spend,
+        )
     }
 
     pub fn parse_fields_with_meter(
@@ -130,21 +137,31 @@ impl<'a> DispatchReferences<'a> {
                 )?;
                 let family = completed(task_path)?.ok_or(Error("CORRUPT_STORE"))?;
                 let field = |names: &[&str]| family.path(names)?.ok_or(Error("CORRUPT_STORE"));
-                if field(&["kind"])?.text(Error("CORRUPT_STORE"))? != "WORKFLOW_EXPANSION_FAMILY_COMPLETED"
+                if field(&["kind"])?.text(Error("CORRUPT_STORE"))?
+                    != "WORKFLOW_EXPANSION_FAMILY_COMPLETED"
                     || field(&["command_id"])?.text(Error("CORRUPT_STORE"))? != producer_command_id
                     || field(&["task_path"])?.text(Error("CORRUPT_STORE"))? != task_path
                     || field(&["execution"])?.text(Error("CORRUPT_STORE"))? != "SUCCEEDED"
                     || field(&["required_outputs"])?.text(Error("CORRUPT_STORE"))? != "COMPLETE"
-                    || field(&["outputs", output_name, "presence"])?.text(Error("CORRUPT_STORE"))? != "PRESENT"
-                    || field(&["outputs", output_name, "collection"])?.array_len()?.is_none()
+                    || field(&["outputs", output_name, "presence"])?.text(Error("CORRUPT_STORE"))?
+                        != "PRESENT"
+                    || field(&["outputs", output_name, "collection"])?
+                        .array_len()?
+                        .is_none()
                 {
                     return Err(Error("CORRUPT_STORE"));
                 }
                 match family {
-                    FieldRead::Value(value) => { crate::collection_input::reserve_encoding(value, profile.limits, spend)?; }
-                    FieldRead::Canonical(slice) => { spend(slice.bytes().len())?; }
+                    FieldRead::Value(value) => {
+                        crate::collection_input::reserve_encoding(value, profile.limits, spend)?;
+                    }
+                    FieldRead::Canonical(slice) => {
+                        spend(slice.bytes().len())?;
+                    }
                 }
-                let body = family.canonical_bytes(profile.limits).map_err(progress_error)?;
+                let body = family
+                    .canonical_bytes(profile.limits)
+                    .map_err(progress_error)?;
                 let candidate = json!({"kind":"WORKFLOW_EXPANSION_COLLECTION:1",
                     "producer_command_id":producer_command_id,"output_name":output_name,
                     "seal_id":field(&["seal_id"])?.text(Error("CORRUPT_STORE"))?,"family_sequence":field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?,
@@ -191,13 +208,23 @@ impl<'a> DispatchReferences<'a> {
                     .ok_or(Error("RESOURCE_LIMIT"))?,
             )?;
             let slot = outputs.member(output_name)?.ok_or(Error("CORRUPT_STORE"))?;
-            if slot.member("presence")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))? != "PRESENT" {
+            if slot
+                .member("presence")?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .text(Error("CORRUPT_STORE"))?
+                != "PRESENT"
+            {
                 return Err(Error("CORRUPT_STORE"));
             }
             // Presence/nonempty reference only. Identifier grammar and exact
             // Result identity/scope/commitment are still checked by the store.
-            let result_id = slot.path(&["result", "record_id"])?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
-            if result_id.is_empty() { return Err(Error("CORRUPT_STORE")); }
+            let result_id = slot
+                .path(&["result", "record_id"])?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .text(Error("CORRUPT_STORE"))?;
+            if result_id.is_empty() {
+                return Err(Error("CORRUPT_STORE"));
+            }
             spend(
                 name.len()
                     .checked_add(result_id.len())

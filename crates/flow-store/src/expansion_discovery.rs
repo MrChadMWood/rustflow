@@ -147,7 +147,13 @@ impl DiscoveryContext<'_> {
         origin: std::sync::Arc<read_operation::CohortOrigin>,
         receipt: read_operation::ReadValue,
     ) -> Result<PreparedKeyedDiscovery, Error> {
-        self.prepare_from_receipt(producer_command, output, inputs, origin, workflows::TaskReceipt::Owned(receipt))
+        self.prepare_from_receipt(
+            producer_command,
+            output,
+            inputs,
+            origin,
+            workflows::TaskReceipt::Owned(receipt),
+        )
     }
 
     pub(super) fn prepare_from_receipt(
@@ -197,30 +203,49 @@ impl DiscoveryContext<'_> {
             flow_model::asset::identifier(output, self.profile.limits)?;
             let receipt = if let Some(proof) = &supplied {
                 proof.origin.check_profile(self.connection, self.profile)?;
-                if proof.receipt.read()?.member("command_id")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))? != producer_command {
+                if proof
+                    .receipt
+                    .read()?
+                    .member("command_id")?
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .text(Error("CORRUPT_STORE"))?
+                    != producer_command
+                {
                     return Err(Error("CORRUPT_STORE"));
                 }
                 proof.receipt.clone()
             } else {
-                workflows::TaskReceipt::Owned(task_completions::read(self.connection, self.profile, producer_command)?
-                    .ok_or(Error("EXPANSION_PRODUCER_INCOMPLETE"))?)
+                workflows::TaskReceipt::Owned(
+                    task_completions::read(self.connection, self.profile, producer_command)?
+                        .ok_or(Error("EXPANSION_PRODUCER_INCOMPLETE"))?,
+                )
             };
             let receipt = receipt.read()?;
             let field = |names: &[&str]| receipt.path(names)?.ok_or(Error("CORRUPT_STORE"));
             if !json::indexed_matches(receipt.member("execution")?, &object!("SUCCEEDED"))?
-                || !json::indexed_matches(receipt.member("required_outputs")?, &object!("COMPLETE"))?
+                || !json::indexed_matches(
+                    receipt.member("required_outputs")?,
+                    &object!("COMPLETE"),
+                )?
             {
                 return Err(Error("EXPANSION_PRODUCER_FAILED"));
             }
-            let slot = receipt.path(&["outputs", output])?
+            let slot = receipt
+                .path(&["outputs", output])?
                 .ok_or(Error("EXPANSION_OUTPUT_MISSING"))?;
             if !json::indexed_matches(slot.member("presence")?, &object!("PRESENT"))?
-                || !json::indexed_matches(slot.path(&["result", "payload", "codec"])?, &object!("file"))? {
+                || !json::indexed_matches(
+                    slot.path(&["result", "payload", "codec"])?,
+                    &object!("file"),
+                )?
+            {
                 return Err(Error("EXPANSION_FILE_OUTPUT_REQUIRED"));
             }
-            let digest = field(&["outputs", output, "result", "payload", "blob_digest"])?.text(Error("CORRUPT_STORE"))?;
+            let digest = field(&["outputs", output, "result", "payload", "blob_digest"])?
+                .text(Error("CORRUPT_STORE"))?;
             let count = flow_model::worker::unsigned(
-                &field(&["outputs", output, "result", "payload", "byte_count"])?.text(Error("CORRUPT_STORE"))?,
+                &field(&["outputs", output, "result", "payload", "byte_count"])?
+                    .text(Error("CORRUPT_STORE"))?,
             )?;
             // The artifact helper guards root/inode/metadata and exact identity
             // across this same streaming validation interval.

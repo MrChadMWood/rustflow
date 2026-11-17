@@ -897,7 +897,9 @@ pub fn frontier_summary_for_classified_with_meter<'a>(
     profile: &OperationalProfile,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<FrontierSummary, Error> {
-    frontier_summary_for_classified_fields_with_meter(command, definition, completed, classified, profile, charge)
+    frontier_summary_for_classified_fields_with_meter(
+        command, definition, completed, classified, profile, charge,
+    )
 }
 
 pub fn frontier_summary_for_classified_fields_with_meter<'a>(

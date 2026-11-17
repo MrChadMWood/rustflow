@@ -159,7 +159,10 @@ pub(super) fn derive_with_history(
     for (ordinal, (id, child)) in children {
         let loaded;
         let receipt = if let Some(history) = history {
-            history.completion_data(c, p, &id)?.map(|data| data.field_read()).transpose()?
+            history
+                .completion_data(c, p, &id)?
+                .map(|data| data.field_read())
+                .transpose()?
         } else {
             loaded = task_completions::read(c, p, &id)?;
             loaded.as_deref().map(json::FieldRead::Value)
@@ -169,9 +172,13 @@ pub(super) fn derive_with_history(
         // mandatory mapped allocation membership. Loading that admission again
         // adds no predicate and recursively repeats its immutable dependencies.
         let field = |names: &[&str]| receipt.path(names)?.ok_or(Error("CORRUPT_STORE"));
-        let matches = |names: &[&str], expected: &Value| json::indexed_matches(receipt.path(names)?, expected);
-        let completion = field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?
-            .parse::<i64>().map_err(|_| Error("CORRUPT_STORE"))?;
+        let matches = |names: &[&str], expected: &Value| {
+            json::indexed_matches(receipt.path(names)?, expected)
+        };
+        let completion = field(&["committed_sequence"])?
+            .text(Error("CORRUPT_STORE"))?
+            .parse::<i64>()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
         let allocation = child["committed_sequence"]
             .as_str()
             .and_then(|s| s.parse::<i64>().ok())
@@ -184,7 +191,10 @@ pub(super) fn derive_with_history(
             || !matches(&["run_id"], &initial["records"]["run"]["record_id"])?
             || !matches(&["incarnation"], &initial["incarnation"])?
             || !matches(&["command", "arguments", "workflow_id"], &object!(workflow))?
-            || !matches(&["command", "arguments", "task_path"], &child["child"]["task"]["path"])?
+            || !matches(
+                &["command", "arguments", "task_path"],
+                &child["child"]["task"]["path"],
+            )?
             || !matches(&["resources_released"], &Value::Bool(true))?
             || !matches(&["shutdown"], &object!("QUIESCENT"))?
         {
@@ -197,7 +207,12 @@ pub(super) fn derive_with_history(
         for (name, output) in &mut outputs {
             let slot = receipt.path(&["outputs", name])?;
             let presence = match slot {
-                Some(slot) => match slot.member("presence")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?.as_ref() {
+                Some(slot) => match slot
+                    .member("presence")?
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .text(Error("CORRUPT_STORE"))?
+                    .as_ref()
+                {
                     "PRESENT" => "PRESENT",
                     "ABSENT" => "ABSENT",
                     _ => return Err(Error("CORRUPT_STORE")),
@@ -209,9 +224,13 @@ pub(super) fn derive_with_history(
                 None => return Err(Error("CORRUPT_STORE")),
             };
             let result = if presence == "PRESENT" {
-                let id = slot.ok_or(Error("CORRUPT_STORE"))?.path(&["result", "record_id"])?
-                    .ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
-                flow_model::asset::content_ref(&id, "result").map_err(|_| Error("CORRUPT_STORE"))?;
+                let id = slot
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .path(&["result", "record_id"])?
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .text(Error("CORRUPT_STORE"))?;
+                flow_model::asset::content_ref(&id, "result")
+                    .map_err(|_| Error("CORRUPT_STORE"))?;
                 Value::String(id.into_owned())
             } else {
                 Value::Null

@@ -141,7 +141,9 @@ fn reconstructed_writer(control: WriterControl) {
             Some("STALE_OWNER")
         }
         WriterControl::ForeignProjection => {
-            let workflow = admission["command"]["arguments"]["workflow_id"].as_str().unwrap();
+            let workflow = admission["command"]["arguments"]["workflow_id"]
+                .as_str()
+                .unwrap();
             let (key, sequence, bytes): (String, i64, Vec<u8>) = store.connection.query_row(
                 "SELECT entity_key,valid_from,body FROM read_projection_versions WHERE projection_name='workflow-expansion-child' AND json_extract(CAST(body AS TEXT),'$.child.workflow_id')<>?1 ORDER BY valid_from LIMIT 1",
                 [workflow], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -169,9 +171,15 @@ fn reconstructed_writer(control: WriterControl) {
     let outcome = store.commit_task_completion(&token, &proposal, &process);
     let (raw_completions, hydrated_completions) = read_body::take_completion_data_probe();
     eprintln!("FULL_WRITER_COMPLETION_DATA raw={raw_completions} hydrated={hydrated_completions}");
-    assert_eq!(hydrated_completions, 0, "writer prefix must consume complete raw receipts");
+    assert_eq!(
+        hydrated_completions, 0,
+        "writer prefix must consume complete raw receipts"
+    );
     if matches!(control, WriterControl::Positive) {
-        assert!(raw_completions > 0, "positive must exercise the raw history route");
+        assert!(
+            raw_completions > 0,
+            "positive must exercise the raw history route"
+        );
     }
     eprintln!(
         "RECONSTRUCTED_FULL_WRITER control={control:?} outcome={:?}",

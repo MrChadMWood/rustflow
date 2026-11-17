@@ -1,8 +1,8 @@
 //! Fenced immutable expansion seals. Reservation of template command slots is
 //! not mapped child admission, active resource ownership or launch permission.
 use super::*;
-use std::collections::BTreeMap;
 use flow_model::expansion_seal::{WorkflowExpansionContract, WorkflowExpansionRecord};
+use std::collections::BTreeMap;
 
 /// Operation-local validated data, never allocation or execution authority.
 enum SealCandidate<'a> {
@@ -1986,8 +1986,12 @@ impl SealReader<'_> {
             None
         };
         let loaded = if history.is_none() {
-            Some(workflows::task_views_before(c, p, &initial, evidence_cut)?.into_iter()
-                .map(|(path, value)| (path, workflows::TaskReceipt::Owned(value))).collect::<BTreeMap<_, _>>())
+            Some(
+                workflows::task_views_before(c, p, &initial, evidence_cut)?
+                    .into_iter()
+                    .map(|(path, value)| (path, workflows::TaskReceipt::Owned(value)))
+                    .collect::<BTreeMap<_, _>>(),
+            )
         } else {
             None
         };
@@ -1996,12 +2000,20 @@ impl SealReader<'_> {
         } else {
             loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?
         };
-        let reads = completed.iter().map(|(path, receipt)| Ok((path.as_str(), receipt.read()?)))
+        let reads = completed
+            .iter()
+            .map(|(path, receipt)| Ok((path.as_str(), receipt.read()?)))
             .collect::<Result<BTreeMap<_, _>, Error>>()?;
         let mut before_birth = Vec::new();
         for (&path, &receipt) in &reads {
-            if receipt.member("committed_sequence")?.filter(|value| value.is_string()).map(|value| value.text(Error("CORRUPT_STORE")))
-                .transpose()?.and_then(|text| text.parse::<i64>().ok()).is_some_and(|sequence| sequence < birth) {
+            if receipt
+                .member("committed_sequence")?
+                .filter(|value| value.is_string())
+                .map(|value| value.text(Error("CORRUPT_STORE")))
+                .transpose()?
+                .and_then(|text| text.parse::<i64>().ok())
+                .is_some_and(|sequence| sequence < birth)
+            {
                 before_birth.push((path, receipt));
             }
         }
@@ -2029,13 +2041,7 @@ impl SealReader<'_> {
             if initial["task_commands"].get(path) != Some(&member["command_id"]) {
                 return Err(Error("CORRUPT_STORE"));
             }
-            workflows::require_task_ready(
-                c,
-                p,
-                &initial,
-                path,
-                before_birth.iter().copied(),
-            )?;
+            workflows::require_task_ready(c, p, &initial, path, before_birth.iter().copied())?;
             let intent = member["discovery_intent"]
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?;
@@ -2058,8 +2064,11 @@ impl SealReader<'_> {
                                 .ok_or(Error("RESOURCE_LIMIT"))?,
                         )?;
                         let found = command.map(find_producer).transpose()?.flatten();
-                        found.and_then(|(path, _)| completion_origin.as_ref()
-                            .map(|origin| (origin.clone(), completed[path].clone())))
+                        found.and_then(|(path, _)| {
+                            completion_origin
+                                .as_ref()
+                                .map(|origin| (origin.clone(), completed[path].clone()))
+                        })
                     },
                     Some(&initial),
                 )?
@@ -2102,13 +2111,21 @@ impl SealReader<'_> {
                     )
                     .ok_or(Error("RESOURCE_LIMIT"))?,
             )?;
-            let (_, producer_receipt) = find_producer(producer_command)?
-                .ok_or(Error("CORRUPT_STORE"))?;
-            let producer_path = producer_receipt.path(&["command", "arguments", "task_path"])?
-                .ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
-            if !json::indexed_matches(producer_receipt.path(&["command", "arguments", "workflow_id"])?, &object!(workflow))?
-                || initial["task_commands"].get(producer_path.as_ref()) != Some(&producer["command_id"])
-                || !json::indexed_matches(producer_receipt.member("run_id")?, &payload["workflow"]["run_id"])?
+            let (_, producer_receipt) =
+                find_producer(producer_command)?.ok_or(Error("CORRUPT_STORE"))?;
+            let producer_path = producer_receipt
+                .path(&["command", "arguments", "task_path"])?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .text(Error("CORRUPT_STORE"))?;
+            if !json::indexed_matches(
+                producer_receipt.path(&["command", "arguments", "workflow_id"])?,
+                &object!(workflow),
+            )? || initial["task_commands"].get(producer_path.as_ref())
+                != Some(&producer["command_id"])
+                || !json::indexed_matches(
+                    producer_receipt.member("run_id")?,
+                    &payload["workflow"]["run_id"],
+                )?
             {
                 return Err(Error("CORRUPT_STORE"));
             }

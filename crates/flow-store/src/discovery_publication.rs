@@ -305,14 +305,20 @@ impl<'a> DiscoveryReader<'a> {
         )>,
         initial: Option<&WorkflowInitialView>,
     ) -> Result<Option<VerifiedDiscovery<'a>>, Error> {
-        self.read_prepared_with_receipt(intent, supplied.map(|(origin, receipt)|
-            (origin, workflows::TaskReceipt::Owned(receipt))), initial)
+        self.read_prepared_with_receipt(
+            intent,
+            supplied.map(|(origin, receipt)| (origin, workflows::TaskReceipt::Owned(receipt))),
+            initial,
+        )
     }
 
     pub(super) fn read_prepared_with_receipt(
         &self,
         intent: &str,
-        supplied: Option<(std::sync::Arc<read_operation::CohortOrigin>, workflows::TaskReceipt)>,
+        supplied: Option<(
+            std::sync::Arc<read_operation::CohortOrigin>,
+            workflows::TaskReceipt,
+        )>,
         initial: Option<&WorkflowInitialView>,
     ) -> Result<Option<VerifiedDiscovery<'a>>, Error> {
         read_operation::bind_root(self.connection, self.profile, self.root)?;

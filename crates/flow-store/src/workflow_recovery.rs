@@ -669,8 +669,12 @@ fn recover(
         None
     };
     let contains_task = |path: &str| {
-        history.as_ref().is_some_and(|history| history.tasks().contains_key(path))
-            || legacy_views.as_ref().is_some_and(|views| views.contains_key(path))
+        history
+            .as_ref()
+            .is_some_and(|history| history.tasks().contains_key(path))
+            || legacy_views
+                .as_ref()
+                .is_some_and(|views| views.contains_key(path))
     };
     let (_, active) =
         runtime_admissions::workflow_reservations_with_history(c, p, &initial, history.as_ref())?;

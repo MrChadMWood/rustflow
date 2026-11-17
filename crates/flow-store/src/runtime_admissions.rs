@@ -498,15 +498,27 @@ pub(super) fn workflow_reservations_with_history(
         // reservation which the same completion has durably released.
         let loaded;
         if let Some(completion) = if let Some(history) = history {
-            history.completion_data(connection, profile, id)?.map(|data| data.field_read()).transpose()?
+            history
+                .completion_data(connection, profile, id)?
+                .map(|data| data.field_read())
+                .transpose()?
         } else {
             loaded = task_completions::read(connection, profile, id)?;
             loaded.as_deref().map(json::FieldRead::Value)
         } {
             if !json::indexed_matches(completion.member("incarnation")?, &workflow["incarnation"])?
-                || !json::indexed_matches(completion.member("run_id")?, &workflow["records"]["run"]["record_id"])?
-                || !json::indexed_matches(completion.path(&["command", "arguments", "workflow_id"])?, &workflow["command"]["command_id"])?
-                || !json::indexed_matches(completion.member("resources_released")?, &Value::Bool(true))?
+                || !json::indexed_matches(
+                    completion.member("run_id")?,
+                    &workflow["records"]["run"]["record_id"],
+                )?
+                || !json::indexed_matches(
+                    completion.path(&["command", "arguments", "workflow_id"])?,
+                    &workflow["command"]["command_id"],
+                )?
+                || !json::indexed_matches(
+                    completion.member("resources_released")?,
+                    &Value::Bool(true),
+                )?
                 || !json::indexed_matches(completion.member("shutdown")?, &object!("QUIESCENT"))?
             {
                 return Err(Error("CORRUPT_STORE"));
@@ -768,9 +780,18 @@ impl CurrentAdmission<RawAdmissionData> {
         valid_intent(id)?;
         let root = read_operation::operation_root(c)?;
         let origin = read_operation::CohortOrigin::capture(c, p, &root)?;
-        let (admission, construction, digest) =
-            load_complete_with(c, p, id, None, Some(launch), None, None, &mut None, finish_raw)?
-                .ok_or(Error("INVALID_ADMISSION"))?;
+        let (admission, construction, digest) = load_complete_with(
+            c,
+            p,
+            id,
+            None,
+            Some(launch),
+            None,
+            None,
+            &mut None,
+            finish_raw,
+        )?
+        .ok_or(Error("INVALID_ADMISSION"))?;
         origin.check_profile(c, p)?;
         Ok(Self {
             origin,
