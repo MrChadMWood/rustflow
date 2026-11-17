@@ -778,7 +778,10 @@ fn read_uncached(
                 connection,
                 "capacity:completion_owned_continuation",
             );
-            Ok(read_operation::ReadValue::with_size_bound(body, bytes.len()))
+            Ok(read_operation::ReadValue::with_size_bound(
+                body,
+                bytes.len(),
+            ))
         },
     )
 }

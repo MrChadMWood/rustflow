@@ -871,7 +871,10 @@ fn member_commands_with_owner(
 ) -> Result<Vec<String>, Error> {
     if let Some(initial) = initial {
         if let Some(commands) = expansion_publication::CohortContext::with_membership_commands(
-            c, p, initial, |members| {
+            c,
+            p,
+            initial,
+            |members| {
                 let mut commands = Vec::with_capacity(members.len());
                 for child in members {
                     let id = child.command()?;
@@ -1103,7 +1106,10 @@ pub(super) fn with_task_for_raw_command<T>(
     }
     let command = TaskCommand::Canonical(command);
     let result = expansion_publication::CohortContext::with_contextual_allocation(
-        c, p, &command.id()?, |body| {
+        c,
+        p,
+        &command.id()?,
+        |body| {
             if !command.workflow_matches(&body["child"]["workflow_id"])?
                 || !command.path_matches(&body["child"]["task"]["path"])?
             {
@@ -1112,7 +1118,9 @@ pub(super) fn with_task_for_raw_command<T>(
             expansion_publication::CohortContext::with_checked_allocation_static(
                 c,
                 p,
-                body["child"]["workflow_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,
+                body["child"]["workflow_id"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?,
                 definition,
                 body,
                 |checked| {

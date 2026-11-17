@@ -6,9 +6,9 @@ mod control;
 
 #[path = "workflow_history.rs"]
 mod history;
-pub(super) use history::{TaskReceipt, ValidatedHistory};
 pub(super) use history::current as current_history;
 pub(super) use history::{HistoryDependencies, with_dependencies};
+pub(super) use history::{TaskReceipt, ValidatedHistory};
 
 #[cfg(test)]
 #[path = "workflow_preparation_probe.rs"]
@@ -1902,16 +1902,17 @@ pub(super) fn scope_for_task_with_deadline(
         history.task_reads()?
     } else {
         loaded = task_views(c, p, &value)?;
-        loaded.iter().map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
+        loaded
+            .iter()
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .collect()
     };
     require_task_ready(
         c,
         p,
         &value,
         readiness_path,
-        completed
-            .iter()
-            .map(|(path, receipt)| (*path, *receipt)),
+        completed.iter().map(|(path, receipt)| (*path, *receipt)),
     )?;
     let task = value["construction"]["definition"]["payload"]["tasks"]
         .as_array()
@@ -2031,8 +2032,9 @@ pub(super) fn classified_frontier<'a>(
     let definition = &value["construction"]["definition"];
     if definition["payload"]["keyed_expansions"]["format_version"] == 2 {
         if let Some(plan) = value.proof.generation_readiness(c, p)? {
-            return plan
-                .frontier_fields_with_meter(completed, classified, &mut |n| read_operation::step(c, n));
+            return plan.frontier_fields_with_meter(completed, classified, &mut |n| {
+                read_operation::step(c, n)
+            });
         }
         let commands = value["task_commands"]
             .as_object()
@@ -2552,7 +2554,11 @@ fn task_reference_matches(
     receipt: &Value,
     reference: &Value,
 ) -> Result<bool, Error> {
-    task_reference_matches_view(c, json::FieldRead::Value(receipt), json::FieldRead::Value(reference))
+    task_reference_matches_view(
+        c,
+        json::FieldRead::Value(receipt),
+        json::FieldRead::Value(reference),
+    )
 }
 
 fn task_reference_matches_view<'a>(
@@ -2609,7 +2615,10 @@ fn task_reference_matches_view<'a>(
             return Ok(false);
         }
         for name in fields {
-            let expected = receipt.member(name)?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+            let expected = receipt
+                .member(name)?
+                .ok_or(Error("CORRUPT_STORE"))?
+                .text(Error("CORRUPT_STORE"))?;
             if !text_matches(field(name), &expected)? {
                 return Ok(false);
             }
@@ -2824,8 +2833,12 @@ fn verify_completed_tasks<'raw>(
     let views = if let Some(history) = &history {
         history.task_reads()?
     } else {
-        loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?.iter()
-            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
+        loaded
+            .as_ref()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .iter()
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .collect()
     };
     if views.len() != candidate_count {
         return Err(Error("CORRUPT_STORE"));

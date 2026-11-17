@@ -86,17 +86,19 @@ impl Store<'_> {
         let completed = if let Some(history) = &history {
             history.task_reads()?
         } else {
-            loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?.iter()
-                .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt))).collect()
+            loaded
+                .as_ref()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .iter()
+                .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+                .collect()
         };
         workflows::require_task_ready(
             c,
             p,
             &initial,
             path,
-            completed
-                .iter()
-                .map(|(path, receipt)| (*path, *receipt)),
+            completed.iter().map(|(path, receipt)| (*path, *receipt)),
         )?;
         let mut members = BTreeMap::new();
         for id in expansion_children::member_commands_with_initial(c, p, &initial)? {

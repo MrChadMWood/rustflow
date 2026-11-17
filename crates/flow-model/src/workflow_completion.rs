@@ -1,7 +1,7 @@
 //! Validated completion projection for pure frontier decisions, not commit proof.
 use crate::Error;
-use serde_json::Value;
 use crate::json::FieldRead;
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Execution {

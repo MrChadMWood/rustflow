@@ -124,8 +124,7 @@ fn cohort_memo_bypass_keeps_complete_audit_and_inherited_work() {
             let load = || {
                 loads.set(loads.get() + 1);
                 Ok(Some(
-                    contextual_membership(&c, &p, &member.command()?)?
-                        .unwrap(),
+                    contextual_membership(&c, &p, &member.command()?)?.unwrap(),
                 ))
             };
             read_operation::memo_prepared(&c, &key, &load)
@@ -227,7 +226,11 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
     );
     // Historical compatibility has one explicitly prepared owner. Membership,
     // checked children and candidates share it; lookups never reparse raw data.
-    let membership = held.memberships.as_ref().unwrap().iter()
+    let membership = held
+        .memberships
+        .as_ref()
+        .unwrap()
+        .iter()
         .map(|member| member.owned_data(&c, &p).unwrap())
         .collect::<Vec<_>>();
     assert!(!membership.is_empty());
@@ -387,7 +390,11 @@ fn repeated_historical_membership_shares_one_graph_and_latches_work() {
     let initial = workflows::initial(&c, &p, &workflow).unwrap().unwrap();
     let guard = enter_initial_dependency(&c, &p, &initial).unwrap();
     let held = context(&c, &p, &workflow).unwrap().unwrap();
-    let membership = held.memberships.as_ref().unwrap().iter()
+    let membership = held
+        .memberships
+        .as_ref()
+        .unwrap()
+        .iter()
         .map(|member| member.owned_data(&c, &p).unwrap())
         .collect::<Vec<_>>();
     let id = membership[0]["child"]["command_id"].as_str().unwrap();

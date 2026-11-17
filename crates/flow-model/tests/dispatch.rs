@@ -45,11 +45,20 @@ fn shared_reference_projection_uses_the_supplied_meter_without_changing_wire_fie
     let mut raw_cost = 0;
     let raw_projected = DispatchReferences::parse_fields_with_meter(
         &task,
-        InvocationReferences { commands: &commands, run_id: &run },
-        "child", &p, 1,
+        InvocationReferences {
+            commands: &commands,
+            run_id: &run,
+        },
+        "child",
+        &p,
+        1,
         |path| Ok((path == "group/parent").then_some(raw)),
-        &mut |n| { raw_cost += n; Ok(()) },
-    ).unwrap();
+        &mut |n| {
+            raw_cost += n;
+            Ok(())
+        },
+    )
+    .unwrap();
     assert_eq!(raw_projected.input_results(), expected);
     assert_eq!(raw_cost, cost);
     assert!(raw.equals_value(&completed["group/parent"]).unwrap());

@@ -79,7 +79,10 @@ impl ValidatedHistory {
         observe(
             &self.workflow,
             self.evidence_cut,
-            self.completions.get(id).and_then(Option::as_ref).map(|entry| &entry.data),
+            self.completions
+                .get(id)
+                .and_then(Option::as_ref)
+                .map(|entry| &entry.data),
         );
     }
 
@@ -455,7 +458,10 @@ impl ValidatedHistory {
             c,
             path.len() + std::mem::size_of::<read_operation::ReadValue>(),
         )?;
-        self.tasks.get(path).map(|receipt| receipt.owned(c)).transpose()
+        self.tasks
+            .get(path)
+            .map(|receipt| receipt.owned(c))
+            .transpose()
     }
     pub(in crate::workspace) fn into_tasks(
         self,
@@ -740,7 +746,9 @@ mod controls {
         let mut families = 0;
         let profile = consumer_profile.as_deref().unwrap_or(&p);
         for (path, task) in history.tasks() {
-            let TaskReceipt::Owned(task) = task else { continue; };
+            let TaskReceipt::Owned(task) = task else {
+                continue;
+            };
             if task["kind"] == expansion_families::KIND {
                 families += 1;
                 let full = history.task(&c, profile, path).unwrap().unwrap();
