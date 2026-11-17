@@ -92,7 +92,7 @@ def workflow_seal_payloads():
     return v1, v2
 
 
-def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False):
+def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False, blueprint_provenance=False):
     if type(asset_records_version) is not int or asset_records_version not in (1, 2):
         raise ValueError('Unknown asset records adaptation version')
     if workflow_expansion_generations and not workflow_expansions:
@@ -100,6 +100,19 @@ def adapted_records(raw, task_only_units=True, provider_operations=True, assets=
     if cohort_contracts and not workflow_expansion_generations:
         raise ValueError('Cohort contracts require explicit generation grammar adaptation')
     schema = json.loads(raw, object_pairs_hook=unique_pairs)
+    if blueprint_provenance:
+        definitions = json.loads((ROOT / 'schemas/blueprint-provenance-defs.json').read_bytes(),
+                                 object_pairs_hook=unique_pairs)
+        schema['$defs'] = {**definitions, **schema['$defs']}
+        definition = next(case for case in schema['oneOf']
+                          if case['properties']['record_type']['const'] == 'definition')
+        properties = definition['properties']['payload']['properties']
+        # Keep the reviewed field order; only indentation is canonicalized.
+        fields = list(properties.items())
+        fields.insert(next(i for i, (name, _) in enumerate(fields)
+                           if name == 'component_lock_ids'),
+                      ('blueprint_provenance', {'$ref': '#/$defs/BlueprintProvenance'}))
+        definition['properties']['payload']['properties'] = dict(fields)
     if cohort_contracts:
         v1, v2 = workflow_seal_payloads()
         schema['$defs']['WorkflowExpansionPayloadV1'] = v1
@@ -296,7 +309,8 @@ def approved_record_target(raw,current):
                    adapted(asset_authoring=False, partition_relations=relations),
                     adapted(partition_relations=relations),
                     adapted(partition_relations=relations, asset_graph=False))
-    approved = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
+    approved = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True),
+                adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True),
@@ -364,7 +378,7 @@ def main():
         source = ROOT / 'docs/baseline' / original
         target = ROOT / destination
         raw = source.read_bytes()
-        output = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True) if destination == 'schemas/records.schema.json'
+        output = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True) if destination == 'schemas/records.schema.json'
                   else adapted_messages(raw) if destination == 'schemas/message-payload-contracts.json'
                   else adapted_domains(raw, workflow_expansions=True) if destination == 'schemas/record-domains.json' else raw)
         if prior is not None or not target.exists():
@@ -403,6 +417,7 @@ def main():
             provenance[destination]['workflow_expansions_adaptation_version'] = 1
             provenance[destination]['workflow_expansion_generations_adaptation_version'] = 1
             provenance[destination]['cohort_contracts_adaptation_version'] = 1
+            provenance[destination]['blueprint_provenance_adaptation_version'] = 1
             provenance[destination].update(source_sha256=hashlib.sha256(raw).hexdigest(),
                 adaptation='docs/decisions/genesis-candidate-null-context.md')
             provenance[destination]['successor_adaptations']=['docs/decisions/RF-DATAOPS-001/output-set-schema-adaptation.md','docs/decisions/RF-DATAOPS-001/PROVIDER_OPERATION_CORRECTION.md']
@@ -419,7 +434,13 @@ def main():
             provenance[destination]['successor_adaptations'].append('docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md')
             provenance[destination]['successor_adaptations'].append('docs/formats/declared-expansion-generations-model-v2.md')
             provenance[destination]['successor_adaptations'].append('docs/formats/expansion-cohort-contract-model-v3.md')
+            provenance[destination]['successor_adaptations'].append('docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md')
             provenance[destination]['adaptation_inputs'] = {
+                name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+                for name in ('docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md',
+                             'docs/formats/blueprints.md', 'schemas/blueprint-provenance-defs.json')
+            }
+            provenance[destination]['adaptation_inputs'].update({
                 'docs/formats/expansion-cohort-contract-model-v3.md': hashlib.sha256((ROOT / 'docs/formats/expansion-cohort-contract-model-v3.md').read_bytes()).hexdigest(),
                 'docs/formats/declared-expansion-generations-model-v2.md': hashlib.sha256((ROOT / 'docs/formats/declared-expansion-generations-model-v2.md').read_bytes()).hexdigest(),
                 'schemas/asset-records.schema.json': hashlib.sha256((ROOT / 'schemas/asset-records.schema.json').read_bytes()).hexdigest(),
@@ -440,7 +461,7 @@ def main():
                 'schemas/publication-policy-v2.schema.json': hashlib.sha256((ROOT / 'schemas/publication-policy-v2.schema.json').read_bytes()).hexdigest(),
                 'schemas/publication-journal.schema.json': hashlib.sha256((ROOT / 'schemas/publication-journal.schema.json').read_bytes()).hexdigest(),
                 'docs/baseline/schemas/value.schema.json': hashlib.sha256((ROOT / 'docs/baseline/schemas/value.schema.json').read_bytes()).hexdigest(),
-            }
+            })
     profile_path = ROOT / 'profiles/candidates/native-read.json'
     if not profile_path.exists():
         profile = json.loads((ROOT / 'docs/baseline/examples/operational-profile.fixture.json').read_text())

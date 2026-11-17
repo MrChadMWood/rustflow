@@ -18,7 +18,7 @@
   },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "17e937e10493d39f3b61f768fccaf22e5337e5ee8c52a384a0808d23a0237aa3",
+    "sha256": "7c4d2da0a4ba85e470c5caa3bf8300d1b6a122f0aabb6ac7b391bb2655a52843",
     "asset_records_adaptation_version": 2,
     "all_done_min_one_success_adaptation_version": 1,
     "one_failed_adaptation_version": 1,
@@ -26,6 +26,7 @@
     "workflow_expansions_adaptation_version": 1,
     "workflow_expansion_generations_adaptation_version": 1,
     "cohort_contracts_adaptation_version": 1,
+    "blueprint_provenance_adaptation_version": 1,
     "source_sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022",
     "adaptation": "docs/decisions/genesis-candidate-null-context.md",
     "successor_adaptations": [
@@ -43,9 +44,13 @@
       "docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md",
       "docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md",
       "docs/formats/declared-expansion-generations-model-v2.md",
-      "docs/formats/expansion-cohort-contract-model-v3.md"
+      "docs/formats/expansion-cohort-contract-model-v3.md",
+      "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md"
     ],
     "adaptation_inputs": {
+      "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md": "0f3f4a1d5c32796a68f2104daf3c72450bf2737cde76213fa7737b195ed9ac1e",
+      "docs/formats/blueprints.md": "bb6beb83f365c7851ce23b7e472571d8f36bfc2b60a97608a587f54974ef654b",
+      "schemas/blueprint-provenance-defs.json": "6237481a0cbc48832460b9306539789f2adaf9afd90da129aa7f63322aeede85",
       "docs/formats/expansion-cohort-contract-model-v3.md": "d1a45d89bc828e84096af0ef226c68c6d720e5063b639a8025c944d785a27428",
       "docs/formats/declared-expansion-generations-model-v2.md": "f2741c6a23961c4c1506c1d05595cd9aecdc8206c9c7128e75c8d1e9e57a193d",
       "schemas/asset-records.schema.json": "4a1ad21f823372cabf791993b5ab33d7bc8fe8c04bcd3532c736afc09bca305c",
