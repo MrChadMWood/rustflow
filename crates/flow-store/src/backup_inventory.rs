@@ -47,15 +47,19 @@ fn add(
     Ok(())
 }
 
-pub(in crate::workspace) fn collect(snapshot: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
+pub(in crate::workspace) fn collect(
+    snapshot: &Snapshot<'_>,
+    budget: &mut Budget,
+) -> Result<Vec<Payload>, Error> {
     let operation = snapshot.read_operation()?;
-    let result = collect_inner(snapshot, &operation);
+    let result = collect_inner(snapshot, &operation, budget);
     operation.finish(&snapshot.connection, result)
 }
 
 fn collect_inner(
     s: &Snapshot<'_>,
     operation: &read_operation::Operation,
+    budget: &mut Budget,
 ) -> Result<Vec<Payload>, Error> {
     let c = &s.connection;
     let p = s.profile;
@@ -90,7 +94,11 @@ fn collect_inner(
             if raw.len() > p.limits.bytes {
                 return Err(Error("RESOURCE_LIMIT"));
             }
-            read_operation::step(c, raw.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+            // Opaque SHA input bytes use the existing processed-byte allowance,
+            // not JSON parser units. Charge before hashing, without renewing
+            // either this allowance or the enclosing SQL/native read operation.
+            budget.charge(u64::try_from(raw.len()).map_err(|_| Error("RESOURCE_LIMIT"))?)?;
+            read_operation::step(c, 1)?;
             let digest = row
                 .get_ref(1)
                 .map_err(db_error)?

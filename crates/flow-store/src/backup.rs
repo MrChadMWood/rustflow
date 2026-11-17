@@ -334,7 +334,7 @@ fn backup_with_copy_budget(
             header,
             opened_at: started,
         };
-        let payloads = inventory::collect(&snapshot)?;
+        let payloads = inventory::collect(&snapshot, &mut budget)?;
         let workspace_id = snapshot.header["workspace_id"]
             .as_str()
             .ok_or(Error("CORRUPT_STORE"))?

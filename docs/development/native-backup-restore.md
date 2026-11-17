@@ -34,8 +34,13 @@ One staging-byte allowance covers requested SQLite page copies (including every
 restart), payload copies, copied-database hashing, original header and seal bytes.
 One invocation deadline spans the operation. The native inventory holds one
 existing read operation: shared SQL/parser work, cache, pre-growth/deadline checks
-and error normalization; each stored record/fact/projection byte is charged before
-hashing. No per-row reset, extended profile or LFAR budget waiver is used. Payload
+and error normalization. Each opaque stored record/fact/projection byte is charged
+before SHA hashing against the same finite processed-byte copy allowance; row/SQL
+VM work and actual native JSON parsing remain in the shared reader operation.
+This deliberately separates byte-processing units from parser work, without
+omitting any hash, increasing either allowance or resetting it per row. Restore
+passes its existing copy allowance through the same inventory, including passive
+inactive opening. No extended profile or LFAR budget waiver is used. Payload
 entries are capped by query_rows, parser-memory/4096 and metadata-document/512;
 the latter bounds are conservative shell/string reservations, not OS RSS claims.
 Inputs exceeding these limits refuse without publication. There is no resume

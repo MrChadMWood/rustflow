@@ -20,6 +20,50 @@ fn fixture() -> (PathBuf, OperationalProfile) {
     (base, p)
 }
 
+#[test]
+fn opaque_authentication_uses_one_exact_processed_byte_allowance_and_shared_native_work() {
+    let (base, p) = fixture();
+    let source = base.join("source");
+    let mut writer = Store::open(&source, &p).unwrap();
+    capture(
+        &mut writer,
+        b"opaque_bytes_are_not_json_parser_units = True\n",
+    );
+    drop(writer);
+    let snapshot = Snapshot::open(&source, &p).unwrap();
+    let bytes: u64 = snapshot.connection.query_row(
+        "SELECT (SELECT sum(length(canonical_body)) FROM records)+(SELECT sum(length(canonical_body)) FROM facts)+(SELECT sum(length(body)) FROM read_projection_versions)",
+        [], |r| r.get(0)).unwrap();
+    let mut short = Budget::new(&p, Instant::now()).unwrap();
+    short.remaining = bytes - 1;
+    assert_eq!(
+        inventory::collect(&snapshot, &mut short),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    let mut exact = Budget::new(&p, Instant::now()).unwrap();
+    exact.remaining = bytes;
+    assert!(
+        !inventory::collect(&snapshot, &mut exact)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(exact.remaining, 0);
+    assert_eq!(
+        inventory::collect(&snapshot, &mut exact),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    let operation = snapshot.read_operation().unwrap();
+    let remaining = read_operation::remaining_work(&snapshot.connection);
+    read_operation::step(&snapshot.connection, remaining).unwrap();
+    let mut full_bytes = Budget::new(&p, Instant::now()).unwrap();
+    let result = inventory::collect(&snapshot, &mut full_bytes);
+    assert_eq!(
+        operation.finish(&snapshot.connection, result),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    println!("OPAQUE_BYTE_BUDGET exact={bytes} short/nonrenewal/shared-native-work PASS");
+}
+
 /// Runner-only genuine native initializer, before any genesis/header exists.
 /// Optional effect semantics are explicit fixture selection, not public default
 /// activation or rewriting an already-initialized store with SQL.

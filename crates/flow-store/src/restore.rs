@@ -145,6 +145,7 @@ fn historical<'p>(
     p: &'p OperationalProfile,
     started: Instant,
     manifest: &Manifest,
+    budget: &mut Budget,
 ) -> Result<Snapshot<'p>, Error> {
     let header = decode_header(
         root.open_file("historical-format.json", false, false)?
@@ -174,7 +175,7 @@ fn historical<'p>(
         header,
         opened_at: started,
     };
-    let actual = backup::inventory::collect(&snapshot)?;
+    let actual = backup::inventory::collect(&snapshot, budget)?;
     let expected: Vec<_> = manifest
         .payloads
         .iter()
@@ -199,7 +200,7 @@ pub fn restore(source: &Path, destination: &Path, p: &OperationalProfile) -> Res
     let (manifest, outer, bytes) = verify_files(&root, p, false, &mut budget)?;
     // A backup also carries only a content guard, never an owner lock. Validate
     // native facts before copying it to a separately named incarnation.
-    let snapshot = historical(root, p, started, &manifest)?;
+    let snapshot = historical(root, p, started, &manifest, &mut budget)?;
     directory(
         destination,
         source,
@@ -242,7 +243,7 @@ pub(super) fn open<'p>(
     let _guard = ContentGuard::shared(&root, false)?;
     let mut budget = Budget::new(p, started)?;
     let (manifest, _, _) = verify_files(&root, p, true, &mut budget)?;
-    historical(root, p, started, &manifest)
+    historical(root, p, started, &manifest, &mut budget)
 }
 
 impl Snapshot<'_> {
