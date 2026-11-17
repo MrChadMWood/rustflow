@@ -56,7 +56,10 @@ fn envelope(root: &Root, p: &OperationalProfile, restored: bool) -> Result<Value
 }
 
 fn validate_entry(entry: &Payload) -> Result<(), Error> {
-    if entry.availability != "AVAILABLE" || entry.subject.len() > 256 {
+    if !(entry.availability == "AVAILABLE"
+        || (entry.role == "managed_blob" && entry.availability == "ERASED"))
+        || entry.subject.len() > 256
+    {
         return Err(Error("INVALID_BACKUP"));
     }
     let hash = entry
@@ -72,7 +75,7 @@ fn validate_entry(entry: &Payload) -> Result<(), Error> {
         "native_metadata" => entry.locator == "historical.sqlite",
         "historical_format" => entry.locator == "historical-format.json",
         "captured_source" => entry.locator == format!("source-{hash}.utf8"),
-        "file_result" => entry.locator == format!("blob-{hash}"),
+        "file_result" | "managed_blob" => entry.locator == format!("blob-{hash}"),
         "diagnostic" => entry
             .locator
             .strip_prefix("task-logs-v1/")
@@ -127,7 +130,9 @@ fn verify_files(
         if !names.insert(entry.locator.as_str()) {
             return Err(Error("INVALID_BACKUP"));
         }
-        copy_payload(root, entry, None, budget)?;
+        if entry.availability == "AVAILABLE" {
+            copy_payload(root, entry, None, budget)?;
+        }
     }
     if !names.contains("historical.sqlite") || !names.contains("historical-format.json") {
         return Err(Error("INCOMPLETE_BACKUP"));
@@ -203,6 +208,9 @@ pub fn restore(source: &Path, destination: &Path, p: &OperationalProfile) -> Res
             .ok_or(Error("RESOURCE_LIMIT"))?,
         |stage| {
             for entry in &manifest.payloads {
+                if entry.availability != "AVAILABLE" {
+                    continue;
+                }
                 if let Some((dir, _)) = entry.locator.split_once('/') {
                     stage.directory(dir)?;
                 }
@@ -271,7 +279,19 @@ impl Snapshot<'_> {
                     .ok_or(Error("CORRUPT_STORE"))?;
                 effects.push(effect);
             }
-            let plan = object!({"restoration":identity,"historical_workspace":self.summary_fields()?,"automatic_continuation":"FORBIDDEN","next_action":"EXPLICIT_RECONCILIATION_AND_FRESH_AUTHORIZATION_REQUIRED","continuation_execution":"NOT_IMPLEMENTED","launches":launches,"effects":effects});
+            let raw = self
+                ._root
+                .read("backup-manifest.json", self.profile.limits.bytes)?
+                .ok_or(Error("INCOMPLETE_BACKUP"))?;
+            read_operation::step(&self.connection, raw.len())?;
+            let manifest: Manifest =
+                serde_json::from_value(json::parse(&raw, self.profile.limits)?)
+                    .map_err(|_| Error("INVALID_BACKUP"))?;
+            let losses: Vec<_> = manifest.payloads.into_iter()
+                .filter(|entry| entry.availability == "ERASED")
+                .map(|entry| object!({"digest":entry.digest,"availability":"ERASED","unavailable_capabilities":["PAYLOAD_INSPECTION","REPLAY_USING_THIS_BLOB","REUSE_USING_THIS_BLOB"]}))
+                .collect();
+            let plan = object!({"restoration":identity,"historical_workspace":self.summary_fields()?,"automatic_continuation":"FORBIDDEN","next_action":"EXPLICIT_RECONCILIATION_AND_FRESH_AUTHORIZATION_REQUIRED","continuation_execution":"NOT_IMPLEMENTED","launches":launches,"effects":effects,"payload_capability_losses":losses});
             read_operation::response(self.profile, &plan)?;
             Ok(plan)
         })();

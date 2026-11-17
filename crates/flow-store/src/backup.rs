@@ -252,7 +252,7 @@ pub fn backup(
     backup_with_step(source, destination, profile, |_, _| Ok(()))
 }
 
-fn backup_with_step(
+pub(super) fn backup_with_step(
     source: &Path,
     destination: &Path,
     p: &OperationalProfile,
@@ -358,6 +358,10 @@ fn backup_with_copy_budget(
         };
         for entry in payloads {
             snapshot._guard.verify(&snapshot._root)?;
+            if entry.availability != "AVAILABLE" {
+                manifest.payloads.push(entry);
+                continue;
+            }
             if let Some((directory, _)) = entry.locator.split_once('/') {
                 stage.directory(directory)?;
             }

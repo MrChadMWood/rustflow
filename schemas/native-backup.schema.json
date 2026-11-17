@@ -22,12 +22,14 @@
       "required": ["subject", "role", "locator", "digest", "byte_count", "availability"],
       "properties": {
         "subject": {"type": "string", "maxLength": 256},
-        "role": {"enum": ["native_metadata", "historical_format", "captured_source", "file_result", "diagnostic"]},
+        "role": {"enum": ["native_metadata", "historical_format", "captured_source", "file_result", "diagnostic", "managed_blob"]},
         "locator": {"type": "string"},
         "digest": {"$ref": "#/$defs/digest"},
         "byte_count": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
-        "availability": {"const": "AVAILABLE"}
-      }
+        "availability": {"enum": ["AVAILABLE", "ERASED"]}
+      },
+      "if": {"properties": {"availability": {"const": "ERASED"}}},
+      "then": {"properties": {"role": {"const": "managed_blob"}}}
     },
     "backup_envelope": {
       "type": "object", "additionalProperties": false,

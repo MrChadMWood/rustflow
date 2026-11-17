@@ -32,7 +32,10 @@ fn add(
     p: &OperationalProfile,
 ) -> Result<(), Error> {
     if let Some(existing) = entries.get(&entry.locator) {
-        if existing.digest != entry.digest || existing.byte_count != entry.byte_count {
+        if existing.digest != entry.digest
+            || existing.byte_count != entry.byte_count
+            || existing.availability != entry.availability
+        {
             return Err(Error("CORRUPT_STORE"));
         }
         return Ok(());
@@ -46,11 +49,14 @@ fn add(
 
 pub(in crate::workspace) fn collect(snapshot: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     let operation = snapshot.read_operation()?;
-    let result = collect_inner(snapshot);
+    let result = collect_inner(snapshot, &operation);
     operation.finish(&snapshot.connection, result)
 }
 
-fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
+fn collect_inner(
+    s: &Snapshot<'_>,
+    operation: &read_operation::Operation,
+) -> Result<Vec<Payload>, Error> {
     let c = &s.connection;
     let p = s.profile;
     s._guard.verify(&s._root)?;
@@ -181,6 +187,48 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     publication::verify_backup_roots(c, p, s.cut)?;
 
     let mut entries = BTreeMap::new();
+    for state in retention_state::backup_states(c, p, s.cut)? {
+        // An interrupted deletion is not copied as available even if its old
+        // pathname survives. Recovery belongs only to the original writer.
+        if state.availability == retention_state::BlobAvailability::Deleting {
+            return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
+        }
+        if state.availability == retention_state::BlobAvailability::Erased
+            && !retention::protected(operation, c, p, s.cut, &state.digest)?.is_empty()
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        // Original installation identity applies only to the live source.
+        // Inactive containers retain that testimony, but their copied inodes
+        // are deliberately new and verified by manifest digest/length instead.
+        if state.availability == retention_state::BlobAvailability::AvailableVerified
+            && s._root.database_file_size("historical.sqlite")?.is_none()
+        {
+            let file = payload_file(&s._root, &artifacts::object_name(&state.digest)?)?;
+            if retention_state::FileIdentity::observe(&file)? != state.file {
+                return Err(Error("ARTIFACT_INSTALL_REPLACED"));
+            }
+        }
+        add(
+            &mut entries,
+            Payload {
+                subject: state.digest.clone(),
+                role: "managed_blob".into(),
+                locator: artifacts::object_name(&state.digest)?,
+                digest: state.digest,
+                byte_count: state.file.bytes,
+                availability: if state.availability
+                    == retention_state::BlobAvailability::AvailableVerified
+                {
+                    "AVAILABLE"
+                } else {
+                    "ERASED"
+                }
+                .into(),
+            },
+            p,
+        )?;
+    }
     context_records::verify_backup_registrations(c, p, s.cut)?;
     source_capture::verify_backup_registrations(c, p, s.cut)?;
     each_id(
@@ -282,6 +330,15 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
                 .as_str()
                 .and_then(|s| s.parse::<u64>().ok())
                 .ok_or(Error("CORRUPT_STORE"))?;
+            if retention_state::enabled(c, p)? && !entries.contains_key(&format!("blob-{hash}")) {
+                return Err(Error("ARTIFACT_UNREGISTERED"));
+            }
+            // Producer testimony stays immutable. Current authenticated state
+            // independently determines whether its historical bytes are copied.
+            let availability = entries
+                .get(&format!("blob-{hash}"))
+                .map(|entry| entry.availability.clone())
+                .unwrap_or_else(|| "AVAILABLE".into());
             add(
                 &mut entries,
                 Payload {
@@ -290,7 +347,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
                     locator: format!("blob-{hash}"),
                     digest: digest.into(),
                     byte_count: size,
-                    availability: "AVAILABLE".into(),
+                    availability,
                 },
                 p,
             )

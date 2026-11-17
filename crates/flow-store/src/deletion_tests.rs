@@ -1,6 +1,8 @@
 //! All physical operations use new private fixtures created by this module.
 //! No historical workspace or repository payload is opened or removed.
 use super::*;
+#[path = "backup_retention_tests.rs"]
+mod backup_composition;
 #[path = "retention_composition_tests.rs"]
 mod composition;
 use std::{
@@ -1228,6 +1230,29 @@ fn retention_deletion_process_kill_each_durable_boundary() {
         assert!(!child.wait().unwrap().success());
         let snapshot = Snapshot::open(&path, &p).unwrap();
         let state = snapshot.blob_availability(&digest).unwrap();
+        let output = backup_composition::destination(&path, phase);
+        let before = image(&path, &p);
+        let result = backup::backup(&path, &output, &p);
+        if state["current_availability"] == "DELETING" {
+            assert_eq!(result, Err(Error("UNSUPPORTED_BACKUP_SCOPE")), "{phase}");
+            assert!(!output.exists());
+        } else {
+            result.unwrap();
+            let restored = backup_composition::destination(&path, "kill-restored");
+            restore::restore(&output, &restored, &p).unwrap();
+            assert_eq!(
+                Snapshot::open(&restored, &p)
+                    .unwrap()
+                    .blob_availability(&digest)
+                    .unwrap()["current_availability"],
+                state["current_availability"]
+            );
+        }
+        assert_eq!(image(&path, &p), before);
+        println!(
+            "BACKUP_KILL_PHASE {phase} {} original tables unchanged",
+            state["current_availability"]
+        );
         if phase == "before-intent" {
             assert_eq!(state["current_availability"], "AVAILABLE_VERIFIED");
             assert!(snapshot.inspect_unreferenced_blob(&digest).is_ok());

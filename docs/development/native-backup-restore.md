@@ -49,12 +49,25 @@ opaque application strings are never interpreted as references. Captured compile
 source, module/registry/validator bytes remain in their authentic source captures.
 Optional diagnostics are copied only after their existing native-cut proof.
 
-Every inventoried payload is AVAILABLE and copied with exact digest/length and
-owned-file identity checks. Missing/corrupt/foreign bytes refuse. Historical
-AVAILABLE_VERIFIED testimony is not a claim of present health: the physical copy
-must also succeed. This branch has no retention-erasure decoder; a later retention
-schema must join explicitly rather than silently treating erased bytes as present.
-Uncommitted mutable stages, external resources and unreferenced objects are
+Every AVAILABLE payload is copied with exact digest/length and owned-file identity
+checks. Missing/corrupt/foreign bytes refuse. Managed retention facts and projections
+are independently inventoried at every version, including superseded installations
+and pin/unpin history. The final copied cut selects current availability. All
+currently available managed blobs are included, even when not deletion roots.
+The original source installation identity must match; restored inodes are new and
+are verified by digest/length, not compared with the historical inode.
+
+An ERASED managed entry remains in the manifest with its original digest/size and
+availability ERASED, but has **no payload file**. Its metadata remains inspectable;
+payload inspection, replay and reuse using those bytes are unavailable. Immutable
+producer AVAILABLE_VERIFIED receipts remain unchanged. Protected native references
+cannot be excused by a tombstone: copied-cut root proof must not require erased
+bytes. Captured source/construction exact-byte proofs still require their bytes.
+Current DELETING explicitly refuses UNSUPPORTED_BACKUP_SCOPE, before or after
+unlink; backup neither acquires a writer nor resumes recovery. Unknown retention
+meaning refuses. Installation-only and completed deletion/reinstallation histories
+are not blanket-unsupported. Ordinary portable archives retain their narrower scope.
+Uncommitted mutable stages, external resources and unregistered objects are
 explicitly omitted. Pending capture intention alone is not installation testimony.
 
 ## Format and inactive authority

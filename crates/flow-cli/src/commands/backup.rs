@@ -61,3 +61,22 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         outcomes: command::no_domain_outcomes(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composed_backup_restore_values_do_not_become_global_or_serve_options() {
+        for (operation, source_flag) in [("backup", "--workspace"), ("restore", "--input")] {
+            for value in ["--json", "--startup-observation", "--no-startup-timing", "--bind", "--session-cap-file", "--profile"] {
+                let arguments = [operation, source_flag, value, "--output", value]
+                    .into_iter().map(OsString::from).collect();
+                let parsed = crate::global_args::extract(arguments);
+                assert_eq!((parsed.json, parsed.observation, parsed.no_timing), (0, 0, 0));
+                assert_eq!(super::super::operation(&parsed.args), operation);
+                assert!(matches!(super::super::execute(&parsed.args), Err(Error("PROFILE_REQUIRED"))));
+            }
+        }
+    }
+}
