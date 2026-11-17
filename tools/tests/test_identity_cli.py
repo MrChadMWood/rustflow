@@ -112,6 +112,9 @@ class NativeIdentity(unittest.TestCase):
                     self.assertEqual(binding['adaptation'], 'docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md')
                     original = json.loads(source)
                     successor = json.loads(raw)
+                    self.assertEqual(binding['workflow_expansions_adaptation_version'], 1)
+                    original['content_domains'].insert(
+                        original['content_domains'].index('expansion') + 1, 'discovery')
                     self.assertEqual(successor['content_domains'][:len(original['content_domains'])], original['content_domains'])
                     self.assertEqual(successor['event_domains'], original['event_domains'])
                 elif destination == 'schemas/message-payload-contracts.json':
