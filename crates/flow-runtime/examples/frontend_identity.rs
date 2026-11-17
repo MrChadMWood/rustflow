@@ -18,7 +18,7 @@ fn run() -> Result<Value, Error> {
         let package = SdkPackage::shipped(&profile)?;
         return Ok(object!({"manifest":package.manifest(),"description":package.description()}));
     }
-    if !["normalize", "run"].contains(&args[1].as_str()) {
+    if !["normalize", "run", "semantic-binding"].contains(&args[1].as_str()) {
         return Err(Error("ARGUMENTS"));
     }
     let mut raw = Vec::new();
@@ -27,6 +27,25 @@ fn run() -> Result<Value, Error> {
         .read_to_end(&mut raw)
         .map_err(|_| Error("INPUT_IO"))?;
     let input = json::parse(&raw, profile.limits)?;
+    if args[1] == "semantic-binding" {
+        let source = input["source"].as_str().ok_or(Error("ARGUMENTS"))?;
+        let descriptor = flow_model::prepared_identity::derive(
+            source,
+            &input["interpreter_identity"],
+            profile.limits,
+        )?;
+        if let Some(proposed) = input.get("descriptor") {
+            // This mode is a native boundary control, not worker permission.
+            if proposed["kind"] != flow_model::prepared_identity::KIND {
+                return Err(Error("IMPLEMENTATION_BINDING_MISMATCH"));
+            }
+            flow_model::prepared_identity::verify(source, proposed, profile.limits)?;
+            if let Some(callable) = input.get("callable") {
+                flow_model::prepared_identity::verify_callable(proposed, callable)?;
+            }
+        }
+        return Ok(object!({"descriptor":descriptor}));
+    }
     if args[1] == "run" {
         let mut store = flow_store::Store::open(
             std::path::Path::new(input["workspace"].as_str().ok_or(Error("ARGUMENTS"))?),

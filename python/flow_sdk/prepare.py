@@ -30,6 +30,7 @@ def prepare(
     native_extensions=False,
     _yaml_source=None,
     blueprint_registry=None,
+    semantic_code_binding=False,
 ):
     """Write a retained source closure from explicit modules and hashed wheels.
 
@@ -39,6 +40,8 @@ def prepare(
     Linux/CPython ELF subset; they never enable ambient installed-package lookup.
     """
     output = Path(output)
+    if type(semantic_code_binding) is not bool:
+        raise ValueError("INVALID_SEMANTIC_CODE_BINDING_OPTION")
     if type(native_extensions) is not bool:
         raise ValueError("INVALID_PREPARATION_NATIVE_OPTION")
     if output.exists():
@@ -226,6 +229,7 @@ def prepare(
         (NATIVE_PREFIX if extensions else PREFIX)
         + json.dumps(manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
         + "\n"
+        + ("# rustflow-semantic-module-identity/1\n" if semantic_code_binding else "")
         + (
             Path(entry).read_bytes().decode("utf-8")
             if entry_text is None
@@ -249,6 +253,7 @@ def prepare_yaml(
     native_executable,
     profile,
     candidate_profile=False,
+    semantic_code_binding=False,
     native_extensions=False,
     interpreter=sys.executable,
     uv="uv",
@@ -340,6 +345,7 @@ def prepare_yaml(
         entry_text=entry,
         native_extensions=native_extensions,
         _yaml_source=raw if source_locations else None,
+        semantic_code_binding=semantic_code_binding,
         blueprint_registry=blueprint_registry,
     )
 

@@ -662,24 +662,34 @@ fn verify_outputs_with_identity(
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
     let descriptor = &receipt["implementation_descriptor"];
-    exact_fields(
-        descriptor.as_object().ok_or(Error("CORRUPT_STORE"))?,
-        &["kind", "interpreter_identity", "ast_digest"],
-    )
-    .map_err(|_| Error("CORRUPT_STORE"))?;
-    if !matches!(
-        descriptor["kind"].as_str(),
-        Some("PYTHON_AST_V1" | "PYTHON_PREPARED_AST_V1" | "PYTHON_PREPARED_AST_V2")
-    ) || !descriptor["ast_digest"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("sha256:"))
-        .is_some_and(|s| {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-    {
-        return Err(Error("CORRUPT_STORE"));
+    if descriptor["kind"] == flow_model::prepared_identity::KIND {
+        if !expansion_families::capability(
+            connection,
+            profile,
+            crate::storage_format::PREPARED_MODULE_IDENTITY,
+        )? {
+            return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+        }
+    } else {
+        exact_fields(
+            descriptor.as_object().ok_or(Error("CORRUPT_STORE"))?,
+            &["kind", "interpreter_identity", "ast_digest"],
+        )
+        .map_err(|_| Error("CORRUPT_STORE"))?;
+        if !matches!(
+            descriptor["kind"].as_str(),
+            Some("PYTHON_AST_V1" | "PYTHON_PREPARED_AST_V1" | "PYTHON_PREPARED_AST_V2")
+        ) || !descriptor["ast_digest"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .is_some_and(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
     }
     if identity::content_id(
         "fingerprint",
@@ -741,7 +751,7 @@ fn verify_outputs_with_identity(
     {
         return Err(Error("CORRUPT_STORE"));
     }
-    context_records::read(
+    let source_record = context_records::read(
         connection,
         profile,
         &owner,
@@ -751,6 +761,27 @@ fn verify_outputs_with_identity(
             .ok_or(Error("CORRUPT_STORE"))?,
         context_records::Kind::SourceSnapshot,
     )?;
+    if descriptor["kind"] == flow_model::prepared_identity::KIND {
+        let retained_root = if root.is_none() {
+            Some(read_operation::operation_root(connection)?)
+        } else {
+            None
+        };
+        let root = root
+            .or(retained_root.as_deref())
+            .ok_or(Error("INVALID_READ_OPERATION"))?;
+        let capture = source_capture::read_bytes(
+            root,
+            source_record.into_owned(connection)?,
+            profile,
+            source_capture_budget(profile)?,
+        )?;
+        flow_model::prepared_identity::verify(
+            std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
+            descriptor,
+            profile.limits,
+        )?;
+    }
     let process = &receipt["process_receipt"];
     launch::verify_terminal(connection, profile, process)?;
     if process["launch_id"] != bindings["launch_id"]
@@ -768,6 +799,12 @@ fn verify_outputs_with_identity(
         .as_array()
         .ok_or(Error("CORRUPT_STORE"))?
     {
+        flow_model::prepared_identity::verify_callable(
+            descriptor,
+            &object!({
+                "module":task["implementation"]["module"],"qualname":task["implementation"]["qualname"]
+            }),
+        )?;
         if (task["implementation"]["kind"] != "provider_operation"
             && task["implementation"]["source_identity"] != implementation_value)
             || task["implementation"]["environment_id"] != bindings["environment_id"]
@@ -1082,6 +1119,24 @@ impl Store<'_> {
             publication::cut(&self.connection)?,
             &proposal["definition"]["payload"],
         )?;
+        if proposal["implementation_descriptor"]["kind"] == flow_model::prepared_identity::KIND {
+            if !expansion_families::capability(
+                &self.connection,
+                self.profile,
+                crate::storage_format::PREPARED_MODULE_IDENTITY,
+            )? {
+                return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+            }
+            let root = captures
+                .iter()
+                .find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
+                .ok_or(Error("IMPLEMENTATION_BINDING_MISMATCH"))?;
+            flow_model::prepared_identity::verify(
+                std::str::from_utf8(root.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
+                &proposal["implementation_descriptor"],
+                self.profile.limits,
+            )?;
+        }
         if proposal["definition"]["record_id"]
             != identity::content_id(
                 "definition",

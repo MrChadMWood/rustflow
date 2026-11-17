@@ -43,12 +43,14 @@ pub const INVOCATION_MAPPED_RECOVERY: &str = "workflow-invocation-mapped-recover
 pub const INVOCATION_CANCEL_RECOVERY: &str = "workflow-invocation-cancel-recovery";
 pub const BUILDER_CYCLE_DIAGNOSTIC: &str = "builder-cycle-diagnostic";
 pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
+pub const PREPARED_MODULE_IDENTITY: &str = "prepared-module-identity";
 pub fn manifest() -> Result<Value, Error> {
     // Explicit additive candidate successor. The retained base catalogue bytes
     // and existing workspace genesis/header digests are never rewritten.
     let mut manifest = json::parse(MANIFEST_SOURCE.as_bytes(), limits())?;
     manifest["required_contracts"][BUILDER_CYCLE_DIAGNOSTIC] = serde_json::json!(1);
     manifest["required_contracts"][BLUEPRINT_PROVENANCE] = serde_json::json!(1);
+    manifest["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
     Ok(manifest)
 }
 
@@ -115,6 +117,30 @@ pub fn limits() -> Limits {
         depth: 16,
         nodes: 512,
         integer_digits: 32,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn module_identity_capability_has_exact_version_and_legacy_absence() {
+    let mut legacy = manifest().unwrap();
+    legacy["required_contracts"]
+        .as_object_mut()
+        .unwrap()
+        .remove(PREPARED_MODULE_IDENTITY);
+    validate_manifest(&legacy).unwrap();
+    for version in [
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!("1"),
+        serde_json::json!(2),
+    ] {
+        let mut malformed = legacy.clone();
+        malformed["required_contracts"][PREPARED_MODULE_IDENTITY] = version;
+        assert_eq!(
+            validate_manifest(&malformed),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
     }
 }
 pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
@@ -220,6 +246,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | INVOCATION_CANCEL_RECOVERY
                 | BUILDER_CYCLE_DIAGNOSTIC
                 | BLUEPRINT_PROVENANCE
+                | PREPARED_MODULE_IDENTITY
         ) && !required.contains_key(name)
         {
             continue;

@@ -218,6 +218,8 @@ class FrontendIdentity(unittest.TestCase):
         finally:
             if previous is not None:
                 sys.modules['identity_tasks'] = previous
+        # Native workers must resolve captured modules, not the preparation file.
+        module_path.unlink()
         workspace = root / 'workspace'
         initialized = self.successful([self.flow, 'init', '--workspace', workspace, '--profile', PROFILE,
                          '--candidate-profile', '--intent', 'command:r128:' + 'a' * 32, '--json'])
@@ -242,12 +244,14 @@ class FrontendIdentity(unittest.TestCase):
             path = root / 'workflow.yaml'
             path.write_text(yaml)
             prepare_yaml(path, [('identity_tasks', module_path)], [], source,
-                         native_executable=self.flow, profile=PROFILE, candidate_profile=True,
-                         blueprint_registry=registry)
+                          native_executable=self.flow, profile=PROFILE, candidate_profile=True,
+                          blueprint_registry=registry,
+                          semantic_code_binding=getattr(self, 'semantic_code_binding', True))
         else:
             path = root / 'entry.py'
             path.write_text(entry)
-            prepare(path, [('identity_tasks', module_path)], [], source, blueprint_registry=registry)
+            prepare(path, [('identity_tasks', module_path)], [], source, blueprint_registry=registry,
+                    semantic_code_binding=getattr(self, 'semantic_code_binding', True))
 
     def test_captured_reformat_counterexample_retains_full_ids(self):
         first = self.captured('yaml-original', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
@@ -263,9 +267,75 @@ class FrontendIdentity(unittest.TestCase):
         for name, left, right in (('yaml-order', first, second), ('python-order', python, reordered),
                                   ('python-yaml', python, first), ('callable-layout', python, layout)):
             with self.subTest(equivalence=name):
+                if name != 'callable-layout':
+                    self.assertEqual(left['definition'], right['definition'])
+                    self.assertNotEqual(left['bindings']['source_id'], right['bindings']['source_id'])
+                    self.assertNotEqual(left['source_map']['record_id'], right['source_map']['record_id'])
+                    self.assertEqual(left['implementation_descriptor']['kind'],
+                                     'PYTHON_PREPARED_MODULE_CLOSURE_V1')
                 self.assertEqual(left['definition']['record_id'], right['definition']['record_id'],
                                  'VT-AUT-011 / VT-YAM-008 / D03.2 and D04.3: '
-                                 f'full native records retained at {self.root}')
+                                  f'full native records retained at {self.root}')
+
+    def test_native_semantic_descriptor_forgeries_and_retained_source_changes(self):
+        root = self.root / 'binding'
+        root.mkdir()
+        module = root / 'identity_tasks.py'
+        module.write_bytes(TASKS.read_bytes())
+        entry = root / 'entry.py'
+        entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+        source = root / 'project.rfpy'
+        prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True)
+        request = dict(source=source.read_text(), interpreter_identity='fingerprint:sha256:' + '7' * 64)
+        descriptor = self.successful([self.adapter, 'semantic-binding', PROFILE], json.dumps(request))['descriptor']
+        self.assertEqual(descriptor['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+        callable = dict(module='identity_tasks', qualname='a_seed.__wrapped__')
+        self.successful([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(request, descriptor=descriptor, callable=callable)))
+        variants = []
+        for value in (None, False, True, 0, 2, '1'):
+            changed = copy.deepcopy(descriptor)
+            changed['version'] = value
+            variants.append(changed)
+        for key in ('version', 'closure_digest', 'callables', 'interpreter_identity'):
+            changed = copy.deepcopy(descriptor)
+            del changed[key]
+            variants.append(changed)
+        changed = copy.deepcopy(descriptor)
+        changed['closure_digest'] = 'sha256:' + '0' * 64
+        variants.append(changed)
+        changed = copy.deepcopy(descriptor)
+        changed['callables'] = [dict(module='other', qualname='a_seed.__wrapped__')]
+        variants.append(changed)
+        for changed in variants:
+            with self.subTest(descriptor=changed):
+                result = self.invoke([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(request, descriptor=changed)))
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
+        for altered in (request['source'] + 'a_seed.__wrapped__.__defaults__ = (2,)\n',
+                        request['source'].replace('# rustflow-semantic-module-identity/1', '# legacy')):
+            result = self.invoke([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(request, source=altered, descriptor=descriptor)))
+            self.assertEqual(result.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
+        result = self.invoke([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(request, descriptor=descriptor, callable=dict(module='identity_tasks', qualname='missing.__wrapped__'))))
+        self.assertEqual(result.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
+
+    def test_dynamic_globals_and_default_preparation_keep_legacy_binding(self):
+        entry = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
+        self.semantic_code_binding = False
+        legacy = self.captured('default-legacy', entry=entry)
+        self.assertEqual(legacy['implementation_descriptor']['kind'], 'PYTHON_PREPARED_AST_V1')
+        self.semantic_code_binding = True
+        module = TASKS.read_text().replace('from flow_sdk import task', 'from flow_sdk import task\nshared = [2]').replace('return 2', 'return shared[0]')
+        before = self.captured('global-before', entry=entry, module=module)
+        after = self.captured('global-after', entry='import identity_tasks\nidentity_tasks.shared[0] = 3\n' + entry, module=module)
+        for record in (before, after):
+            self.assertEqual(record['implementation_descriptor']['kind'], 'PYTHON_PREPARED_AST_V1')
+            self.assertEqual(record['construction_status'], 'OPAQUE_NONCACHEABLE')
+        self.assertEqual(before['bindings']['environment_id'], after['bindings']['environment_id'])
+        self.assertNotEqual(before['definition']['record_id'], after['definition']['record_id'])
+        for name, expected in (('global-before', '3'), ('global-after', '4')):
+            data = json.loads((self.root / name / 'native-run.json').read_text())['data']
+            self.assertEqual(data['workflow']['tasks']['c_finish']['outputs']['result']['result']['payload']['value'],
+                             {'tag': 'int', 'decimal': expected})
 
     def test_captured_code_and_input_changes_have_different_id_and_observable_results(self):
         yaml = self.yaml_graph(['a_seed', 'b_extra', 'c_finish'])
