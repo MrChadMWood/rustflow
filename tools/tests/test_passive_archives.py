@@ -46,6 +46,112 @@ def bind_view(manifest, view):
 
 
 class PassiveArchives(unittest.TestCase):
+    def test_control_predecessor_at_each_admission_cut(self):
+        source = self.directory / "control.py"
+        source.write_text("""from flow_sdk import DAG, task
+@task
+def produce():
+    return 7
+@task
+def consume():
+    return 8
+with DAG('control') as workflow:
+    first = produce()
+    second = consume()
+    first >> second
+""")
+        workspace = self.directory / "workspace"
+        common = ["--workspace", workspace, "--profile", PROFILE, "--candidate-profile"]
+        self.assertEqual(
+            self.command("init", *common, "--intent", "command:r128:" + "1" * 32)[0], 0
+        )
+        code, run = self.command(
+            "run",
+            source,
+            *common,
+            "--interpreter",
+            ROOT / ".venv-dev/bin/python",
+            "--trust-project",
+            "--intent",
+            "command:r128:" + "2" * 32,
+        )
+        self.assertEqual(code, 0, run)
+        code, result = self.command(
+            "archive",
+            "export",
+            *common,
+            "--workflow",
+            run["data"]["workflow"]["workflow_id"],
+            "--output",
+            self.directory / "export",
+            "--archive-budget",
+            "development-20261116",
+        )
+        self.assertEqual(code, 0, result)
+        archive = self.directory / "export/archive.lfar"
+        manifest, members = unpack(archive.read_bytes())
+        original = json.loads(members[0])
+        for case in ("positive", "later-parent", "missing-parent", "failed-parent"):
+            view = copy.deepcopy(original)
+            if case == "later-parent":
+                view["tasks"]["consume"]["admission_sequence"] = str(
+                    int(view["initial"]["committed_sequence"]) + 1
+                )
+                view["terminal"]["tasks"] = copy.deepcopy(view["tasks"])
+            elif case == "missing-parent":
+                parent = view["tasks"].pop("produce")
+                for field in ("attempt_id", "segment_id"):
+                    del view["records"][parent[field]]
+                view["terminal"] = None
+                view["capabilities"]["input_completeness"] = "UNKNOWN"
+            elif case == "failed-parent":
+                parent = view["tasks"]["produce"]
+                parent.update(
+                    execution="FAILED",
+                    required_outputs="MISSING",
+                    output_commit="NOT_COMMITTED",
+                    outputs={},
+                )
+                fields = parent["completion_proposal"]["payload"]["entries"]
+                fields["outcome"]["value"] = "FAILED"
+                fields["output_slots"]["items"] = []
+                proposal = json.dumps(
+                    parent["completion_proposal"], sort_keys=True, separators=(",", ":")
+                ).encode()
+                parent["completion_digest"] = (
+                    "sha256:" + hashlib.sha256(proposal).hexdigest()
+                )
+                view["terminal"] = None
+                view["capabilities"]["input_completeness"] = "UNKNOWN"
+            changed = copy.deepcopy(manifest)
+            body = json.dumps(view, sort_keys=True, separators=(",", ":")).encode()
+            changed["members"][0].update(
+                size=str(len(body)), digest="sha256:" + hashlib.sha256(body).hexdigest()
+            )
+            bind_view(changed, view)
+            path = self.directory / f"control-{case}.lfar"
+            path.write_bytes(pack(changed, [body]))
+            code, result = self.command(
+                "archive",
+                "inspect",
+                "--input",
+                path,
+                "--profile",
+                PROFILE,
+                "--candidate-profile",
+                "--archive-budget",
+                "development-20261116",
+                path="/nonexistent",
+            )
+            if case == "positive":
+                self.assertEqual(code, 0, result)
+            else:
+                self.assertEqual(
+                    result["error"]["code"],
+                    "ARCHIVE_TASK_NOT_READY_AT_ADMISSION",
+                    (case, result),
+                )
+
     def test_application_values_are_not_registered_record_references(self):
         source = self.directory / "data-workflow.py"
         source.write_text("""from flow_sdk import DAG, task

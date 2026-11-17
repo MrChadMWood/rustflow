@@ -182,6 +182,7 @@ pub fn write_with_final_check(
     final_check: impl FnOnce() -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let (entry_cap, total_cap) = policy.caps(p)?;
+    let mut meter = Meter::new(p, total_cap)?;
     if members.len() >= p.limit("archive_entries")? {
         return Err(Error("RESOURCE_LIMIT"));
     }
@@ -216,7 +217,13 @@ pub fn write_with_final_check(
         }
         inventory.push(object!({"path":path,"size":size.to_string(),"digest":digest}));
     }
-    validate_view(view, &inventory, p, &mut p.limit("parser_work")?)?;
+    validate_view(
+        view,
+        &inventory,
+        p,
+        &mut p.limit("parser_work")?,
+        meter.deadline,
+    )?;
     let manifest = object!({"schema_version":1,"scope":"ordinary-workflow/1","budget_policy":policy.name(),
         "source_profile_id":p.profile_id,"members":inventory,
         "source_workspace_id":view["workspace"]["workspace_id"],"source_incarnation":view["workspace"]["incarnation"],
@@ -232,7 +239,6 @@ pub fn write_with_final_check(
     if expected > total_cap {
         return Err(Error("RESOURCE_LIMIT"));
     }
-    let mut meter = Meter::new(p, total_cap)?;
     meter.write(&mut output, MAGIC)?;
     meter.write(&mut output, &(manifest.len() as u64).to_be_bytes())?;
     meter.write(&mut output, &manifest)?;
@@ -470,7 +476,7 @@ pub fn read(
     {
         return Err(Error("ARCHIVE_INTEGRITY"));
     }
-    validate_view(&view, entries, p, &mut remaining_work)?;
+    validate_view(&view, entries, p, &mut remaining_work, meter.deadline)?;
     if Instant::now() >= meter.deadline {
         return Err(Error("ARTIFACT_DEADLINE"));
     }
@@ -482,6 +488,7 @@ fn validate_view(
     entries: &[Value],
     p: &OperationalProfile,
     remaining_work: &mut usize,
+    deadline: Instant,
 ) -> Result<(), Error> {
     charge_tree(view, remaining_work)?;
     exact_fields(
@@ -512,34 +519,15 @@ fn validate_view(
     if view["initial"]["command"]["command_id"] != view["workflow_id"] {
         return Err(Error("INVALID_ARCHIVE"));
     }
-    let initial = &view["initial"];
-    flow_model::workflow::validate_request(&initial["command"], p)?;
-    let definition = &initial["construction"]["definition"];
-    flow_model::definition::validate(definition, p.limits)?;
-    flow_model::archive::validate_scope(
-        &initial["command"],
-        definition,
-        initial.get("reuse").is_some_and(|value| !value.is_null()),
-        initial.get("declared_expansions").is_some(),
-    )?;
-    let planned = flow_model::workflow::records(
-        &initial["command"],
-        &initial["construction"],
-        initial["baseline"]
-            .as_str()
-            .ok_or(Error("INVALID_ARCHIVE"))?,
-        initial["records"]["run"]["record_id"]
-            .as_str()
-            .ok_or(Error("INVALID_ARCHIVE"))?,
-        initial["owner_generation"]
-            .as_str()
-            .ok_or(Error("INVALID_ARCHIVE"))?,
-        p,
-    )?;
-    if planned != initial["records"] {
-        return Err(Error("ARCHIVE_INTEGRITY"));
-    }
-    flow_model::archive::validate_portable(view, p)?;
+    flow_model::archive::validate_portable(view, p, &mut |amount| {
+        if Instant::now() >= deadline {
+            return Err(Error("ARTIFACT_DEADLINE"));
+        }
+        *remaining_work = remaining_work
+            .checked_sub(amount)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        Ok(())
+    })?;
     let capabilities = flow_model::archive::capabilities(view)?;
     if view["capabilities"] != capabilities || view["integrity"] != "CHECKSUM_NOT_AUTHENTICITY" {
         return Err(Error("INVALID_ARCHIVE_CAPABILITIES"));

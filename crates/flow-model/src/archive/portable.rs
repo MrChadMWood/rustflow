@@ -110,7 +110,12 @@ fn process(
 
 /// Validate all retained records, receipts and their portable relationships before
 /// deriving labels. Native publication/provenance verification remains the exporter.
-pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
+pub fn validate(
+    view: &Value,
+    p: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    charge(1)?;
     equal(
         &view["capability_reasons"],
         &json!([
@@ -281,13 +286,16 @@ pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
     let definition = &construction["definition"];
     crate::workflow::validate_definition(definition, p)?;
     super::validate_scope(&initial["command"], definition, false, false)?;
-    let expected = crate::workflow::records(
+    let (expected, selected) = crate::workflow::records_and_selection_with_assignments(
         &initial["command"],
         construction,
         text(&initial["baseline"])?,
         text(&initial["records"]["run"]["record_id"])?,
         text(&initial["owner_generation"])?,
         p,
+        charge,
+        None,
+        &mut |_, _| Ok(crate::workflow::UnitResolution::execute()),
     )?;
     equal(&initial["records"], &expected)?;
     let records = view["records"]
@@ -334,7 +342,6 @@ pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
     let commands = initial["task_commands"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
-    let selected = crate::workflow::selected_paths(&initial["command"], definition, p)?;
     if commands.len() != selected.len() || selected.iter().any(|path| !commands.contains_key(*path))
     {
         return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
@@ -347,6 +354,7 @@ pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
         }
     }
     for (id, record) in records {
+        charge(id.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         let domain = text(&record["record_type"])?;
         // Compiled closed record catalog, including nested D03 Result DATA.
         fields(
@@ -483,9 +491,34 @@ pub fn validate(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
     {
-        validate_task(path, task, view, p)?;
+        charge(path.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        validate_task(path, task, view, p, charge)?;
     }
-    validate_terminal(view, p)
+    // A final frontier deliberately trusts supplied completions as resolved.
+    // Instead, each admission sees ONLY already-completed predecessors. The
+    // retained child is absent from that cut, so the existing frontier enforces
+    // both DATA and CONTROL dependencies and its declared trigger semantics.
+    let tasks = view["tasks"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
+    for (path, task) in tasks {
+        charge(1)?;
+        let admission = count(&task["admission_sequence"])?;
+        let mut prior = Vec::new();
+        for (parent, receipt) in tasks {
+            charge(parent.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+            if count(&receipt["committed_sequence"])? < admission {
+                prior.push((parent.as_str(), receipt));
+            }
+        }
+        let frontier = crate::workflow::frontier_for_selected_with_meter(
+            definition, &selected, prior, charge,
+        )?;
+        if !frontier.ready().iter().any(|ready| ready == path) {
+            return Err(Error("ARCHIVE_TASK_NOT_READY_AT_ADMISSION"));
+        }
+    }
+    validate_terminal(view, p, &selected, charge)
 }
 
 fn validate_task(
@@ -493,7 +526,9 @@ fn validate_task(
     task: &Value,
     view: &Value,
     p: &OperationalProfile,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    charge(1)?;
     fields(
         task,
         &[
@@ -656,6 +691,7 @@ fn validate_task(
         return Err(Error("INVALID_ARCHIVE_CUT"));
     }
     for record in crate::runtime_admission::task_records(command, &binding, p)? {
+        charge(1)?;
         equal(&view["records"][text(&record["record_id"])?], &record)?;
     }
     let retained = task["outputs"]
@@ -672,6 +708,7 @@ fn validate_task(
     }
     if succeeded {
         for name in outputs.names() {
+            charge(name.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
             let slot = retained
                 .get(name)
                 .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
@@ -714,6 +751,7 @@ fn validate_task(
         return Err(Error("INVALID_ARCHIVE_SEMANTICS"));
     }
     for (name, stage) in stages {
+        charge(name.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         fields(
             stage,
             &[
@@ -798,6 +836,7 @@ fn validate_task(
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?
     {
+        charge(name.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         fields(input, &["output_name", "producer_command_id", "result_id"])?;
         let edge = &declared["bindings"][name];
         equal(&edge["kind"], &json!("output"))?;
@@ -815,7 +854,13 @@ fn validate_task(
     Ok(())
 }
 
-fn validate_terminal(view: &Value, p: &OperationalProfile) -> Result<(), Error> {
+fn validate_terminal(
+    view: &Value,
+    p: &OperationalProfile,
+    selected: &std::collections::BTreeSet<&str>,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    charge(1)?;
     let terminal = &view["terminal"];
     if terminal.is_null() {
         return Ok(());
@@ -866,13 +911,13 @@ fn validate_terminal(view: &Value, p: &OperationalProfile) -> Result<(), Error> 
     let tasks = view["tasks"]
         .as_object()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
-    let frontier = crate::workflow::frontier_for(
-        &initial["command"],
+    let frontier = crate::workflow::frontier_for_selected_with_meter(
         &initial["construction"]["definition"],
-        tasks,
-        p,
+        selected,
+        tasks.iter().map(|(path, receipt)| (path.as_str(), receipt)),
+        charge,
     )?;
-    let (ready, blocked) = frontier;
+    let (ready, blocked) = frontier.into_parts();
     if !ready.is_empty()
         || tasks.len() + blocked.len()
             != initial["task_commands"]
@@ -888,7 +933,7 @@ fn validate_terminal(view: &Value, p: &OperationalProfile) -> Result<(), Error> 
         tasks,
         p.limits,
         p.limit("parser_work")?,
-        &mut |_| Ok(()),
+        charge,
     )?;
     let success = blocked.is_empty()
         && requested_present

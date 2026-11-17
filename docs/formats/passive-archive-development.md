@@ -113,13 +113,25 @@ refused, not interpreted as arbitrary JSON. Native export proofs remain necessar
 and are not simulated by this portable consistency check. Internally consistent
 replacement testimony is still not authenticated.
 
-Destination creation now retains the parent handle and directory identity across
-open/create failures. Cleanup removes only the inode created by this invocation;
-a failed NOREPLACE install never grants ownership of the final name. Colliding
-objects and substituted directory paths are preserved. When they prevent removing
-the owned empty directory, `ARCHIVE_CLEANUP_INCOMPLETE` reports that cleanup could
-not complete. No recursive deletion is attempted. Gate-injected ENOSPC tests are
-not physical filesystem-exhaustion or process-kill qualification.
+Each retained completion is also checked against the shared pure frontier at its
+admission cut, with only receipts completed strictly before that admission. This
+covers CONTROL as well as DATA dependencies; the final completion map alone cannot
+prove readiness. The validated static selection is reused for these projections.
+
+Composition remains on HOLD. Workflow reconstruction, frontier projections and
+requested-output checks now debit the caller's shared work/deadline callback, but
+this does not yet cover all nested schema, canonicalization and comparison work.
+It is not a complete aggregate validation-budget guarantee.
+
+Destination creation retains the parent handle and observed directory identity
+across open/create failures. A failed NOREPLACE install grants no ownership of the
+final name. The existing tests establish early-failure cleanup and preservation of
+colliders and substitutions visible before identity checks. They do not establish
+atomic ownership across mkdir-to-stat, stat-to-rename or stat-to-unlink/rmdir:
+concurrent substitution in those windows remains an open correctness finding.
+`ARCHIVE_CLEANUP_INCOMPLETE` covers detected incomplete cleanup; another stat cannot
+close the unobserved windows. No recursive deletion is attempted. Gate-injected
+ENOSPC tests are not physical filesystem-exhaustion or process-kill qualification.
 
 Metadata inspection/report regeneration are AVAILABLE after verification.
 Captured source/output payload availability and input completeness are separately

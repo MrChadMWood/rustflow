@@ -762,6 +762,25 @@ pub fn frontier_for_with_meter(
         .map(FrontierSummary::into_parts)
 }
 
+/// Crate-internal ordinary static projection over a selection already returned
+/// by records_and_selection_with_assignments. Callers retain that Definition and
+/// forward their finite invocation meter. This is not admission/store authority.
+pub(crate) fn frontier_for_selected_with_meter<'a>(
+    definition: &'a Value,
+    selected: &BTreeSet<&str>,
+    completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<FrontierSummary, Error> {
+    frontier_inner(
+        definition,
+        completed,
+        Some(SelectedPaths::Tree(selected)),
+        &[],
+        None,
+        charge,
+    )
+}
+
 /// Admit completions once and return their aggregate meaning alongside readiness.
 /// The caller retains Definition validation and authoritative completeness proofs.
 pub fn frontier_summary_for_with_meter(
