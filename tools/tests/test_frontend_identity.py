@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import select
 import shutil
 import subprocess
 import struct
@@ -425,6 +426,83 @@ class FrontendIdentity(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(result.stdout)['receipt']['execution'], 'SUCCEEDED')
+                self.assertIs(json.loads(result.stdout)['replayed'], False)
+
+    def test_real_supervised_proposal_native_store_refuses_identity_forgeries_atomically(self):
+        from store_fixtures import database
+
+        def tables(workspace):
+            with database(f'file:{workspace}/metadata.sqlite?mode=ro', uri=True) as connection:
+                names = [row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
+                return {name: hashlib.sha256(repr(sorted(map(repr, connection.execute(
+                    'SELECT * FROM "' + name.replace('"', '""') + '"').fetchall()))).encode()).hexdigest()
+                        for name in names}
+
+        observations = []
+        for selected in (True, False):
+            root = self.root / ('native-forgery' if selected else 'native-missing-capability')
+            root.mkdir()
+            source, module, entry = root / 'project.rfpy', root / 'identity_tasks.py', root / 'entry.py'
+            module.write_bytes(TASKS.read_bytes())
+            entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+            previous = sys.modules.pop('identity_tasks', None)
+            try:
+                prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True)
+            finally:
+                if previous is not None:
+                    sys.modules['identity_tasks'] = previous
+            module.unlink()
+            workspace = root / 'workspace'
+            if selected:
+                self.successful([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+                    workspace=str(workspace), intent='command:r128:' + 'a' * 32)))
+            else:
+                self.successful([self.flow, 'init', '--workspace', workspace, '--profile', PROFILE,
+                    '--candidate-profile', '--intent', 'command:r128:' + 'a' * 32, '--json'])
+            policy = self.successful([self.build / 'debug/examples/execution_policy',
+                'describe-capture', workspace, PROFILE, 'command:r128:' + '0' * 32, root / 'unused'])
+            request = root / 'request.json'
+            request.write_text(json.dumps(dict(interpreter=sys.executable, source_path=str(source),
+                cwd=str(root), capture_policy_id=policy['record_id'])))
+            mode = 'semantic-identity-controls' if selected else 'semantic-identity-missing-capability'
+            argv = [str(self.build / 'debug/examples/trusted_builder'), mode, str(workspace),
+                    str(PROFILE), str(request), '--trust-project']
+            process = subprocess.Popen(argv, text=True, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                def ready(expected):
+                    self.assertTrue(select.select([process.stdout], [], [], 40)[0], 'missing pause')
+                    line = process.stdout.readline()
+                    self.assertTrue(line, process.stderr.read() if process.poll() is not None else 'empty pause')
+                    value = json.loads(line)
+                    self.assertEqual(value['state'], expected)
+                    return value
+                ready('SEMANTIC_CONTROLS_READY')
+                before = tables(workspace)
+                process.stdin.write('release\n')
+                process.stdin.flush()
+                ready('SEMANTIC_CONTROLS_REFUSED')
+                after = tables(workspace)
+                self.assertEqual(before, after)
+                process.stdin.write('release\n')
+                process.stdin.flush()
+                stdout, stderr = process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 0, stdout + stderr)
+                result = json.loads(stdout)
+                expected = ({'missing-capability': 'UNSUPPORTED_STORE_CONTRACT'} if not selected else {
+                    **{name: 'IMPLEMENTATION_BINDING_MISMATCH' for name in (
+                        'missing-version', 'null-version', 'bool-version', 'unknown-version',
+                        'member', 'manifest', 'unknown-callable', 'alias-callable')},
+                    'mode': 'CORRUPT_STORE', 'interpreter': 'CORRUPT_STORE'})
+                self.assertEqual(result['errors'], expected)
+                observations.append(dict(argv=argv, result=result, before=before, after=after,
+                    claim='Late construction rejection only; real builder setup precedes snapshot'))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        (self.root / 'native-store-identity-controls.json').write_text(json.dumps(observations, indent=2))
 
     def test_captured_code_and_input_changes_have_different_id_and_observable_results(self):
         yaml = self.yaml_graph(['a_seed', 'b_extra', 'c_finish'])
@@ -437,6 +515,53 @@ class FrontendIdentity(unittest.TestCase):
             data = json.loads((self.root / name / 'native-run.json').read_text())['data']
             self.assertEqual(data['workflow']['tasks']['c_finish']['outputs']['result']['result']['payload']['value'],
                              {'tag': 'int', 'decimal': expected})
+
+    def test_source_free_history_requires_exact_capability_without_mutation(self):
+        from store_fixtures import database
+        report = self.captured('history-capability', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
+        root = self.root / 'history-capability'
+        (root / 'project.rfpy').unlink()
+        original = root / 'workspace'
+        self.assertEqual(report['implementation_descriptor']['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+        observations = []
+        for name, version in (('absent', 'remove'), ('null', None), ('bool', True), ('unknown', 2)):
+            clone = self.root / ('history-' + name)
+            shutil.copytree(original, clone)
+            header = clone / 'format.json'
+            prefix, raw = header.read_bytes().split(b'\n', 1)
+            data = json.loads(raw)
+            required = data['record_contracts']['required_contracts']
+            if version == 'remove':
+                del required['prepared-module-identity']
+            else:
+                required['prepared-module-identity'] = version
+            data['record_contracts_digest'] = 'sha256:' + hashlib.sha256(reference.canonical(data['record_contracts'])).hexdigest()
+            header.write_bytes(prefix + b'\n' + reference.canonical(data))
+            # Coherent fixture-only header/genesis alteration, never original
+            # evidence or an upgrade. Other records and captured bytes stay exact.
+            with database(clone / 'metadata.sqlite') as connection:
+                genesis = json.loads(connection.execute('SELECT canonical_body FROM facts WHERE sequence=1').fetchone()[0])
+                genesis['record_contracts'] = data['record_contracts']
+                genesis['record_contracts_digest'] = data['record_contracts_digest']
+                encoded = reference.canonical(genesis)
+                digest = 'sha256:' + hashlib.sha256(encoded).hexdigest()
+                connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=1', (encoded, digest))
+                connection.execute("UPDATE read_projection_versions SET body=?,body_digest=? WHERE projection_name='metadata' AND valid_from=1 AND entity_key=?", (encoded, digest, data['workspace_id']))
+            def image():
+                return {str(path.relative_to(clone)): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in clone.rglob('*') if path.is_file()
+                        and path.name not in ('metadata.sqlite-shm', 'metadata.sqlite-wal')}
+            before = image()
+            result = self.invoke([self.flow, 'inspect', '--workspace', clone, '--profile', PROFILE,
+                '--candidate-profile', '--intent', 'command:r128:' + 'b' * 32, '--json'], passive=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
+            self.assertEqual(before, image())
+            observations.append(dict(case=name, before=before, after=image(), stdout=json.loads(result.stdout)))
+        positive = self.successful([self.flow, 'inspect', '--workspace', original, '--profile', PROFILE,
+            '--candidate-profile', '--intent', 'command:r128:' + 'b' * 32, '--json'], passive=True)
+        self.assertEqual(positive['data'], json.loads((root / 'native-run.json').read_text())['data'])
+        (self.root / 'history-capability-controls.json').write_text(json.dumps(observations, indent=2))
 
     def test_fourway_mixed_blueprint_exact_records_and_validator_provenance(self):
         module = '''from flow_sdk import task
