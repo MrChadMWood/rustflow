@@ -58,7 +58,7 @@ fn default_orphans_refuse_before_namespace_owner_and_unrelated_source() {
             "fact_only" => {
                 // Beyond the genuine header cut: opening absence is physical,
                 // not a historical selector which may hide later contradictions.
-                c.execute("INSERT INTO facts SELECT 3,incarnation,owner_generation,?1,'WORKFLOW_PLAN_SAVED',?2,?3 FROM facts WHERE sequence=1",
+                c.execute("INSERT INTO facts SELECT 3,incarnation,owner_generation,?1,'WORKFLOW_PLAN_SAVED',?2,?3,causal_sequence,wall_utc FROM facts WHERE sequence=1",
                     params![workflow, body, digest]).unwrap();
             }
             "receipt_only" | "receipt_invalid" | "receipt_oversized" => {
