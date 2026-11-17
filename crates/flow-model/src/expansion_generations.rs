@@ -695,6 +695,15 @@ impl GenerationReadiness {
         classified: &[(&'a str, workflow::NonExecutionState)],
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<workflow::FrontierSummary, Error> {
+        self.frontier_fields_with_meter(completed, classified, charge)
+    }
+
+    pub fn frontier_fields_with_meter<'a>(
+        &'a self,
+        completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
+        classified: &[(&'a str, workflow::NonExecutionState)],
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<workflow::FrontierSummary, Error> {
         // Two selected entries alone previously reserved 128 construction units.
         // Reuse that much for the fixed view/iterator/dispatch shell (no heap
         // owner); smaller metadata keeps the real old path, including its errors.
@@ -733,7 +742,7 @@ impl GenerationReadiness {
     // Keeping the old path here lets tests compare fresh dynamic computations.
     fn frontier_with_reconstructed_metadata<'a>(
         &'a self,
-        completed: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        completed: impl IntoIterator<Item = (&'a str, impl Into<crate::json::FieldRead<'a>>)>,
         classified: &[(&'a str, workflow::NonExecutionState)],
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<workflow::FrontierSummary, Error> {

@@ -159,19 +159,19 @@ pub(super) fn derive_with_history(
     for (ordinal, (id, child)) in children {
         let loaded;
         let receipt = if let Some(history) = history {
-            history.completion_ref(c, p, &id)?
+            history.completion_data(c, p, &id)?.map(|data| data.field_read()).transpose()?
         } else {
             loaded = task_completions::read(c, p, &id)?;
-            loaded.as_deref()
+            loaded.as_deref().map(json::FieldRead::Value)
         }
         .ok_or(Error("WORKFLOW_INCOMPLETE"))?;
         // The completion reader authenticates its exact admission, including
         // mandatory mapped allocation membership. Loading that admission again
         // adds no predicate and recursively repeats its immutable dependencies.
-        let completion = receipt["committed_sequence"]
-            .as_str()
-            .and_then(|s| s.parse::<i64>().ok())
-            .ok_or(Error("CORRUPT_STORE"))?;
+        let field = |names: &[&str]| receipt.path(names)?.ok_or(Error("CORRUPT_STORE"));
+        let matches = |names: &[&str], expected: &Value| json::indexed_matches(receipt.path(names)?, expected);
+        let completion = field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?
+            .parse::<i64>().map_err(|_| Error("CORRUPT_STORE"))?;
         let allocation = child["committed_sequence"]
             .as_str()
             .and_then(|s| s.parse::<i64>().ok())
@@ -181,39 +181,38 @@ pub(super) fn derive_with_history(
             .is_none_or(|slot| slot >= completion)
             || completion >= sequence
             || authority.is_some_and(|authority| completion > authority.evidence_cut())
-            || receipt["run_id"] != initial["records"]["run"]["record_id"]
-            || receipt["incarnation"] != initial["incarnation"]
-            || receipt["command"]["arguments"]["workflow_id"] != workflow
-            || receipt["command"]["arguments"]["task_path"] != child["child"]["task"]["path"]
-            || receipt["resources_released"] != true
-            || receipt["shutdown"] != "QUIESCENT"
+            || !matches(&["run_id"], &initial["records"]["run"]["record_id"])?
+            || !matches(&["incarnation"], &initial["incarnation"])?
+            || !matches(&["command", "arguments", "workflow_id"], &object!(workflow))?
+            || !matches(&["command", "arguments", "task_path"], &child["child"]["task"]["path"])?
+            || !matches(&["resources_released"], &Value::Bool(true))?
+            || !matches(&["shutdown"], &object!("QUIESCENT"))?
         {
             return Err(Error("CORRUPT_STORE"));
         }
-        succeeded &= receipt["execution"] == "SUCCEEDED";
-        complete &= receipt["required_outputs"] == "COMPLETE";
+        succeeded &= matches(&["execution"], &object!("SUCCEEDED"))?;
+        complete &= matches(&["required_outputs"], &object!("COMPLETE"))?;
         references.push(object!({"ordinal":ordinal.to_string(),"key":child["child"]["row"]["key"],
-            "command_id":id,"request_digest":receipt["request_digest"],"committed_sequence":receipt["committed_sequence"]}));
+            "command_id":id,"request_digest":field(&["request_digest"])?.text(Error("CORRUPT_STORE"))?,"committed_sequence":field(&["committed_sequence"])?.text(Error("CORRUPT_STORE"))?}));
         for (name, output) in &mut outputs {
-            let slot = receipt["outputs"].get(name);
+            let slot = receipt.path(&["outputs", name])?;
             let presence = match slot {
-                Some(slot) => match slot["presence"].as_str() {
-                    Some("PRESENT") => "PRESENT",
-                    Some("ABSENT") => "ABSENT",
+                Some(slot) => match slot.member("presence")?.ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?.as_ref() {
+                    "PRESENT" => "PRESENT",
+                    "ABSENT" => "ABSENT",
                     _ => return Err(Error("CORRUPT_STORE")),
                 },
                 // Failed worker proposals intentionally contain no output
                 // items. Preserve that non-production, not optional ABSENT or
                 // an explicit null/malformed slot in a successful proposal.
-                None if receipt["execution"] == "FAILED" => "NOT_PRODUCED",
+                None if matches(&["execution"], &object!("FAILED"))? => "NOT_PRODUCED",
                 None => return Err(Error("CORRUPT_STORE")),
             };
             let result = if presence == "PRESENT" {
-                let id = slot.ok_or(Error("CORRUPT_STORE"))?["result"]["record_id"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                flow_model::asset::content_ref(id, "result").map_err(|_| Error("CORRUPT_STORE"))?;
-                Value::String(id.to_owned())
+                let id = slot.ok_or(Error("CORRUPT_STORE"))?.path(&["result", "record_id"])?
+                    .ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+                flow_model::asset::content_ref(&id, "result").map_err(|_| Error("CORRUPT_STORE"))?;
+                Value::String(id.into_owned())
             } else {
                 Value::Null
             };

@@ -5,7 +5,7 @@ pub(in crate::workspace) struct ValidatedHistory {
     origin: read_operation::CohortOrigin,
     workflow: String,
     completions: BTreeMap<String, Option<CompletionEntry>>,
-    tasks: BTreeMap<String, read_operation::ReadValue>,
+    tasks: BTreeMap<String, TaskReceipt>,
     retained: usize,
     evidence_cut: i64,
     children: Vec<String>,
@@ -18,6 +18,37 @@ pub(in crate::workspace) struct ValidatedHistory {
 struct CompletionEntry {
     data: task_completions::CompletionData,
     tree_bytes: usize,
+}
+
+/// Complete immutable receipt DATA. Families already have an owned native
+/// representation; physical completions retain their exact canonical backing.
+#[derive(Clone)]
+pub(in crate::workspace) enum TaskReceipt {
+    Physical(task_completions::CompletionData),
+    Owned(read_operation::ReadValue),
+}
+
+impl TaskReceipt {
+    pub(in crate::workspace) fn read(&self) -> Result<json::FieldRead<'_>, Error> {
+        match self {
+            Self::Physical(data) => data.field_read(),
+            Self::Owned(value) => Ok(json::FieldRead::Value(value)),
+        }
+    }
+
+    pub(in crate::workspace) fn encoded_bytes(&self) -> Result<usize, Error> {
+        match self {
+            Self::Physical(data) => Ok(data.encoded_bytes()),
+            Self::Owned(value) => value.encoded_bytes(),
+        }
+    }
+
+    pub(in crate::workspace) fn owned(&self, c: &Connection) -> Result<read_operation::ReadValue, Error> {
+        match self {
+            Self::Physical(data) => data.shared_read_value(c),
+            Self::Owned(value) => Ok(value.clone()),
+        }
+    }
 }
 
 enum RetainedEntry {
@@ -181,7 +212,8 @@ impl ValidatedHistory {
             .as_object()
             .ok_or(Error("CORRUPT_STORE"))?
         {
-            let physical = history.completion(c, p, id.as_str().ok_or(Error("CORRUPT_STORE"))?)?;
+            let physical = history.completion_data(c, p, id.as_str().ok_or(Error("CORRUPT_STORE"))?)?.cloned();
+            read_operation::step(c, std::mem::size_of::<task_completions::CompletionData>())?;
             let family = if completion_sequences(
                 c,
                 id.as_str().ok_or(Error("CORRUPT_STORE"))?,
@@ -198,19 +230,18 @@ impl ValidatedHistory {
             } else {
                 None
             };
-            let family_owner = family.is_some();
             let receipt = match (physical, family) {
                 (Some(_), Some(_)) => return Err(Error("CORRUPT_STORE")),
-                (Some(receipt), None) | (None, Some(receipt)) => Some(receipt),
+                (Some(receipt), None) => Some(TaskReceipt::Physical(receipt)),
+                (None, Some(receipt)) => Some(TaskReceipt::Owned(receipt)),
                 (None, None) => None,
             };
             if let Some(receipt) = receipt {
                 // Physical task entries share exactly the whole root already
                 // retained above, not a second JSON tree or an enclosing owner.
-                let tree_bytes = if family_owner {
-                    retained_value_bytes(c, p, &receipt, 0)?
-                } else {
-                    0
+                let tree_bytes = match &receipt {
+                    TaskReceipt::Owned(value) => retained_value_bytes(c, p, value, 0)?,
+                    TaskReceipt::Physical(_) => 0,
                 };
                 history.retain(c, p, path, tree_bytes, RetainedEntry::Task)?;
                 history.tasks.insert(path.clone(), receipt);
@@ -281,7 +312,7 @@ impl ValidatedHistory {
             .transpose()
     }
 
-    fn completion_data(
+    pub(in crate::workspace) fn completion_data(
         &self,
         c: &Connection,
         p: &OperationalProfile,
@@ -295,8 +326,12 @@ impl ValidatedHistory {
             .ok_or(Error("CORRUPT_STORE"))
     }
 
-    pub(in crate::workspace) fn tasks(&self) -> &BTreeMap<String, read_operation::ReadValue> {
+    pub(in crate::workspace) fn tasks(&self) -> &BTreeMap<String, TaskReceipt> {
         &self.tasks
+    }
+
+    pub(in crate::workspace) fn task_reads(&self) -> Result<BTreeMap<&str, json::FieldRead<'_>>, Error> {
+        self.tasks.iter().map(|(path, receipt)| Ok((path.as_str(), receipt.read()?))).collect()
     }
     pub(in crate::workspace) fn current_segment(
         &self,
@@ -410,10 +445,10 @@ impl ValidatedHistory {
             c,
             path.len() + std::mem::size_of::<read_operation::ReadValue>(),
         )?;
-        Ok(self.tasks.get(path).cloned())
+        self.tasks.get(path).map(|receipt| receipt.owned(c)).transpose()
     }
-    pub(in crate::workspace) fn into_tasks(self) -> BTreeMap<String, read_operation::ReadValue> {
-        self.tasks
+    pub(in crate::workspace) fn into_tasks(self, c: &Connection) -> Result<BTreeMap<String, read_operation::ReadValue>, Error> {
+        self.tasks.into_iter().map(|(path, receipt)| Ok((path, receipt.owned(c)?))).collect()
     }
 }
 
@@ -446,7 +481,7 @@ impl HistoryDependencies<'_> {
                 self.c,
                 path.len() + std::mem::size_of::<read_operation::ReadValue>(),
             )?;
-            if let Some(receipt) = history.tasks.get(path) {
+            if let Some(TaskReceipt::Owned(receipt)) = history.tasks.get(path) {
                 let sequence = receipt["committed_sequence"]
                     .as_str()
                     .and_then(|s| s.parse::<i64>().ok())
@@ -689,6 +724,7 @@ mod controls {
         let mut families = 0;
         let profile = consumer_profile.as_deref().unwrap_or(&p);
         for (path, task) in history.tasks() {
+            let TaskReceipt::Owned(task) = task else { continue; };
             if task["kind"] == expansion_families::KIND {
                 families += 1;
                 let full = history.task(&c, profile, path).unwrap().unwrap();

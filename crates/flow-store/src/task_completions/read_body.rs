@@ -127,6 +127,13 @@ impl std::fmt::Debug for CompletionData {
 }
 
 impl CompletionData {
+    pub(in crate::workspace) fn field_read(&self) -> Result<json::FieldRead<'_>, Error> {
+        json::CanonicalSlice::new(&self.0.bytes, self.0.limits).map(json::FieldRead::Canonical)
+    }
+
+    pub(in crate::workspace) fn encoded_bytes(&self) -> usize {
+        self.0.bytes.len()
+    }
     pub(in crate::workspace) fn sequence(&self) -> i64 {
         self.0.sequence
     }

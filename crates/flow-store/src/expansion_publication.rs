@@ -1,6 +1,7 @@
 //! Fenced immutable expansion seals. Reservation of template command slots is
 //! not mapped child admission, active resource ownership or launch permission.
 use super::*;
+use std::collections::BTreeMap;
 use flow_model::expansion_seal::{WorkflowExpansionContract, WorkflowExpansionRecord};
 
 /// Operation-local validated data, never allocation or execution authority.
@@ -1985,7 +1986,8 @@ impl SealReader<'_> {
             None
         };
         let loaded = if history.is_none() {
-            Some(workflows::task_views_before(c, p, &initial, evidence_cut)?)
+            Some(workflows::task_views_before(c, p, &initial, evidence_cut)?.into_iter()
+                .map(|(path, value)| (path, workflows::TaskReceipt::Owned(value))).collect::<BTreeMap<_, _>>())
         } else {
             None
         };
@@ -1993,6 +1995,23 @@ impl SealReader<'_> {
             history.tasks()
         } else {
             loaded.as_ref().ok_or(Error("CORRUPT_STORE"))?
+        };
+        let reads = completed.iter().map(|(path, receipt)| Ok((path.as_str(), receipt.read()?)))
+            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        let mut before_birth = Vec::new();
+        for (&path, &receipt) in &reads {
+            if receipt.member("committed_sequence")?.map(|value| value.text(Error("CORRUPT_STORE")))
+                .transpose()?.and_then(|text| text.parse::<i64>().ok()).is_some_and(|sequence| sequence < birth) {
+                before_birth.push((path, receipt));
+            }
+        }
+        let find_producer = |command: &str| -> Result<Option<(&str, json::FieldRead<'_>)>, Error> {
+            for (&path, &receipt) in &reads {
+                if json::indexed_matches(receipt.member("command_id")?, &object!(command))? {
+                    return Ok(Some((path, receipt)));
+                }
+            }
+            Ok(None)
         };
         let mut discoveries = std::collections::BTreeMap::new();
         let mut templates = Vec::new();
@@ -2015,15 +2034,7 @@ impl SealReader<'_> {
                 p,
                 &initial,
                 path,
-                completed
-                    .iter()
-                    .filter(|(_, receipt)| {
-                        receipt["committed_sequence"]
-                            .as_str()
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .is_some_and(|sequence| sequence < birth)
-                    })
-                    .map(|(path, receipt)| (path.as_str(), &**receipt)),
+                before_birth.iter().copied(),
             )?;
             let intent = member["discovery_intent"]
                 .as_str()
@@ -2034,7 +2045,7 @@ impl SealReader<'_> {
                     profile: p,
                     root: self.root,
                 }
-                .read_prepared_with_producer(
+                .read_prepared_with_receipt(
                     intent,
                     {
                         let role = &initial["declared_expansions"]["templates"][path];
@@ -2046,16 +2057,9 @@ impl SealReader<'_> {
                                 .checked_mul(command.map_or(1, |id| id.len() + 1))
                                 .ok_or(Error("RESOURCE_LIMIT"))?,
                         )?;
-                        completed
-                            .values()
-                            .find(|receipt| {
-                                command.is_some_and(|command| receipt["command_id"] == command)
-                            })
-                            .and_then(|receipt| {
-                                completion_origin
-                                    .as_ref()
-                                    .map(|origin| (origin.clone(), receipt.clone()))
-                            })
+                        let found = command.map(find_producer).transpose()?.flatten();
+                        found.and_then(|(path, _)| completion_origin.as_ref()
+                            .map(|origin| (origin.clone(), completed[path].clone())))
                     },
                     Some(&initial),
                 )?
@@ -2098,16 +2102,13 @@ impl SealReader<'_> {
                     )
                     .ok_or(Error("RESOURCE_LIMIT"))?,
             )?;
-            let producer_receipt = completed
-                .values()
-                .find(|receipt| receipt["command_id"] == producer_command)
+            let (_, producer_receipt) = find_producer(producer_command)?
                 .ok_or(Error("CORRUPT_STORE"))?;
-            let producer_path = producer_receipt["command"]["arguments"]["task_path"]
-                .as_str()
-                .ok_or(Error("CORRUPT_STORE"))?;
-            if producer_receipt["command"]["arguments"]["workflow_id"] != workflow
-                || initial["task_commands"].get(producer_path) != Some(&producer["command_id"])
-                || producer_receipt["run_id"] != payload["workflow"]["run_id"]
+            let producer_path = producer_receipt.path(&["command", "arguments", "task_path"])?
+                .ok_or(Error("CORRUPT_STORE"))?.text(Error("CORRUPT_STORE"))?;
+            if !json::indexed_matches(producer_receipt.path(&["command", "arguments", "workflow_id"])?, &object!(workflow))?
+                || initial["task_commands"].get(producer_path.as_ref()) != Some(&producer["command_id"])
+                || !json::indexed_matches(producer_receipt.member("run_id")?, &payload["workflow"]["run_id"])?
             {
                 return Err(Error("CORRUPT_STORE"));
             }
@@ -2134,7 +2135,7 @@ impl SealReader<'_> {
                 return Err(Error("CORRUPT_STORE"));
             }
             let task = admitted_template.task_for(definition, path, p)?;
-            let references = DispatchReferences::parse_with_meter(
+            let references = DispatchReferences::parse_fields_with_meter(
                 task,
                 InvocationReferences {
                     commands: &initial["task_commands"],
@@ -2143,7 +2144,7 @@ impl SealReader<'_> {
                 path,
                 p,
                 completed.len(),
-                |path| completed.get(path).map(|value| &**value),
+                |path| Ok(reads.get(path).copied()),
                 &mut |n| read_operation::step(c, n),
             )?;
             let mut command = object!({"schema_version":1,"command_id":references.command_id,"workspace":initial["command"]["workspace"],"operation":"run","arguments":{"construction_id":initial["command"]["arguments"]["construction_id"],"construction_request_digest":initial["command"]["arguments"]["construction_request_digest"],"task_path":path,"workflow_id":workflow,"input_results":references.input_results()},"profile_id":p.profile_id,"trust_grants":[],"expected_incarnation":initial["command"]["expected_incarnation"]});

@@ -498,17 +498,16 @@ pub(super) fn workflow_reservations_with_history(
         // reservation which the same completion has durably released.
         let loaded;
         if let Some(completion) = if let Some(history) = history {
-            history.completion_ref(connection, profile, id)?
+            history.completion_data(connection, profile, id)?.map(|data| data.field_read()).transpose()?
         } else {
             loaded = task_completions::read(connection, profile, id)?;
-            loaded.as_deref()
+            loaded.as_deref().map(json::FieldRead::Value)
         } {
-            if completion["incarnation"] != workflow["incarnation"]
-                || completion["run_id"] != workflow["records"]["run"]["record_id"]
-                || completion["command"]["arguments"]["workflow_id"]
-                    != workflow["command"]["command_id"]
-                || completion["resources_released"] != true
-                || completion["shutdown"] != "QUIESCENT"
+            if !json::indexed_matches(completion.member("incarnation")?, &workflow["incarnation"])?
+                || !json::indexed_matches(completion.member("run_id")?, &workflow["records"]["run"]["record_id"])?
+                || !json::indexed_matches(completion.path(&["command", "arguments", "workflow_id"])?, &workflow["command"]["command_id"])?
+                || !json::indexed_matches(completion.member("resources_released")?, &Value::Bool(true))?
+                || !json::indexed_matches(completion.member("shutdown")?, &object!("QUIESCENT"))?
             {
                 return Err(Error("CORRUPT_STORE"));
             }

@@ -668,11 +668,10 @@ fn recover(
     } else {
         None
     };
-    let views = history
-        .as_ref()
-        .map(workflows::ValidatedHistory::tasks)
-        .or(legacy_views.as_ref())
-        .ok_or(Error("CORRUPT_STORE"))?;
+    let contains_task = |path: &str| {
+        history.as_ref().is_some_and(|history| history.tasks().contains_key(path))
+            || legacy_views.as_ref().is_some_and(|views| views.contains_key(path))
+    };
     let (_, active) =
         runtime_admissions::workflow_reservations_with_history(c, p, &initial, history.as_ref())?;
     if !active.is_empty() {
@@ -691,7 +690,7 @@ fn recover(
             .ok_or(Error("CORRUPT_STORE"))?
         {
             let path = member["task_path"].as_str().ok_or(Error("CORRUPT_STORE"))?;
-            if views.contains_key(path) {
+            if contains_task(path) {
                 continue;
             }
             let binding = expansion_publication::template_binding(c, p, workflow, path)?;
@@ -758,7 +757,7 @@ fn recover(
         history.check_current(c, p, workflow)?;
     }
     let mut views = match history {
-        Some(history) => history.into_tasks(),
+        Some(history) => history.into_tasks(c)?,
         None => legacy_views.ok_or(Error("CORRUPT_STORE"))?,
     };
     for ((path, _, _), (_, body, bytes)) in bindings.into_iter().zip(&families) {
