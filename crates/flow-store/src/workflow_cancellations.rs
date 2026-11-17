@@ -112,6 +112,13 @@ fn never_admitted(c: &Connection, id: &str) -> Result<bool, Error> {
     if admitted != admitted_fact || completed != completed_fact || (completed && !admitted) {
         return Err(Error("CORRUPT_STORE"));
     }
+    let dispatched: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind='EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1')",
+        [id], |r| r.get(0),
+    ).map_err(db_error)?;
+    if dispatched && !admitted {
+        return Err(Error("CORRUPT_STORE"));
+    }
     Ok(!admitted)
 }
 

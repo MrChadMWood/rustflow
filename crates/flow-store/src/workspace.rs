@@ -138,6 +138,8 @@ mod cleanup;
 mod collection_inputs;
 #[path = "data_inputs.rs"]
 mod data_inputs;
+#[path = "effects.rs"]
+mod effects;
 #[path = "file_outputs.rs"]
 mod file_outputs;
 #[path = "invocation_budgets.rs"]

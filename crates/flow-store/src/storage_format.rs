@@ -5,6 +5,8 @@ use serde_json::Value;
 #[path = "m7_compatibility_tests.rs"]
 mod m7_compatibility_tests;
 pub const HEADER_MAGIC: &[u8; 5] = b"lf/2\n";
+pub const EXTERNAL_EFFECTS: &str = "external-effect-intents";
+pub const EFFECT_RECONCILIATION_PUBLICATION: &str = "external-effect-reconciliation-publication";
 pub const MANIFEST_SOURCE: &str = include_str!("../../../contracts/storage-contracts-v1.json");
 pub const UNSTARTED_CANCEL: &str = "workflow-unstarted-cancel";
 pub const CANCEL_OUTCOME: &str = "workflow-cancel-outcome";
@@ -97,6 +99,8 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.
     supported["required_contracts"][EXPANSION_CHILDREN] = serde_json::json!(1);
+    supported["required_contracts"][EXTERNAL_EFFECTS] = serde_json::json!(1);
+    supported["required_contracts"][EFFECT_RECONCILIATION_PUBLICATION] = serde_json::json!(1);
     supported["required_contracts"][EXPANSION_FAMILIES] = serde_json::json!(1);
     supported["required_contracts"][FINALIZATION_RECOVERY] = serde_json::json!(1);
     supported["required_contracts"][CLOSED_FINALIZATION_RECOVERY] = serde_json::json!(1);
@@ -141,6 +145,8 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         if matches!(
             name.as_str(),
             UNSTARTED_CANCEL
+                | EXTERNAL_EFFECTS
+                | EFFECT_RECONCILIATION_PUBLICATION
                 | CANCEL_OUTCOME
                 | KEYED_DISCOVERY
                 | EXPANSION_SEAL
@@ -230,6 +236,13 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     if required.contains_key(TASK_RETAINED_PUBLICATION)
         && (required.get(TASK_PROPOSAL_RETENTION) != Some(&serde_json::json!(1))
             || required.get(CLOSED_FINALIZATION_RECOVERY) != Some(&serde_json::json!(1)))
+    {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    if required.contains_key(EFFECT_RECONCILIATION_PUBLICATION)
+        && [EXTERNAL_EFFECTS, TASK_RETAINED_PUBLICATION]
+            .iter()
+            .any(|name| required.get(*name) != Some(&serde_json::json!(1)))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
@@ -565,6 +578,38 @@ mod tests {
             candidate["required_contracts"][dependency] = serde_json::json!(1);
             validate_manifest(&candidate).unwrap();
         }
+        assert!(
+            manifest().unwrap()["required_contracts"]
+                .get(EFFECT_RECONCILIATION_PUBLICATION)
+                .is_none()
+        );
+        candidate["required_contracts"][EFFECT_RECONCILIATION_PUBLICATION] = serde_json::json!(1);
+        assert_eq!(
+            validate_manifest(&candidate),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+        candidate["required_contracts"][EXTERNAL_EFFECTS] = serde_json::json!(1);
+        validate_manifest(&candidate).unwrap();
+        candidate["required_contracts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(TASK_RETAINED_PUBLICATION);
+        assert_eq!(
+            validate_manifest(&candidate),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+        candidate["required_contracts"][TASK_RETAINED_PUBLICATION] = serde_json::json!(1);
+        for unsupported in [serde_json::json!(2), serde_json::json!(false), Value::Null] {
+            candidate["required_contracts"][EFFECT_RECONCILIATION_PUBLICATION] = unsupported;
+            assert_eq!(
+                validate_manifest(&candidate),
+                Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+            );
+        }
+        candidate["required_contracts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(EFFECT_RECONCILIATION_PUBLICATION);
         candidate["required_contracts"][TASK_RETAINED_PUBLICATION] = serde_json::json!(2);
         assert_eq!(
             validate_manifest(&candidate),

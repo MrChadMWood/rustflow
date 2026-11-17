@@ -448,6 +448,7 @@ pub(super) fn on_permission(
     {
         return Err(Error("CHANNEL_BINDING_MISMATCH"));
     }
+    effects::check_permission(connection, profile, &admission)?;
     for name in flow_model::task_output::file_names(&admission["context"]["declared_outputs"])? {
         // Permission needs the durable registration; actual root/entry identity
         // is rechecked by prepare_inputs before the typed execution grant.

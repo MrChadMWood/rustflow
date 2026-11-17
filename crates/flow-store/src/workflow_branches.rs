@@ -133,6 +133,10 @@ pub(super) fn validate_completion_absence(
     id: &str,
 ) -> Result<(), Error> {
     read_operation::step(c, 1)?;
+    // Inventory-only readers must authenticate enrollment independently of
+    // completion presence. Unresolved effects remain absent completions, not
+    // evidence that a task was never dispatched.
+    effects::read(c, p, id, publication::cut(c)?)?;
     let present: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind=?2) OR EXISTS(SELECT 1 FROM intents WHERE intent_id=?1 AND operation=?3)",
         params![id, SKIPPED, SKIP], |row| row.get(0),
@@ -151,7 +155,7 @@ pub(super) fn validate_completion_absence(
 
 fn never_admitted(c: &Connection, id: &str) -> Result<(), Error> {
     let occupied: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM task_completions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind IN ('TASK_ADMITTED','TASK_COMPLETED'))",
+        "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM task_completions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind IN ('TASK_ADMITTED','TASK_COMPLETED','EXTERNAL_EFFECT_DISPATCH_POSSIBLE_V1'))",
         [id], |r| r.get(0)).map_err(db_error)?;
     if occupied {
         return Err(Error("TASK_ALREADY_ADMITTED"));

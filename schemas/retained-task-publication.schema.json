@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "kind": {"const": "TASK_RETAINED_PROPOSAL_PUBLISHED"},
-    "mode": {"const": "FINALIZATION_ONLY:1"},
+    "mode": {"enum": ["FINALIZATION_ONLY:1", "FINALIZATION_AFTER_EFFECT_RECONCILIATION:1"]},
     "workflow_id": {"$ref": "#/$defs/Command"},
     "workflow_request_digest": {"$ref": "#/$defs/Digest"},
     "command_id": {"$ref": "#/$defs/Command"},

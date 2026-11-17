@@ -67,6 +67,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
     }
     if ![
         "build",
+        "build-trusted-results",
         "before-permission",
         "before-compile",
         "before-construction-commit",
@@ -90,7 +91,10 @@ fn run(args: &[String]) -> Result<Value, Error> {
     let text = |field: &str| input[field].as_str().ok_or(Error("ARGUMENTS"));
     let mut store = Store::open(Path::new(&args[2]), &profile)?;
     let construction_intent = "command:r128:77777777777777777777777777777777";
-    let command = object!({"operation":"trusted_builder","arguments":input,"profile_id":profile.profile_id,"trust_project":true});
+    let mut command = object!({"operation":"trusted_builder","arguments":input,"profile_id":profile.profile_id,"trust_project":true});
+    if args[1] == "build-trusted-results" {
+        command["arguments"]["result_reporting"] = "TRUSTED_PYTHON_V1".into();
+    }
     if let Some(receipt) = store.construction_outcome(construction_intent, &command)? {
         return Ok(
             object!({"definition":receipt["definition"],"source_map":receipt["source_map"],
