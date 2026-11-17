@@ -55,6 +55,27 @@ and new generations and evidence cut. This role is recorded even when repeated
 reconciliation adds no observation. A generic owner acquisition is insufficient;
 older unmarked acquisitions are not retroactively granted this role.
 
+Both the scoped observer-owner writer and this new publication mode require
+`external-effect-reconciliation-publication:1` in the workspace's **required**
+contracts. Its dependencies are `external-effect-intents:1` and
+`workflow-retained-task-publication:1`, including their existing transitive
+dependencies. It is recognized but absent from default initialization. Unknown
+versions and missing dependencies reject at entry. There is no manifest rewrite,
+automatic migration or inference of this authority from an optional declaration.
+
+An old-capability workspace retains generic cold reconciliation: it may acquire
+an ordinary OWNER_ACQUIRED and append/replay the existing scoped observation,
+but emits no observer-role fact. Such an acquisition remains ineligible for the
+new publication lane. New-mode derivation and historical reading require the new
+capability, and effects readers reject undeclared scoped owner-role facts instead
+of silently treating them as legacy history. Older binaries supporting both old
+capabilities reject the new required capability before passive or mutation entry.
+
+Earlier unfenced experimental stores containing these new role/mode records are
+not silently upgraded: the new reader refuses their undeclared semantics. Their
+retained evidence stays intact; this change supplies no migration or fabricated
+owner-role repair.
+
 Historical publication validation reconstructs this same chain at its recorded
 cut. Observer generations never become producer or execution-segment authority.
 Only UNKNOWN/terminal observations for the retained task may intervene; unrelated
@@ -63,8 +84,8 @@ transaction fence and acquires the next monotonic generation atomically with the
 original proposal's completion. Newly received resolution may authorize a **new**
 completion; it cannot validate a completion committed before that resolution.
 
-This extension remains under the unshipped effects and retained-publication
-contracts and requires independent review; no public capability is activated.
+This extension remains under its unshipped required semantic capability and
+requires independent review; no public capability is activated.
 
 The existing terminal-only workflow lane may consume the completed publication
 as a **metadata predecessor**, authenticated through the full recovered receipt.

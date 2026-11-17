@@ -180,6 +180,9 @@ impl Authority {
             return Err(Error("CORRUPT_STORE"));
         }
         let body = file_outputs::read_fact(c, p, sequence, KIND, workflow)?;
+        if body["mode"] == "FINALIZATION_AFTER_EFFECT_RECONCILIATION:1" {
+            effects::recovery::require(c, p)?;
+        }
         let id = body["command_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
         let retained = task_proposals::load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
         let cut = number(&body["evidence_cut"])?;

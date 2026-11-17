@@ -44,7 +44,7 @@ class NativeControls(unittest.TestCase):
         self.service_port = json.loads(process.stdout.readline())["port"]
         return self.service_port
 
-    def construct(self, operations, *, private=False, retained=False, trusted=True):
+    def construct(self, operations, *, private=False, retained=False, trusted=True, reconciliation_publication=True):
         self.enable_effects()
         self.token = "fixture-private-" + uuid.uuid4().hex if private else None
         port = self.service(self.token)
@@ -94,8 +94,28 @@ with DAG('native_effect_controls') as workflow:
         if retained:
             command["arguments"]["invocation_policy"] = {"version": 2, "clock_kind": "LINUX_BOOTTIME_TIME_NAMESPACE_CS:2", "maximum_segments": "3", "overall_deadline_ms": "30000", "segment_deadline_ms": "10000", "recovery": "QUIESCENT_NEVER_ADMITTED:1"}
             file_fixtures.FileWorkflow.enable_keyed_capabilities(self, family=True, recovery=True, closed_finalization=True, invocation_budget=True, invocation_execution=True, invocation_recovery=True, task_unknown=True, proposal_retention=True, retained_publication=True)
+            if reconciliation_publication:
+                self.reconciliation_publication_capability(True)
         self.source.unlink()
         return self.input_value
+
+    def reconciliation_publication_capability(self, enabled):
+        # Disposable candidate/corruption fixtures only, never a product migration.
+        path = self.workspace / "format.json"
+        header = json.loads(path.read_bytes()[5:])
+        required = header["record_contracts"]["required_contracts"]
+        if enabled:
+            required["external-effect-reconciliation-publication"] = 1
+        else:
+            required.pop("external-effect-reconciliation-publication", None)
+        header["record_contracts_digest"] = "sha256:" + hashlib.sha256(fixtures.encode(header["record_contracts"])).hexdigest()
+        with database(self.workspace / "metadata.sqlite") as connection:
+            genesis = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE sequence=1").fetchone()[0])
+            genesis["record_contracts"] = header["record_contracts"]
+            genesis["record_contracts_digest"] = header["record_contracts_digest"]
+            raw = fixtures.encode(genesis)
+            connection.execute("UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=1", (raw, "sha256:" + hashlib.sha256(raw).hexdigest()))
+        path.write_bytes(b"lf/2\n" + fixtures.encode(header))
 
     def args(self, mode, value=None):
         path = self.root / ("input-" + uuid.uuid4().hex + ".json")

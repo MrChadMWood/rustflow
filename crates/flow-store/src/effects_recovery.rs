@@ -3,6 +3,40 @@ use super::*;
 
 const OWNER_KIND: &str = "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1";
 
+pub(in crate::workspace) fn enabled(c: &Connection, p: &OperationalProfile) -> Result<bool, Error> {
+    expansion_families::capability(
+        c,
+        p,
+        crate::storage_format::EFFECT_RECONCILIATION_PUBLICATION,
+    )
+}
+
+pub(in crate::workspace) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
+    if !enabled(c, p)? {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+// An old manifest permits the old decoder, not ignoring undeclared new facts.
+pub(super) fn require_declared_roles(
+    c: &Connection,
+    p: &OperationalProfile,
+    command: &str,
+) -> Result<(), Error> {
+    let present: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM facts WHERE kind=?1 AND entity_id=?2)",
+            params![OWNER_KIND, command],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    if present {
+        require(c, p)?;
+    }
+    Ok(())
+}
+
 fn owner_projection(
     c: &Connection,
     p: &OperationalProfile,
@@ -89,6 +123,7 @@ fn acquire_observer(
     p: &OperationalProfile,
     view: &Value,
 ) -> Result<OwnerStamp, Error> {
+    require(c, p)?;
     owner.verify(root)?;
     let prior = stamp(c)?;
     let cut = publication::cut(c)?;
@@ -148,6 +183,7 @@ pub(in crate::workspace) fn publication_predecessor(
     retained: &Value,
     cut: i64,
 ) -> Result<i64, Error> {
+    require(c, p)?;
     let command = retained["command_id"]
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
@@ -305,7 +341,13 @@ impl Store<'_> {
         // Acquiring a generation is its own native owner event, as in Store::open.
         // A failed observation may retain that event, but never alters a run
         // budget, admission, launch, reservation or completion.
-        let current = acquire_observer(&root, &owner, &mut connection, profile, &view)?;
+        let current = if enabled(&connection, profile)? {
+            acquire_observer(&root, &owner, &mut connection, profile, &view)?
+        } else {
+            // Preserve legacy effects:1 semantics. This generic acquisition is
+            // deliberately not eligible for the new retained-publication lane.
+            acquire_generation(&root, &owner, &mut connection, profile)?
+        };
         let mut observer = Store {
             connection,
             _guard: guard,

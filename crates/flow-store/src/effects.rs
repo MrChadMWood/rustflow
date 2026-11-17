@@ -198,6 +198,7 @@ pub(super) fn read(
     if !identity::is_event_id("command", command) {
         return Err(Error("INVALID_COMMAND_INTENT"));
     }
+    recovery::require_declared_roles(c, p, command)?;
     let Some(approval) = event(c, p, command, APPROVED, cut)? else {
         if event(c, p, command, DISPATCH, cut)?.is_some()
             || event(c, p, command, OBSERVED, cut)?.is_some()
