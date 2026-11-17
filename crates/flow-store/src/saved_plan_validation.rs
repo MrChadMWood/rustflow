@@ -274,7 +274,15 @@ pub(super) fn verify_backup(c: &Connection, p: &OperationalProfile, cut: i64) ->
             generation,
         };
         let original = constructions::read(c, p, &entity)?.ok_or(Error("CORRUPT_STORE"))?;
-        validate_at(c, p, &original, &owner, sequence)?;
+        validate_at(c, p, &original, &owner, sequence).map_err(|error| match error {
+            // This is persisted native history, not a caller resubmitting a
+            // different request. A stored receipt/request disagreement is
+            // corruption; keep the public writer's collision meaning unchanged.
+            Error(
+                "INTENT_COLLISION" | "STALE_PLAN" | "STALE_BLUEPRINT_VALIDATION_AUTHORIZATION",
+            ) => Error("CORRUPT_STORE"),
+            other => other,
+        })?;
         // Every physical receipt/projection in this lane must belong to this
         // exact fact, not borrow a neighbor's validated sequence.
         let extra: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM intents WHERE operation='validate_saved_plan' AND committed_sequence=?1 AND intent_id!=?2) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from=?1 AND CASE WHEN length(body)<={limit} THEN CASE WHEN json_valid(CAST(body AS TEXT)) THEN json_type(CAST(body AS TEXT),'$.validation_construction_id') IS NOT NULL ELSE projection_name='metadata' END ELSE projection_name='metadata' END AND entity_key!=?2)", limit=p.limits.bytes),
