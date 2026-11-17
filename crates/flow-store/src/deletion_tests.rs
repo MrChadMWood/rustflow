@@ -35,9 +35,9 @@ fn fresh_selected(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/opencode"))
         .join(format!(
-        "retention-fixture-{}",
-        event_id("command").unwrap()
-    ));
+            "retention-fixture-{}",
+            event_id("command").unwrap()
+        ));
     let mut init = Initializer::prepare(&path, &event_id("command").unwrap(), p).unwrap();
     if successor {
         // Fresh initialization only: never amend an existing workspace header.
