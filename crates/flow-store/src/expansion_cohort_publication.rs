@@ -6,11 +6,38 @@ use super::*;
 /// Value; the legacy variant is selected only when raw storage is more costly.
 #[derive(Clone)]
 pub(in crate::workspace) enum Membership {
-    Raw(std::sync::Arc<expansion_children::AllocationReceipt>, usize),
+    Raw(
+        std::sync::Arc<expansion_children::AllocationReceipt>,
+        std::sync::Arc<std::sync::OnceLock<read_operation::ReadValue>>,
+    ),
     Legacy(Box<read_operation::ReadValue>),
 }
 
 impl Membership {
+    // Compatibility DATA for an actual tree consumer, shared by this exact raw
+    // owner only. Callers have checked the context's profile/origin or are inside
+    // its original prefix validation. This cell never stores validation results,
+    // absence or authority, and is discarded with the operation's cohort.
+    fn owned_data(
+        &self,
+        c: &Connection,
+        p: &OperationalProfile,
+    ) -> Result<read_operation::ReadValue, Error> {
+        match self {
+            Self::Legacy(value) => Ok((**value).clone()),
+            Self::Raw(raw, data) => {
+                if let Some(value) = data.get() {
+                    return Ok(value.clone());
+                }
+                read_operation::step(c, 0)?;
+                let value = raw.to_value(p)?;
+                read_operation::step(c, 0)?;
+                let _ = data.set(value);
+                data.get().cloned().ok_or(Error("CORRUPT_STORE"))
+            }
+        }
+    }
+
     fn string(&self, index: usize) -> Result<std::borrow::Cow<'_, str>, Error> {
         const FIELDS: [&str; 9] = [
             "workflow_id",
@@ -76,6 +103,10 @@ mod routing_context_independent_tests;
 #[cfg(test)]
 #[path = "cohort_scope_author_tests.rs"]
 mod cohort_scope_author_tests;
+
+#[cfg(test)]
+#[path = "history_raw_membership_tests.rs"]
+mod history_raw_membership_tests;
 
 pub(super) const SLOT_OPERATION: &str = "reserve_workflow_expansion_cohort_template";
 pub(super) const SLOT_KIND: &str = "WORKFLOW_EXPANSION_COHORT_TEMPLATE_RESERVED";
@@ -834,7 +865,7 @@ pub(in crate::workspace) struct CohortContext {
     children: Vec<read_operation::ReadValue>,
     // Complete current allocation membership, not candidate or physical proof.
     // Distinct from `children`, which contains only candidate-checked ancestors.
-    memberships: Option<std::sync::Arc<Vec<read_operation::ReadValue>>>,
+    memberships: Option<std::sync::Arc<Vec<Membership>>>,
     candidates: Vec<std::sync::Arc<NativeCandidate>>,
     histories: Vec<std::sync::Arc<workflows::ValidatedHistory>>,
     // At most the last static foreign initial already authenticated by the
@@ -1189,11 +1220,11 @@ pub(in crate::workspace) fn contextual_membership(
                     .checked_add(1)
                     .ok_or(Error("RESOURCE_LIMIT"))?,
             )?;
-            if child["child"]["command_id"] == command {
+            if child.command()?.as_ref() == command {
                 read_operation::step(c, std::mem::size_of::<read_operation::ReadValue>())?;
-                // Historical membership shares an explicitly admitted data
-                // owner. It is not a candidate proof and never reparses here.
-                return Ok(Some(child.clone()));
+                // Only an actual owned-data consumer hydrates this membership.
+                // The complete compatibility heap was admitted at retention.
+                return child.owned_data(c, p).map(Some);
             }
         }
     }
@@ -1218,7 +1249,13 @@ pub(in crate::workspace) fn with_memberships<T>(
     let Some(members) = &context.memberships else {
         return Ok(None);
     };
-    let result = consume(members)?;
+    // Preserve the legacy owned-slice API. Native history inventory uses the
+    // raw callback below and does not cross this compatibility boundary.
+    let members = members
+        .iter()
+        .map(|member| member.owned_data(c, p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = consume(&members)?;
     context.origin.check_profile(c, p)?;
     Ok(Some(result))
 }
@@ -1237,6 +1274,29 @@ pub(in crate::workspace) fn checked_allocation_static(
 }
 
 impl CohortContext {
+    pub(in crate::workspace) fn with_membership_commands<T>(
+        c: &Connection,
+        p: &OperationalProfile,
+        initial: &WorkflowInitialView,
+        consume: impl FnOnce(&[Membership]) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        let workflow = initial["command"]["command_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let Some(context) = context(c, p, workflow)? else {
+            return Ok(None);
+        };
+        if &context.initial != initial {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let Some(members) = &context.memberships else {
+            return Ok(None);
+        };
+        let result = consume(members)?;
+        context.origin.check_profile(c, p)?;
+        Ok(Some(result))
+    }
+
     /// Borrow the same positive whole allocation only after the original complete
     /// Definition, workflow, origin and allocation comparisons. No negative proof
     /// or publication/permission authority escapes this immediate consumer.
@@ -2683,7 +2743,7 @@ fn make_context_with_history(
     initial: &WorkflowInitialView,
     evidence: ContextEvidence<'_>,
     histories: &[std::sync::Arc<workflows::ValidatedHistory>],
-    memberships: Option<&std::sync::Arc<Vec<read_operation::ReadValue>>>,
+    memberships: Option<&std::sync::Arc<Vec<Membership>>>,
     foreign_initial: Option<WorkflowInitialView>,
 ) -> Result<std::sync::Arc<CohortContext>, Error> {
     let ContextEvidence {
@@ -2947,6 +3007,12 @@ fn validate_bound_prefix_with_pure(
         let raw_bytes = receipt
             .retained_bytes()?
             .checked_add(receipt.compatibility_bytes()?)
+            .and_then(|n| {
+                n.checked_add(
+                    std::mem::size_of::<std::sync::OnceLock<read_operation::ReadValue>>()
+                        + 2 * std::mem::size_of::<usize>(),
+                )
+            })
             .ok_or(Error("RESOURCE_LIMIT"))?;
         let mut receipt = Some(receipt);
         let (legacy, body_memory) = if raw_bytes
@@ -3000,7 +3066,7 @@ fn validate_bound_prefix_with_pure(
             Some(value) => Membership::Legacy(Box::new(value)),
             None => Membership::Raw(
                 std::sync::Arc::new(receipt.ok_or(Error("CORRUPT_STORE"))?),
-                memberships.len(),
+                std::sync::Arc::new(std::sync::OnceLock::new()),
             ),
         };
         #[cfg(test)]
@@ -3027,21 +3093,10 @@ fn validate_bound_prefix_with_pure(
         probe.allocation_namespace_work += namespace_before - read_operation::remaining_work(c);
         counter.set(probe);
     });
-    // Existing historical consumers require Value data before candidate proof.
-    // Prepare exactly one shared owner after namespace admission, using the
-    // compatibility heap component and node/text work admitted at retention.
-    // No lookup reparses it, and a later checked transition reuses this owner.
-    let mut prepared_memberships = Vec::with_capacity(memberships.len());
-    for member in memberships {
-        read_operation::step(c, 0)?;
-        let value = match member {
-            Membership::Raw(raw, _) => raw.to_value(p)?,
-            Membership::Legacy(value) => *value,
-        };
-        read_operation::step(c, 0)?;
-        prepared_memberships.push(value);
-    }
-    let memberships = std::sync::Arc::new(prepared_memberships);
+    // History inventory needs command IDs, not whole allocation trees. Keep the
+    // authenticated raw backing through that consumer. The existing reservation
+    // still covers one shared compatibility tree for each eventual owned return.
+    let memberships = std::sync::Arc::new(memberships);
     // Only the existing membership map is shared between the representation
     // selector and the observer. No candidate/authority index is retained.
     let retained = std::cell::RefCell::new(retained);
@@ -3141,7 +3196,7 @@ fn validate_bound_prefix_with_pure(
                                 )?;
                                 (**value).clone()
                             }
-                            Membership::Raw(raw, membership_index) => {
+                            Membership::Raw(raw, _) => {
                                 // Retain the original whole-encoded-body work
                                 // gate before any native candidate comparison.
                                 read_operation::step(c, raw.encoded_bytes())?;
@@ -3165,14 +3220,10 @@ fn validate_bound_prefix_with_pure(
                                 {
                                     return Err(Error("CORRUPT_STORE"));
                                 }
-                                // The shared historical owner is data until this
-                                // comparison succeeds. Reuse it, not another parse.
-                                // The ordinal is captured before insertion and
-                                // preparation preserves that order. No second
-                                // command index or charged linear search.
-                                let prepared = memberships
-                                    .get(*membership_index)
-                                    .ok_or(Error("CORRUPT_STORE"))?;
+                                // Checked allocation consumers require owned DATA.
+                                // Reuse a history consumer's exact owner if it was
+                                // needed, otherwise hydrate only after comparison.
+                                let prepared = child.owned_data(c, p)?;
                                 if !std::ptr::eq(
                                     prepared.allocation_encoding()?,
                                     raw.allocation_encoding(),
@@ -3184,7 +3235,7 @@ fn validate_bound_prefix_with_pure(
                                 ) {
                                     return Err(Error("CORRUPT_STORE"));
                                 }
-                                prepared.clone()
+                                prepared
                             }
                         };
                         allocation = Some(checked_child.clone());
