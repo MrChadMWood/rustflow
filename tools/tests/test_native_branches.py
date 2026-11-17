@@ -323,6 +323,75 @@ with DAG('collision') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_BRANCH_TASK_SKIPPED'").fetchone()[0], 1)
         self.passed = True
 
+    def test_keyed_expansion_composition_is_explicitly_unsupported(self):
+        from test_declared_expansion import DeclaredExpansion
+
+        DeclaredExpansion.enable_declared(self)
+        self.construct(source="""from flow_sdk import DAG, task, TaskContext
+@task(branch=True)
+def select(): return 'rows'
+@task(codec='file', max_bytes=4096)
+def rows(*, context: TaskContext): raise AssertionError('unsupported graph')
+@task
+def child(item): raise AssertionError('unsupported graph')
+with DAG('mapped_branch') as workflow:
+    selector, producer, template = select(), rows(), child(None)
+    selector >> producer
+    workflow.keyed_map(template, producer, input_names=['item'])
+""")
+        self.enable_branches()
+        result = self.run_workflow()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UNSUPPORTED_BRANCH_CONTRACT", result.stdout + result.stderr)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM workflows").fetchone()[0], 0)
+        self.passed = True
+
+    def test_quiescent_unknown_selector_is_not_an_empty_decision(self):
+        self.construct(source="""from pathlib import Path
+from flow_sdk import DAG, task
+@task(branch=True)
+def a_select():
+    Path(TASK_MARKER).write_text('once')
+    return 'z_child'
+@task(trigger_rule='all_done')
+def z_child(): raise AssertionError('uncertain selector')
+with DAG('unknown_branch') as workflow:
+    a_select() >> z_child()
+""")
+        self.enable_branches()
+        self.declare_invocation_policy(recovery=True)
+        self.enable_keyed_capabilities(family=True, recovery=True, invocation_budget=True,
+                                      invocation_execution=True, invocation_recovery=True,
+                                      closed_finalization=True, task_unknown=True)
+        process, observed = self.paused('admission-after-durable-exit')
+        self.assertEqual(observed['state'], 'PROCESS_EXIT_COMMITTED_BEFORE_TASK_COMPLETION')
+        process.kill()
+        process.communicate(timeout=5)
+        self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'a_select'}))
+        reconciled = self.run_workflow('reconcile-task-unknown')
+        self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
+        unknown = json.loads(reconciled.stdout)
+        self.assertEqual(unknown['state'], 'UNKNOWN')
+        self.assertEqual(unknown['reservation'], 'HELD')
+        inspected = self.run_workflow('inspect-task-unknown')
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertEqual(json.loads(inspected.stdout), unknown)
+        with database(self.workspace / 'metadata.sqlite') as connection:
+            before = self.catalog_image(connection)
+            self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind LIKE 'WORKFLOW_BRANCH%'").fetchone()[0], 0)
+        self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
+        for mode in ('recover-execution', 'recover-finalization'):
+            refused = self.run_workflow(mode)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('RESOURCE_BUSY', refused.stderr)
+            with database(self.workspace / 'metadata.sqlite') as connection:
+                self.assertEqual(self.catalog_image(connection), before)
+        self.assertEqual(self.task_marker.read_text(), 'once')
+        self.passed = True
+
     def test_yaml_one_selection_native_and_cold(self):
         self.yaml_journey("'left'", {"select", "left", "join"})
 
