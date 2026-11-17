@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rustflow.local/schemas/blueprint.schema.json",
+  "title": "Captured local blueprint authoring registry, version 1",
+  "description": "Candidate authoring DTO. Native validation also enforces finite profiles, exact captured source locks, graph joins and authorization. This is distinct from the normalized blueprint_manifest record.",
+  "type": "array",
+  "items": {"$ref": "#/$defs/manifest"},
+  "$defs": {
+    "port_contract": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "optional", "codec", "codec_version", "schema_id", "managed"],
+      "properties": {
+        "name": {"$ref": "#/$defs/port"}, "optional": {"type": "boolean"},
+        "codec": {"enum": ["json", "file"]}, "codec_version": {"const": "1"},
+        "schema_id": {"type": "null"}, "managed": {"const": true}
+      }
+    },
+    "name": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[A-Za-z0-9_-]+$"},
+    "qualified": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"},
+    "port": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[ -~]+$", "not": {"anyOf": [{"pattern": "[/\\\\]"}, {"enum": [".", ".."]}]}},
+    "names": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/port"}},
+    "callable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["module", "callable", "source_digest"],
+      "properties": {
+        "module": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"},
+        "callable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "source_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "binding": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["literal"], "properties": {"literal": {}}},
+        {"type": "object", "additionalProperties": false, "required": ["config"], "properties": {"config": {"$ref": "#/$defs/port"}}},
+        {"type": "object", "additionalProperties": false, "required": ["input"], "properties": {"input": {"$ref": "#/$defs/port"}}},
+        {"type": "object", "additionalProperties": false, "required": ["output"], "properties": {
+          "output": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/port"}}
+        }}
+      ]
+    },
+    "bindings": {"type": "object", "propertyNames": {"$ref": "#/$defs/port"}, "additionalProperties": {"$ref": "#/$defs/binding"}},
+    "task": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "implementation", "bindings"],
+          "properties": {"id": {"$ref": "#/$defs/port"}, "implementation": {"$ref": "#/$defs/callable"}, "bindings": {"$ref": "#/$defs/bindings"}}
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "component", "config", "inputs", "construction_inputs"],
+          "properties": {
+            "id": {"$ref": "#/$defs/port"}, "component": {"type": "string"},
+            "config": {"type": "object"}, "inputs": {"$ref": "#/$defs/bindings"}, "construction_inputs": {"type": "object"}
+          }
+        }
+      ]
+    },
+    "builder": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "implementation"],
+          "properties": {"kind": {"const": "python"}, "implementation": {"$ref": "#/$defs/callable"}}
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "tasks", "outputs"],
+          "properties": {"kind": {"const": "declarative"}, "tasks": {"type": "array", "items": {"$ref": "#/$defs/task"}}, "outputs": {"$ref": "#/$defs/bindings"}}
+        }
+      ]
+    },
+    "manifest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["namespace", "name", "version", "interface_version", "documentation", "config_schema", "inputs", "outputs", "construction_inputs", "builder", "validators", "input_contracts", "output_contracts"],
+      "properties": {
+        "namespace": {"$ref": "#/$defs/qualified"}, "name": {"$ref": "#/$defs/name"}, "version": {"$ref": "#/$defs/qualified"},
+        "interface_version": {"const": 1}, "documentation": {"type": "string"},
+        "config_schema": {"type": ["object", "boolean"]},
+        "inputs": {"$ref": "#/$defs/names"}, "outputs": {"$ref": "#/$defs/names"}, "construction_inputs": {"$ref": "#/$defs/names"},
+        "input_contracts": {"type": "array", "items": {"$ref": "#/$defs/port_contract"}},
+        "output_contracts": {"type": "array", "items": {"$ref": "#/$defs/port_contract"}},
+        "builder": {"$ref": "#/$defs/builder"}, "validators": {"type": "array", "items": {"$ref": "#/$defs/callable"}}
+      }
+    }
+  }
+}

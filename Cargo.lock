@@ -113,6 +113,7 @@ dependencies = [
 name = "flow-core"
 version = "0.0.0"
 dependencies = [
+ "flow-frontends",
  "flow-model",
  "serde",
  "serde_json",

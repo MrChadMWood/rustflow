@@ -1,0 +1,1030 @@
+"""Blueprint declaration rollback and actual captured native construction."""
+
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from flow_sdk import DAG
+from flow_sdk.authoring import AuthoringError
+from flow_sdk.blueprint import Registry
+from flow_sdk.prepare import prepare, prepare_yaml
+import test_source_cli as native
+from test_environment_store import content_id
+from store_fixtures import database
+
+
+def manifests(digest):
+    implementation = dict(module="tasks", callable="inc", source_digest=digest)
+    tasks = []
+    for index in range(4):
+        name = "inc" if index == 0 else "inc_" + str(index + 1)
+        previous = "inc" if index == 1 else "inc_" + str(index)
+        tasks.append(
+            dict(
+                id=name,
+                implementation=implementation,
+                bindings={
+                    "x": {"config": "seed"}
+                    if index == 0
+                    else {"output": [previous, "result"]}
+                },
+            )
+        )
+    base = dict(
+        namespace="local",
+        name="four",
+        version="v1",
+        interface_version=1,
+        documentation="Four independently addressable ordinary tasks.",
+        config_schema={
+            "type": "object",
+            "properties": {"seed": {"type": "integer"}},
+            "required": ["seed"],
+            "additionalProperties": False,
+        },
+        inputs=[],
+        outputs=["result"],
+        input_contracts=[],
+        output_contracts=[
+            dict(
+                name="result",
+                optional=False,
+                codec="json",
+                codec_version="1",
+                schema_id=None,
+                managed=True,
+            )
+        ],
+        construction_inputs=[],
+        validators=[dict(module="tasks", callable="valid", source_digest=digest)],
+        builder=dict(
+            kind="declarative",
+            tasks=tasks,
+            outputs={"result": {"output": ["inc_4", "result"]}},
+        ),
+    )
+    python = copy.deepcopy(base)
+    python["name"] = "python_four"
+    python["builder"] = dict(
+        kind="python",
+        implementation=dict(module="tasks", callable="build", source_digest=digest),
+    )
+    return [base, python]
+
+
+class RegistryControls(unittest.TestCase):
+    def test_static_inspection_never_imports_and_never_claims_validation(self):
+        registry = Registry(manifests("sha256:" + "1" * 64))
+        with patch(
+            "importlib.import_module", side_effect=AssertionError("import canary")
+        ):
+            report = registry.inspect("local.python_four@v1")
+        self.assertEqual(report["builder"], "NOT_RUN")
+        self.assertEqual(report["custom_validators"][0]["status"], "NOT_RUN")
+        report["manifest"]["name"] = "changed"
+        self.assertEqual(
+            registry.inspect("local.python_four@v1")["manifest"]["name"], "python_four"
+        )
+
+    def test_registration_collision_is_atomic_in_both_orders(self):
+        first = manifests("sha256:" + "1" * 64)[0]
+        second = copy.deepcopy(first)
+        second["documentation"] = "different"
+        errors = []
+        for candidates in ([first, second], [second, first]):
+            registry = Registry()
+            with self.assertRaises(AuthoringError) as caught:
+                registry.register(candidates)
+            errors.append(str(caught.exception))
+            self.assertEqual(registry._manifests, {})
+        self.assertEqual(errors[0], errors[1])
+
+    def test_denied_trust_does_not_import_or_mutate_graph(self):
+        registry = Registry(manifests("sha256:" + "1" * 64))
+        with DAG("denied") as graph:
+            before = {
+                name: copy.copy(value) if type(value) in (dict, list, set) else value
+                for name, value in graph.__dict__.items()
+            }
+            with patch(
+                "importlib.import_module", side_effect=AssertionError("import canary")
+            ):
+                with self.assertRaisesRegex(AuthoringError, "BLUEPRINT_TRUST_REQUIRED"):
+                    registry.instantiate(
+                        "local.four@v1",
+                        instance_id="four",
+                        config={"seed": 1},
+                        inputs={},
+                        construction_inputs={},
+                    )
+            self.assertEqual(graph.__dict__, before)
+
+
+class NativeBlueprints(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        native.SourceCli.setUpClass.__func__(cls)
+        built = subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--offline",
+                "-p",
+                "flow-runtime",
+                "--example",
+                "task_context",
+            ],
+            cwd=native.ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if built.returncode:
+            raise AssertionError(built.stderr)
+        cls.task_driver = cls.flow.parent / "examples" / "task_context"
+
+    def argv(self, operation="run", intent=None, trust=True, interpreter=None):
+        args = native.SourceCli.argv(self, operation, intent, trust, interpreter)
+        if operation != "inspect":
+            args.append("--prepared-project")
+        return args
+
+    call = native.SourceCli.call
+    tearDownClass = classmethod(native.SourceCli.tearDownClass.__func__)
+
+    def test_matched_legacy_reader_and_additive_blueprint_capability(self):
+        old_flow = Path(os.environ["RUSTFLOW_BLUEPRINT_OLD_FLOW"])
+        legacy = self.root / "legacy-workspace"
+        initialized = subprocess.run(
+            [
+                str(old_flow),
+                "init",
+                "--workspace",
+                str(legacy),
+                "--profile",
+                str(self.profile),
+                "--candidate-profile",
+                "--intent",
+                "command:r128:" + "a" * 32,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            initialized.returncode, 0, initialized.stdout + initialized.stderr
+        )
+        current_workspace = self.workspace
+        self.workspace = legacy
+        self.source.write_text(
+            "from flow_sdk import DAG, task\n@task\ndef value():\n    return 7\nwith DAG('legacy') as workflow:\n    value()\n"
+        )
+        command = native.SourceCli.argv(self)
+        command[0] = str(old_flow)
+        executed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
+        inspected = self.call("inspect")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertEqual(
+            json.loads(executed.stdout)["data"], json.loads(inspected.stdout)["data"]
+        )
+        self.source.unlink()
+        self.prepare()
+        refused = self.call("compile", intent="command:r128:" + "c" * 32)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
+        with database(f"file:{legacy}/metadata.sqlite?mode=ro", uri=True) as db:
+            # Only the original ordinary construction was published.
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM constructions WHERE state='COMMITTED'"
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM records WHERE domain='definition'"
+                ).fetchone()[0],
+                1,
+            )
+        self.workspace = current_workspace
+        self.source.unlink()
+        self.prepare()
+        compiled = self.call("compile")
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        before = (self.workspace / "metadata.sqlite").read_bytes()
+        command = self.argv("inspect")
+        command[0] = str(old_flow)
+        refused = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
+        self.assertEqual((self.workspace / "metadata.sqlite").read_bytes(), before)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(
+            prefix="blueprint-", dir=native.ROOT / "target"
+        )
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.workspace = self.root / "workspace"
+        self.source = self.root / "prepared.py"
+        self.marker = self.root / "body"
+        # Existing prepared-project fixture profile, unchanged numeric values.
+        profile = json.loads(native.PROFILE.read_text())
+        profile.pop("profile_id")
+        profile["limits"]["source_bytes"] = "131072"
+        profile["profile_id"] = content_id("profile", profile)
+        self.profile = self.root / "prepared-profile.json"
+        self.profile.write_text(json.dumps(profile))
+        initialized = subprocess.run(
+            [
+                str(self.flow),
+                "init",
+                "--workspace",
+                str(self.workspace),
+                "--profile",
+                str(self.profile),
+                "--candidate-profile",
+                "--intent",
+                "command:r128:" + "a" * 32,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            initialized.returncode, 0, initialized.stdout + initialized.stderr
+        )
+        self.tasks = self.root / "tasks.py"
+        self.tasks.write_text(
+            "from flow_sdk import task\nfrom pathlib import Path\n"
+            "@task\ndef inc(x):\n    Path("
+            + repr(str(self.marker))
+            + ").open('a').write('task\\n')\n    return x + 1\n"
+            "def valid(config, inputs):\n    return config['seed'] >= 0\n"
+            "def build(config, inputs, construction_inputs):\n    value = config['seed']\n    for _ in range(4):\n        value = inc(value)\n    return {'result': value}\n"
+        )
+        digest = "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
+        self.registry = self.root / "registry.json"
+        self.registry.write_text(json.dumps(manifests(digest)))
+
+    def prepare(
+        self, form="four", seed=1, yaml=False, mixed=False, source_locations=False
+    ):
+        if yaml:
+            source = self.root / "workflow.yaml"
+            source.write_text(
+                "schema_version: 1\ndag_id: example\n"
+                + (
+                    "producers:\n  finish:\n    callable: tasks.inc\n    inputs:\n      x: {task: component, output: result}\n"
+                    if mixed
+                    else "producers: {}\n"
+                )
+                + "blueprints:\n  component:\n"
+                f"    component: local.{form}@v1\n    config: {{seed: {seed}}}\n    inputs: {{}}\n    construction_inputs: {{}}\n"
+            )
+            prepare_yaml(
+                source,
+                [("tasks", self.tasks)],
+                [],
+                self.source,
+                native_executable=self.flow,
+                profile=self.profile,
+                candidate_profile=True,
+                blueprint_registry=self.registry,
+                source_locations=source_locations,
+            )
+        else:
+            entry = self.root / "entry.py"
+            entry.write_text(
+                "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n"
+                "def build_definition(context):\n"
+                "    with DAG('example') as workflow:\n"
+                f"        outputs = Registry.captured().instantiate('local.{form}@v1', instance_id='component', config={{'seed': {seed}}}, inputs={{}}, construction_inputs={{}})\n"
+                + (
+                    "        from tasks import inc\n        inc(outputs['result'])\n"
+                    if mixed
+                    else ""
+                )
+                + "    return workflow.definition(context)\n"
+            )
+            prepare(
+                entry,
+                [("tasks", self.tasks)],
+                [],
+                self.source,
+                blueprint_registry=self.registry,
+            )
+
+    def test_python_declarative_native_compile_and_cold_inspect(self):
+        self.prepare()
+        result = self.call("compile")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.check_provenance(result)
+        self.assertIn("component/inc_4", result.stdout)
+        self.source.unlink()
+        self.tasks.unlink()
+        inspected = self.call("inspect")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)["data"], json.loads(inspected.stdout)["data"]
+        )
+        self.inspect_provenance()
+
+    def test_yaml_python_builder_native_compile(self):
+        self.prepare("python_four", yaml=True)
+        result = self.call("compile")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.check_provenance(result)
+        self.assertIn("component/inc_4", result.stdout)
+
+    def test_nested_python_locations_survive_install_and_cold_inspection(self):
+        self.tasks.write_text(
+            self.tasks.read_text()
+            + "\ndef nested(config, inputs, construction_inputs):\n"
+            "    return registry.instantiate('local.inner@v1', instance_id='inner', config=config, inputs=inputs, construction_inputs=construction_inputs)\n"
+        )
+        registry = manifests(
+            "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
+        )
+        inner = json.loads(json.dumps(registry[1]))
+        inner["name"] = "inner"
+        registry[1]["builder"]["implementation"]["callable"] = "nested"
+        self.registry.write_text(json.dumps([*registry, inner]))
+        self.prepare("python_four", mixed=True)
+        self.source.write_text(
+            self.source.read_text().replace(
+                "        outputs = Registry.captured().instantiate",
+                "        import tasks\n        tasks.registry = Registry.captured()\n        outputs = tasks.registry.instantiate",
+            )
+        )
+        result = self.call("compile")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with database(f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True) as db:
+            receipt = json.loads(
+                db.execute(
+                    "SELECT body FROM constructions WHERE state='COMMITTED'"
+                ).fetchone()[0]
+            )
+        tasks = receipt["definition"]["payload"]["tasks"]
+        entries = receipt["source_map"]["payload"]["entries"]
+        for index, task in enumerate(tasks):
+            (entry,) = [
+                e for e in entries if e["semantic_pointer"] == f"/tasks/{index}"
+            ]
+            span = entry["span"]
+            raw = (
+                self.tasks.read_bytes()
+                if task["path"].startswith("component/")
+                else self.source.read_bytes()
+            )
+            lexeme = (
+                b"inc(value)"
+                if task["path"].startswith("component/")
+                else b"inc(outputs['result'])"
+            )
+            start = raw.index(lexeme)
+            self.assertEqual(
+                (span["byte_start"], span["byte_end"]),
+                (str(start), str(start + len(lexeme))),
+            )
+        self.tasks.unlink()
+        self.source.unlink()
+        self.registry.unlink()
+        cold = self.call("inspect")
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        self.assertEqual(
+            json.loads(cold.stdout)["data"], json.loads(result.stdout)["data"]
+        )
+
+    def test_duplicate_after_blueprint_install_retains_first_exact_call(self):
+        self.prepare("python_four", mixed=True)
+        self.source.write_text(
+            self.source.read_text().replace(
+                "        inc(outputs['result'])",
+                "        inc.task_id = 'component/inc'\n        inc(999)",
+            )
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        spans = json.loads(result.stdout)["error"]["source_spans"]
+        (first,) = [span for span in spans if span["role"] == "FIRST_DEFINITION"]
+        raw = self.tasks.read_bytes()
+        self.assertEqual(raw[first["start_byte"] : first["end_byte"]], b"inc(value)")
+
+    def test_python_builder_from_python_and_declarative_from_yaml(self):
+        for index, (form, yaml) in enumerate((("python_four", False), ("four", True))):
+            with self.subTest(form=form, yaml=yaml):
+                self.prepare(form, yaml=yaml)
+                result = self.call(
+                    "compile", intent="command:r128:" + str(index + 3) * 32
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                definition = self.check_provenance(result)
+                self.assertEqual(
+                    [task["path"] for task in definition["tasks"]],
+                    [
+                        "component/inc",
+                        "component/inc_2",
+                        "component/inc_3",
+                        "component/inc_4",
+                    ],
+                )
+                self.source.unlink()
+        self.assertFalse(self.marker.exists())
+
+    def test_changed_module_bytes_under_same_version_reject_lock(self):
+        self.tasks.write_text(
+            self.tasks.read_text() + "\n# changed retained implementation\n"
+        )
+        self.prepare()
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BLUEPRINT_LOCK_MISMATCH", result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_declared_export_contract_must_match_native_task_output(self):
+        registry = json.loads(self.registry.read_text())
+        registry[0]["output_contracts"][0]["codec"] = "file"
+        self.registry.write_text(json.dumps(registry))
+        self.prepare()
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BLUEPRINT_PORT_CONTRACT_MISMATCH", result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_cleared_required_validators_cannot_forge_captured_manifest(self):
+        self.prepare()
+        # Project testimony can propose a graph, but cannot redefine the captured
+        # registry's required checks. Bootstrap reruns the proposal's validator
+        # list; native capture binding must independently reject the omission.
+        self.source.write_text(
+            self.source.read_text().replace(
+                "    return workflow.definition(context)",
+                "    proposal = workflow.definition(context)\n"
+                "    proposal['blueprint_requests'][0]['manifest']['validators'] = []\n"
+                "    return proposal",
+            )
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BLUEPRINT_LOCK_MISMATCH", result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def forge_proposal(self, statements, *, ordinary=False):
+        self.prepare("python_four")
+        source = self.source.read_text()
+        if ordinary:
+            source = source.replace(
+                "        outputs =",
+                "        from tasks import inc\n        inc(1)\n        outputs =",
+            )
+        source = source.replace(
+            "    return workflow.definition(context)",
+            "    proposal = workflow.definition(context)\n"
+            + "\n".join("    " + line for line in statements)
+            + "\n    return proposal",
+        )
+        self.source.write_text(source)
+
+    def test_native_rejects_self_asserted_provenance(self):
+        self.forge_proposal(["proposal['blueprint_provenance'] = {}"])
+        result = self.call("compile")
+        self.assertIn("AMBIGUOUS_BLUEPRINT_PROVENANCE", result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_native_python_exports_cannot_escape_full_membership(self):
+        self.forge_proposal(
+            [
+                "proposal['blueprint_requests'][0]['exports']['result']['task_path'] = 'inc'"
+            ],
+            ordinary=True,
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BLUEPRINT_OUTPUT_MISMATCH", result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_native_python_full_membership_cannot_omit_internal_task(self):
+        self.forge_proposal(
+            [
+                "proposal['blueprint_requests'][0]['task_paths'].remove('component/inc_2')"
+            ]
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "BLUEPRINT_TASK_MEMBERSHIP_MISMATCH", result.stdout + result.stderr
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_native_python_membership_cannot_claim_an_ordinary_task(self):
+        self.forge_proposal(
+            ["proposal['blueprint_requests'][0]['task_paths'].append('inc')"],
+            ordinary=True,
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("INVALID_BLUEPRINT_PROVENANCE", result.stdout + result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_native_missing_unexecuted_failed_and_stale_validation_proposals(self):
+        for index, status in enumerate(("MISSING", "NOT_RUN", "FAIL", "STALE")):
+            with self.subTest(status=status):
+                self.workspace = self.root / ("validator-" + status)
+                initialized = subprocess.run(
+                    [
+                        str(self.flow),
+                        "init",
+                        "--workspace",
+                        str(self.workspace),
+                        "--profile",
+                        str(self.profile),
+                        "--candidate-profile",
+                        "--intent",
+                        "command:r128:" + "a" * 32,
+                        "--json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    initialized.returncode, 0, initialized.stdout + initialized.stderr
+                )
+                statements = [
+                    "import flow_sdk.blueprint as b",
+                    "b.validate_requests = lambda definition: None",
+                    "request = proposal['blueprint_requests'][0]",
+                ]
+                if status != "MISSING":
+                    statements.append(
+                        "request['validation_results'] = [{'validator': dict(request['manifest']['validators'][0]), 'status': "
+                        + repr("PASS" if status == "STALE" else status)
+                        + "}]"
+                    )
+                if status == "STALE":
+                    statements.append(
+                        "request['validation_results'][0]['validator']['source_digest'] = 'sha256:' + '2' * 64"
+                    )
+                self.forge_proposal(statements)
+                result = self.call(
+                    "compile", intent="command:r128:" + str(index + 3) * 32
+                )
+                self.assertNotEqual(result.returncode, 0)
+                expected = (
+                    "BLUEPRINT_REQUIRED_VALIDATION_BLOCKED"
+                    if status in ("NOT_RUN", "FAIL")
+                    else "INVALID_BLUEPRINT_PROVENANCE"
+                )
+                self.assertIn(expected, result.stdout + result.stderr)
+                self.source.unlink()
+        self.assertFalse(self.marker.exists())
+
+    def test_prior_generation_validator_evidence_cannot_admit_new_task(self):
+        self.prepare()
+        compiled = self.call("compile")
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        reference = json.loads(compiled.stdout)["data"]["definition_ref"]
+        command = {
+            "schema_version": 1,
+            "command_id": "command:r128:" + "9" * 32,
+            "workspace": reference["workspace"],
+            "operation": "run",
+            "arguments": {
+                "construction_id": reference["construction_id"],
+                "construction_request_digest": reference["construction_request_digest"],
+                "task_path": "component/inc",
+            },
+            "profile_id": reference["profile_id"],
+            "trust_grants": [],
+            "expected_incarnation": reference["incarnation"],
+        }
+        request = self.root / "task-command.json"
+        request.write_text(
+            json.dumps({"command": command, "interpreter": sys.executable})
+        )
+        self.source.unlink()
+        self.tasks.unlink()
+        result = subprocess.run(
+            [
+                str(self.task_driver),
+                "review",
+                str(self.workspace),
+                str(self.profile),
+                str(request),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("STALE_BLUEPRINT_VALIDATION_AUTHORIZATION", result.stderr)
+        self.assertFalse(self.marker.exists())
+        inspected = self.call("inspect")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+
+    def test_nested_component_retains_ancestry_exports_and_all_required_checks(self):
+        registry = json.loads(self.registry.read_text())
+        outer = copy.deepcopy(registry[0])
+        outer["name"] = "outer"
+        outer["builder"] = {
+            "kind": "declarative",
+            "tasks": [
+                {
+                    "id": "nested",
+                    "component": "local.four@v1",
+                    "config": {"seed": 1},
+                    "inputs": {},
+                    "construction_inputs": {},
+                }
+            ],
+            "outputs": {"result": {"output": ["nested", "result"]}},
+        }
+        self.registry.write_text(json.dumps([*registry, outer]))
+        self.prepare("outer")
+        result = self.call("compile")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        reference = json.loads(result.stdout)["data"]["definition_ref"]
+        with database(f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True) as db:
+            definition = json.loads(
+                db.execute(
+                    "SELECT canonical_body FROM records WHERE record_id=?",
+                    (reference["definition_id"],),
+                ).fetchone()[0]
+            )
+        self.assertEqual(len(definition["tasks"]), 4)
+        self.assertTrue(
+            all(
+                len(task["required_validator_ids"]) == 2 for task in definition["tasks"]
+            )
+        )
+        instances = definition["blueprint_provenance"]["instances"]
+        self.assertEqual(
+            {instance["path"] for instance in instances},
+            {"component", "component/nested"},
+        )
+        self.assertTrue(
+            all(
+                instance["exports"]["result"]["task_path"] == "component/nested/inc_4"
+                for instance in instances
+            )
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_python_builder_exports_valid_nested_component_member(self):
+        self.tasks.write_text(
+            self.tasks.read_text()
+            + "\ndef nested(config, inputs, construction_inputs):\n"
+            "    return registry.instantiate('local.four@v1', instance_id='nested', config=config, inputs=inputs, construction_inputs=construction_inputs)\n"
+        )
+        registry = manifests(
+            "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
+        )
+        registry[1]["builder"]["implementation"]["callable"] = "nested"
+        self.registry.write_text(json.dumps(registry))
+        self.prepare("python_four")
+        self.source.write_text(
+            self.source.read_text().replace(
+                "        outputs = Registry.captured().instantiate",
+                "        import tasks\n        tasks.registry = Registry.captured()\n        outputs = tasks.registry.instantiate",
+            )
+        )
+        result = self.call()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tasks = json.loads(result.stdout)["data"]["workflow"]["tasks"]
+        self.assertEqual(
+            tasks["component/nested/inc_4"]["outputs"]["result"]["result"]["payload"][
+                "value"
+            ],
+            {"tag": "int", "decimal": "5"},
+        )
+        self.assertEqual(self.marker.read_text().splitlines(), ["task"] * 4)
+
+    def nested_failure(self, yaml, adversarial=False):
+        registry = json.loads(self.registry.read_text())
+        registry[0]["documentation"] = "Original é field"
+        registry[0]["builder"]["tasks"][0]["bindings"]["x"] = {"config": "missing"}
+        outer = copy.deepcopy(registry[0])
+        outer["name"] = "outer"
+        outer["builder"] = {
+            "kind": "declarative",
+            "tasks": [
+                {
+                    "id": "nested",
+                    "component": "local.four@v1",
+                    "config": {"seed": 1},
+                    "inputs": {},
+                    "construction_inputs": {},
+                }
+            ],
+            "outputs": {"result": {"output": ["nested", "result"]}},
+        }
+        self.registry.write_text(
+            json.dumps([*registry, outer], ensure_ascii=False, indent=2)
+        )
+        registry_raw = self.registry.read_bytes()
+        self.prepare("outer", yaml=yaml, source_locations=yaml)
+        entry_raw = (
+            (self.root / "workflow.yaml").read_bytes()
+            if yaml
+            else self.source.read_bytes()
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        response = json.loads(result.stdout)
+        self.assertEqual(
+            response["error"]["code"],
+            "BLUEPRINT_CONFIG_MISSING",
+            result.stdout + result.stderr,
+        )
+        spans = response["error"]["source_spans"]
+        self.assertEqual(
+            [span["role"] for span in spans],
+            ["ERROR", "INSTANTIATION", "INSTANTIATION"],
+        )
+        self.assertEqual(spans[0]["pointer"], "/0/builder/tasks/0/bindings/x/config")
+        for span, raw in zip(spans, [registry_raw, registry_raw, entry_raw]):
+            start, end = span["start_byte"], span["end_byte"]
+            self.assertTrue(0 <= start < end <= len(raw))
+            self.assertEqual(span["line"], raw[:start].count(b"\n") + 1)
+            self.assertEqual(
+                span["column"],
+                len(raw[raw.rfind(b"\n", 0, start) + 1 : start].decode("utf-8")) + 1,
+            )
+        self.assertIn(
+            b"missing", registry_raw[spans[0]["start_byte"] : spans[0]["end_byte"]]
+        )
+        self.assertIn(
+            b"local.four@v1",
+            registry_raw[spans[1]["start_byte"] : spans[1]["end_byte"]],
+        )
+        if adversarial:
+            diagnostic = response["error"]["details"]["blueprint_diagnostic"]
+            source_id = response["error"]["details"]["source_id"]
+            with database(
+                f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True
+            ) as db:
+                payload = json.loads(
+                    db.execute(
+                        "SELECT canonical_body FROM records WHERE record_id=?",
+                        (source_id,),
+                    ).fetchone()[0]
+                )
+            fixture = self.root / "diagnostic-fixture.json"
+            fixture.write_text(
+                json.dumps(
+                    dict(
+                        source=self.source.read_text(),
+                        record=dict(
+                            schema_version=1,
+                            record_type="source_snapshot",
+                            record_id=source_id,
+                            payload=payload,
+                        ),
+                        diagnostic=diagnostic,
+                    )
+                )
+            )
+            checked = subprocess.run(
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "flow-core",
+                    "--lib",
+                    "captured_blueprint_diagnostic_forgery_controls",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ],
+                cwd=native.ROOT,
+                env=dict(
+                    os.environ,
+                    RUSTFLOW_BLUEPRINT_DIAGNOSTIC_FIXTURE=str(fixture),
+                    RUSTFLOW_BLUEPRINT_PERMISSION_PROFILE=str(self.profile),
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertIn("1 passed", checked.stdout)
+        self.source.unlink()
+        self.tasks.unlink()
+        self.registry.unlink()
+        inspected = self.call("inspect")
+        self.assertEqual(json.loads(inspected.stdout)["error"]["source_spans"], spans)
+        self.assertFalse(self.marker.exists())
+
+    def test_nested_python_error_retains_original_field_and_instantiation_spans(self):
+        self.nested_failure(False)
+
+    def test_nested_yaml_error_retains_original_field_and_instantiation_spans(self):
+        self.nested_failure(True)
+
+    def test_native_captured_blueprint_diagnostic_forgery_controls(self):
+        self.nested_failure(False, adversarial=True)
+
+    def test_mixed_ordinary_task_and_component_share_native_graph(self):
+        for index, yaml in enumerate((False, True)):
+            with self.subTest(yaml=yaml):
+                self.prepare(yaml=yaml, mixed=True)
+                result = self.call(
+                    "compile", intent="command:r128:" + str(index + 5) * 32
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                definition = self.check_provenance(result, count=5)
+                ordinary = [
+                    task
+                    for task in definition["tasks"]
+                    if not task["path"].startswith("component/")
+                ]
+                self.assertEqual(len(ordinary), 1)
+                self.assertEqual(ordinary[0]["required_validator_ids"], [])
+                self.source.unlink()
+        self.assertFalse(self.marker.exists())
+
+    def test_four_tasks_execute_and_inspect_without_project_source(self):
+        self.prepare()
+        self.execute_and_inspect()
+
+    def test_yaml_python_builder_executes_exact_outputs_and_cold_inspects(self):
+        self.prepare("python_four", yaml=True)
+        self.execute_and_inspect()
+
+    def test_four_forms_share_task_graph_but_preserve_distinct_capture_locks(self):
+        definitions = []
+        for index, (form, yaml) in enumerate(
+            (
+                ("four", False),
+                ("four", True),
+                ("python_four", False),
+                ("python_four", True),
+            )
+        ):
+            self.prepare(form, yaml=yaml)
+            result = self.call("compile", intent="command:r128:" + str(index + 3) * 32)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            definitions.append(self.check_provenance(result))
+            self.source.unlink()
+        first = definitions[0]
+        for definition in definitions[1:]:
+            self.assertEqual(definition["edges"], first["edges"])
+            for task, expected in zip(definition["tasks"], first["tasks"]):
+                # Graph behavior comparison is deliberately narrower than whole
+                # semantic identity: exact captured entry bytes differ below.
+                for field in (
+                    "path",
+                    "bindings",
+                    "outputs",
+                    "control_rule",
+                    "effect_contract",
+                    "configuration",
+                    "resources",
+                    "mapping_id",
+                    "partition_policy_id",
+                    "branch_contract_id",
+                    "continuation_contract_id",
+                ):
+                    self.assertEqual(task[field], expected[field], field)
+                for field in ("kind", "module", "qualname"):
+                    self.assertEqual(
+                        task["implementation"][field], expected["implementation"][field]
+                    )
+            self.assertNotEqual(
+                definition["blueprint_provenance"]["source_id"],
+                first["blueprint_provenance"]["source_id"],
+            )
+            self.assertNotEqual(
+                definition["component_lock_ids"], first["component_lock_ids"]
+            )
+            self.assertNotEqual(
+                definition["construction_observation_ids"],
+                first["construction_observation_ids"],
+            )
+            self.assertNotEqual(
+                definition["tasks"][0]["required_validator_ids"],
+                first["tasks"][0]["required_validator_ids"],
+            )
+        self.assertFalse(self.marker.exists())
+
+    def execute_and_inspect(self):
+        result = self.call()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tasks = json.loads(result.stdout)["data"]["workflow"]["tasks"]
+        for path, expected in zip(
+            ("component/inc", "component/inc_2", "component/inc_3", "component/inc_4"),
+            (2, 3, 4, 5),
+        ):
+            self.assertEqual(
+                tasks[path]["outputs"]["result"]["result"]["payload"]["value"],
+                {"tag": "int", "decimal": str(expected)},
+            )
+        self.assertEqual(self.marker.read_text().splitlines(), ["task"] * 4)
+        self.check_provenance(result)
+        self.source.unlink()
+        self.tasks.unlink()
+        self.registry.unlink()
+        inspected = self.call("inspect")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)["data"], json.loads(inspected.stdout)["data"]
+        )
+        self.assertEqual(self.marker.read_text().splitlines(), ["task"] * 4)
+
+        self.inspect_provenance()
+
+    def test_native_permission_delegate_rechecks_retained_validator_authorization(self):
+        self.prepare()
+        result = self.call()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before = self.marker.read_text()
+        checked = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--offline",
+                "-p",
+                "flow-store",
+                "--lib",
+                "blueprints::permission_tests::permission_rechecks_generation_of_exact_retained_validator_subject",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ],
+            cwd=native.ROOT,
+            env=dict(
+                os.environ,
+                RUSTFLOW_BLUEPRINT_PERMISSION_FIXTURE=str(self.workspace),
+                RUSTFLOW_BLUEPRINT_PERMISSION_PROFILE=str(self.profile),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn("1 passed", checked.stdout)
+        self.assertEqual(self.marker.read_text(), before)
+
+    def check_provenance(self, result, count=4):
+        reference = json.loads(result.stdout)["data"]["definition_ref"]
+        with database(f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True) as db:
+            definition = json.loads(
+                db.execute(
+                    "SELECT canonical_body FROM records WHERE record_id=?",
+                    (reference["definition_id"],),
+                ).fetchone()[0]
+            )
+        proof = definition["blueprint_provenance"]
+        self.assertEqual(proof["source_id"], reference["source_id"])
+        self.assertEqual(proof["environment_id"], reference["environment_id"])
+        self.assertEqual(len(definition["tasks"]), count)
+        self.assertEqual(
+            proof["instances"][0]["validation_results"][0]["status"], "PASS"
+        )
+        for task in definition["tasks"]:
+            if not task["path"].startswith("component/"):
+                continue
+            self.assertEqual(len(task["required_validator_ids"]), 1)
+            self.assertEqual(task["dependency_contract"]["mode"], "OPAQUE_NONCACHEABLE")
+        return definition
+
+    def inspect_provenance(self):
+        inspected = subprocess.run(
+            self.argv("inspect") + ["--blueprint-provenance"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        report = json.loads(inspected.stdout)["data"]
+        self.assertEqual(report["status"], "RETAINED_BLUEPRINT_PROVENANCE")
+        self.assertFalse(report["execution_authorized"])
+        self.assertEqual(report["authorization_scope"], "HISTORICAL_CONSTRUCTION_ONLY")
+        self.assertEqual(len(report["component_lock_ids"]), 1)
+        instance = report["blueprint_provenance"]["instances"][0]
+        self.assertEqual(instance["exports"]["result"]["task_path"], "component/inc_4")
+        self.assertEqual(instance["validation_results"][0]["status"], "PASS")
+        return report
+
+    def test_failed_required_validator_blocks_native_execution(self):
+        self.prepare(seed=-1)
+        result = self.call()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(
+            "BLUEPRINT_REQUIRED_VALIDATION_BLOCKED", result.stdout + result.stderr
+        )
+        self.assertFalse(self.marker.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

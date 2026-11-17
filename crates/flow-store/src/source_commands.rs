@@ -2583,9 +2583,10 @@ impl Store<'_> {
         tx.commit().map_err(db_error)
     }
     pub fn finish_source_command(&mut self, id: &str) -> Result<Value, Error> {
-        let operation = read_operation::Operation::begin(
+        let operation = read_operation::Operation::begin_at_root(
             &self.connection,
             self.profile,
+            &self.root,
             std::time::Instant::now(),
         )?;
         let result = self.finish_source_command_inner(id);

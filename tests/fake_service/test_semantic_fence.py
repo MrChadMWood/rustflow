@@ -12,6 +12,16 @@ CAPABILITY = "external-effect-reconciliation-publication"
 
 
 class SemanticFence(native.NativeControls):
+    def setUp(self):
+        super().setUp()
+        # This fresh empty fixture targets the effects predecessor. Remove the
+        # unrelated later blueprint meaning so its own recovery fence is reached.
+        # Blueprint's actual old-reader/default-manifest test stays independent.
+        from test_terminal_handlers import TerminalHandlers
+        header = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        header["record_contracts"]["required_contracts"].pop("blueprint-provenance", None)
+        TerminalHandlers.write_handler_header(self, header)
+
     def old(self, mode, value):
         proof_path = fixtures.ROOT / "ownlogs/management-20261111/external-intents01/semantic-fence-result/predecessor.json"
         proof = json.loads(proof_path.read_text())

@@ -57,6 +57,7 @@ fn yaml_terminal_handler_selection_is_explicit_without_overriding_decorated_defa
         Some("one_failed"),
         Some("one_success"),
         Some("one_done"),
+        Some("none_failed_min_one_success"),
     ] {
         let mut source = source(", collection: true");
         if let Some(rule) = rule {
@@ -90,7 +91,6 @@ fn yaml_terminal_handler_selection_rejects_null_primitives_and_unactivated_names
         "all_skipped",
         "none_failed",
         "none_skipped",
-        "none_failed_min_one_success",
     ] {
         let source = source(", collection: true").replace(
             "    inputs:",

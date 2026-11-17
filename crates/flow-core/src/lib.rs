@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod authoring_diagnostic;
 pub mod binding;
+pub mod blueprint;
 pub mod check;
 pub mod config;
 pub mod contract_report;
