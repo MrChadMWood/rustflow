@@ -442,7 +442,7 @@ impl<'p> Store<'p> {
             return Err(Error("STALE_OWNER"));
         }
         let digest = identity::blob_digest(&canonical(request, self.profile)?);
-        workflows::check_namespace(&self.connection, intent, None)?;
+        workflows::check_namespace(&self.connection, self.profile, intent, None)?;
         source_capture::check_intent(&self.connection, intent, &digest, self.profile)?;
         let matches_id: Option<bool> = self
             .connection
@@ -481,7 +481,7 @@ impl<'p> Store<'p> {
         self._owner.verify(&self.root)?;
         let digest = identity::blob_digest(&canonical(request, self.profile)?);
         constructions::check_namespace(&self.connection, intent, &digest)?;
-        workflows::check_namespace(&self.connection, intent, None)?;
+        workflows::check_namespace(&self.connection, self.profile, intent, None)?;
         source_capture::check_intent(&self.connection, intent, &digest, self.profile)?;
         admit_write(&self.root, &self.connection, self.profile)?;
         let tx = self

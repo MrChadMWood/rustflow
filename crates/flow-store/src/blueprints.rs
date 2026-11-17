@@ -249,5 +249,19 @@ pub(super) fn on_permission(
     if task["required_validator_ids"] != validation["required_validator_ids"] {
         return Err(Error("BLUEPRINT_SUBJECT_MISMATCH"));
     }
-    require_current(&construction, owner, p)
+    require_current_at(c, &construction, owner, p)
+}
+
+pub(super) fn require_current_at(
+    c: &Connection,
+    receipt: &Value,
+    owner: &OwnerStamp,
+    p: &OperationalProfile,
+) -> Result<(), Error> {
+    match require_current(receipt, owner, p) {
+        Err(Error("STALE_BLUEPRINT_VALIDATION_AUTHORIZATION")) => {
+            saved_plan_validation::require_current(c, p, receipt, owner)
+        }
+        result => result,
+    }
 }

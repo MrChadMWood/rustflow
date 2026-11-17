@@ -10,6 +10,7 @@ mod publication;
 mod source;
 #[cfg(target_os = "linux")]
 mod serve;
+mod plan;
 use flow_model::{Error, command, identity, json, value};
 use serde_json::{Value, json as object};
 use std::{ffi::OsString, fs::File, path::PathBuf};
@@ -33,6 +34,9 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("init") => "init",
         Some("run") => "run",
         Some("compile") => "compile",
+        Some("plan") => "plan",
+        Some("apply") => "apply",
+        Some("plan-inspect") => "plan-inspect",
         Some("config") => "config",
         Some("bindings") => "bindings",
         Some("asset") => "asset",
@@ -50,6 +54,9 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     #[cfg(target_os = "linux")]
     if operation == "serve" {
         return serve::execute(&args[1..]);
+    }
+    if matches!(operation, "apply" | "plan-inspect") {
+        return plan::execute(operation, &args[1..]);
     }
     if operation == "archive" {
         return archive::execute(&args[1..]);
@@ -69,7 +76,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     if matches!(operation, "config" | "bindings") {
         return config::execute(operation, &args[1..]);
     }
-    if matches!(operation, "run" | "compile")
+    if matches!(operation, "run" | "compile" | "plan")
         || (operation == "inspect" && crate::global_args::has_option(args, "--intent"))
     {
         return source::execute(operation, &args[1..]);

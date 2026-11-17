@@ -492,15 +492,7 @@ pub(super) fn visit_retained_blobs(
                     .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
                 for input in inputs.values() {
                     let (result, producer) = retention::input_reference(input)?;
-                    retention::result_blob(
-                        roots,
-                        c,
-                        p,
-                        cut,
-                        result,
-                        producer,
-                        visit,
-                    )?;
+                    retention::result_blob(roots, c, p, cut, result, producer, visit)?;
                 }
                 // An installed but not completed output is still owned by this
                 // reservation, even when its producer process is QUIESCENT.
@@ -1579,7 +1571,7 @@ impl Store<'_> {
         }
         context["pending_context_bindings"] = object!({});
         valid_intent(spec.launch_intent_id)?;
-        workflows::check_namespace(&self.connection, spec.launch_intent_id, None)?;
+        workflows::check_namespace(&self.connection, self.profile, spec.launch_intent_id, None)?;
         if spec.launch_intent_id == id {
             return Err(Error("INTENT_COLLISION"));
         }

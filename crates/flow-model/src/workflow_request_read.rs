@@ -101,6 +101,7 @@ fn footprint(command: FieldRead<'_>) -> Result<(), Error> {
             "targets",
             "partition",
             "task_partitions",
+            "saved_plan",
         ],
         &[0, 1],
     )?;
@@ -133,6 +134,9 @@ fn footprint(command: FieldRead<'_>) -> Result<(), Error> {
     }
     if let Some(assignments) = args[7] {
         assignments.visit_object(&mut |_, selection| partition_footprint(selection))?;
+    }
+    if let Some(binding) = args[8] {
+        text(binding)?;
     }
     Ok(())
 }

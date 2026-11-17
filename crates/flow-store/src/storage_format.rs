@@ -6,6 +6,8 @@ use serde_json::Value;
 mod m7_compatibility_tests;
 pub const HEADER_MAGIC: &[u8; 5] = b"lf/2\n";
 pub const RETENTION_DELETION: &str = "managed-blob-retention-deletion";
+/// Saved plans introduce durable retention roots and a distinct readiness policy.
+pub const SAVED_WORKFLOW_PLANS: &str = "bound-workflow-plans";
 pub const EXTERNAL_EFFECTS: &str = "external-effect-intents";
 pub const EFFECT_RECONCILIATION_PUBLICATION: &str = "external-effect-reconciliation-publication";
 pub const MANIFEST_SOURCE: &str = include_str!("../../../contracts/storage-contracts-v1.json");
@@ -135,6 +137,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     }
     let mut supported = self::manifest()?;
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
+    supported["required_contracts"][SAVED_WORKFLOW_PLANS] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.
     supported["required_contracts"][EXPANSION_CHILDREN] = serde_json::json!(1);
@@ -185,6 +188,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
             name.as_str(),
             UNSTARTED_CANCEL
                 | RETENTION_DELETION
+                | SAVED_WORKFLOW_PLANS
                 | EXTERNAL_EFFECTS
                 | EFFECT_RECONCILIATION_PUBLICATION
                 | CANCEL_OUTCOME
