@@ -577,15 +577,17 @@ fn with_free_capacity(
 }
 pub(super) fn check_namespace(
     c: &Connection,
+    p: &OperationalProfile,
     id: &str,
     workflow: Option<&str>,
 ) -> Result<(), Error> {
-    check_task_namespace(c, id, workflow, false)
+    check_task_namespace(c, p, id, workflow, false)
 }
 
 // Only the task reviewer supplies true, after deriving native cleanup authority.
 pub(super) fn check_task_namespace(
     c: &Connection,
+    p: &OperationalProfile,
     id: &str,
     workflow: Option<&str>,
     cleanup_authorized: bool,
@@ -610,7 +612,7 @@ pub(super) fn check_task_namespace(
     if (!cleanup_authorized && cleanup::command_reserved(c, id)?)
         || declared_expansions::command_reserved(c, id)?
         || (workflow.is_none() && expansion_children::command_reserved(c, id)?)
-        || (workflow != Some(id) && saved_plans::command_reserved(c, id)?)
+        || (workflow != Some(id) && saved_plans::command_reserved(c, p, id)?)
     {
         return Err(Error("INTENT_COLLISION"));
     }
@@ -3691,6 +3693,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         source_capture::check_intent(self.connection, id, &digest, self.profile)?;
         check_namespace(
             self.connection,
+            self.profile,
             id,
             command["arguments"].get("saved_plan").map(|_| id),
         )?;

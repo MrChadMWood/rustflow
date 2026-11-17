@@ -12,21 +12,21 @@ use std::{fs::File, io::Read, path::Path};
 
 #[path = "archive_inventory.rs"]
 mod archive_inventory;
-pub use archive_inventory::{ArchiveWorkflow, ArchivePayloadReader};
+pub use archive_inventory::{ArchivePayloadReader, ArchiveWorkflow};
 
 #[path = "launch.rs"]
 mod launch;
 pub use launch::{CommittedPermit, LaunchIntent};
 #[path = "artifacts.rs"]
 mod artifacts;
-#[path = "retention_state.rs"]
-mod retention_state;
 #[path = "retention.rs"]
 mod retention;
-#[path = "saved_plans.rs"]
-mod saved_plans;
+#[path = "retention_state.rs"]
+mod retention_state;
 #[path = "saved_plan_validation.rs"]
 mod saved_plan_validation;
+#[path = "saved_plans.rs"]
+mod saved_plans;
 pub use retention::{RetentionPinAction, RetentionPinPreview, RetentionRoot};
 #[path = "deletion.rs"]
 mod deletion;
@@ -1014,7 +1014,12 @@ fn prepare_receipt<'a>(
         // reservation. It has compared the native saved Plan before this tail.
         let saved_workflow = intent.operation == "run_workflow"
             && body["command"]["arguments"]["saved_plan"] == "EXPLICIT_APPLY_V1";
-        workflows::check_namespace(connection, intent.id, saved_workflow.then_some(intent.id))?;
+        workflows::check_namespace(
+            connection,
+            profile,
+            intent.id,
+            saved_workflow.then_some(intent.id),
+        )?;
     }
     let bytes = write_canonical(body, profile)?;
     let digest = identity::blob_digest(&bytes);
@@ -1186,7 +1191,8 @@ impl<'a> Initializer<'a> {
         let existing_header = header(&root, profile)?;
         let mut contracts = crate::storage_format::manifest()?;
         if saved_plans {
-            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] = object!(1);
+            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] =
+                object!(1);
             contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
         }
         let contracts_digest = crate::storage_format::digest(&contracts)?;

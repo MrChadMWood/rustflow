@@ -2541,7 +2541,7 @@ impl Store<'_> {
             }
         }
         for name in ids {
-            workflows::check_namespace(&tx, name, None)?;
+            workflows::check_namespace(&tx, self.profile, name, None)?;
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM launches WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM constructions WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM source_capture_intents WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM runtime_admissions WHERE command_id=?1) OR EXISTS(SELECT 1 FROM workflows WHERE command_id=?1) OR EXISTS(SELECT 1 FROM file_outputs WHERE intent_id=?1) OR EXISTS(SELECT 1 FROM source_commands WHERE command_id=?1)",[name],|r|r.get(0)).map_err(db_error)?;
             if used {
                 return Err(Error("INTENT_COLLISION"));

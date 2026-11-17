@@ -179,6 +179,7 @@ impl Store<'_> {
         let cleanup_scope = cleanup::review_task(&self.connection, profile, command)?;
         workflows::check_task_namespace(
             &self.connection,
+            profile,
             command["command_id"]
                 .as_str()
                 .ok_or(Error("INVALID_COMMAND_INTENT"))?,

@@ -2,6 +2,9 @@
 use super::*;
 
 const KIND: &str = "WORKFLOW_PLAN_SAVED";
+#[cfg(test)]
+#[path = "saved_plan_integrity_tests.rs"]
+mod tests;
 pub(super) const FIELDS: &[&str] = &[
     "intent_id",
     "request_digest",
@@ -21,13 +24,40 @@ pub(super) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Erro
     Ok(())
 }
 
-pub(super) fn command_reserved(c: &Connection, id: &str) -> Result<bool, Error> {
-    c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM facts WHERE kind='WORKFLOW_PLAN_SAVED' AND entity_id=?1)",
-        [id],
-        |r| r.get(0),
+// Each lane is independently discoverable. CASE bounds SQLite JSON inspection
+// before parsing; malformed/oversized save receipts produce an invalid witness,
+// never an empty inventory. No new operation or allowance is started here.
+fn witnesses(p: &OperationalProfile) -> String {
+    format!(
+        "SELECT 0 AS lane,entity_id AS key,entity_id AS workflow,sequence FROM facts \
+         WHERE kind='WORKFLOW_PLAN_SAVED' AND sequence<=?2 \
+         UNION ALL SELECT 1,intent_id,CASE WHEN length(receipt_body)<={limit} \
+         AND json_valid(CAST(receipt_body AS TEXT)) THEN \
+         coalesce(json_extract(CAST(receipt_body AS TEXT),'$.command.command_id'),'!') ELSE '!' END,committed_sequence \
+         FROM intents WHERE operation='save_workflow_plan' AND committed_sequence<=?2 \
+         UNION ALL SELECT 2,entity_key,coalesce(json_extract(CAST(body AS TEXT),'$.command.command_id'),'!'),valid_from \
+         FROM read_projection_versions WHERE valid_from<=?2 AND CASE \
+         WHEN length(body)<={limit} AND json_valid(CAST(body AS TEXT)) THEN \
+         json_extract(CAST(body AS TEXT),'$.readiness_policy.payload.kind')='SAVED_WORKFLOW_READINESS_V1' ELSE 0 END",
+        limit = p.limits.bytes,
     )
-    .map_err(db_error)
+}
+
+pub(super) fn command_reserved(
+    c: &Connection,
+    p: &OperationalProfile,
+    id: &str,
+) -> Result<bool, Error> {
+    // Initialization reserves its first receipt before the singleton exists.
+    // That genuinely empty cut has no saved-plan authority to consume.
+    let cut = c
+        .query_row(
+            "SELECT coalesce((SELECT last_sequence FROM workspace_header WHERE singleton=1),0)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    Ok(read(c, p, id, cut)?.is_some())
 }
 
 pub(super) fn read(
@@ -42,6 +72,19 @@ pub(super) fn read(
     ).map_err(db_error)?;
     let mut rows = query.query(params![workflow, cut]).map_err(db_error)?;
     let Some(row) = rows.next().map_err(db_error)? else {
+        let present: bool = c
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM ({}) WHERE workflow=?1 OR workflow='!')",
+                    witnesses(p)
+                ),
+                params![workflow, cut],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if present {
+            return Err(Error("CORRUPT_STORE"));
+        }
         return Ok(None);
     };
     let sequence: i64 = row.get(0).map_err(db_error)?;
@@ -73,20 +116,53 @@ pub(super) fn read(
     let save = body["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
     valid_intent(save)?;
     let digest = identity::blob_digest(&canonical(&body["command"], p)?);
-    let receipt = lookup(c, save, &digest, p)?.ok_or(Error("CORRUPT_STORE"))?;
-    let matches: bool = c.query_row(
-        "SELECT operation='save_workflow_plan' AND committed_sequence=?2 FROM intents WHERE intent_id=?1",
-        params![save, sequence], |r| r.get(0),
-    ).map_err(db_error)?;
-    if !matches || receipt != body || body["request_digest"] != digest {
+    if body["request_digest"] != digest {
         return Err(Error("CORRUPT_STORE"));
     }
     let bytes = canonical(&body, p)?;
+    // Equality with the authenticated canonical fact proves the complete receipt
+    // body without allocating a second owned Definition/Plan. Row identity and
+    // incarnation are independent obligations, not inferred from that equality.
+    read_operation::step(
+        c,
+        bytes.len().checked_mul(2).ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    let receipt_matches: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1 AND operation='save_workflow_plan' AND committed_sequence=?2 AND incarnation=?3 AND request_digest=?4 AND receipt_body=?5 AND receipt_digest=?6)",
+        params![save, sequence, body["incarnation"].as_str(), digest, bytes, identity::blob_digest(&bytes)], |r| r.get(0),
+    ).map_err(db_error)?;
     let projection_matches: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND body=?3 AND body_digest=?4 AND tombstone=0)",
+        "SELECT count(*)=1 AND coalesce(sum(projection_name='metadata' AND projection_version='1' AND valid_from=?2 AND valid_to IS NULL AND body=?3 AND body_digest=?4 AND tombstone=0),0)=1 FROM read_projection_versions WHERE entity_key=?1",
         params![save, sequence, bytes, identity::blob_digest(&bytes)], |r| r.get(0),
     ).map_err(db_error)?;
-    if !projection_matches {
+    if !receipt_matches || !projection_matches {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut query = c
+        .prepare(&format!(
+            "SELECT lane,key,sequence FROM ({}) WHERE workflow=?1 OR workflow='!' LIMIT 4",
+            witnesses(p)
+        ))
+        .map_err(db_error)?;
+    let mut rows = query.query(params![workflow, cut]).map_err(db_error)?;
+    let mut lanes = [false; 3];
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let lane = usize::try_from(row.get::<_, i64>(0).map_err(db_error)?)
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let key = row.get_ref(1).map_err(db_error)?;
+        let key = key.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+        if lane >= lanes.len()
+            || lanes[lane]
+            || key.len() > 256
+            || key != if lane == 0 { workflow } else { save }
+            || row.get::<_, i64>(2).map_err(db_error)? != sequence
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        lanes[lane] = true;
+    }
+    if lanes != [true; 3] {
         return Err(Error("CORRUPT_STORE"));
     }
     Ok(Some(body))
@@ -164,8 +240,8 @@ impl Store<'_> {
         if lookup(&self.connection, save, &digest, self.profile)?.is_some() {
             return Err(Error("INTENT_COLLISION"));
         }
-        workflows::check_namespace(&self.connection, save, None)?;
-        workflows::check_namespace(&self.connection, id, None)?;
+        workflows::check_namespace(&self.connection, self.profile, save, None)?;
+        workflows::check_namespace(&self.connection, self.profile, id, None)?;
         let next = prior.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
         let body = object!({"intent_id":save,"request_digest":digest,"command":command,"plan":records["plan"],"readiness_policy":records["readiness_policy"],
             "incarnation":self.stamp.incarnation,"profile_id":self.profile.profile_id,
@@ -233,9 +309,13 @@ pub(super) fn visit_roots(
     retention::visit_ids(
         c,
         p,
-        "SELECT DISTINCT entity_id FROM facts WHERE kind='WORKFLOW_PLAN_SAVED' AND entity_id>=?1 AND sequence<=?2 ORDER BY entity_id LIMIT ?3",
+        &format!(
+            "SELECT DISTINCT workflow FROM ({}) WHERE workflow>=?1 ORDER BY workflow LIMIT ?3",
+            witnesses(p)
+        ),
         cut,
         |id| {
+            valid_intent(id).map_err(|_| Error("CORRUPT_STORE"))?;
             let saved = read(c, p, id, cut)?.ok_or(Error("CORRUPT_STORE"))?;
             visit_plan_roots(c, &saved["plan"], visit)
         },
