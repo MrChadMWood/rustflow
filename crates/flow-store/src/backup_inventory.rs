@@ -147,7 +147,7 @@ fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
     )?;
     each_id(
         s,
-        "SELECT launch_id FROM launches ORDER BY launch_id",
+        "SELECT launch_id FROM launches UNION SELECT entity_id FROM facts WHERE kind='LAUNCH_TRANSITION' ORDER BY 1",
         |id| {
             launch::read_body(c, p, id)?;
             Ok(())
