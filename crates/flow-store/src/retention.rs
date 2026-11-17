@@ -419,7 +419,10 @@ pub(super) fn protected(
         runtime_admissions::visit_retained_blobs(&mut roots, c, p, cut, &mut |blob| visitor(blob))
     })?;
     selected("RETAINED_OBSERVATION", &mut |visitor| {
-        let mut budget = flow_model::observation::Budget::with_shared_work(p, read_operation::scratch_meter(c)?)?;
+        let mut budget = flow_model::observation::Budget::with_shared_work(
+            p,
+            read_operation::scratch_meter(c)?,
+        )?;
         observation_receipts::visit_retained(c, p, &mut budget, visitor)
     })?;
     // A planning request contains source/definition/environment and selection,
