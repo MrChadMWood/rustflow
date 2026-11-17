@@ -147,7 +147,32 @@ class ContractImport(unittest.TestCase):
 
     def test_current_record_schema_is_exactly_reproducible_from_preserved_authority(self):
         current=(ROOT/'schemas/records.schema.json').read_bytes()
-        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True))
+        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True))
+
+    def test_blueprint_adaptation_is_only_the_reviewed_optional_shape(self):
+        options = dict(partition_predecessors=True, asset_records_version=2,
+                       workflow_expansions=True, all_done_min_one_success=True,
+                       one_failed=True, one_done=True,
+                       workflow_expansion_generations=True, cohort_contracts=True)
+        prior = tool.adapted_records(self.raw, **options)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),
+                         '17e937e10493d39f3b61f768fccaf22e5337e5ee8c52a384a0808d23a0237aa3')
+        current = json.loads(tool.adapted_records(self.raw, blueprint_provenance=True, **options))
+        Draft202012Validator.check_schema(current)
+        definition = next(case for case in current['oneOf']
+                          if case.get('properties', {}).get('record_type', {}).get('const') == 'definition')
+        payload = definition['properties']['payload']
+        self.assertNotIn('blueprint_provenance', payload['required'])
+        self.assertEqual(payload['properties'].pop('blueprint_provenance'),
+                         {'$ref': '#/$defs/BlueprintProvenance'})
+        definitions = json.loads((ROOT / 'schemas/blueprint-provenance-defs.json').read_bytes())
+        self.assertEqual(len(definitions), 10)
+        for name, shape in definitions.items():
+            self.assertEqual(current['$defs'].pop(name), shape)
+        self.assertEqual(current, json.loads(prior))
+        self.assertTrue(tool.approved_record_target(self.raw, prior))
+        self.assertTrue(tool.approved_record_target(self.raw,
+                        tool.adapted_records(self.raw, blueprint_provenance=True, **options)))
 
     def test_mapped_binding_adds_only_optional_relation_and_preserves_accepted_schema(self):
         prior = tool.adapted_records(self.raw, mapped_inputs=False)
@@ -200,7 +225,7 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(current, json.loads(prior))
         historical = json.loads((ROOT/'qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json').read_bytes())
         self.assertEqual(hashlib.sha256(prior).hexdigest(), historical['product']['files']['schemas/records.schema.json']['sha256'])
-        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
+        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True),
                          (ROOT/'schemas/records.schema.json').read_bytes())
         self.assertEqual(preview, tool.adapted_records(self.raw, partition_predecessors=True))
         self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['partition-predecessors'], 1)
@@ -318,7 +343,9 @@ class ImportInstallation(unittest.TestCase):
                           'docs/decisions/RF-SDK-FIRST-002/REQUIRED_WINDOW_INPUTS.md',
                            'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md',
                            'docs/formats/declared-expansion-generations-model-v2.md',
-                           'docs/formats/expansion-cohort-contract-model-v3.md'):
+                            'docs/formats/expansion-cohort-contract-model-v3.md',
+                            'docs/formats/blueprints.md',
+                            'docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md'):
             (self.root / decision).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / decision, self.root / decision)
         patched = patch.object(tool, 'ROOT', self.root)
@@ -341,6 +368,43 @@ class ImportInstallation(unittest.TestCase):
         tool.main()
         after = self.snapshot()
         self.assertNotEqual(before['schemas/records.schema.json'], after['schemas/records.schema.json'])
+        self.assertNotEqual(before['contracts/provenance.json'], after['contracts/provenance.json'])
+        tool.main()
+        self.assertEqual(after, self.snapshot())
+
+    def test_changed_blueprint_input_authenticates_prior_outputs_not_current_inputs(self):
+        before = self.snapshot()
+        path = self.root / 'schemas/blueprint-provenance-defs.json'
+        component = json.loads(path.read_bytes())
+        component['BlueprintProvenance']['description'] = 'Disposable successor input'
+        path.write_text(json.dumps(component) + '\n')
+        tool.main()
+        after = self.snapshot()
+        self.assertNotEqual(before['schemas/records.schema.json'], after['schemas/records.schema.json'])
+        provenance = json.loads(after['contracts/provenance.json'])
+        self.assertEqual(provenance['schemas/records.schema.json']['adaptation_inputs']
+                         ['schemas/blueprint-provenance-defs.json'],
+                         hashlib.sha256(path.read_bytes()).hexdigest())
+        tool.main()
+        self.assertEqual(after, self.snapshot())
+
+    def test_single_unknown_output_edit_refuses_complete_set_without_marker(self):
+        path = self.root / 'contracts/identity-vectors.json'
+        path.write_bytes(path.read_bytes() + b'\n')
+        self.change_component()
+        before = self.snapshot()
+        with self.assertRaisesRegex(SystemExit, 'Import provenance mismatch: contracts/identity-vectors.json'):
+            tool.main()
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.root / 'contracts/import-pending.json').exists())
+
+    def test_changed_amendment_input_preserves_prior_output_authentication(self):
+        before = self.snapshot()
+        path = self.root / 'docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md'
+        path.write_bytes(path.read_bytes() + b'\n')
+        tool.main()
+        after = self.snapshot()
+        self.assertEqual(before['schemas/records.schema.json'], after['schemas/records.schema.json'])
         self.assertNotEqual(before['contracts/provenance.json'], after['contracts/provenance.json'])
         tool.main()
         self.assertEqual(after, self.snapshot())
@@ -403,6 +467,11 @@ class ImportInstallation(unittest.TestCase):
                 for path, data in saved.items():
                     (self.root / path).write_bytes(data)
                 (self.root / 'contracts/import-pending.json').unlink()
+                tool.main()
+                installed = self.snapshot()
+                tool.main()
+                self.assertEqual(installed, self.snapshot())
+                self.assertFalse((self.root / 'contracts/import-pending.json').exists())
 
     def test_duplicate_component_or_recorded_output_refuses_before_install(self):
         for path in ('schemas/publication-journal.schema.json', 'schemas/records.schema.json'):
