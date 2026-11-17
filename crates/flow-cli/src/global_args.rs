@@ -15,6 +15,9 @@ fn arity(flag: &OsStr) -> usize {
         Some("--secret-env") => 3,
         Some(
             "--profile"
+            | "--archive-budget"
+            | "--workflow"
+            | "--output"
             | "--workspace"
             | "--intent"
             | "--interpreter"

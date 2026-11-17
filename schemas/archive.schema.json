@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Development LFAR/1 ordinary-workflow manifest (not a released format freeze)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "scope", "budget_policy", "source_profile_id", "source_workspace_id", "source_incarnation", "read_cut", "capabilities", "required_records", "capture_policy", "payload_inventory", "members"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "scope": {"const": "ordinary-workflow/1"},
+    "budget_policy": {"enum": ["source-profile", "development-20261116"]},
+    "source_profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+    "source_workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+    "source_incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "read_cut": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "capabilities": {"$ref": "#/$defs/capabilities"},
+    "required_records": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "capture_policy": {
+      "const": {"environment": "METADATA_ONLY", "logs": "OMITTED", "source": "EXPLICIT_INVENTORY", "redaction": "NO_TRANSFORMATION"}
+    },
+    "payload_inventory": {"type": "array", "items": {"$ref": "#/$defs/payload"}},
+    "members": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
+  },
+  "$defs": {
+    "counter": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "path": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(records/|objects/sha256/|source/)[a-z0-9/._-]+$"},
+    "member": {
+      "type": "object", "additionalProperties": false, "required": ["path", "size", "digest"],
+      "properties": {"path": {"$ref": "#/$defs/path"}, "size": {"$ref": "#/$defs/counter"}, "digest": {"$ref": "#/$defs/digest"}}
+    },
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "size", "digest", "role", "included", "reason"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"}, "size": {"$ref": "#/$defs/counter"}, "digest": {"$ref": "#/$defs/digest"},
+        "role": {"enum": ["source", "output"]}, "included": {"type": "boolean"},
+        "reason": {"enum": ["SELECTED", "CAPTURE_POLICY_OMITTED"]}
+      }
+    },
+    "capabilities": {
+      "type": "object", "additionalProperties": false,
+      "required": ["metadata_inspection", "report_regeneration", "logical_replay", "environment_reconstruction", "numerical_repeatability", "statistical_reproduction", "captured_sources", "captured_output_payloads", "input_completeness"],
+      "properties": {
+        "metadata_inspection": {"const": "AVAILABLE"}, "report_regeneration": {"const": "AVAILABLE"},
+        "logical_replay": {"const": "UNAVAILABLE"}, "environment_reconstruction": {"const": "UNAVAILABLE"},
+        "numerical_repeatability": {"const": "UNKNOWN"}, "statistical_reproduction": {"const": "UNKNOWN"},
+        "captured_sources": {"enum": ["AVAILABLE", "UNAVAILABLE"]},
+        "captured_output_payloads": {"enum": ["AVAILABLE", "UNAVAILABLE"]},
+        "input_completeness": {"enum": ["AVAILABLE", "UNAVAILABLE", "UNKNOWN"]}
+      }
+    }
+  }
+}

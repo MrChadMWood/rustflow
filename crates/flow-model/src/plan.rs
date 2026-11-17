@@ -27,9 +27,18 @@ fn event(domain: &str, value: &Value) -> bool {
 }
 
 fn unit_key(unit: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
+    unit_key_with_meter(unit, limits, &mut |_| Ok(()))
+}
+
+fn unit_key_with_meter(
+    unit: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
     let path = unit["task_path"]
         .as_str()
         .ok_or(Error("INVALID_PLAN_UNIT"))?;
+    charge(path.len().checked_mul(12).ok_or(Error("RESOURCE_LIMIT"))?)?;
     for segment in path.split('/') {
         if identity::normalized_identifiers(&[segment.to_owned()], limits)?[0] != segment {
             return Err(Error("INVALID_PLAN_UNIT"));
@@ -39,11 +48,17 @@ fn unit_key(unit: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
         let output = unit["output_name"]
             .as_str()
             .ok_or(Error("INVALID_PLAN_UNIT"))?;
+        charge(
+            output
+                .len()
+                .checked_mul(12)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if identity::normalized_identifiers(&[output.to_owned()], limits)?[0] != output {
             return Err(Error("INVALID_PLAN_UNIT"));
         }
     }
-    identity::canonical(unit, limits)
+    identity::canonical_with_meter(unit, limits, charge)
 }
 
 pub fn validate_selection(units: &Value, limits: Limits) -> Result<(), Error> {
@@ -59,10 +74,18 @@ pub fn validate_selection(units: &Value, limits: Limits) -> Result<(), Error> {
 }
 
 pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
-    identity::canonical(record, limits)?;
-    definition::validate_shape(record, "plan", limits)?;
+    validate_with_meter(record, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_with_meter(
+    record: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    identity::canonical_with_meter(record, limits, charge)?;
+    definition::validate_shape_with_meter(record, "plan", limits, charge)?;
     let payload = &record["payload"];
-    if record["record_id"] != identity::content_id("plan", payload, limits)? {
+    if record["record_id"] != identity::content_id_with_meter("plan", payload, limits, charge)? {
         return Err(Error("IDENTITY_MISMATCH"));
     }
     for (field, domain) in [
@@ -71,6 +94,7 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         ("baseline_acceptance_event", "acceptance"),
         ("request_id", "command"),
     ] {
+        charge(80)?;
         if !event(domain, &payload[field]) {
             return Err(Error("INVALID_PLAN_REFERENCE"));
         }
@@ -82,6 +106,7 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         ("profile_id", "profile"),
         ("expires_policy_id", "policy"),
     ] {
+        charge(128)?;
         if !content(domain, &payload[field]) {
             return Err(Error("INVALID_PLAN_REFERENCE"));
         }
@@ -93,6 +118,7 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         ("effect_scope_ids", "scope"),
     ] {
         for id in payload[field].as_array().ok_or(Error("INVALID_RECORD"))? {
+            charge(128)?;
             if !content(domain, id) && !(domain == "approval" && event(domain, id)) {
                 return Err(Error("INVALID_PLAN_REFERENCE"));
             }
@@ -101,6 +127,7 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
     let units = payload["units"].as_array().ok_or(Error("INVALID_RECORD"))?;
     let mut indexes = BTreeMap::new();
     for (index, unit) in units.iter().enumerate() {
+        charge(128)?;
         if unit["unit"]["output_name"].is_null()
             && (!unit["expected_result_id"].is_null()
                 || ["REUSE", "VALIDATE", "PUBLISH"]
@@ -113,10 +140,13 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         {
             return Err(Error("INVALID_PLAN_REFERENCE"));
         }
-        if indexes
-            .insert(unit_key(&unit["unit"], limits)?, index)
-            .is_some()
-        {
+        let key = unit_key_with_meter(&unit["unit"], limits, charge)?;
+        charge(
+            (key.len() + 1)
+                .checked_mul(indexes.len() + 1)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        if indexes.insert(key, index).is_some() {
             return Err(Error("DUPLICATE_PLAN_UNIT"));
         }
     }
@@ -125,7 +155,12 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         .as_array()
         .ok_or(Error("INVALID_RECORD"))?
     {
-        let key = unit_key(unit, limits)?;
+        let key = unit_key_with_meter(unit, limits, charge)?;
+        charge(
+            (key.len() + 1)
+                .checked_mul(indexes.len() + selected.len() + 2)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !indexes.contains_key(&key) {
             return Err(Error("UNACCOUNTED_PLAN_UNIT"));
         }
@@ -134,6 +169,7 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         }
     }
     // Iterative structural cycle validation; this does not select or run work.
+    charge(units.len().checked_mul(4).ok_or(Error("RESOURCE_LIMIT"))?)?;
     let mut counts = vec![0usize; units.len()];
     let mut successors = vec![Vec::new(); units.len()];
     for (index, unit) in units.iter().enumerate() {
@@ -142,7 +178,12 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
             .as_array()
             .ok_or(Error("INVALID_RECORD"))?
         {
-            let key = unit_key(dependency, limits)?;
+            let key = unit_key_with_meter(dependency, limits, charge)?;
+            charge(
+                (key.len() + 1)
+                    .checked_mul(indexes.len() + seen.len() + 2)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             let predecessor = *indexes.get(&key).ok_or(Error("MISSING_PLAN_DEPENDENCY"))?;
             if !seen.insert(predecessor) {
                 return Err(Error("DUPLICATE_PLAN_DEPENDENCY"));
@@ -158,8 +199,10 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         .collect();
     let mut visited = 0usize;
     while let Some(index) = roots.pop_front() {
+        charge(1)?;
         visited += 1;
         for &next in &successors[index] {
+            charge(1)?;
             counts[next] -= 1;
             if counts[next] == 0 {
                 roots.push_back(next);

@@ -15,11 +15,19 @@ pub fn is_id(id: &str) -> bool {
 }
 
 pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
+    validate_with_meter(record, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_with_meter(
+    record: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
     // Bound constructed Values too, before visiting the fixed schema graph.
-    identity::canonical(record, limits)?;
-    definition::validate_shape(record, "environment", limits)?;
+    identity::canonical_with_meter(record, limits, charge)?;
+    definition::validate_shape_with_meter(record, "environment", limits, charge)?;
     let payload = &record["payload"];
-    let expected = identity::content_id("environment", payload, limits)?;
+    let expected = identity::content_id_with_meter("environment", payload, limits, charge)?;
     if record["record_id"] != expected {
         return Err(Error("IDENTITY_MISMATCH"));
     }
@@ -29,6 +37,11 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
         .ok_or(Error("INVALID_RECORD"))?
     {
         let path = file["path"].as_str().ok_or(Error("INVALID_RECORD"))?;
+        charge(
+            (path.len() + 1)
+                .checked_mul(2 + paths.len())
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !paths.insert(path) {
             return Err(Error("DUPLICATE_ENVIRONMENT_PATH"));
         }

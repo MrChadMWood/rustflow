@@ -213,7 +213,16 @@ pub(crate) fn single_scalar_contract(outputs: &Value) -> Result<(), Error> {
 
 impl<'a> DeclaredOutputSet<'a> {
     pub fn parse(outputs: &'a Value, max_slots: usize, limits: Limits) -> Result<Self, Error> {
-        identity::canonical(outputs, limits)?;
+        Self::parse_with_meter(outputs, max_slots, limits, &mut |_| Ok(()))
+    }
+
+    pub(crate) fn parse_with_meter(
+        outputs: &'a Value,
+        max_slots: usize,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        identity::canonical_with_meter(outputs, limits, charge)?;
         let entries = outputs
             .as_array()
             .ok_or(Error("UNSUPPORTED_OUTPUT_CONTRACT"))?;
@@ -222,7 +231,16 @@ impl<'a> DeclaredOutputSet<'a> {
         }
         let mut ports = BTreeMap::new();
         for entry in entries {
+            charge(32)?;
+            if let Some(name) = entry["name"].as_str() {
+                charge(name.len())?;
+            }
             let (name, port) = parse_port(entry)?;
+            charge(
+                (name.len() + 1)
+                    .checked_mul(ports.len() + 2)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             if ports.insert(name, port).is_some() {
                 return Err(Error("DUPLICATE_OUTPUT_PORT"));
             }
@@ -255,7 +273,41 @@ impl<'a> DeclaredOutputSet<'a> {
         limits: Limits,
         inline_bytes: usize,
     ) -> Result<ReadOutputSlotSet<'p>, Error> {
+        self.propose_read_with_meter(fields, limits, inline_bytes, &mut |_| Ok(()))
+    }
+
+    pub(crate) fn propose_with_meter<'p>(
+        &self,
+        fields: &'p Value,
+        limits: Limits,
+        inline_bytes: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<OutputSlotSet<'p>, Error> {
+        let slots =
+            self.propose_read_with_meter(FieldRead::Value(fields), limits, inline_bytes, charge)?;
+        // The owned-view adapter moves names but builds a second borrowed-slot map.
+        for name in slots.names() {
+            charge(
+                (name.len() + 1)
+                    .checked_mul(slots.slots.len() + 1)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+        }
+        slots.into_owned_view()
+    }
+
+    fn propose_read_with_meter<'p>(
+        &self,
+        fields: FieldRead<'p>,
+        limits: Limits,
+        inline_bytes: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<ReadOutputSlotSet<'p>, Error> {
+        charge(64)?; // Fixed envelope/field alternatives below.
         let expected = if fields.member("failure")?.is_some() {
+            if let Some(value) = fields.as_value().and_then(|v| v.get("failure")) {
+                identity::admit_value_copy(value, charge)?;
+            }
             crate::task_failure::TaskFailureDiagnostic::parse_read(fields)?;
             &[
                 "outcome",
@@ -272,7 +324,11 @@ impl<'a> DeclaredOutputSet<'a> {
                 "diagnostic_id",
             ][..]
         };
-        fields.canonical_bytes(limits)?;
+        if let Some(value) = fields.as_value() {
+            identity::canonical_with_meter(value, limits, charge)?;
+        } else {
+            fields.canonical_bytes(limits)?;
+        }
         exact_read(fields, expected, "INVALID_TASK_COMPLETION")?;
         if !equals_read(
             fields.member("effect_intent_ids")?,
@@ -319,6 +375,7 @@ impl<'a> DeclaredOutputSet<'a> {
         let mut slots = BTreeMap::new();
         let mut total_inline = 0usize;
         items.visit_array(&mut |_, item| {
+            charge(64)?; // Fixed slot grammar and six scalar field comparisons.
             exact_read(item, &["tag", "entries"], "INVALID_OUTPUT_SLOT")?;
             if !equals_read(item.member("tag")?, &json!("map"))? {
                 return Err(Error("INVALID_OUTPUT_SLOT"));
@@ -329,6 +386,11 @@ impl<'a> DeclaredOutputSet<'a> {
                 "INVALID_OUTPUT_SLOT",
             )?
             .text(Error("INVALID_OUTPUT_SLOT"))?;
+            charge(
+                (name.len() + 1)
+                    .checked_mul(self.ports.len() + item_count + 2)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             let port = self
                 .ports
                 .get(name.as_ref())
@@ -385,8 +447,13 @@ impl<'a> DeclaredOutputSet<'a> {
                     ..limits
                 };
                 let scalar = required_read(entry.member("value")?, "INVALID_OUTPUT_SLOT")?;
-                value::validate_read(scalar, scalar_limits)?;
-                let count = scalar.canonical_bytes(scalar_limits)?.len();
+                let count = if let Some(value) = scalar.as_value() {
+                    value::validate_with_meter(value, scalar_limits, charge)?;
+                    identity::canonical_with_meter(value, scalar_limits, charge)?.len()
+                } else {
+                    value::validate_read(scalar, scalar_limits)?;
+                    scalar.canonical_bytes(scalar_limits)?.len()
+                };
                 total_inline = total_inline
                     .checked_add(count)
                     .filter(|n| *n <= inline_bytes)
@@ -427,10 +494,48 @@ impl<'a> OutputSlotSet<'a> {
         };
         result_from_scalar(FieldRead::Value(value), limits)
     }
+
+    pub(crate) fn inline_result_with_meter(
+        &self,
+        name: &str,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<Value>, Error> {
+        charge(
+            (name.len() + 1)
+                .checked_mul(self.slots.len() + 1)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        if !self.succeeded {
+            return Err(Error("FAILED_TASK_OUTPUT"));
+        }
+        let value = match self.slot(name).ok_or(Error("UNKNOWN_OUTPUT_REFERENCE"))? {
+            OutputSlot::Absent => return Ok(None),
+            OutputSlot::FilePending => return Err(Error("FILE_OUTPUT_VERIFICATION_REQUIRED")),
+            OutputSlot::Scalar(value) => value,
+        };
+        result_from_scalar_with_meter(FieldRead::Value(value), limits, charge)
+    }
 }
 
 fn result_from_scalar(value: FieldRead<'_>, limits: Limits) -> Result<Option<Value>, Error> {
-    let count = value.canonical_bytes(limits)?.len();
+    result_from_scalar_with_meter(value, limits, &mut |_| Ok(()))
+}
+
+fn result_from_scalar_with_meter(
+    value: FieldRead<'_>,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Option<Value>, Error> {
+    let count = if let Some(value) = value.as_value() {
+        identity::canonical_with_meter(value, limits, charge)?.len()
+    } else {
+        value.canonical_bytes(limits)?.len()
+    };
+    charge(256)?; // Fixed Result payload/envelope keys, counters and identifier.
+    if let Some(value) = value.as_value() {
+        identity::admit_value_copy(value, charge)?;
+    }
     // The only candidate owner created here is the selected validated scalar,
     // at the original payload-copy position after the CURRENT encoder gate.
     let payload = Value::Object(serde_json::Map::from_iter([
@@ -441,7 +546,7 @@ fn result_from_scalar(value: FieldRead<'_>, limits: Limits) -> Result<Option<Val
         ("blob_digest".into(), Value::Null),
         ("byte_count".into(), json!(count.to_string())),
     ]));
-    let record_id = identity::content_id("result", &payload, limits)?;
+    let record_id = identity::content_id_with_meter("result", &payload, limits, charge)?;
     // Move the native payload rather than serializing a second scalar owner.
     let record = Value::Object(serde_json::Map::from_iter([
         ("schema_version".into(), json!(1)),
@@ -449,7 +554,7 @@ fn result_from_scalar(value: FieldRead<'_>, limits: Limits) -> Result<Option<Val
         ("record_id".into(), Value::String(record_id)),
         ("payload".into(), payload),
     ]));
-    definition::validate_shape(&record, "result", limits)?;
+    definition::validate_shape_with_meter(&record, "result", limits, charge)?;
     Ok(Some(record))
 }
 

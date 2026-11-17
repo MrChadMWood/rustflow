@@ -10,6 +10,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json as object};
 use std::{fs::File, io::Read, path::Path};
 
+#[path = "archive_inventory.rs"]
+mod archive_inventory;
+pub use archive_inventory::{ArchiveWorkflow, ArchivePayloadReader};
+
 #[path = "launch.rs"]
 mod launch;
 pub use launch::{CommittedPermit, LaunchIntent};

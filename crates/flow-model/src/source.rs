@@ -13,16 +13,32 @@ fn content(domain: &str, value: &Value) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
 }
-fn shape(record: &Value, kind: &str, limits: Limits) -> Result<(), Error> {
-    identity::canonical(record, limits)?;
-    definition::validate_shape(record, kind, limits)?;
-    if record["record_id"] != identity::content_id(kind, &record["payload"], limits)? {
+fn shape(
+    record: &Value,
+    kind: &str,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    identity::canonical_with_meter(record, limits, charge)?;
+    definition::validate_shape_with_meter(record, kind, limits, charge)?;
+    if record["record_id"]
+        != identity::content_id_with_meter(kind, &record["payload"], limits, charge)?
+    {
         return Err(Error("IDENTITY_MISMATCH"));
     }
     Ok(())
 }
 pub fn validate_snapshot(record: &Value, limits: Limits) -> Result<(), Error> {
-    shape(record, "source_snapshot", limits)?;
+    validate_snapshot_with_meter(record, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_snapshot_with_meter(
+    record: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    shape(record, "source_snapshot", limits, charge)?;
+    charge(256)?; // Three fixed-width admitted digest/policy references.
     let p = &record["payload"];
     if !content("policy", &p["capture_policy_id"]) {
         return Err(Error("INVALID_SOURCE_REFERENCE"));
@@ -105,13 +121,26 @@ impl CapturedSource {
 }
 
 pub fn validate_map(record: &Value, limits: Limits) -> Result<(), Error> {
-    shape(record, "source_map", limits)?;
+    validate_map_with_meter(record, limits, &mut |_| Ok(()))
+}
+
+pub(crate) fn validate_map_with_meter(
+    record: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    shape(record, "source_map", limits, charge)?;
     let payload = &record["payload"];
     let mut sources = BTreeSet::new();
     for id in payload["source_snapshot_ids"]
         .as_array()
         .ok_or(Error("INVALID_RECORD"))?
     {
+        charge(
+            128usize
+                .checked_mul(sources.len() + 2)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !content("source_snapshot", id)
             || !sources.insert(id.as_str().ok_or(Error("INVALID_RECORD"))?)
         {
@@ -125,6 +154,13 @@ pub fn validate_map(record: &Value, limits: Limits) -> Result<(), Error> {
         let pointer = entry["semantic_pointer"]
             .as_str()
             .ok_or(Error("INVALID_SOURCE_POINTER"))?;
+        charge(
+            pointer
+                .len()
+                .checked_add(256)
+                .and_then(|n| n.checked_add(128 * sources.len()))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
         if !pointer.is_empty() && !pointer.starts_with('/') {
             return Err(Error("INVALID_SOURCE_POINTER"));
         }
