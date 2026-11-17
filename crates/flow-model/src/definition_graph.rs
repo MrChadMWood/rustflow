@@ -48,7 +48,9 @@ fn validate_graph_inner<'a>(
     charge(1)?;
     validate(record, profile.limits)?;
     let payload = &record["payload"];
-    crate::blueprint::validate_definition(payload, profile.limits)?;
+    if payload.get("blueprint_provenance").is_some() {
+        crate::blueprint::validate_definition(payload, profile.limits)?;
+    }
     let tasks = payload["tasks"].as_array().ok_or(Error("INVALID_RECORD"))?;
     let edges = payload["edges"].as_array().ok_or(Error("INVALID_RECORD"))?;
     let graph_nodes = profile.limit("graph_nodes")?;

@@ -136,7 +136,11 @@ pub(crate) fn admit_definition_graph<'a>(
     }
     for task in tasks {
         charge(1)?;
-        validate_supported_task(task, profile)?;
+        validate_supported_task(
+            task,
+            profile,
+            record["payload"].get("blueprint_provenance").is_some(),
+        )?;
     }
     Ok(graph)
 }
@@ -165,7 +169,7 @@ pub(crate) fn validate_task_candidate(
             crate::value::validate(&binding["value"], data_limits)?;
         }
     }
-    validate_supported_task(task, profile)
+    validate_supported_task(task, profile, false)
 }
 
 /// The executable terminal-handler subset. Pure control evaluation deliberately
@@ -204,7 +208,11 @@ pub(crate) fn supported_control_rule(task: &Value) -> Result<ControlRule, Error>
     Ok(rule)
 }
 
-fn validate_supported_task(task: &Value, profile: &OperationalProfile) -> Result<(), Error> {
+fn validate_supported_task(
+    task: &Value,
+    profile: &OperationalProfile,
+    blueprint: bool,
+) -> Result<(), Error> {
     supported_control_rule(task)?;
     crate::workflow_branches::selector(task)?;
     if !task_context::uses_sdk(&task_context::callable(task)?)
@@ -223,6 +231,7 @@ fn validate_supported_task(task: &Value, profile: &OperationalProfile) -> Result
                 Some("OPAQUE" | "PURE")
             )
         }
+        || (!blueprint && task["required_validator_ids"] != json!([]))
         || task["resources"]["external"] != json!({})
     {
         return Err(Error("UNSUPPORTED_WORKFLOW_CONTRACT"));

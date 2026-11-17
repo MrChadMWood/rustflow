@@ -43,6 +43,25 @@ fn permission_rechecks_generation_of_exact_retained_validator_subject() {
         .parse()
         .unwrap();
     verify_receipt(&c, &p, &construction, sequence, Some(&root)).unwrap();
+    let mut missing_proof = (*construction).clone();
+    let definition = &mut missing_proof["definition"];
+    definition["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("blueprint_provenance");
+    definition["record_id"] = object!(
+        flow_model::identity::content_id("definition", &definition["payload"], p.limits).unwrap()
+    );
+    // Static shape/reporting retains NOT_RUN semantics; it grants no execution.
+    flow_model::definition::validate_graph(definition, &p).unwrap();
+    assert_eq!(
+        flow_model::workflow::validate_definition(definition, &p),
+        Err(Error("UNSUPPORTED_WORKFLOW_CONTRACT"))
+    );
+    assert_eq!(
+        require_current(&missing_proof, &owner, &p),
+        Err(Error("UNSUPPORTED_BUILDER_MODEL"))
+    );
     for status in ["MISSING", "NOT_RUN", "FAIL", "STALE"] {
         let mut candidate = (*construction).clone();
         let instance =

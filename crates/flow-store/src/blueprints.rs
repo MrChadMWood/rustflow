@@ -195,12 +195,6 @@ pub(super) fn require_current(
     owner: &OwnerStamp,
     p: &OperationalProfile,
 ) -> Result<(), Error> {
-    if receipt["definition"]["payload"]
-        .get("blueprint_provenance")
-        .is_none()
-    {
-        return Ok(());
-    }
     let Some(proof) =
         flow_model::blueprint::validate_definition(&receipt["definition"]["payload"], p.limits)?
     else {

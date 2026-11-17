@@ -379,6 +379,16 @@ impl Store<'_> {
                 return Err(Error("UNSUPPORTED_TASK_CONTEXT"));
             }
         }
+        if outcome["definition"]["payload"]
+            .get("blueprint_provenance")
+            .is_none()
+            && !task["required_validator_ids"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .is_empty()
+        {
+            return Err(Error("UNSUPPORTED_TASK_CONTEXT"));
+        }
         blueprints::require_current(&outcome, &self.stamp, profile)?;
         let environment = context_records::read(
             &self.connection,
