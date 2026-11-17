@@ -1,0 +1,291 @@
+//! The final copied connection is the only metadata authority here. This is an
+//! available-payload inventory, not a retention/deletion root visitor.
+use super::*;
+use std::collections::BTreeMap;
+
+fn each_id(
+    snapshot: &Snapshot<'_>,
+    sql: &str,
+    mut visit: impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let c = &snapshot.connection;
+    let mut statement = c.prepare(sql).map_err(db_error)?;
+    let mut rows = statement.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let id = row
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if id.len() > 256 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        visit(id)?;
+    }
+    Ok(())
+}
+
+fn add(
+    entries: &mut BTreeMap<String, Payload>,
+    entry: Payload,
+    p: &OperationalProfile,
+) -> Result<(), Error> {
+    if let Some(existing) = entries.get(&entry.locator) {
+        if existing.digest != entry.digest || existing.byte_count != entry.byte_count {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        return Ok(());
+    }
+    if entries.len() >= entry_limit(p)? {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    entries.insert(entry.locator.clone(), entry);
+    Ok(())
+}
+
+pub(in crate::workspace) fn collect(snapshot: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
+    let operation = snapshot.read_operation()?;
+    let result = collect_inner(snapshot);
+    operation.finish(&snapshot.connection, result)
+}
+
+fn collect_inner(s: &Snapshot<'_>) -> Result<Vec<Payload>, Error> {
+    let c = &s.connection;
+    let p = s.profile;
+    s._guard.verify(&s._root)?;
+    s.summary_fields()?;
+    let owner = stamp(c)?;
+    // Structural corruption is detected even in rows not selected by a current
+    // workflow. SQL resident records/facts/projections remain in the copied DB.
+    // Row bodies are borrowed from SQLite, bounded before decoding, never all
+    // materialized into a second database/JSON document.
+    for sql in [
+        "SELECT canonical_body,body_digest,created_sequence FROM records",
+        "SELECT canonical_body,body_digest,sequence FROM facts",
+        "SELECT body,body_digest,valid_from FROM read_projection_versions",
+    ] {
+        let mut statement = c.prepare(sql).map_err(db_error)?;
+        let mut rows = statement.query([]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let raw = row
+                .get_ref(0)
+                .map_err(db_error)?
+                .as_blob()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if raw.len() > p.limits.bytes {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            read_operation::step(c, raw.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
+            let digest = row
+                .get_ref(1)
+                .map_err(db_error)?
+                .as_str()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            let sequence: i64 = row.get(2).map_err(db_error)?;
+            if !(1..=s.cut).contains(&sequence) || identity::blob_digest(raw) != digest {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
+    }
+    let invalid: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions AS v WHERE (valid_to IS NOT NULL AND (valid_to<=valid_from OR valid_to>?1)) OR NOT EXISTS(SELECT 1 FROM facts AS f WHERE f.sequence=v.valid_from))", [s.cut], |r| r.get(0)).map_err(db_error)?;
+    if invalid {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut foreign = c.prepare("PRAGMA foreign_key_check").map_err(db_error)?;
+    if foreign
+        .query([])
+        .map_err(db_error)?
+        .next()
+        .map_err(db_error)?
+        .is_some()
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+
+    each_id(
+        s,
+        "SELECT command_id FROM source_commands ORDER BY command_id",
+        |id| {
+            source_commands::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            source_commands::outcome(c, p, id)?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT command_id FROM workflows ORDER BY command_id",
+        |id| {
+            workflows::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            s.workflow_outcome(id)?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT command_id FROM task_completions ORDER BY command_id",
+        |id| {
+            s.task_completion(id)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT command_id FROM runtime_admissions ORDER BY command_id",
+        |id| {
+            runtime_admissions::load(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT launch_id FROM launches ORDER BY launch_id",
+        |id| {
+            launch::read_body(c, p, id)?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT intent_id FROM file_outputs ORDER BY intent_id",
+        |id| {
+            s.pending_file_output(id)?.ok_or(Error("CORRUPT_STORE"))?;
+            s.file_output_receipt(id)?;
+            Ok(())
+        },
+    )?;
+    for id in effects::backup_commands(c, p, s.cut)? {
+        effects::read(c, p, &id, s.cut)?.ok_or(Error("CORRUPT_STORE"))?;
+    }
+    {
+        let mut statement = c.prepare("SELECT entity_id,sequence FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1' ORDER BY sequence").map_err(db_error)?;
+        let mut rows = statement.query([]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            read_operation::step(c, 1)?;
+            let command = row
+                .get_ref(0)
+                .map_err(db_error)?
+                .as_str()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            effects::validate_backup_observer(c, p, command, row.get(1).map_err(db_error)?)?;
+        }
+    }
+    publication::verify_backup_roots(c, p, s.cut)?;
+
+    let mut entries = BTreeMap::new();
+    each_id(
+        s,
+        "SELECT intent_id FROM constructions ORDER BY intent_id",
+        |id| {
+            constructions::read(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )?;
+    // Authenticate capture intentions independently of terminal registration;
+    // an uninstalled intention is not an AVAILABLE source payload.
+    each_id(
+        s,
+        "SELECT entity_id FROM facts WHERE kind='SOURCE_CAPTURE_INTENDED' UNION SELECT intent_id FROM source_capture_intents ORDER BY 1",
+        |id| {
+            let sequence: i64 = c.query_row("SELECT sequence FROM facts WHERE kind='SOURCE_CAPTURE_INTENDED' AND entity_id=?1", [id], |r| r.get(0)).map_err(db_error)?;
+            let fact = file_outputs::read_fact(c, p, sequence, "SOURCE_CAPTURE_INTENDED", id)?;
+            let digest = fact["request_digest"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            source_capture::check_intent(c, id, digest, p)?.ok_or(Error("CORRUPT_STORE"))?;
+            Ok(())
+        },
+    )?;
+    each_id(
+        s,
+        "SELECT record_id FROM records WHERE domain='source_snapshot' ORDER BY record_id",
+        |id| {
+            let record = context_records::read(
+                c,
+                p,
+                &owner,
+                s.cut,
+                id,
+                context_records::Kind::SourceSnapshot,
+            )?;
+            let capture = source_capture::read_bytes(
+                &s._root,
+                record.into_owned(c)?,
+                p,
+                p.limit("source_bytes")?,
+            )?;
+            let body = &capture.record()["payload"];
+            let digest = body["source_blob"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+            let hash = digest
+                .strip_prefix("sha256:")
+                .ok_or(Error("CORRUPT_STORE"))?;
+            add(
+                &mut entries,
+                Payload {
+                    subject: id.into(),
+                    role: "captured_source".into(),
+                    locator: format!("source-{hash}.utf8"),
+                    digest: digest.into(),
+                    byte_count: capture.bytes().len() as u64,
+                    availability: "AVAILABLE".into(),
+                },
+                p,
+            )
+        },
+    )?;
+    // Only the native file Result grammar contains these payload references;
+    // application DATA strings, maps and opaque SDK values are not traversed.
+    each_id(
+        s,
+        "SELECT record_id FROM records WHERE domain='result' ORDER BY record_id",
+        |id| {
+            let mut statement = c
+                .prepare("SELECT canonical_body FROM records WHERE record_id=?1")
+                .map_err(db_error)?;
+            let mut rows = statement.query([id]).map_err(db_error)?;
+            let row = rows
+                .next()
+                .map_err(db_error)?
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let bytes = row
+                .get_ref(0)
+                .map_err(db_error)?
+                .as_blob()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if bytes.len() > p.limits.bytes {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            let record = json::parse(bytes, p.limits)?;
+            if record["payload"]["codec"] != "file" {
+                return Ok(());
+            }
+            task_files::verify_result(c, p, &record, s.cut)?;
+            let body = &record["payload"];
+            let digest = body["blob_digest"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+            let hash = digest
+                .strip_prefix("sha256:")
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let size = body["byte_count"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(Error("CORRUPT_STORE"))?;
+            add(
+                &mut entries,
+                Payload {
+                    subject: id.into(),
+                    role: "file_result".into(),
+                    locator: format!("blob-{hash}"),
+                    digest: digest.into(),
+                    byte_count: size,
+                    availability: "AVAILABLE".into(),
+                },
+                p,
+            )
+        },
+    )?;
+    for entry in s.backup_diagnostics()? {
+        add(&mut entries, entry, p)?;
+    }
+    s._guard.verify(&s._root)?;
+    Ok(entries.into_values().collect())
+}

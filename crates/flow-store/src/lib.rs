@@ -27,4 +27,5 @@ pub use workspace::{
     PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage, Snapshot,
     Store, TaskExecutionPermit, VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView,
     initialize, inspect, prepare_stage_quarantine, source_capture_budget,
+    backup, restore,
 };

@@ -1,0 +1,96 @@
+"""Coupled backup controls using the existing native effects/fake-service fixture.
+
+The workspace is born through the native initializer with explicit test-only
+contracts, rather than rewriting a populated header or genesis with SQL.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from test_native_controls import NativeControls
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
+
+
+class BackupEffects(unittest.TestCase):
+    def setUp(self):
+        parent = ROOT / "ownlogs/management-20261111/backup-restore01"
+        self.root = Path(tempfile.mkdtemp(prefix="effects-", dir=parent))
+        native = NativeControls()
+        self.native = native
+        native.root = self.root
+        native.workspace = self.root / "workspace"
+        native.profile = PROFILE
+        native.source = self.root / "builder.py"
+        native.input = self.root / "builder-input.json"
+        native.import_marker = self.root / "imported"
+        native.task_marker = self.root / "task-ran"
+        native.driver = TARGET / "examples/trusted_builder"
+        native.effect_driver = TARGET / "examples/external_effect"
+        native.policy_driver = TARGET / "examples/execution_policy"
+        native.flow = TARGET / "flow"
+        native.observations = []
+        native.transcript = []
+        native.enable_effects = lambda: None  # Already declared by native genesis.
+        self.addCleanup(native.doCleanups)
+        self.addCleanup(lambda: (self.root / "native-transcript.json").write_text(json.dumps(native.transcript + native.observations, indent=2)))
+        environment = dict(os.environ, FLOW_BACKUP_INIT_WORKSPACE=str(native.workspace), FLOW_BACKUP_INIT_PROFILE=str(PROFILE))
+        command = [os.environ["FLOW_BACKUP_STORE_TEST_BINARY"], "--exact", "workspace::backup::tests::initialize_effect_fixture", "--ignored", "--nocapture"]
+        initialized = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=15)
+        (self.root / "initialization.json").write_text(json.dumps(dict(command=command, exit=initialized.returncode, stdout=initialized.stdout, stderr=initialized.stderr)))
+        self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
+        native.source.write_text(native.builder_source())
+        description = subprocess.run([str(native.policy_driver), "describe-capture", str(native.workspace), str(PROFILE), "command:r128:" + "0" * 32, str(native.input)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(description.returncode, 0, description.stderr)
+        import sys
+        native.input.write_text(json.dumps(dict(interpreter=sys.executable, source_path=str(native.source), cwd=str(self.root), capture_policy_id=json.loads(description.stdout)["record_id"])))
+
+    def command(self, *args):
+        command = [str(TARGET / "flow"), *map(str, args), "--profile", str(PROFILE), "--candidate-profile", "--json"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.native.transcript.append(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
+        self.assertEqual(result.returncode, 0, self.native.transcript[-1])
+        return json.loads(result.stdout)["data"]
+
+    def journey(self, mode):
+        n = self.native
+        n.construct([("account-a", "original-key", None, mode)])
+        ran = n.invoke("run")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        native_result = json.loads(ran.stdout)
+        if mode == "lost":
+            self.assertEqual(native_result["outcome"], {"error": "EFFECT_UNCERTAIN"})
+            approval = native_result["approval"]
+            observed = n.invoke("reconcile", dict(command_id=approval["command_id"], operation_id=approval["operation_id"], certainty="UNKNOWN", evidence={"source": "backup-fixture-lost-reply"}))
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+        commits = n.remote_commits()
+        self.assertEqual(commits, [("account-a", "original-key")])
+        self.command("backup", "--workspace", n.workspace, "--output", self.root / "backup")
+        self.command("restore", "--input", self.root / "backup", "--output", self.root / "restored")
+        plan = self.command("restore", "--plan", "--workspace", self.root / "restored")
+        self.assertEqual(plan["automatic_continuation"], "FORBIDDEN")
+        self.assertEqual(plan["effects"][0]["approval"]["request"]["operation_key"], "original-key")
+        if mode == "lost":
+            self.assertEqual(plan["effects"][0]["certainty"], "UNKNOWN")
+        # Re-submit the original full native command/approval request against the
+        # restored path. No callback/service request is permitted by the wrapper.
+        n.workspace = self.root / "restored"
+        refused = n.invoke("run")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stderr.strip(), "INACTIVE_WORKSPACE")
+        self.assertEqual(n.remote_commits(), commits)
+
+    def test_completed_effect(self):
+        self.journey("success")
+
+    def test_unknown_observer_preserves_key_without_relaunch(self):
+        self.journey("lost")
+
+
+if __name__ == "__main__":
+    unittest.main()

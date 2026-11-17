@@ -13,6 +13,12 @@ use std::{fs::File, io::Read, path::Path};
 #[path = "archive_inventory.rs"]
 mod archive_inventory;
 pub use archive_inventory::{ArchiveWorkflow, ArchivePayloadReader};
+#[path = "backup.rs"]
+mod backup;
+#[path = "restore.rs"]
+mod restore;
+pub use backup::backup;
+pub use restore::restore;
 
 #[path = "launch.rs"]
 mod launch;
@@ -296,9 +302,13 @@ fn read_json(
 }
 
 fn header(root: &Root, profile: &OperationalProfile) -> Result<Option<Value>, Error> {
-    let Some(mut file) = root.open_file("format.json", false, false)? else {
+    let Some(file) = root.open_file("format.json", false, false)? else {
         return Ok(None);
     };
+    decode_header(file, profile).map(Some)
+}
+
+fn decode_header(mut file: File, profile: &OperationalProfile) -> Result<Value, Error> {
     let mut prefix = [0; 5];
     file.read_exact(&mut prefix)
         .map_err(|_| Error("CORRUPT_STORE"))?;
@@ -342,7 +352,7 @@ fn header(root: &Root, profile: &OperationalProfile) -> Result<Option<Value>, Er
     {
         return Err(Error("CORRUPT_STORE"));
     }
-    Ok(Some(data))
+    Ok(data)
 }
 
 fn canonical(body: &Value, profile: &OperationalProfile) -> Result<Vec<u8>, Error> {
@@ -1139,6 +1149,17 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
+        Self::prepare_contracts(path, intent, profile, None)
+    }
+
+    // Private selection seam for native conformance fixtures. Public/default
+    // initialization still selects exactly storage_format::manifest().
+    fn prepare_contracts(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        selected_contracts: Option<Value>,
+    ) -> Result<Self, Error> {
         // Phase 1: profile/identity/owner checks followed by durable bootstrap
         // intent and database creation/configuration. Preparation has effects;
         // dropping it closes connections/locks but preserves recovery evidence.
@@ -1156,7 +1177,13 @@ impl<'a> Initializer<'a> {
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
         owner.verify(&root)?;
         let existing_header = header(&root, profile)?;
-        let contracts = crate::storage_format::manifest()?;
+        let contracts = match selected_contracts {
+            Some(contracts) => {
+                crate::storage_format::validate_manifest(&contracts)?;
+                contracts
+            }
+            None => crate::storage_format::manifest()?,
+        };
         let contracts_digest = crate::storage_format::digest(&contracts)?;
         let semantic = object!({"operation":"init","profile_id":profile.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest()?,"record_contracts_digest":contracts_digest});
         let digest = identity::blob_digest(&canonical(&semantic, profile)?);
@@ -1919,6 +1946,9 @@ impl<'a> Snapshot<'a> {
     fn open_root(root: Root, profile: &'a OperationalProfile) -> Result<Self, Error> {
         let opened_at = std::time::Instant::now();
         root.filesystem(0)?;
+        if restore::is_restored(&root)? {
+            return restore::open(root, profile, opened_at);
+        }
         let header = header(&root, profile)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
         if header["profile_id"] != profile.profile_id {
             return Err(Error("PROFILE_CONFLICT"));
@@ -1954,6 +1984,10 @@ impl<'a> Snapshot<'a> {
         let operation = self.read_operation()?;
         let result = self.summary_fields().and_then(|mut data| {
             data["engine"] = sqlite::preflight_connection(&self.connection)?.as_json();
+            if let Some(restoration) = restore::identity(&self._root, self.profile)? {
+                data["restoration"] = restoration;
+                data["identity_scope"] = "HISTORICAL_SOURCE_WITH_SEPARATE_INACTIVE_RESTORE".into();
+            }
             read_operation::response(self.profile, &data)?;
             Ok(data)
         });

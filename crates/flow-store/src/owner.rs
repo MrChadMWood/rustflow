@@ -12,6 +12,13 @@ pub(crate) struct ContentGuard {
 
 impl Owner {
     pub fn acquire(root: &Root, create: bool) -> Result<Self, Error> {
+        if let Some(mut format) = root.open_file("format.json", false, false)? {
+            use std::io::Read;
+            let mut magic = [0u8; 5];
+            if format.read_exact(&mut magic).is_ok() && matches!(&magic, b"lf/r1" | b"lf/b1") {
+                return Err(Error("INACTIVE_WORKSPACE"));
+            }
+        }
         let file = root
             .open_file("owner.lock", true, create)?
             .ok_or(Error("INCOMPLETE_WORKSPACE"))?;

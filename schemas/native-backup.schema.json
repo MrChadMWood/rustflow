@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Candidate native backup/1 manifest and container envelopes",
+  "description": "JSON after lf/b1 or lf/r1 magic uses the corresponding envelope definition. The root describes backup-manifest.json. Native validation additionally verifies paths, profile bounds, copied-cut proofs and all payload digests; schema validity alone grants no authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "workspace_id", "historical_incarnation", "cut", "profile_id", "payloads", "omissions"],
+  "properties": {
+    "format": {"const": "rustflow-native-backup/1"},
+    "workspace_id": {"type": "string", "pattern": "^workspace:r128:[0-9a-f]{32}$"},
+    "historical_incarnation": {"$ref": "#/$defs/incarnation"},
+    "cut": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+    "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+    "payloads": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/payload"}},
+    "omissions": {"const": ["UNCOMMITTED_MUTABLE_STAGES_NOT_AVAILABLE", "EXTERNAL_RESOURCES_NOT_CAPTURED", "UNREFERENCED_OBJECTS_NOT_CAPTURED"]}
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["subject", "role", "locator", "digest", "byte_count", "availability"],
+      "properties": {
+        "subject": {"type": "string", "maxLength": 256},
+        "role": {"enum": ["native_metadata", "historical_format", "captured_source", "file_result", "diagnostic"]},
+        "locator": {"type": "string"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "byte_count": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "availability": {"const": "AVAILABLE"}
+      }
+    },
+    "backup_envelope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "manifest_digest"],
+      "properties": {
+        "format": {"const": "rustflow-native-backup/1"},
+        "manifest_digest": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "restore_envelope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "manifest_digest", "incarnation", "policy"],
+      "properties": {
+        "format": {"const": "rustflow-inactive-restore/1"},
+        "manifest_digest": {"$ref": "#/$defs/digest"},
+        "incarnation": {"$ref": "#/$defs/incarnation"},
+        "policy": {"const": "INACTIVE_NO_INHERITED_AUTHORITY"}
+      }
+    }
+  }
+}

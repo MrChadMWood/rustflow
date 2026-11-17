@@ -1,6 +1,7 @@
 //! Command composition; no scheduling or persistent mutation authority.
 mod asset;
 mod archive;
+mod backup;
 mod check;
 mod config;
 mod frontend;
@@ -33,6 +34,8 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("bindings") => "bindings",
         Some("asset") => "asset",
         Some("archive") => "archive",
+        Some("backup") => "backup",
+        Some("restore") => "restore",
         Some("check") => "check",
         Some("validate-yaml") => "validate-yaml",
         Some("validate-schema") => "validate-schema",
@@ -42,6 +45,9 @@ pub fn operation(args: &[OsString]) -> &'static str {
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if matches!(operation, "backup" | "restore") {
+        return backup::execute(operation, &args[1..]);
+    }
     if operation == "archive" {
         return archive::execute(&args[1..]);
     }
