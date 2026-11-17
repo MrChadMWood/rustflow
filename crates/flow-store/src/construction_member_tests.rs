@@ -2,6 +2,48 @@
 use super::*;
 
 #[test]
+#[ignore = "explicit fresh composed identity fixture; real retained history, no synthetic worker"]
+fn semantic_identity_real_retained_history_boundary() {
+    let case: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("RF_IDENTITY_HISTORY_CASE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let p = flow_model::profile::parse(
+        &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let snapshot = Snapshot::open(Path::new(case["workspace"].as_str().unwrap()), &p).unwrap();
+    // Header/ordinary reader admission succeeds independently before the exact
+    // construction reader is asked to authenticate the successor descriptor.
+    snapshot.summary().unwrap();
+    let before = task_proposals::controls::image(&snapshot.connection);
+    let operation = snapshot.read_operation().unwrap();
+    let result = operation.finish(
+        &snapshot.connection,
+        read(
+            &snapshot.connection,
+            &p,
+            case["construction"].as_str().unwrap(),
+        )
+        .map(|value| value.map(|_| ())),
+    );
+    if case["expected"] == "PASS" {
+        assert_eq!(result, Ok(Some(())));
+    } else {
+        assert_eq!(result, Err(Error("UNSUPPORTED_STORE_CONTRACT")));
+    }
+    assert_eq!(
+        task_proposals::controls::image(&snapshot.connection),
+        before
+    );
+    println!(
+        "IDENTITY_HISTORY exact native construction boundary {} tables unchanged",
+        case["expected"]
+    );
+}
+
+#[test]
 #[ignore = "fresh genuine native history fixture; same-call identity and memo fallback"]
 fn construction_definition_identity_cold_and_memo_fallback() {
     use flow_model::keyed_expansions::GenerationPlan;

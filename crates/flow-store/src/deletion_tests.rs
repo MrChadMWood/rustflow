@@ -38,7 +38,12 @@ fn fresh_selected(
             "retention-fixture-{}",
             event_id("command").unwrap()
         ));
-    let mut init = Initializer::prepare(&path, &event_id("command").unwrap(), p).unwrap();
+    let mut init = if std::env::var("RF_RETENTION_INIT_IDENTITY").as_deref() == Ok("1") {
+        Initializer::prepare_module_identity_v1(&path, &event_id("command").unwrap(), p)
+    } else {
+        Initializer::prepare(&path, &event_id("command").unwrap(), p)
+    }
+    .unwrap();
     if successor {
         // Fresh initialization only: never amend an existing workspace header.
         init.request["record_contracts"]["required_contracts"]

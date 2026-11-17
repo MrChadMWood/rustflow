@@ -58,11 +58,11 @@ class FrontendIdentity(unittest.TestCase):
                         else sys.modules.__setitem__('identity_tasks', previous))
         spec.loader.exec_module(self.module)
 
-    def invoke(self, argv, raw=None, passive=False):
+    def invoke(self, argv, raw=None, passive=False, environment=None):
         result = subprocess.run([str(arg) for arg in argv], input=raw, text=True,
                                 capture_output=True, timeout=40,
-                                env={'PATH': '/nonexistent', 'HOME': str(self.root)}
-                                if passive else None)
+                                env=environment if environment is not None else
+                                ({'PATH': '/nonexistent', 'HOME': str(self.root)} if passive else None))
         self.sequence += 1
         (self.root / f'command-{self.sequence:03}.json').write_text(json.dumps(dict(
             argv=[str(arg) for arg in argv], stdin=raw, exit_code=result.returncode,
@@ -327,6 +327,24 @@ class FrontendIdentity(unittest.TestCase):
             self.assertEqual(result.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
         result = self.invoke([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(request, descriptor=descriptor, callable=dict(module='identity_tasks', qualname='missing.__wrapped__'))))
         self.assertEqual(result.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
+        # The selected callable is byte-identical, but the whole prepared manifest
+        # gains another finite module. It cannot borrow the first closure binding.
+        other = root / 'other.py'
+        other.write_text('from flow_sdk import task\n@task\ndef extra():\n    return 7\n')
+        second = root / 'other-closure.rfpy'
+        previous = sys.modules.pop('identity_tasks', None)
+        try:
+            prepare(entry, [('identity_tasks', module), ('other', other)], [], second,
+                    semantic_code_binding=True)
+        finally:
+            if previous is not None:
+                sys.modules['identity_tasks'] = previous
+        alternate = dict(request, source=second.read_text())
+        alternate_descriptor = self.successful([self.adapter, 'semantic-binding', PROFILE], json.dumps(alternate))['descriptor']
+        self.assertNotEqual(alternate_descriptor['closure_digest'], descriptor['closure_digest'])
+        refusal = self.invoke([self.adapter, 'semantic-binding', PROFILE], json.dumps(dict(
+            alternate, descriptor=descriptor, callable=callable)))
+        self.assertEqual(refusal.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
 
     def test_dynamic_globals_and_default_preparation_keep_legacy_binding(self):
         entry = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
@@ -346,6 +364,28 @@ class FrontendIdentity(unittest.TestCase):
             data = json.loads((self.root / name / 'native-run.json').read_text())['data']
             self.assertEqual(data['workflow']['tasks']['c_finish']['outputs']['result']['result']['payload']['value'],
                              {'tag': 'int', 'decimal': expected})
+
+    def test_preparation_default_is_byte_identical_to_explicit_false_and_rejects_nonbool(self):
+        root = self.root / 'default-option'
+        root.mkdir()
+        entry, module = root / 'entry.py', root / 'identity_tasks.py'
+        entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+        module.write_bytes(TASKS.read_bytes())
+        previous = sys.modules.pop('identity_tasks', None)
+        try:
+            default, explicit = root / 'default.rfpy', root / 'false.rfpy'
+            prepare(entry, [('identity_tasks', module)], [], default)
+            prepare(entry, [('identity_tasks', module)], [], explicit, semantic_code_binding=False)
+            self.assertEqual(default.read_bytes(), explicit.read_bytes())
+            self.assertNotIn(b'# rustflow-semantic-module-identity/1', default.read_bytes())
+            for index, invalid in enumerate((None, 0, 1, 'true', {}, [])):
+                output = root / f'invalid-{index}.rfpy'
+                with self.assertRaisesRegex(ValueError, 'INVALID_SEMANTIC_CODE_BINDING_OPTION'):
+                    prepare(entry, [('identity_tasks', module)], [], output, semantic_code_binding=invalid)
+                self.assertFalse(output.exists())
+        finally:
+            if previous is not None:
+                sys.modules['identity_tasks'] = previous
 
     def test_predecessor_records_replay_and_predecessor_reader_refuses_successor(self):
         # Exact delivered pre-repair reader, not a rebuilt imitation of old code.
@@ -570,15 +610,39 @@ class FrontendIdentity(unittest.TestCase):
                         for path in clone.rglob('*') if path.is_file()
                         and path.name not in ('metadata.sqlite-shm', 'metadata.sqlite-wal')}
             before = image()
+            if name == 'absent':
+                case = self.root / 'history-native-case.json'
+                case.write_text(json.dumps(dict(workspace=str(clone), profile=str(PROFILE),
+                    construction=report['intent_id'], expected='UNSUPPORTED_STORE_CONTRACT')))
+                binaries = [path for path in (self.build / 'debug/deps').glob('flow_store-*')
+                            if path.is_file() and os.access(path, os.X_OK) and not path.suffix]
+                self.assertEqual(len(binaries), 1)
+                direct = self.invoke([binaries[0], 'semantic_identity_real_retained_history_boundary',
+                    '--ignored', '--nocapture', '--test-threads=1'], environment={
+                    'PATH': '/nonexistent', 'RF_IDENTITY_HISTORY_CASE': str(case)})
+                self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+                self.assertIn('tables unchanged', direct.stdout)
             result = self.invoke([self.flow, 'inspect', '--workspace', clone, '--profile', PROFILE,
                 '--candidate-profile', '--intent', 'command:r128:' + 'b' * 32, '--json'], passive=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(json.loads(result.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
+            # The SOURCE terminal join classifies the impossible completed child
+            # as corruption; the direct native history reader above proves the
+            # required-capability gate rather than claiming an earlier refusal.
+            self.assertEqual(json.loads(result.stdout)['error']['code'],
+                'CORRUPT_STORE' if name == 'absent' else 'UNSUPPORTED_STORE_CONTRACT')
             self.assertEqual(before, image())
             observations.append(dict(case=name, before=before, after=image(), stdout=json.loads(result.stdout)))
         positive = self.successful([self.flow, 'inspect', '--workspace', original, '--profile', PROFILE,
             '--candidate-profile', '--intent', 'command:r128:' + 'b' * 32, '--json'], passive=True)
         self.assertEqual(positive['data'], json.loads((root / 'native-run.json').read_text())['data'])
+        case = self.root / 'history-native-positive.json'
+        case.write_text(json.dumps(dict(workspace=str(original), profile=str(PROFILE),
+            construction=report['intent_id'], expected='PASS')))
+        direct = self.invoke([binaries[0], 'semantic_identity_real_retained_history_boundary',
+            '--ignored', '--nocapture', '--test-threads=1'], environment={
+                'PATH': '/nonexistent', 'RF_IDENTITY_HISTORY_CASE': str(case)})
+        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        self.assertIn('tables unchanged', direct.stdout)
         (self.root / 'history-capability-controls.json').write_text(json.dumps(observations, indent=2))
 
     def test_fourway_mixed_blueprint_exact_records_and_validator_provenance(self):

@@ -144,6 +144,11 @@ fn retention_composed_capture_and_archive() {
     let snapshot = Snapshot::open(&path, &p).unwrap();
     let plan = snapshot.deletion_preview(digest).unwrap();
     assert!(plan.protected_by.is_empty());
+    if mode == "semantic-identity" {
+        drop(snapshot);
+        captured_copy_cleanup(&path, &p, workflow);
+        return;
+    }
     if mode == "blueprint" {
         assert!(matches!(
             snapshot.archive_workflow(workflow, true, true),
