@@ -37,7 +37,8 @@ fn retention_archive_history_versions_native_control() {
         let archive = snapshot.archive_workflow(workflow, true, true).unwrap();
         let original = archive.view().clone();
         assert_eq!(install(&path, &p, bytes), digest);
-        let pin = snapshot
+        let pin = Snapshot::open(&path, &p)
+            .unwrap()
             .retention_pin_preview(&RetentionRoot::Blob(digest), RetentionPinAction::Pin)
             .unwrap();
         Store::set_retention_pin(&path, &p, &pin, RetentionPinAction::Pin, &pin.confirmation)
