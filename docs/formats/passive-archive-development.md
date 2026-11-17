@@ -105,6 +105,12 @@ record gets its compiled record grammar or an exact supported constructor/policy
 comparison; content hashes alone do not admit required semantics. Tagged D03
 application values remain data, including strings that look like record IDs.
 
+The known native failure diagnostic is separate from opaque application maps:
+USER_EXCEPTION's captured_source_id must match the exact already-validated ordinary
+task source through the shared native failure-context validator. A well-formed
+foreign source ID is not sufficient, even if its record is present. Missing required
+source metadata still refuses closure; this is consistency, not authentication.
+
 This portable contract currently admits ordinary `PYTHON_AST_V1` construction and
 the empty genesis baseline. Prepared multi-source construction protocols,
 configuration-proof extensions, non-genesis publication baselines and additional

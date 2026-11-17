@@ -775,7 +775,24 @@ fn validate_task(
         p.limit("inline_value_bytes")?,
         charge,
     )?;
-    // propose_with_meter already applies the same optional failure diagnostic.
+    // Proposal admission checks diagnostic shape, not its native source context.
+    // This ordinary single-source subset has already bound every task's
+    // implementation and required source record to construction.bindings.source_id.
+    // Keep application D03 maps opaque; only this known native field is a reference.
+    let proposal_fields = &proposal["payload"]["entries"];
+    if proposal_fields.get("failure").is_some() {
+        // Reparse only the already-admitted fixed diagnostic grammar: four fields,
+        // a fixed exception enumeration, one SHA256 source ID and a u32 line.
+        // 2048 units cover its field/tag comparisons, scans and source comparison;
+        // no variable application value is traversed or copied by this check.
+        charge(2048)?;
+        crate::task_failure::TaskFailureDiagnostic::validate_context_read(
+            crate::json::FieldRead::Value(proposal_fields),
+            text(&initial["construction"]["bindings"]["source_id"])?,
+            false, // Private/provider tasks are outside this portable subset.
+            false,
+        )?;
+    }
     let succeeded = outputs.succeeded();
     equal!(
         &task["execution"],
