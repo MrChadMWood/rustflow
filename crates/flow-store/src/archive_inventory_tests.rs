@@ -30,11 +30,19 @@ impl Drop for Running {
 
 #[test]
 fn running_cut_ignores_later_terminal_and_refuses_corrupt_old_reference() {
-    running_cut(false);
-    running_cut(true);
+    running_cut(false, "builder-linux.json");
+    running_cut(true, "builder-linux.json");
 }
 
-fn running_cut(wait_in_producer: bool) {
+#[test]
+fn existing_200k_profile_preserves_running_cut_and_guard_lifetime() {
+    // Separate matched-profile observation; the original 100k obligation above
+    // remains unchanged and must not be relabeled by this positive.
+    running_cut(false, "builder-linux-dx008.json");
+    running_cut(true, "builder-linux-dx008.json");
+}
+
+fn running_cut(wait_in_producer: bool, profile_name: &str) {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -47,7 +55,7 @@ fn running_cut(wait_in_producer: bool) {
         .join("ownlogs/passive-archives-native")
         .join(format!("cut-{}", event_id("command").unwrap()));
     fs::create_dir_all(&root).unwrap();
-    let profile_path = repo.join("profiles/candidates/builder-linux.json");
+    let profile_path = repo.join("profiles/candidates").join(profile_name);
     let profile = flow_model::profile::parse(&fs::read(&profile_path).unwrap(), true).unwrap();
     let workspace = root.join("workspace");
     let source = root.join("workflow.py");
