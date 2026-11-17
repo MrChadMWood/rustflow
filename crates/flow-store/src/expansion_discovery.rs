@@ -250,7 +250,7 @@ impl DiscoveryContext<'_> {
             // The artifact helper guards root/inode/metadata and exact identity
             // across this same streaming validation interval.
             let (rows, blob) =
-                artifacts::with_expansion_blob(self.root, self.profile, &digest, count, |file| {
+                artifacts::with_expansion_blob(self.connection, self.root, self.profile, &digest, count, |file| {
                     let (rows, actual_digest, actual_count) =
                         crate::expansion_spool::KeyedRowsDraft::read_json_lines_validated(
                             self.profile,

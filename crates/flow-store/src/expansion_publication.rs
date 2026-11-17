@@ -2192,7 +2192,7 @@ impl SealReader<'_> {
                         .map_err(|_| Error("RESOURCE_LIMIT"))?,
                 ))
                 .ok_or(Error("RESOURCE_LIMIT"))?;
-            artifacts::inspect_file_inputs(self.root, p, &data.provenance, deadline)?;
+            artifacts::inspect_file_inputs(self.connection, self.root, p, &data.provenance, deadline)?;
             let count = flow_model::worker::unsigned(
                 member["candidate_count"]
                     .as_str()

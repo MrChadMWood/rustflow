@@ -665,6 +665,43 @@ fn binding(materialized: &MaterializationRecord, id: &str) -> PublishedBinding {
     }
 }
 
+/// Retention consumes the existing native publication proof, not a page or a
+/// structural certificate. The caller holds the content guard and one meter.
+/// A selected candidate is explicit; absence selects the accepted head at cut.
+pub(super) fn visit_retained_results(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    selection: Option<(&str, bool)>,
+    visit: &mut impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (root, at) = match selection {
+        Some((id, true)) => {
+            let at = acceptance_cut(c, cut, id)?;
+            let selected = head(c, p, at)?;
+            if selected.event != id { return Err(Error("CORRUPT_STORE")); }
+            (selected.root, at)
+        }
+        Some((id, false)) => {
+            let (record, birth) = stored(c,p,id,"candidate",cut,false)?;
+            validate_group_birth(c,p,id,birth,cut)?;
+            let candidate = flow_model::publication::parse_candidate(&record,p.limits)?;
+            let (record,birth) = stored(c,p,candidate.root_id(),"publication_root",cut,false)?;
+            validate_group_birth(c,p,candidate.root_id(),birth,cut)?;
+            (flow_model::release::parse_root(&record,p.limits)?,cut)
+        }
+        None => (head(c,p,cut)?.root,cut),
+    };
+    let owner = stamp(c)?;
+    let mut nodes = Nodes { c,p,at,overlay:BTreeMap::new() };
+    let verified = publication_map::verify(&root,budget(p)?,&mut nodes)?;
+    publication_map::export(&verified,budget(p)?,&mut nodes,|selected| {
+        let native = materialization(c,p,&owner,at,&selected.materialization_id)?;
+        if binding(&native,&selected.materialization_id) != *selected { return Err(Error("CORRUPT_STORE")); }
+        visit(&selected.result_id)
+    }).map(|_| ())
+}
+
 pub(super) fn validate_policy_references(
     c: &Connection,
     p: &OperationalProfile,

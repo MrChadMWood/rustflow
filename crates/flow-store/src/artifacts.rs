@@ -100,7 +100,7 @@ fn unchanged(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
         after.ctime_nsec(),
     )
 }
-fn object_name(digest: &str) -> Result<String, Error> {
+pub(super) fn object_name(digest: &str) -> Result<String, Error> {
     let hex = digest
         .strip_prefix("sha256:")
         .ok_or(Error("INVALID_BLOB_DIGEST"))?;
@@ -173,12 +173,14 @@ impl ExpansionBlobObservation {
 }
 
 pub(super) fn with_expansion_blob<T>(
+    connection: &Connection,
     root: &Root,
     profile: &OperationalProfile,
     digest: &str,
     count: u64,
     validate: impl FnOnce(&mut File) -> Result<T, Error>,
 ) -> Result<(T, ExpansionBlobObservation), Error> {
+    retention_state::check_available(connection, profile, digest)?;
     if count > profile.limit("staging_bytes")? as u64 {
         return Err(Error("RESOURCE_LIMIT"));
     }
@@ -213,6 +215,7 @@ impl Store<'_> {
         self.artifact_owner()?;
         self._guard.verify(&self.root)?;
         let bindings = inspect_file_inputs(
+            &self.connection,
             &self.root,
             self.profile,
             provenance,
@@ -607,6 +610,12 @@ impl Store<'_> {
             return Err(Error("ARTIFACT_DIGEST_MISMATCH"));
         }
         let name = object_name(&actual)?;
+        if retention_state::enabled(&self.connection, self.profile)?
+            && retention_state::blob(&self.connection, self.profile, &actual, publication::cut(&self.connection)?)?
+                .is_some_and(|state| state.availability == retention_state::BlobAvailability::Deleting)
+        {
+            return Err(Error("DELETION_PENDING"));
+        }
         stage.file.sync_all().map_err(|_| Error("ARTIFACT_IO"))?;
         if !unchanged(&stable, &metadata(&stage.file)?) {
             return Err(Error("ARTIFACT_CHANGED_DURING_VERIFY"));
@@ -679,6 +688,7 @@ impl Store<'_> {
         if !unchanged(&installed, &metadata(&final_entry)?) {
             return Err(Error("ARTIFACT_INSTALL_REPLACED"));
         }
+        retention_state::installed(self, &actual, &final_entry, launch.id())?;
         let report = object!({"blob_digest":actual,"byte_count":size.to_string(),"content_state":"DURABLE_UNREFERENCED",
             "existing_object_verified":reused,"final_bytes_hashed":size.to_string(),"buffer_bytes":BUFFER.to_string(),
             "existing_bytes_hashed":if reused {size.to_string()} else {"0".to_owned()},
@@ -777,6 +787,7 @@ impl Store<'_> {
 
     pub(super) fn verify_installed_blob(&self, blob: &mut InstalledBlob) -> Result<(), Error> {
         self.artifact_owner()?;
+        retention_state::check_available(&self.connection, self.profile, &blob.digest)?;
         let expected = self
             .root
             .file
@@ -812,6 +823,7 @@ impl Store<'_> {
 /// Shared physical inspection. Calling this does not acquire ownership or turn
 /// the returned metadata into a worker grant; Store/Snapshot guard their scope.
 pub(super) fn inspect_file_inputs(
+    connection: &Connection,
     root: &Root,
     profile: &OperationalProfile,
     provenance: &Value,
@@ -838,6 +850,7 @@ pub(super) fn inspect_file_inputs(
             .as_str()
             .ok_or(Error("CORRUPT_STORE"))?;
         let name = object_name(digest)?;
+        retention_state::check_available(connection, profile, digest)?;
         let mut file = root
             .open_file(&name, false, false)?
             .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
@@ -890,6 +903,8 @@ pub(super) fn pending_files(root: &Root, digest: &str) -> Result<Value, Error> {
 
 impl Snapshot<'_> {
     pub fn inspect_unreferenced_blob(&self, digest: &str) -> Result<Value, Error> {
+        self._guard.verify(&self._root)?;
+        retention_state::check_available(&self.connection, self.profile, digest)?;
         let name = object_name(digest)?;
         let deadline = self
             .opened_at

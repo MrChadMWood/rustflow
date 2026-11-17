@@ -1354,6 +1354,34 @@ pub(super) fn task_views(
     task_views_inner(c, p, value, None)
 }
 
+/// Retention visits only named native result fields after the ordinary initial,
+/// completion and branch/effect proofs. No arbitrary JSON reference scanning.
+pub(super) fn visit_retained_blobs(
+    c: &Connection, p: &OperationalProfile, cut: i64, id: &str, pinned: bool,
+    visit: &mut impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let initial = initial(c,p,id)?.ok_or(Error("CORRUPT_STORE"))?;
+    let born = initial["committed_sequence"].as_str().and_then(|s| s.parse::<i64>().ok()).ok_or(Error("CORRUPT_STORE"))?;
+    if born > cut { return Err(Error("CONTEXT_NOT_AT_CUT")); }
+    let terminal = outcome(c,p,id)?;
+    let complete = terminal.as_ref().is_some_and(|v| v["committed_sequence"].as_str().and_then(|s| s.parse::<i64>().ok()).is_some_and(|n| n <= cut));
+    // Keyed producer bytes can remain prerequisites of cold native history.
+    // This policy deliberately retains them even after workflow completion.
+    let expansions = initial["construction"]["definition"]["payload"].get("keyed_expansions").is_some();
+    let tasks = task_views_before(c,p,&initial,cut)?;
+    if pinned || !complete || expansions {
+        for receipt in tasks.values() {
+            let outputs = receipt["outputs"].as_object().ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
+            for slot in outputs.values() {
+                if slot["presence"] == "PRESENT" {
+                    retention::result_blob(c,p,cut,slot["result"]["record_id"].as_str().ok_or(Error("CORRUPT_STORE"))?,visit)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Historical prerequisite receipts only. Metadata may exclude an unambiguously
 /// later outcome, but every included receipt still passes its ordinary reader.
 pub(super) fn task_views_before(

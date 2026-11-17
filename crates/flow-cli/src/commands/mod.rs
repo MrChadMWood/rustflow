@@ -1,6 +1,7 @@
 //! Command composition; no scheduling or persistent mutation authority.
 mod asset;
 mod check;
+mod cleanup;
 mod config;
 mod frontend;
 mod init;
@@ -32,6 +33,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("bindings") => "bindings",
         Some("asset") => "asset",
         Some("check") => "check",
+        Some("cleanup") => "cleanup",
         Some("validate-yaml") => "validate-yaml",
         Some("validate-schema") => "validate-schema",
         _ => "unknown",
@@ -40,6 +42,9 @@ pub fn operation(args: &[OsString]) -> &'static str {
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if operation == "cleanup" {
+        return cleanup::execute(&args[1..]);
+    }
     if operation == "asset" {
         return asset::execute(&args[1..]);
     }

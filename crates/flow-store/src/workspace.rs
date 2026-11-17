@@ -15,6 +15,14 @@ mod launch;
 pub use launch::{CommittedPermit, LaunchIntent};
 #[path = "artifacts.rs"]
 mod artifacts;
+#[path = "retention_state.rs"]
+mod retention_state;
+#[path = "retention.rs"]
+mod retention;
+pub use retention::RetentionRoot;
+#[path = "deletion.rs"]
+mod deletion;
+pub use deletion::{BlobDeletion, DeletionPreview};
 #[path = "expansion_discovery.rs"]
 mod expansion_discovery;
 pub use expansion_discovery::PreparedKeyedDiscovery;
@@ -1485,6 +1493,7 @@ impl<'a> Store<'a> {
         sqlite::validate_schema(&connection)?;
         check_header(&connection, &header)?;
         launch::reject_unfinished(&connection, profile)?;
+        retention_state::reject_pending(&connection, profile)?;
         // A completed mapped admission can require the complete native prefix
         // even before a writer generation is acquired. Supply this caller's
         // actual Root for that read, without merging the later guard budgets.
@@ -1899,6 +1908,7 @@ pub struct Snapshot<'a> {
 impl<'a> Snapshot<'a> {
     /// Root is IO context for cold dependency proofs, never proof by itself.
     fn read_operation(&self) -> Result<read_operation::Operation, Error> {
+        self._guard.verify(&self._root)?;
         let operation =
             read_operation::Operation::begin(&self.connection, self.profile, self.opened_at)?;
         read_operation::bind_root(&self.connection, self.profile, &self._root)?;

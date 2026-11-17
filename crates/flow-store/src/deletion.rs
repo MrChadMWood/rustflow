@@ -1,0 +1,354 @@
+//! One confirmed managed blob per invocation. DELETING precedes unlink; only
+//! directory durability permits an ERASED tombstone. Dropping never rolls back
+//! availability or deletes a file. Recovery uses the original confirmation.
+use super::*;
+use retention_state::{BlobAvailability, BlobState, FileIdentity};
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+#[cfg(test)]
+#[path = "deletion_tests.rs"]
+mod tests;
+#[cfg(test)]
+thread_local! {
+    static IO_FAULT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+#[cfg(test)]
+fn io_fault(point: &str) -> bool {
+    IO_FAULT.with(|fault| {
+        if fault.get() == point {
+            fault.set("");
+            true
+        } else {
+            false
+        }
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletionPreview {
+    pub workspace_id: String,
+    pub incarnation: String,
+    pub profile_id: String,
+    pub cut: i64,
+    pub digest: String,
+    pub byte_count: u64,
+    pub protected_by: Vec<String>,
+    pub capability_loss: Vec<String>,
+    pub not_erased: Vec<String>,
+    pub confirmation: String,
+    file: FileIdentity,
+}
+impl DeletionPreview {
+    fn seal(&self, p: &OperationalProfile) -> Result<String, Error> {
+        let mut unsigned = self.clone();
+        unsigned.confirmation.clear();
+        Ok(identity::blob_digest(&canonical(
+            &serde_json::to_value(unsigned).map_err(|_| Error("ENCODE_FAILED"))?,
+            p,
+        )?))
+    }
+}
+
+impl Snapshot<'_> {
+    pub fn deletion_preview(&self, digest: &str) -> Result<DeletionPreview, Error> {
+        let operation = self.read_operation()?;
+        let result = (|| {
+            self._guard.verify(&self._root)?;
+            retention_state::require(&self.connection, self.profile)?;
+            if publication::cut(&self.connection)? != self.cut {
+                return Err(Error("RETENTION_CUT_CHANGED"));
+            }
+            let state = retention_state::blob(&self.connection, self.profile, digest, self.cut)?
+                .ok_or(Error("ARTIFACT_UNREGISTERED"))?;
+            if state.availability != BlobAvailability::AvailableVerified {
+                return Err(Error("ARTIFACT_UNAVAILABLE"));
+            }
+            let file = self
+                ._root
+                .open_file(&artifacts::object_name(digest)?, false, false)?
+                .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+            if FileIdentity::observe(&file)? != state.file {
+                return Err(Error("ARTIFACT_INSTALL_REPLACED"));
+            }
+            let protected_by =
+                retention::protected(&self.connection, self.profile, self.cut, digest)?;
+            let mut preview = DeletionPreview {
+                workspace_id: self.header["workspace_id"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .into(),
+                incarnation: self.header["incarnation"]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .into(),
+                profile_id: self.profile.profile_id.clone(),
+                cut: self.cut,
+                digest: digest.into(),
+                byte_count: state.file.bytes,
+                protected_by,
+                capability_loss: vec![
+                    "PAYLOAD_INSPECTION".into(),
+                    "REPLAY_USING_THIS_BLOB".into(),
+                    "REUSE_USING_THIS_BLOB".into(),
+                ],
+                not_erased: vec![
+                    "EXPORTS".into(),
+                    "BACKUPS".into(),
+                    "EXTERNAL_STORES".into(),
+                    "USER_AND_DEVICE_COPIES".into(),
+                ],
+                confirmation: String::new(),
+                file: state.file,
+            };
+            preview.confirmation = preview.seal(self.profile)?;
+            read_operation::response(
+                self.profile,
+                &serde_json::to_value(&preview).map_err(|_| Error("ENCODE_FAILED"))?,
+            )?;
+            Ok(preview)
+        })();
+        operation.finish(&self.connection, result)
+    }
+
+    /// Current availability is distinct from immutable producer observations.
+    pub fn blob_availability(&self, digest: &str) -> Result<Value, Error> {
+        let operation = self.read_operation()?;
+        let result = (|| {
+            self._guard.verify(&self._root)?;
+            retention_state::require(&self.connection, self.profile)?;
+            let state = retention_state::blob(
+                &self.connection,
+                self.profile,
+                digest,
+                publication::cut(&self.connection)?,
+            )?
+            .ok_or(Error("ARTIFACT_UNREGISTERED"))?;
+            Ok(
+                object!({"blob_digest":digest,"current_availability":state.availability,"availability_scope":"CURRENT_NOT_PRODUCER_HISTORY","deletion_confirmation":state.deletion,"byte_integrity":"NOT_CHECKED_BY_METADATA_QUERY","secure_erasure":false}),
+            )
+        })();
+        operation.finish(&self.connection, result)
+    }
+}
+
+pub struct BlobDeletion<'p> {
+    connection: Connection,
+    guard: ContentGuard,
+    owner: Owner,
+    root: Root,
+    profile: &'p OperationalProfile,
+    stamp: OwnerStamp,
+    state: BlobState,
+    started: Instant,
+}
+
+impl<'p> BlobDeletion<'p> {
+    /// Acquires the existing sole writer and exclusive content lock. A preview
+    /// is never authority by itself: current roots and file identity are proved
+    /// again before committing the unavailable intent.
+    pub fn confirm(
+        path: &Path,
+        p: &'p OperationalProfile,
+        preview: &DeletionPreview,
+        confirmation: &str,
+    ) -> Result<Self, Error> {
+        if preview.confirmation != confirmation || preview.seal(p)? != confirmation {
+            return Err(Error("RETENTION_CONFIRMATION_REQUIRED"));
+        }
+        if !preview.protected_by.is_empty() {
+            return Err(Error("CONTENT_PROTECTED"));
+        }
+        let mut work = Self::open(path, p, &preview.digest)?;
+        let operation = read_operation::Operation::begin_at_root(
+            &work.connection,
+            p,
+            &work.root,
+            work.started,
+        )?;
+        let result = (|| {
+            let header = header(&work.root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
+            if header["workspace_id"] != preview.workspace_id
+                || header["incarnation"] != preview.incarnation
+                || p.profile_id != preview.profile_id
+            {
+                return Err(Error("RETENTION_WORKSPACE_MISMATCH"));
+            }
+            if work.state.availability != BlobAvailability::AvailableVerified {
+                return Err(Error("DELETION_PENDING"));
+            }
+            let cut = publication::cut(&work.connection)?;
+            let reasons = retention::protected(&work.connection, p, cut, &preview.digest)?;
+            if !reasons.is_empty() {
+                return Err(Error("CONTENT_PROTECTED"));
+            }
+            if cut != preview.cut {
+                return Err(Error("STALE_RETENTION_PREVIEW"));
+            }
+            if preview.file != work.state.file || preview.byte_count != work.state.file.bytes {
+                return Err(Error("ARTIFACT_INSTALL_REPLACED"));
+            }
+            work.verify_file(true)?;
+            work.stamp = acquire_generation(&work.root, &work.owner, &mut work.connection, p)?;
+            work.state.availability = BlobAvailability::Deleting;
+            work.state.deletion = Some(confirmation.into());
+            work.commit_state()?;
+            Ok(())
+        })();
+        operation.finish(&work.connection, result)?;
+        Ok(work)
+    }
+
+    pub fn resume(
+        path: &Path,
+        p: &'p OperationalProfile,
+        digest: &str,
+        confirmation: &str,
+    ) -> Result<Self, Error> {
+        let mut work = Self::open(path, p, digest)?;
+        if work.state.deletion.as_deref() != Some(confirmation)
+            || work.state.availability == BlobAvailability::AvailableVerified
+        {
+            return Err(Error("RETENTION_CONFIRMATION_REQUIRED"));
+        }
+        work.stamp = acquire_generation(&work.root, &work.owner, &mut work.connection, p)?;
+        Ok(work)
+    }
+
+    fn open(path: &Path, p: &'p OperationalProfile, digest: &str) -> Result<Self, Error> {
+        let started = Instant::now();
+        admit(p)?;
+        artifacts::object_name(digest)?;
+        let root = Root::open(path, false)?;
+        root.filesystem(0)?;
+        let owner = Owner::acquire(&root, false)?;
+        owner.verify(&root)?;
+        let guard = ContentGuard::exclusive(&root)?;
+        guard.verify(&root)?;
+        let header = header(&root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
+        if header["profile_id"] != p.profile_id {
+            return Err(Error("PROFILE_CONFLICT"));
+        }
+        root.validate_database_files()?;
+        let connection = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
+        sqlite::validate_schema(&connection)?;
+        check_header(&connection, &header)?;
+        let operation = read_operation::Operation::begin_at_root(&connection, p, &root, started)?;
+        let result = (|| {
+            retention_state::require(&connection, p)?;
+            retention_state::blob(&connection, p, digest, publication::cut(&connection)?)?
+                .ok_or(Error("ARTIFACT_UNREGISTERED"))
+        })();
+        let state = operation.finish(&connection, result)?;
+        let stamp = stamp(&connection)?;
+        Ok(Self {
+            connection,
+            guard,
+            owner,
+            root,
+            profile: p,
+            stamp,
+            state,
+            started,
+        })
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        self.owner.verify(&self.root)?;
+        self.guard.verify(&self.root)?;
+        if self.started.elapsed().as_millis()
+            >= self.profile.limit("invocation_deadline_ms")? as u128
+        {
+            return Err(Error("ARTIFACT_DEADLINE"));
+        }
+        if stamp(&self.connection)? != self.stamp {
+            return Err(Error("STALE_OWNER"));
+        }
+        Ok(())
+    }
+
+    fn verify_file(&self, required: bool) -> Result<Option<File>, Error> {
+        let file =
+            self.root
+                .open_file(&artifacts::object_name(&self.state.digest)?, false, false)?;
+        if let Some(file) = &file {
+            if FileIdentity::observe(file)? != self.state.file {
+                return Err(Error("ARTIFACT_INSTALL_REPLACED"));
+            }
+        } else if required {
+            return Err(Error("ARTIFACT_UNAVAILABLE"));
+        }
+        Ok(file)
+    }
+
+    fn commit_state(&self) -> Result<(), Error> {
+        self.check()?;
+        retention_state::append(
+            &self.connection,
+            &self.root,
+            self.profile,
+            &self.stamp,
+            retention_state::BLOB,
+            &self.state.digest,
+            &serde_json::to_value(&self.state).map_err(|_| Error("ENCODE_FAILED"))?,
+        )?;
+        Ok(())
+    }
+
+    /// Actual owned unlink. Safe to repeat after a crash; surviving replacement
+    /// files are refused, not adopted as the original object or deleted.
+    pub fn unlink(&self) -> Result<(), Error> {
+        self.check()?;
+        if self.state.availability == BlobAvailability::Erased {
+            return Ok(());
+        }
+        if self.state.availability != BlobAvailability::Deleting {
+            return Err(Error("DELETION_NOT_COMMITTED"));
+        }
+        let held = self.verify_file(false)?;
+        if held.is_some() {
+            self.verify_file(true)?;
+            #[cfg(test)]
+            if io_fault("unlink") {
+                return Err(Error("ARTIFACT_UNLINK_FAILED"));
+            }
+            rustix::fs::unlinkat(
+                &self.root.file,
+                artifacts::object_name(&self.state.digest)?.as_str(),
+                rustix::fs::AtFlags::empty(),
+            )
+            .map_err(|_| Error("ARTIFACT_UNLINK_FAILED"))?;
+        }
+        Ok(())
+    }
+
+    pub fn synchronize(&self) -> Result<(), Error> {
+        self.check()?;
+        if self.state.availability == BlobAvailability::Erased {
+            return Ok(());
+        }
+        if self.verify_file(false)?.is_some() {
+            return Err(Error("DELETION_BYTES_REMAIN"));
+        }
+        #[cfg(test)]
+        if io_fault("sync") {
+            return Err(Error("STORAGE_IO"));
+        }
+        self.root.sync()
+    }
+
+    /// Rechecks absence and synchronizes again so API call ordering cannot
+    /// manufacture an ERASED receipt. A failed flush leaves durable DELETING.
+    pub fn finish(mut self) -> Result<Value, Error> {
+        self.check()?;
+        if self.state.availability != BlobAvailability::Erased {
+            self.synchronize()?;
+            self.state.availability = BlobAvailability::Erased;
+            self.commit_state()?;
+        }
+        Ok(
+            object!({"blob_digest":self.state.digest,"availability":"ERASED","confirmation":self.state.deletion,"secure_erasure":false,"not_erased":["EXPORTS","BACKUPS","EXTERNAL_STORES","USER_AND_DEVICE_COPIES"]}),
+        )
+    }
+}
