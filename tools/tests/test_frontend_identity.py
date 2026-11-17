@@ -285,7 +285,12 @@ class FrontendIdentity(unittest.TestCase):
         entry = root / 'entry.py'
         entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
         source = root / 'project.rfpy'
-        prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True)
+        previous = sys.modules.pop('identity_tasks', None)
+        try:
+            prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True)
+        finally:
+            if previous is not None:
+                sys.modules['identity_tasks'] = previous
         request = dict(source=source.read_text(), interpreter_identity='fingerprint:sha256:' + '7' * 64)
         descriptor = self.successful([self.adapter, 'semantic-binding', PROFILE], json.dumps(request))['descriptor']
         self.assertEqual(descriptor['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
