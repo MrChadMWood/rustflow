@@ -93,6 +93,7 @@ fn owned_content_record(domain: &str, id: &str, payload: Value) -> Value {
 
 /// Inventory registered context from independent fact/receipt roots. Full native
 /// readers remain authoritative; unknown registered closure is a refusal.
+/// The collector has authenticated all physical row digests in this immutable cut.
 pub(super) fn verify_backup_registrations(
     c: &Connection,
     p: &OperationalProfile,
@@ -106,7 +107,13 @@ pub(super) fn verify_backup_registrations(
     if orphan {
         return Err(Error("CORRUPT_STORE"));
     }
-    let mut query = c.prepare("SELECT sequence,NULL,0 FROM facts WHERE kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') UNION ALL SELECT committed_sequence,intent_id,1 FROM intents WHERE operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') ORDER BY 1").map_err(db_error)?;
+    let orphan_receipt: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM intents i WHERE i.operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') AND NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=i.committed_sequence AND f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED')))", [], |r| r.get(0)).map_err(db_error)?;
+    if orphan_receipt {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    // Preserve every actual receipt row, while proving a normal fact/receipt pair
+    // once. Missing and wrong-operation receipts still reach native fact proof.
+    let mut query = c.prepare("SELECT f.sequence,i.intent_id,i.operation IS NOT NULL FROM facts f LEFT JOIN intents i ON i.committed_sequence=f.sequence AND i.operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') WHERE f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') ORDER BY f.sequence").map_err(db_error)?;
     let mut rows = query.query([]).map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         read_operation::step(c, 1)?;
@@ -155,7 +162,6 @@ pub(super) fn verify_backup_registrations(
             }),
             _ => return Err(Error("CORRUPT_STORE")),
         };
-        let record = read(c, p, &owner, cut, id, kind)?;
         let fact = file_outputs::read_fact(c, p, sequence, name, id)?;
         let intent = fact["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
         if row.get::<_, bool>(2).map_err(db_error)? {
@@ -168,6 +174,7 @@ pub(super) fn verify_backup_registrations(
                 return Err(Error("CORRUPT_STORE"));
             }
         }
+        let record = read(c, p, &owner, cut, id, kind)?;
         let receipt = lookup_registration_receipt(
             c,
             intent,
@@ -179,10 +186,30 @@ pub(super) fn verify_backup_registrations(
         if receipt != fact || fact["record_id"] != id {
             return Err(Error("CORRUPT_STORE"));
         }
-        read_operation::step(c, record.encoded_bytes()?)?;
-        let encoded = canonical(&record, p)?;
-        let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0 AND body=?3 AND body_digest=?4)", params![id,sequence,encoded,identity::blob_digest(&encoded)], |r|r.get(0)).map_err(db_error)?;
-        if !matches {
+        let mut projection = c.prepare("SELECT body,body_digest FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0").map_err(db_error)?;
+        let mut versions = projection.query(params![id, sequence]).map_err(db_error)?;
+        let version = versions
+            .next()
+            .map_err(db_error)?
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let body = version
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_blob()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let digest = version
+            .get_ref(1)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        if body.len() > p.limits.bytes || digest.len() != 71 {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        // Borrow the unique projection body rather than allocate its canonical
+        // twin. Encoder limits still bound comparison/sorting scratch.
+        // collect_inner has already authenticated every physical body's digest
+        // in this immutable copied cut. Equality binds that very body here.
+        if !identity::canonical_matches(&record, body, p.limits)? {
             return Err(Error("CORRUPT_STORE"));
         }
     }

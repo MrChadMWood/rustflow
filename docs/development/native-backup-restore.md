@@ -157,13 +157,20 @@ native registration (or NULL). An anti-join proves these keys before the native
 fact reader compares the unique keyed projection's full body/digest. Ordinary
 context registration projections likewise bind their actual key/version/birth and
 interval; grouped construction/publication births keep their existing owning
-proofs. Fact and receipt branches use UNION ALL with the actual receipt intent ID.
-That ID must equal the native fact's intent before the existing receipt reader
+proofs. A receipt anti-join rejects missing/wrong-kind owning facts, then a LEFT
+JOIN retains each actual receipt identity and every fact, including facts with
+missing or wrong-operation receipts. No DISTINCT or sequence-only collapse is
+used. The actual receipt ID must equal the native fact's intent before the existing receipt reader
 checks operation, request, sequence, incarnation and canonical body/digest. A
 surplus historical version or receipt cannot borrow another row's proof. Native
 same-intent replay and new-intent repeated registrations remain valid. Canonical
-record comparison copies are charged before allocation within the caller's one
-shared reader operation; no per-row budget is opened.
+record comparison borrows the exact unique projection body and uses bounded
+streaming canonical comparison, retaining no second body buffer. Existing encoder
+limits cover traversal and sorting scratch. The collector's preceding exhaustive
+physical-row pass authenticates every projection body's digest in the same
+immutable copied cut; exact canonical equality binds that authenticated body to
+its native record. The joined fact/receipt pair receives one complete native
+proof, including operation, request and body. No per-row budget is opened.
 
 This version refuses unsupported asset registration kinds (including partition,
 collection and family membership) with UNSUPPORTED_BACKUP_SCOPE. Their complete
