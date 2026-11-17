@@ -1147,6 +1147,26 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
+        Self::prepare_identity(path, intent, profile, false)
+    }
+
+    /// Explicit candidate initializer for prepared module identity v1. Ordinary
+    /// initialization keeps its prior required contracts; existing workspaces
+    /// are never upgraded or resealed by this entry point.
+    pub fn prepare_module_identity_v1(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+    ) -> Result<Self, Error> {
+        Self::prepare_identity(path, intent, profile, true)
+    }
+
+    fn prepare_identity(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        module_identity: bool,
+    ) -> Result<Self, Error> {
         // Phase 1: profile/identity/owner checks followed by durable bootstrap
         // intent and database creation/configuration. Preparation has effects;
         // dropping it closes connections/locks but preserves recovery evidence.
@@ -1164,7 +1184,11 @@ impl<'a> Initializer<'a> {
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
         owner.verify(&root)?;
         let existing_header = header(&root, profile)?;
-        let contracts = crate::storage_format::manifest()?;
+        let mut contracts = crate::storage_format::manifest()?;
+        if module_identity {
+            contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] =
+                object!(1);
+        }
         let contracts_digest = crate::storage_format::digest(&contracts)?;
         let semantic = object!({"operation":"init","profile_id":profile.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest()?,"record_contracts_digest":contracts_digest});
         let digest = identity::blob_digest(&canonical(&semantic, profile)?);

@@ -50,7 +50,6 @@ pub fn manifest() -> Result<Value, Error> {
     let mut manifest = json::parse(MANIFEST_SOURCE.as_bytes(), limits())?;
     manifest["required_contracts"][BUILDER_CYCLE_DIAGNOSTIC] = serde_json::json!(1);
     manifest["required_contracts"][BLUEPRINT_PROVENANCE] = serde_json::json!(1);
-    manifest["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
     Ok(manifest)
 }
 
@@ -124,11 +123,19 @@ pub fn limits() -> Limits {
 #[test]
 fn module_identity_capability_has_exact_version_and_legacy_absence() {
     let mut legacy = manifest().unwrap();
+    assert!(
+        legacy["required_contracts"]
+            .get(PREPARED_MODULE_IDENTITY)
+            .is_none()
+    );
     legacy["required_contracts"]
         .as_object_mut()
         .unwrap()
         .remove(PREPARED_MODULE_IDENTITY);
     validate_manifest(&legacy).unwrap();
+    let mut selected = legacy.clone();
+    selected["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
+    validate_manifest(&selected).unwrap();
     for version in [
         serde_json::json!(null),
         serde_json::json!(true),
@@ -160,6 +167,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
+    supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
     // writer for newly initialized stores before all execution consumers join.

@@ -18,7 +18,7 @@ fn run() -> Result<Value, Error> {
         let package = SdkPackage::shipped(&profile)?;
         return Ok(object!({"manifest":package.manifest(),"description":package.description()}));
     }
-    if !["normalize", "run", "semantic-binding"].contains(&args[1].as_str()) {
+    if !["normalize", "run", "semantic-binding", "init-semantic"].contains(&args[1].as_str()) {
         return Err(Error("ARGUMENTS"));
     }
     let mut raw = Vec::new();
@@ -27,6 +27,15 @@ fn run() -> Result<Value, Error> {
         .read_to_end(&mut raw)
         .map_err(|_| Error("INPUT_IO"))?;
     let input = json::parse(&raw, profile.limits)?;
+    if args[1] == "init-semantic" {
+        let receipt = flow_store::Initializer::prepare_module_identity_v1(
+            std::path::Path::new(input["workspace"].as_str().ok_or(Error("ARGUMENTS"))?),
+            input["intent"].as_str().ok_or(Error("ARGUMENTS"))?,
+            &profile,
+        )?
+        .finish()?;
+        return Ok(object!({"data":receipt}));
+    }
     if args[1] == "semantic-binding" {
         let source = input["source"].as_str().ok_or(Error("ARGUMENTS"))?;
         let descriptor = flow_model::prepared_identity::derive(

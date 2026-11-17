@@ -52,8 +52,12 @@ retains existing dynamic Python behavior rather than introducing a rejection.
 
 ## Authority and compatibility
 
-New stores declare required contract `prepared-module-identity:1`. This declares
-reader support, not automatic preparation selection or cache eligibility. Legacy
+`Initializer::prepare_module_identity_v1(...).finish()` explicitly creates a new
+candidate store declaring required contract `prepared-module-identity:1`.
+Ordinary `Initializer::prepare`, `initialize` and CLI `flow init` keep the prior
+manifest. There is no default activation. The new initializer uses the same
+durable initialization/intent-collision pipeline; it cannot upgrade an existing
+store. Preparation opt-in is also required and never enables caching. Legacy
 store manifests remain readable and cannot accept successor construction records;
 old readers refuse the new required contract. Old descriptor meanings and old
 saved records are unchanged; no migration, reseal or new identity domain exists.

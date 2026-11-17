@@ -221,8 +221,8 @@ class FrontendIdentity(unittest.TestCase):
         # Native workers must resolve captured modules, not the preparation file.
         module_path.unlink()
         workspace = root / 'workspace'
-        initialized = self.successful([self.flow, 'init', '--workspace', workspace, '--profile', PROFILE,
-                         '--candidate-profile', '--intent', 'command:r128:' + 'a' * 32, '--json'])
+        initialized = self.successful([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+            workspace=str(workspace), intent='command:r128:' + 'a' * 32)))
         command = dict(schema_version=1, command_id='command:r128:' + 'b' * 32,
                        workspace=initialized['data']['workspace_id'], operation='run_source',
                        expected_incarnation=initialized['data']['incarnation'], trust_grants=[],
@@ -356,12 +356,26 @@ class FrontendIdentity(unittest.TestCase):
         source.write_text("from flow_sdk import DAG, task\n@task\ndef unit(): return 7\nwith DAG('legacy') as graph:\n    unit()\n")
         common = ['--profile', PROFILE, '--candidate-profile', '--json']
         receipts = {}
-        for name, binary in (('old', old), ('new', self.flow)):
+        for name, binary in (('old', old), ('new', self.flow), ('default', self.flow)):
             workspace = self.root / (name + '-workspace')
-            self.successful([binary, 'init', '--workspace', workspace, '--intent', 'command:r128:' + 'a' * 32, *common])
+            if name == 'new':
+                self.successful([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+                    workspace=str(workspace), intent='command:r128:' + 'a' * 32)))
+            else:
+                self.successful([binary, 'init', '--workspace', workspace, '--intent', 'command:r128:' + 'a' * 32, *common])
             receipts[name] = self.successful([binary, 'run', source, '--workspace', workspace,
                 '--interpreter', sys.executable, '--trust-project', '--intent', 'command:r128:' + 'b' * 32, *common])
         source.unlink()
+        default_read = self.successful([old, 'inspect', '--workspace', self.root / 'default-workspace',
+            '--intent', 'command:r128:' + 'b' * 32, *common], passive=True)
+        self.assertEqual(default_read['data'], receipts['default']['data'])
+        unchanged = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in (self.root / 'default-workspace').rglob('*') if path.is_file()}
+        collision = self.invoke([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+            workspace=str(self.root / 'default-workspace'), intent='command:r128:' + 'a' * 32)))
+        self.assertEqual(collision.stderr.strip(), 'INTENT_COLLISION')
+        self.assertEqual(unchanged, {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in (self.root / 'default-workspace').rglob('*') if path.is_file()})
         old_workspace = self.root / 'old-workspace'
         inspected = self.successful([self.flow, 'inspect', '--workspace', old_workspace,
             '--intent', 'command:r128:' + 'b' * 32, *common], passive=True)
