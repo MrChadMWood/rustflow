@@ -1,5 +1,11 @@
 # LF-T055 local completed-file contract gap
 
+**Historical checkpoint, superseded 17 November 2026:** the coordinator selected
+the additive development wire after independent assessment. See
+`docs/formats/local-observation-files-development-v1.md`. The engineering wire
+choice is resolved; the omissions below describe commit 65a3526, not current
+implementation progress. Original evidence remains unchanged.
+
 This is an implementation handoff, not a product activation or task exit.
 
 ## Required user journey

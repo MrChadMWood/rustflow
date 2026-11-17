@@ -224,7 +224,11 @@ impl Root {
     /// One bounded reserved source staging slot. Never truncate an existing
     /// object or discard an incomplete/different staged payload.
     pub fn install_source(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        const PENDING: &str = "source.capture.pending";
+        self.install_capture(name, "source.capture.pending", bytes)
+    }
+
+    /// Same private immutable install protocol, with an operation-owned slot.
+    pub fn install_capture(&self, name: &str, pending: &str, bytes: &[u8]) -> Result<(), Error> {
         if let Some(existing) = self.read(name, bytes.len())? {
             if existing != bytes {
                 return Err(Error("CORRUPT_SOURCE_BYTES"));
@@ -237,18 +241,18 @@ impl Root {
             // Cache reuse must not touch an unrelated interrupted capture.
             return Ok(());
         }
-        if let Some(staged) = self.read(PENDING, bytes.len())? {
+        if let Some(staged) = self.read(pending, bytes.len())? {
             if staged != bytes {
                 return Err(Error("INCOMPLETE_SOURCE_CAPTURE"));
             }
-            self.open_file(PENDING, false, false)?
+            self.open_file(pending, false, false)?
                 .ok_or(Error("STORAGE_IO"))?
                 .sync_all()
                 .map_err(|_| Error("STORAGE_IO"))?;
         } else {
             let mut file: File = fs::openat(
                 &self.file,
-                PENDING,
+                pending,
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::from_raw_mode(0o600),
             )
@@ -259,7 +263,7 @@ impl Root {
         }
         fs::renameat_with(
             &self.file,
-            PENDING,
+            pending,
             &self.file,
             name,
             RenameFlags::NOREPLACE,

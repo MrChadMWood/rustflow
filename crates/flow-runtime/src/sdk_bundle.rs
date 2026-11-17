@@ -48,6 +48,10 @@ const SOURCES: &[(&str, &[u8])] = &[
         "flow_sdk/prepare.py",
         include_bytes!("../../../python/flow_sdk/prepare.py"),
     ),
+    (
+        "flow_sdk/observations.py",
+        include_bytes!("../../../python/flow_sdk/observations.py"),
+    ),
 ];
 
 pub struct SdkPackage {

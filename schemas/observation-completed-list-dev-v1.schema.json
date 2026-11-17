@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:observation:completed-list-dev:1",
+  "title": "rf-local-files-single-event-dev/1",
+  "description": "Additive FILES_COMPAT development wire. The whole document is exact D03 canonical UTF-8, without BOM, whitespace or final LF. document_id is the D03 contract-domain ID of payload. Entries are unique by locator and immutable_version and strictly ordered by locator UTF-16 units. Full raw files have one bounded JSON RunEvent each. Limits and registered source/producer/schema/policy are mandatory native predicates. No generation or directory closure is implied. INDEXED_BATCHES remains unchanged.",
+  "type": "object",
+  "required": ["schema_version", "wire", "document_id", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "wire": {"const": "rf-local-files-single-event-dev/1"},
+    "document_id": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "profile", "source_id", "producer_id", "generation_id", "event_schema_bundle_digest", "objects", "seal"],
+      "properties": {
+        "kind": {"const": "FILES_COMPAT_COMPLETED_LIST_V1"}, "profile": {"const": "FILES_COMPAT/1"},
+        "source_id": {"$ref": "#/$defs/text"}, "producer_id": {"$ref": "#/$defs/text"}, "generation_id": {"$ref": "#/$defs/text"},
+        "event_schema_bundle_digest": {"$ref": "#/$defs/digest"},
+        "seal": {"const": true},
+        "objects": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["locator", "immutable_version", "byte_count", "source_digest", "frame_count", "event_id", "producer_order"],
+          "properties": {
+            "locator": {"type": "string", "minLength": 1, "maxLength": 255},
+            "immutable_version": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+            "byte_count": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+            "source_digest": {"$ref": "#/$defs/digest"}, "frame_count": {"const": "1"},
+            "event_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+            "producer_order": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}]}
+          }
+        }}
+      }
+    }
+  },
+  "$defs": {"text": {"type": "string", "minLength": 1, "maxLength": 256}, "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

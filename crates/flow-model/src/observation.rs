@@ -1,0 +1,138 @@
+//! Opt-in local observation wire. Producer testimony, never task authority.
+use crate::{Error, Limits, identity, json, profile::OperationalProfile, value, worker};
+use serde_json::{Value, json as object};
+
+pub mod event;
+pub const WIRE: &str = "rf-local-files-single-event-dev/1";
+pub const CAPABILITY: &str = "observation-files-compat-single-event";
+pub const POLICY: &str = "EXACT_NONSECRET_OBSERVATION_V1";
+pub const SCHEMA_URL: &str = "urn:rustflow:openlineage:run-event-dev:1";
+pub const BUNDLE: &[u8] = include_bytes!("../../../schemas/observation-run-event-dev-v1.schema.json");
+pub fn bundle_digest() -> String { identity::blob_digest(BUNDLE) }
+
+/// Shared finite admission. One work unit bounds 64 byte-visits (rounded UP)
+/// or one fixed filesystem/metadata operation; native SQL additionally consumes
+/// the enclosing Store operation's existing parser_work/deadline budget.
+pub struct Budget {
+    remaining: usize,
+    memory: usize,
+    staged: usize,
+    descriptors: usize,
+    pub object_bytes: usize,
+    pub limits: Limits,
+}
+impl Budget {
+    pub fn new(p: &OperationalProfile) -> Result<Self, Error> {
+        Ok(Self { remaining:p.limit("observation_invocation_work")?,
+            memory:p.limit("parser_memory_bytes")?, staged:p.limit("observation_staging_bytes")?, descriptors:p.limit("live_descriptors")?,
+            object_bytes:p.limit("observation_object_bytes")?.min(p.limit("observation_frame_bytes")?), limits:p.limits })
+    }
+    pub fn work(&mut self, units: usize) -> Result<(), Error> {
+        let next=self.remaining.checked_sub(units); self.remaining=next.unwrap_or(0);
+        next.map(|_| ()).ok_or(Error("RESOURCE_LIMIT"))
+    }
+    pub fn bytes(&mut self, bytes: usize, passes: usize) -> Result<(), Error> {
+        let visits=bytes.checked_mul(passes).ok_or(Error("RESOURCE_LIMIT"))?;
+        self.work(visits.div_ceil(64))
+    }
+    /// Monotone reservation deliberately includes dropped intermediate trees.
+    pub fn memory(&mut self, bytes: usize) -> Result<(), Error> {
+        self.memory=self.memory.checked_sub(bytes).ok_or(Error("RESOURCE_LIMIT"))?; Ok(())
+    }
+    pub fn stage(&mut self, bytes: usize) -> Result<(), Error> {
+        self.staged=self.staged.checked_sub(bytes).ok_or(Error("RESOURCE_LIMIT"))?; Ok(())
+    }
+    pub fn descriptors(&mut self, count: usize) -> Result<(), Error> {
+        self.descriptors=self.descriptors.checked_sub(count).ok_or(Error("RESOURCE_LIMIT"))?;
+        Ok(())
+    }
+    pub fn structured(&mut self, bytes: usize) -> Result<(), Error> {
+        self.bytes(bytes, 12)?;
+        self.memory(bytes.checked_mul(128).and_then(|n| n.checked_add(4096)).ok_or(Error("RESOURCE_LIMIT"))?)
+    }
+}
+
+pub fn fields(v: &Value, names: &[&str]) -> Result<(), Error> {
+    value::exact_fields(v.as_object().ok_or(Error("INVALID_OBSERVATION"))?, names)
+}
+pub fn text(v: &Value) -> Result<&str, Error> {
+    v.as_str().filter(|s| !s.is_empty() && s.len()<=256 && !s.chars().any(char::is_control))
+        .ok_or(Error("INVALID_OBSERVATION"))
+}
+pub fn digest(v: &Value) -> Result<&str, Error> {
+    let s=text(v)?;
+    let hex=s.strip_prefix("sha256:").ok_or(Error("INVALID_OBSERVATION"))?;
+    if hex.len()!=64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(Error("INVALID_OBSERVATION")); }
+    Ok(s)
+}
+pub fn locator(v: &Value) -> Result<&str, Error> {
+    let s=text(v)?;
+    if s=="." || s==".." || s.contains(['/', '\\']) || s.len()>255 { return Err(Error("INVALID_OBSERVATION_LOCATOR")); }
+    Ok(s)
+}
+pub fn count(v: &Value) -> Result<u64, Error> { worker::unsigned(v.as_str().ok_or(Error("INVALID_OBSERVATION"))?) }
+
+/// Trusted explicit nonsecret source configuration. No executable callbacks or
+/// credential material belongs in this configuration.
+#[derive(Clone)]
+pub struct Registration { value: Value }
+impl Registration {
+    pub fn parse(v: &Value, limits: Limits) -> Result<Self, Error> {
+        identity::canonical(v, limits)?;
+        fields(v,&["schema_version","source_id","channel_id","scope_revision","producer_registration_id","producer_id","generation_id","wire","event_schema_bundle_digest","capture_policy","event_key_contract","producer_order_contract","required_facets","retry_policy"])?;
+        if v["schema_version"]!=1 || v["wire"]!=WIRE || v["capture_policy"]!=POLICY || v["event_schema_bundle_digest"]!=bundle_digest()
+            || v["retry_policy"]!="immutable-once-per-scan/1" { return Err(Error("UNSUPPORTED_OBSERVATION_CONTRACT")); }
+        for key in ["source_id","channel_id","scope_revision","producer_registration_id","producer_id","generation_id"] { text(&v[key])?; }
+        if !v["event_key_contract"].is_null() && v["event_key_contract"]!="rf-exact-event-key/1" { return Err(Error("UNSUPPORTED_OBSERVATION_CONTRACT")); }
+        if !v["producer_order_contract"].is_null() || v["required_facets"]!=object!([]) { return Err(Error("UNSUPPORTED_REQUIRED_OBSERVATION")); }
+        Ok(Self { value:v.clone() })
+    }
+    pub fn value(&self) -> &Value { &self.value }
+    pub fn id(&self, limits: Limits) -> Result<String, Error> { identity::content_id("scope", &self.value, limits) }
+}
+
+pub struct CompletedList { value: Value, registration_id: String, encoded_bytes: usize }
+impl CompletedList {
+    pub fn parse(bytes: &[u8], registration: &Registration, budget: &mut Budget) -> Result<Self, Error> {
+        if bytes.len()>budget.object_bytes { return Err(Error("RESOURCE_LIMIT")); }
+        budget.structured(bytes.len())?;
+        let v=json::parse(bytes,budget.limits)?;
+        fields(&v,&["schema_version","wire","document_id","payload"])?;
+        let p=&v["payload"];
+        fields(p,&["kind","profile","source_id","producer_id","generation_id","event_schema_bundle_digest","objects","seal"])?;
+        if v["schema_version"]!=1 || v["wire"]!=WIRE || p["kind"]!="FILES_COMPAT_COMPLETED_LIST_V1" || p["profile"]!="FILES_COMPAT/1" || p["seal"]!=true {
+            return Err(Error("INVALID_OBSERVATION_SEAL"));
+        }
+        for key in ["source_id","producer_id","generation_id","event_schema_bundle_digest"] {
+            if p[key]!=registration.value[key] { return Err(Error("OBSERVATION_REGISTRATION_MISMATCH")); }
+        }
+        if v["document_id"]!=identity::content_id("contract",p,budget.limits)? || identity::canonical(&v,budget.limits)?!=bytes { return Err(Error("INVALID_OBSERVATION_SEAL")); }
+        let entries=p["objects"].as_array().ok_or(Error("INVALID_OBSERVATION"))?;
+        let mut previous:Option<&str>=None;
+        let mut versions=std::collections::BTreeSet::new();
+        for entry in entries {
+            fields(entry,&["locator","immutable_version","byte_count","source_digest","frame_count","event_id","producer_order"])?;
+            let name=locator(&entry["locator"])?;
+            if previous.is_some_and(|old| old.encode_utf16().cmp(name.encode_utf16())!=std::cmp::Ordering::Less) { return Err(Error("INVALID_OBSERVATION_ORDER")); }
+            previous=Some(name);
+            let version=text(&entry["immutable_version"])?;
+            if version.len()!=32 || !version.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) || !versions.insert(version) { return Err(Error("INVALID_OBSERVATION_VERSION")); }
+            let n=count(&entry["byte_count"])?;
+            if n==0 || n>budget.object_bytes as u64 || entry["frame_count"]!="1" { return Err(Error("RESOURCE_LIMIT")); }
+            digest(&entry["source_digest"])?;
+            if !entry["event_id"].is_null() { text(&entry["event_id"])?; }
+            if !entry["producer_order"].is_null() { count(&entry["producer_order"])?; }
+        }
+        Ok(Self{value:v,registration_id:registration.id(budget.limits)?,encoded_bytes:bytes.len()})
+    }
+    pub fn value(&self) -> &Value { &self.value }
+    pub fn registration_id(&self) -> &str { &self.registration_id }
+    pub fn encoded_bytes(&self) -> usize { self.encoded_bytes }
+    pub fn entries(&self) -> &[Value] { self.value["payload"]["objects"].as_array().expect("validated list") }
+}
+
+pub fn logical_key(registration: &Registration, entry: &Value, limits: Limits) -> Result<Value, Error> {
+    let r=registration.value();
+    if r["event_key_contract"].is_null() || entry["event_id"].is_null() { return Ok(Value::Null); }
+    Ok(object!(identity::content_id("observation", &object!({"kind":"QUALIFIED_EVENT_KEY_V1","contract":r["event_key_contract"],"source_id":r["source_id"],"authority":r["producer_registration_id"],"producer":r["producer_id"],"generation":r["generation_id"],"event_id":entry["event_id"]}),limits)?))
+}

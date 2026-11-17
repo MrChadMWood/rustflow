@@ -418,6 +418,10 @@ pub(super) fn protected(
     selected("ACTIVE_ADMISSION", &mut |visitor| {
         runtime_admissions::visit_retained_blobs(&mut roots, c, p, cut, &mut |blob| visitor(blob))
     })?;
+    selected("RETAINED_OBSERVATION", &mut |visitor| {
+        let mut budget = flow_model::observation::Budget::new(p)?;
+        observation_receipts::visit_retained(c, p, &mut budget, visitor)
+    })?;
     // A planning request contains source/definition/environment and selection,
     // not a captured result version. Authenticate its native binding; all source
     // and metadata bytes are outside this blob-only erasure route.

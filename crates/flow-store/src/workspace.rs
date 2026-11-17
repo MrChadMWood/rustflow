@@ -46,6 +46,9 @@ mod asset_resolution;
 mod asset_view;
 #[path = "discovery_publication.rs"]
 mod discovery_publication;
+#[path = "observation_receipts.rs"]
+mod observation_receipts;
+pub use observation_receipts::{derived_intent as observation_intent, physical_key as observation_physical_key};
 #[path = "expansion_template.rs"]
 mod expansion_template;
 pub use expansion_template::{
@@ -428,6 +431,7 @@ impl ReceiptOperation {
             | "register_task_execution_policy"
             | "register_source_capture_policy"
             | "publish_keyed_discovery"
+            | "observation_v1"
             | "register_asset_record"
             | "register_native_check_contract"
             | "register_native_check_evidence"
@@ -1147,6 +1151,15 @@ impl<'a> Initializer<'a> {
         intent: &str,
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
+        Self::prepare_observation_mode(path, intent, profile, false)
+    }
+
+    /// Explicit fresh development successor; never upgrades an existing genesis.
+    pub fn prepare_observation_development(path: &Path, intent: &str, profile: &'a OperationalProfile) -> Result<Self, Error> {
+        Self::prepare_observation_mode(path, intent, profile, true)
+    }
+
+    fn prepare_observation_mode(path: &Path, intent: &str, profile: &'a OperationalProfile, observations: bool) -> Result<Self, Error> {
         // Phase 1: profile/identity/owner checks followed by durable bootstrap
         // intent and database creation/configuration. Preparation has effects;
         // dropping it closes connections/locks but preserves recovery evidence.
@@ -1164,7 +1177,11 @@ impl<'a> Initializer<'a> {
         let owner = Owner::acquire(&root, prior_header.is_none() && !has_intent)?;
         owner.verify(&root)?;
         let existing_header = header(&root, profile)?;
-        let contracts = crate::storage_format::manifest()?;
+        let mut contracts = crate::storage_format::manifest()?;
+        if observations {
+            contracts["required_contracts"][flow_model::observation::CAPABILITY] = object!(1);
+            contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
+        }
         let contracts_digest = crate::storage_format::digest(&contracts)?;
         let semantic = object!({"operation":"init","profile_id":profile.profile_id,"selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest()?,"record_contracts_digest":contracts_digest});
         let digest = identity::blob_digest(&canonical(&semantic, profile)?);

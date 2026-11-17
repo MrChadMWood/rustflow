@@ -6,6 +6,7 @@ mod cleanup;
 mod config;
 mod frontend;
 mod init;
+mod observation;
 mod publication;
 mod source;
 use flow_model::{Error, command, identity, json, value};
@@ -28,6 +29,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("identifiers") => "identifiers",
         Some("history") => "history",
         Some("init") => "init",
+        Some("observation") => "observation",
         Some("run") => "run",
         Some("compile") => "compile",
         Some("config") => "config",
@@ -44,6 +46,9 @@ pub fn operation(args: &[OsString]) -> &'static str {
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if operation == "observation" {
+        return observation::execute(&args[1..]);
+    }
     if operation == "archive" {
         return archive::execute(&args[1..]);
     }

@@ -264,3 +264,97 @@ impl CapturedFile {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+impl ReadScope {
+    pub(super) fn granted(path:&Path,b:&mut flow_model::observation::Budget)->Result<Self,Error> {
+        b.bytes(path.as_os_str().len(),2)?;
+        if !path.is_absolute() || path.as_os_str().len()>4096 || path.as_os_str().as_bytes().split(|b|*b==b'/').any(|p|p==b"." || p==b"..") {return Err(Error("INVALID_OBSERVATION_SCOPE"));}
+        // Admit root, traversal transient and later entry-recheck transient once
+        // against the enclosing invocation; no per-file allowance is created.
+        b.work(path.components().count()+3)?;
+        b.descriptors(3)?;
+        let directory=OFlags::PATH|OFlags::DIRECTORY|OFlags::NOFOLLOW|OFlags::CLOEXEC;
+        let mut root=File::from(open("/",directory,Mode::empty()).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?);
+        for part in path.components() {
+            match part {
+                Component::RootDir=>{},
+                Component::Normal(name)=>root=File::from(openat(&root,name,directory,Mode::empty()).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?),
+                _=>return Err(Error("INVALID_OBSERVATION_SCOPE")),
+            }
+        }
+        Ok(Self{root})
+    }
+    pub(super) fn root_witness(&self)->Result<serde_json::Value,Error> {
+        let m=self.root.metadata().map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+        Ok(serde_json::json!({"device":m.dev().to_string(),"inode":m.ino().to_string(),"mode":m.mode().to_string(),"uid":m.uid().to_string(),"gid":m.gid().to_string()}))
+    }
+    pub(super) fn directory_version(&self)->Result<serde_json::Value,Error> {
+        let m=self.root.metadata().map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+        Ok(serde_json::json!({"root":self.root_witness()?,"size":m.len().to_string(),"mtime":m.mtime().to_string(),"mtime_nsec":m.mtime_nsec().to_string(),"ctime":m.ctime().to_string(),"ctime_nsec":m.ctime_nsec().to_string()}))
+    }
+    pub(super) fn listed(&self,b:&mut flow_model::observation::Budget,limit:usize,offset:i64)->Result<serde_json::Value,Error> {
+        b.work(8)?;
+        b.descriptors(3)?;
+        b.memory(32768)?; // rustix directory buffer plus bounded entry temporaries.
+        let cut=self.directory_version()?;
+        let file=File::from(openat(&self.root,".",READ|OFlags::DIRECTORY,Mode::empty()).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?);
+        let mut dir=rustix::fs::Dir::read_from(&file).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+        dir.seek(offset).map_err(|_|Error("INVALID_OBSERVATION_CURSOR"))?;
+        let mut next=offset;
+        let mut names=Vec::new();
+        // Finite observed listing prefix; no directory EOF/absence assertion.
+        for _ in 0..limit {
+            b.work(1)?;
+            let Some(item)=dir.next() else {next=0;break;};
+            let item=item.map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+            next=item.offset();
+            if next<0 {return Err(Error("INVALID_OBSERVATION_CURSOR"));}
+            let name=item.file_name().to_str().map_err(|_|Error("INVALID_OBSERVATION_LOCATOR"))?;
+            if name.ends_with(".rf-list.json") {
+                b.memory(2048)?;
+                let file=self.direct(name,b)?;
+                names.push((name.to_owned(),witness(&version(&file)?)));
+            }
+        }
+        names.sort_by(|a,b|a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        if cut!=self.directory_version()? {return Err(Error("OBSERVATION_SOURCE_CHANGED"));}
+        let candidates:Vec<_>=names.into_iter().map(|(name,w)|serde_json::json!({"locator":name,"witness":w})).collect();
+        Ok(serde_json::json!({"candidates":candidates,"directory_version":cut,"next_offset":next.to_string()}))
+    }
+    fn direct(&self,name:&str,b:&mut flow_model::observation::Budget)->Result<File,Error> {
+        flow_model::observation::locator(&serde_json::json!(name))?;
+        b.work(2)?;
+        let file=File::from(openat(&self.root,name,READ,Mode::empty()).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?);
+        version(&file)?; Ok(file)
+    }
+    pub(super) fn read_observed(&self,name:&str,b:&mut flow_model::observation::Budget)->Result<CapturedFile,Error> {
+        b.descriptors(1)?;
+        let mut file=self.direct(name,b)?;
+        let before=version(&file)?;
+        if before.size>b.object_bytes as u64 {return Err(Error("RESOURCE_LIMIT"));}
+        let count=before.size as usize;
+        b.bytes(count,4)?; b.memory(count+512)?;
+        let mut bytes=Vec::new(); bytes.try_reserve_exact(count).map_err(|_|Error("RESOURCE_LIMIT"))?; bytes.resize(count,0);
+        file.read_exact(&mut bytes).map_err(|_|Error("OBSERVATION_SOURCE_CHANGED"))?;
+        let mut tail=[0]; if file.read(&mut tail).map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?!=0 {return Err(Error("OBSERVATION_SOURCE_CHANGED"));}
+        let root=self.root.metadata().map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+        let result=CapturedFile{file,before,root:(root.dev(),root.ino()),name:name.into(),bytes};
+        b.work(4)?; result.check(self)?; Ok(result)
+    }
+}
+fn witness(v:&FileVersion)->serde_json::Value {
+    serde_json::json!({"device":v.device.to_string(),"inode":v.inode.to_string(),"size":v.size.to_string(),"mtime":v.modified.0.to_string(),"mtime_nsec":v.modified.1.to_string(),"ctime":v.changed.0.to_string(),"ctime_nsec":v.changed.1.to_string(),"mode":v.mode.to_string(),"uid":v.uid.to_string(),"gid":v.gid.to_string(),"links":"1"})
+}
+impl CapturedFile {
+    pub(super) fn witness(&self)->serde_json::Value {witness(&self.before)}
+    pub(super) fn check(&self,scope:&ReadScope)->Result<(),Error> {
+        // Caller precharges these four fixed operations before entering the
+        // final staging/commit seam; name was validated before capture.
+        let root=scope.root.metadata().map_err(|_|Error("OBSERVATION_SOURCE_UNAVAILABLE"))?;
+        if self.root!=(root.dev(),root.ino()) {return Err(Error("OBSERVATION_SCOPE_MISMATCH"));}
+        if version(&self.file).map_err(|_|Error("OBSERVATION_SOURCE_CHANGED"))?!=self.before {return Err(Error("OBSERVATION_SOURCE_CHANGED"));}
+        let current=File::from(openat(&scope.root,self.name.as_str(),READ,Mode::empty()).map_err(|_|Error("OBSERVATION_SOURCE_CHANGED"))?);
+        if version(&current).map_err(|_|Error("OBSERVATION_SOURCE_CHANGED"))?!=self.before {return Err(Error("OBSERVATION_SOURCE_CHANGED"));}
+        Ok(())
+    }
+}
