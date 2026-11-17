@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import select
 import tempfile
 import time
 import unittest
@@ -344,6 +345,18 @@ with DAG('running-backup') as workflow:
         common = ["--profile", PROFILE, "--candidate-profile"]
         source = self.directory / "source"
         self.command("init", "--workspace", source, *common, "--intent", "command:r128:" + "1" * 32)
+        # Keep a real native read handle open so this tests concurrent copies and
+        # NOREPLACE, not SQLite's transient last-close/first-open WAL recovery.
+        holder_command = [str(Path(os.environ["CARGO_TARGET_DIR"]) / "debug/examples/qualification"), "snapshot", str(source), str(PROFILE), "command:r128:" + "3" * 32]
+        holder = subprocess.Popen(holder_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def release_holder():
+            stdout, stderr = holder.communicate("release\n", timeout=10)
+            (self.directory / "native-read-holder.json").write_text(json.dumps(dict(command=holder_command, exit=holder.returncode, stdout=stdout, stderr=stderr)))
+            self.assertEqual(holder.returncode, 0, stderr)
+        self.addCleanup(release_holder)
+        self.assertTrue(select.select([holder.stdout], [], [], 10)[0])
+        (self.directory / "native-read-ready.json").write_text(holder.stdout.readline())
+        self.assertIsNone(holder.poll())
         results = []
         for destinations in (("first", "second"), ("shared", "shared")):
             processes = []
