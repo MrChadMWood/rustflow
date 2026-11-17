@@ -485,6 +485,8 @@ impl Store<'_> {
         if workflows::outcome(&self.connection, self.profile, workflow)?.is_some() {
             return Ok(());
         }
+        let mut pending = Vec::new();
+        let mut reserved_skips = BTreeSet::new();
         for task in definition["payload"]["tasks"]
             .as_array()
             .ok_or(Error("CORRUPT_STORE"))?
@@ -496,7 +498,7 @@ impl Store<'_> {
             {
                 continue;
             }
-            let Some(mut body) = proposal(&self.connection, self.profile, &initial, path)? else {
+            let Some(body) = proposal(&self.connection, self.profile, &initial, path)? else {
                 continue;
             };
             let id = decision_id(&initial, path, self.profile)?;
@@ -510,6 +512,10 @@ impl Store<'_> {
                 let command = initial["task_commands"][path]
                     .as_str()
                     .ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::step(&self.connection, command.len() + 64)?;
+                if !reserved_skips.insert(command.to_owned()) {
+                    return Err(Error("INTENT_COLLISION"));
+                }
                 never_admitted(&self.connection, command)?;
                 let occupied: bool = self
                     .connection
@@ -523,96 +529,110 @@ impl Store<'_> {
                     return Err(Error("INTENT_COLLISION"));
                 }
             }
-            admit_write(&self.root, &self.connection, self.profile)?;
-            let tx = self
-                .connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(db_error)?;
-            if stamp(&tx)? != self.stamp {
-                return Err(Error("STALE_OWNER"));
-            }
-            let next = publication::cut(&tx)?
-                .checked_add(1)
+            pending.push((id, body, skips));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        // One inherited operation has exactly one irreversible handoff. Finish
+        // validating every available decision before any durable mutation.
+        admit_write(&self.root, &self.connection, self.profile)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        if stamp(&tx)? != self.stamp {
+            return Err(Error("STALE_OWNER"));
+        }
+        let next = publication::cut(&tx)?
+            .checked_add(1)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        let generation = Value::String(self.stamp.generation.to_string());
+        let mut entries = Vec::new();
+        for (id, mut body, skips) in pending {
+            let decision_index = entries.len();
+            let decision_sequence = next
+                .checked_add(decision_index as i64)
                 .ok_or(Error("RESOURCE_LIMIT"))?;
-            let generation = Value::String(self.stamp.generation.to_string());
-            seal_body(&mut body, &id, next, &generation, self.profile)?;
-            let mut entries = vec![(id, DECIDE, DECIDED, body)];
+            seal_body(&mut body, &id, decision_sequence, &generation, self.profile)?;
+            entries.push((id, DECIDE, DECIDED, body));
             for (index, path) in skips.iter().enumerate() {
                 let command = initial["task_commands"][path]
                     .as_str()
                     .ok_or(Error("CORRUPT_STORE"))?;
-                let mut skip = skip_body(&initial, &entries[0].3, path);
+                let mut skip = skip_body(&initial, &entries[decision_index].3, path);
                 seal_body(
                     &mut skip,
                     command,
-                    next + index as i64 + 1,
+                    decision_sequence
+                        .checked_add(index as i64 + 1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
                     &generation,
                     self.profile,
                 )?;
                 entries.push((command.to_owned(), SKIP, SKIPPED, skip));
             }
-            let mut prepared = Vec::new();
-            let mut bytes = 0usize;
-            for (index, (id, operation, _, body)) in entries.iter().enumerate() {
-                let digest = body["request_digest"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                bytes = bytes
-                    .checked_add(
-                        canonical(body, self.profile)?
-                            .len()
-                            .checked_mul(2)
-                            .ok_or(Error("RESOURCE_LIMIT"))?,
-                    )
-                    .ok_or(Error("RESOURCE_LIMIT"))?;
-                prepared.push(prepare_receipt(
-                    &tx,
-                    Intent {
-                        id,
-                        operation,
-                        request_digest: digest,
-                    },
-                    &self.stamp.incarnation,
-                    next + index as i64,
-                    body,
-                    self.profile,
-                )?);
-            }
-            let last = next + entries.len() as i64 - 1;
-            let mut workspace = state(&tx)?;
-            workspace["last_sequence"] = last.to_string().into();
-            let workspace = identity::CanonicalValue::new(&workspace, write_limits(self.profile)?)?;
-            bytes = bytes
-                .checked_add(workspace.as_bytes().len())
-                .ok_or(Error("RESOURCE_LIMIT"))?;
-            if bytes > self.profile.limit("transaction_batch_bytes")?
-                || entries.len() > self.profile.limit("transaction_batch_events")?
-            {
-                return Err(Error("RESOURCE_LIMIT"));
-            }
-            read_operation::step(&tx, bytes)?;
-            read_operation::commit_handoff(&tx)?;
-            for (index, ((id, _, kind, body), prepared)) in entries.iter().zip(prepared).enumerate()
-            {
-                fact(
-                    &tx,
-                    next + index as i64,
-                    &self.stamp,
-                    id,
-                    kind,
-                    body,
-                    self.profile,
-                )?;
-                prepared.write(&tx)?;
-            }
-            tx.execute(
-                "UPDATE workspace_header SET last_sequence=?1 WHERE singleton=1",
-                [last],
-            )
-            .map_err(db_error)?;
-            projection_prepared(&tx, "workspace", last, &workspace)?;
-            tx.commit().map_err(db_error)?;
         }
+        let mut prepared = Vec::new();
+        let mut bytes = 0usize;
+        for (index, (id, operation, _, body)) in entries.iter().enumerate() {
+            let digest = body["request_digest"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            bytes = bytes
+                .checked_add(
+                    canonical(body, self.profile)?
+                        .len()
+                        .checked_mul(2)
+                        .ok_or(Error("RESOURCE_LIMIT"))?,
+                )
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+            prepared.push(prepare_receipt(
+                &tx,
+                Intent {
+                    id,
+                    operation,
+                    request_digest: digest,
+                },
+                &self.stamp.incarnation,
+                next + index as i64,
+                body,
+                self.profile,
+            )?);
+        }
+        let last = next + entries.len() as i64 - 1;
+        let mut workspace = state(&tx)?;
+        workspace["last_sequence"] = last.to_string().into();
+        let workspace = identity::CanonicalValue::new(&workspace, write_limits(self.profile)?)?;
+        bytes = bytes
+            .checked_add(workspace.as_bytes().len())
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        if bytes > self.profile.limit("transaction_batch_bytes")?
+            || entries.len() > self.profile.limit("transaction_batch_events")?
+        {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        read_operation::step(&tx, bytes)?;
+        read_operation::commit_handoff(&tx)?;
+        for (index, ((id, _, kind, body), prepared)) in entries.iter().zip(prepared).enumerate() {
+            fact(
+                &tx,
+                next + index as i64,
+                &self.stamp,
+                id,
+                kind,
+                body,
+                self.profile,
+            )?;
+            prepared.write(&tx)?;
+        }
+        tx.execute(
+            "UPDATE workspace_header SET last_sequence=?1 WHERE singleton=1",
+            [last],
+        )
+        .map_err(db_error)?;
+        projection_prepared(&tx, "workspace", last, &workspace)?;
+        tx.commit().map_err(db_error)?;
         Ok(())
     }
 }
