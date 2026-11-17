@@ -150,6 +150,21 @@ their independent native facts. File Results include BLOB_AVAILABLE_VERIFIED and
 result-key projections, not only record rows. Structural hashes alone do not
 establish those membership proofs. Application values are never scanned for refs.
 
+Registration root identity is per row, not merely per sequence. Every source
+projection version must have metadata version 1, its exact source-registration
+entity/birth, a non-tombstone body and the interval ending at that source's next
+native registration (or NULL). An anti-join proves these keys before the native
+fact reader compares the unique keyed projection's full body/digest. Ordinary
+context registration projections likewise bind their actual key/version/birth and
+interval; grouped construction/publication births keep their existing owning
+proofs. Fact and receipt branches use UNION ALL with the actual receipt intent ID.
+That ID must equal the native fact's intent before the existing receipt reader
+checks operation, request, sequence, incarnation and canonical body/digest. A
+surplus historical version or receipt cannot borrow another row's proof. Native
+same-intent replay and new-intent repeated registrations remain valid. Canonical
+record comparison copies are charged before allocation within the caller's one
+shared reader operation; no per-row budget is opened.
+
 This version refuses unsupported asset registration kinds (including partition,
 collection and family membership) with UNSUPPORTED_BACKUP_SCOPE. Their complete
 native closure and retention AVAILABLE/DELETING/tombstone join remain required

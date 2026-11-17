@@ -99,7 +99,14 @@ pub(super) fn verify_backup_registrations(
     cut: i64,
 ) -> Result<(), Error> {
     let owner = stamp(c)?;
-    let mut query = c.prepare("SELECT sequence FROM facts WHERE kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') UNION SELECT committed_sequence FROM intents WHERE operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') ORDER BY 1").map_err(db_error)?;
+    // Ordinary registration emits exactly its record and workspace metadata
+    // projections. Bind every record projection at these births to that fact;
+    // grouped construction/publication births retain their owning proofs.
+    let orphan: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions v JOIN facts f ON f.sequence=v.valid_from WHERE v.projection_name='metadata' AND v.entity_key!='workspace' AND f.kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') AND (v.projection_version!='1' OR v.entity_key!=f.entity_id OR v.tombstone!=0 OR v.valid_to IS NOT (SELECT min(n.valid_from) FROM read_projection_versions n WHERE n.projection_name='metadata' AND n.projection_version='1' AND n.entity_key=v.entity_key AND n.valid_from>v.valid_from)))", [], |r| r.get(0)).map_err(db_error)?;
+    if orphan {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut query = c.prepare("SELECT sequence,NULL,0 FROM facts WHERE kind IN ('DEFINITION_REGISTERED','ENVIRONMENT_REGISTERED','SOURCE_MAP_REGISTERED','TASK_EXECUTION_POLICY_REGISTERED','SOURCE_CAPTURE_POLICY_REGISTERED','ASSET_RECORD_REGISTERED','NATIVE_CHECK_CONTRACT_REGISTERED','NATIVE_CHECK_EVIDENCE_REGISTERED','PUBLICATION_POLICY_REGISTERED') UNION ALL SELECT committed_sequence,intent_id,1 FROM intents WHERE operation IN ('register_definition','register_environment','register_source_map','register_task_execution_policy','register_source_capture_policy','register_asset_record','register_native_check_contract','register_native_check_evidence','register_publication_policy') ORDER BY 1").map_err(db_error)?;
     let mut rows = query.query([]).map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         read_operation::step(c, 1)?;
@@ -151,6 +158,16 @@ pub(super) fn verify_backup_registrations(
         let record = read(c, p, &owner, cut, id, kind)?;
         let fact = file_outputs::read_fact(c, p, sequence, name, id)?;
         let intent = fact["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        if row.get::<_, bool>(2).map_err(db_error)? {
+            let actual = row
+                .get_ref(1)
+                .map_err(db_error)?
+                .as_str()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if actual.len() > 256 || actual != intent {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
         let receipt = lookup_registration_receipt(
             c,
             intent,
@@ -162,6 +179,7 @@ pub(super) fn verify_backup_registrations(
         if receipt != fact || fact["record_id"] != id {
             return Err(Error("CORRUPT_STORE"));
         }
+        read_operation::step(c, record.encoded_bytes()?)?;
         let encoded = canonical(&record, p)?;
         let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0 AND body=?3 AND body_digest=?4)", params![id,sequence,encoded,identity::blob_digest(&encoded)], |r|r.get(0)).map_err(db_error)?;
         if !matches {

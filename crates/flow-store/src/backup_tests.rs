@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "backup_registration_tests.rs"]
+mod registration;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 fn fixture() -> (PathBuf, OperationalProfile) {

@@ -129,11 +129,20 @@ pub(super) fn verify_backup_registrations(
     cut: i64,
 ) -> Result<(), Error> {
     let owner = stamp(c)?;
-    let mut statement = c.prepare("SELECT sequence FROM facts WHERE kind='SOURCE_SNAPSHOT_REGISTERED' UNION SELECT committed_sequence FROM intents WHERE operation='register_source_snapshot' UNION SELECT valid_from FROM read_projection_versions WHERE projection_name='metadata' AND entity_key LIKE 'source_snapshot:%' ORDER BY 1").map_err(db_error)?;
+    // This anti-join checks EVERY physical version before selecting native
+    // facts. The PK (name, version, key, birth) then makes the fact-side exact
+    // body comparison below a proof of this row, not some other projection.
+    let orphan: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions v WHERE v.projection_name='metadata' AND (v.entity_key LIKE 'source_snapshot:%' OR (v.entity_key!='workspace' AND EXISTS(SELECT 1 FROM facts f WHERE f.sequence=v.valid_from AND f.kind='SOURCE_SNAPSHOT_REGISTERED'))) AND (v.projection_version!='1' OR v.tombstone!=0 OR NOT EXISTS(SELECT 1 FROM facts f WHERE f.sequence=v.valid_from AND f.kind='SOURCE_SNAPSHOT_REGISTERED' AND f.entity_id=v.entity_key) OR v.valid_to IS NOT (SELECT min(f.sequence) FROM facts f WHERE f.kind='SOURCE_SNAPSHOT_REGISTERED' AND f.entity_id=v.entity_key AND f.sequence>v.valid_from AND f.sequence<=?1)))", [cut], |r| r.get(0)).map_err(db_error)?;
+    if orphan {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    // Preserve each receipt's actual identity, including surplus rows sharing
+    // a valid sequence. Never substitute the receipt named by another row.
+    let mut statement = c.prepare("SELECT sequence,NULL,0 FROM facts WHERE kind='SOURCE_SNAPSHOT_REGISTERED' UNION ALL SELECT committed_sequence,intent_id,1 FROM intents WHERE operation='register_source_snapshot' ORDER BY 1").map_err(db_error)?;
     let mut rows = statement.query([]).map_err(db_error)?;
-    while let Some(row) = rows.next().map_err(db_error)? {
+    while let Some(root) = rows.next().map_err(db_error)? {
         read_operation::step(c, 1)?;
-        let sequence: i64 = row.get(0).map_err(db_error)?;
+        let sequence: i64 = root.get(0).map_err(db_error)?;
         if !(1..=cut).contains(&sequence) {
             return Err(Error("CORRUPT_STORE"));
         }
@@ -155,6 +164,16 @@ pub(super) fn verify_backup_registrations(
             context_records::read(c, p, &owner, cut, id, context_records::Kind::SourceSnapshot)?;
         let fact = file_outputs::read_fact(c, p, sequence, "SOURCE_SNAPSHOT_REGISTERED", id)?;
         let intent = fact["intent_id"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        if root.get::<_, bool>(2).map_err(db_error)? {
+            let actual = root
+                .get_ref(1)
+                .map_err(db_error)?
+                .as_str()
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            if actual.len() > 256 || actual != intent {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
         let receipt = lookup_registration_receipt(
             c,
             intent,
@@ -166,6 +185,7 @@ pub(super) fn verify_backup_registrations(
         if receipt != fact || fact["record_id"] != id {
             return Err(Error("CORRUPT_STORE"));
         }
+        read_operation::step(c, record.encoded_bytes()?)?;
         let encoded = canonical(&record, p)?;
         let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='metadata' AND projection_version='1' AND entity_key=?1 AND valid_from=?2 AND tombstone=0 AND body=?3 AND body_digest=?4)", params![id,sequence,encoded,identity::blob_digest(&encoded)], |r|r.get(0)).map_err(db_error)?;
         if !matches {
