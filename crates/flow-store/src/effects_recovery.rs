@@ -3,6 +3,10 @@ use super::*;
 
 const OWNER_KIND: &str = "EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1";
 
+#[cfg(test)]
+#[path = "effects_owner_controls.rs"]
+mod controls;
+
 pub(in crate::workspace) fn enabled(c: &Connection, p: &OperationalProfile) -> Result<bool, Error> {
     expansion_families::capability(
         c,
