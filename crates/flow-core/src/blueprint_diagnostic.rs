@@ -196,3 +196,88 @@ pub fn validate(
     }
     Ok((Some(report), modules))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires actual native rejection capture and diagnostic fixture"]
+    fn captured_blueprint_diagnostic_forgery_controls() {
+        let fixture: Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("RUSTFLOW_BLUEPRINT_DIAGNOSTIC_FIXTURE").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let mut profile = flow_model::profile::parse(
+            &std::fs::read(std::env::var("RUSTFLOW_BLUEPRINT_PERMISSION_PROFILE").unwrap())
+                .unwrap(),
+            true,
+        )
+        .unwrap();
+        let capture = CapturedSource::from_retained(
+            fixture["record"].clone(),
+            fixture["source"].as_str().unwrap().as_bytes().to_vec(),
+            profile.limits,
+            profile.limit("source_bytes").unwrap(),
+        )
+        .unwrap();
+        let code = Error("BLUEPRINT_CONFIG_MISSING");
+        let diagnostic = &fixture["diagnostic"];
+        validate(code, diagnostic, &capture, &profile).unwrap();
+        for (pointer, replacement) in [
+            (
+                "/origin/field",
+                json!("/builder/tasks/999/bindings/x/config"),
+            ),
+            ("/origin/field", json!("/builder/../../outside")),
+            ("/origin/field", json!("/builder/tasks/~2/config")),
+            ("/origin/coordinate", json!("outside.missing@v1")),
+            ("/instantiations/0/coordinate", json!("local.four@v1")),
+            ("/instantiations/0/field", json!("/builder/tasks/0/config")),
+            ("/site/source_id", json!("source_snapshot:sha256:invalid")),
+            ("/site/byte_end", json!("18446744073709551615")),
+            ("/site/byte_start", json!("18446744073709551615")),
+            ("/site/line", json!("999999")),
+        ] {
+            let mut forged = diagnostic.clone();
+            *forged.pointer_mut(pointer).unwrap() = replacement;
+            assert!(
+                validate(code, &forged, &capture, &profile).is_err(),
+                "{pointer}"
+            );
+        }
+        for pointer in ["", "/origin", "/site", "/instantiations/0"] {
+            let mut forged = diagnostic.clone();
+            forged
+                .pointer_mut(pointer)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("unknown".into(), json!(true));
+            assert!(
+                validate(code, &forged, &capture, &profile).is_err(),
+                "{pointer}"
+            );
+        }
+        profile.query_rows = 1;
+        assert!(matches!(
+            validate(code, diagnostic, &capture, &profile),
+            Err(Error("RESOURCE_LIMIT"))
+        ));
+        // Same omission fallback used by the runtime after diagnostic exhaustion.
+        let (omitted, captures) = crate::authoring_diagnostic::validate_prepared(
+            code,
+            &Value::Null,
+            &json!(true),
+            &capture,
+            &profile,
+        )
+        .unwrap();
+        let omitted = omitted.unwrap();
+        assert_eq!(omitted["code"], code.0);
+        assert_eq!(omitted["source_spans"], json!([]));
+        assert_eq!(omitted["cause_codes"], json!(["DIAGNOSTIC_RESOURCE_LIMIT"]));
+        assert!(captures.is_empty());
+    }
+}

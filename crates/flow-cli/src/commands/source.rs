@@ -131,7 +131,10 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             targets.push((path.to_owned(), port.map(str::to_owned)));
         } else if flag == "--source-locations" && operation == "inspect" && !source_locations {
             source_locations = true;
-        } else if flag == "--blueprint-provenance" && operation == "inspect" && !blueprint_provenance {
+        } else if flag == "--blueprint-provenance"
+            && operation == "inspect"
+            && !blueprint_provenance
+        {
             blueprint_provenance = true;
         } else if flag == "--task-logs" && matches!(operation, "run" | "inspect") && !task_logs {
             task_logs = true;
@@ -163,8 +166,10 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         flow_runtime::source::open_regular(&profile.ok_or(Error("PROFILE_REQUIRED"))?)?,
         candidate,
     )?;
-    if (task_logs && retain_task_logs) || (source_locations && task_logs)
-        || (blueprint_provenance && (task_logs || source_locations)) {
+    if (task_logs && retain_task_logs)
+        || (source_locations && task_logs)
+        || (blueprint_provenance && (task_logs || source_locations))
+    {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let invocation_policy = if let Some(path) = invocation_policy_file {

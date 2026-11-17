@@ -71,6 +71,41 @@ fn cycle_diagnostic_successor_is_explicit_and_legacy_manifests_remain_readable()
         Err(Error("UNSUPPORTED_STORE_CONTRACT"))
     );
 }
+
+#[cfg(test)]
+#[test]
+fn blueprint_capability_is_additive_and_versions_are_exact() {
+    let mut legacy = manifest().unwrap();
+    legacy["required_contracts"]
+        .as_object_mut()
+        .unwrap()
+        .remove(BLUEPRINT_PROVENANCE);
+    validate_manifest(&legacy).unwrap();
+    for version in [
+        serde_json::json!(2),
+        serde_json::json!(null),
+        serde_json::json!(false),
+    ] {
+        let mut unsupported = legacy.clone();
+        unsupported["required_contracts"][BLUEPRINT_PROVENANCE] = version;
+        assert_eq!(
+            validate_manifest(&unsupported),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+    }
+    // The blueprint successor activates no unrelated development capability.
+    for name in [
+        WORKFLOW_BRANCHES,
+        DECLARED_EXPANSIONS,
+        DECLARED_EXPANSION_GENERATIONS,
+    ] {
+        assert!(
+            manifest().unwrap()["required_contracts"]
+                .get(name)
+                .is_none()
+        );
+    }
+}
 pub fn limits() -> Limits {
     Limits {
         bytes: 4096,
@@ -175,6 +210,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | INVOCATION_MAPPED_RECOVERY
                 | INVOCATION_CANCEL_RECOVERY
                 | BUILDER_CYCLE_DIAGNOSTIC
+                | BLUEPRINT_PROVENANCE
         ) && !required.contains_key(name)
         {
             continue;

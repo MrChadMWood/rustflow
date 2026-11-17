@@ -766,10 +766,15 @@ impl BuilderSession {
             return Err(Error("BUILDER_BINDING_MISMATCH"));
         }
         let mut candidate = flow_core::blueprint::bind(
-            proposal["definition"].clone(), source,
-            capture.record()["record_id"].as_str().ok_or(Error("INVALID_RECORD"))?,
+            proposal["definition"].clone(),
+            source,
+            capture.record()["record_id"]
+                .as_str()
+                .ok_or(Error("INVALID_RECORD"))?,
             env["record_id"].as_str().ok_or(Error("INVALID_RECORD"))?,
-            self.config["builder_inputs"]["approval_id"].as_str().ok_or(Error("INVALID_RECORD"))?,
+            self.config["builder_inputs"]["approval_id"]
+                .as_str()
+                .ok_or(Error("INVALID_RECORD"))?,
             profile,
         )?;
         let requests = candidate

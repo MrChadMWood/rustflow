@@ -501,8 +501,14 @@ fn read_uncached(
     let body = std::sync::Arc::new(body);
     if committed {
         if let Some(identity) = identity {
-            let positive =
-                verify_outputs_with_identity(connection, profile, &body, sequence, Some(&body), None)?;
+            let positive = verify_outputs_with_identity(
+                connection,
+                profile,
+                &body,
+                sequence,
+                Some(&body),
+                None,
+            )?;
             // All native member and remaining output checks completed first.
             *identity = positive;
         } else {
@@ -1051,10 +1057,20 @@ impl Store<'_> {
         )?;
         definition::validate_graph(&proposal["definition"], self.profile)?;
         blueprints::require_contract(&self.connection, self.profile, &proposal["definition"])?;
-        if proposal["definition"]["payload"].get("blueprint_provenance").is_some() {
-            let root = captures.iter().find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
+        if proposal["definition"]["payload"]
+            .get("blueprint_provenance")
+            .is_some()
+        {
+            let root = captures
+                .iter()
+                .find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
                 .ok_or(Error("BLUEPRINT_SUBJECT_MISMATCH"))?;
-            blueprints::validate_captured(&proposal["definition"], &outcome["bindings"], root, self.profile)?;
+            blueprints::validate_captured(
+                &proposal["definition"],
+                &outcome["bindings"],
+                root,
+                self.profile,
+            )?;
         }
         asset_pins::definition(
             &self.connection,

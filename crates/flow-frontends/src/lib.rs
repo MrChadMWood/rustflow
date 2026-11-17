@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod asset_authoring;
-pub mod blueprint;
 pub mod batch;
+pub mod blueprint;
 pub mod document;
 pub mod scalar_locations;
 pub mod schema;

@@ -19,14 +19,33 @@ _CALLABLE = "UNSUPPORTED_PYTHON_CALLABLE"
 _CODEC = "UNSUPPORTED_AUTHORING_CODEC"
 _LIMIT = "AUTHORING_RESOURCE_LIMIT"
 ABSENT = Ellipsis
-ERROR_CODES = frozenset({_INVALID, _CALLABLE, _CODEC, _LIMIT,
-    "INVALID_BLUEPRINT", "INVALID_BLUEPRINT_CALLABLE", "INVALID_BLUEPRINT_LOCK",
-    "INVALID_BLUEPRINT_REGISTRY", "BLUEPRINT_PATH_COLLISION", "BLUEPRINT_COLLISION",
-    "BLUEPRINT_NOT_FOUND", "BLUEPRINT_REQUIRES_DAG", "BLUEPRINT_RECURSION",
-    "BLUEPRINT_INPUT_MISMATCH", "BLUEPRINT_TRUST_REQUIRED", "BLUEPRINT_TASK_REQUIRED",
-    "BLUEPRINT_OUTPUT_MISMATCH", "BLUEPRINT_LOCK_MISMATCH", "INVALID_BLUEPRINT_BINDING",
-    "BLUEPRINT_CONFIG_MISSING", "BLUEPRINT_REGISTRY_NOT_CAPTURED",
-    "INVALID_BLUEPRINT_VALIDATION_RESULT", "BLUEPRINT_VALIDATOR_MUTATION"})
+ERROR_CODES = frozenset(
+    {
+        _INVALID,
+        _CALLABLE,
+        _CODEC,
+        _LIMIT,
+        "INVALID_BLUEPRINT",
+        "INVALID_BLUEPRINT_CALLABLE",
+        "INVALID_BLUEPRINT_LOCK",
+        "INVALID_BLUEPRINT_REGISTRY",
+        "BLUEPRINT_PATH_COLLISION",
+        "BLUEPRINT_COLLISION",
+        "BLUEPRINT_NOT_FOUND",
+        "BLUEPRINT_REQUIRES_DAG",
+        "BLUEPRINT_RECURSION",
+        "BLUEPRINT_INPUT_MISMATCH",
+        "BLUEPRINT_TRUST_REQUIRED",
+        "BLUEPRINT_TASK_REQUIRED",
+        "BLUEPRINT_OUTPUT_MISMATCH",
+        "BLUEPRINT_LOCK_MISMATCH",
+        "INVALID_BLUEPRINT_BINDING",
+        "BLUEPRINT_CONFIG_MISSING",
+        "BLUEPRINT_REGISTRY_NOT_CAPTURED",
+        "INVALID_BLUEPRINT_VALIDATION_RESULT",
+        "BLUEPRINT_VALIDATOR_MUTATION",
+    }
+)
 _active: contextvars.ContextVar["DAG | None"] = contextvars.ContextVar(
     "flow_authoring_dag", default=None
 )
@@ -219,6 +238,8 @@ class TaskRef:
         self._dag, self.task_path = graph, path
         self._identity = graph._call_tokens.get(path)
         self._symbolic = False
+        if hasattr(graph, "_blueprint_references"):
+            graph._blueprint_references.append(self)
 
     def _validate(self):
         if self._symbolic:
@@ -252,6 +273,14 @@ class TaskRef:
         return self
 
     def _control(self, other, reverse=False):
+        active = _active.get()
+        if hasattr(active, "_blueprint_reference"):
+            refs = other if type(other) in (list, tuple) else (other,)
+            _require(all(isinstance(ref, (TaskRef, TaskGroupRef)) for ref in refs))
+            if self._dag is not active or any(ref._dag is not active for ref in refs):
+                return active._blueprint_reference(self)._control(
+                    [active._blueprint_reference(ref) for ref in refs], reverse
+                )
         self._validate()
         refs = other if type(other) in (list, tuple) else (other,)
         _require(len(refs) + len(self._dag._edges) <= self._dag._budget.edges, _LIMIT)
@@ -310,6 +339,8 @@ class TaskGroupRef:
         self._dag, self.group_path = graph, path
         self._members = ()
         self._closed = False
+        if hasattr(graph, "_blueprint_references"):
+            graph._blueprint_references.append(self)
 
     @property
     def member_paths(self):
@@ -2699,9 +2730,17 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
             type(producer["bindings"]) is dict and type(producer["assets"]) is dict
         )
     blueprints = manifest.get("blueprints", [])
-    _require(type(blueprints) is list and len(blueprints) + len(paths) <= _construction_limits.get().nodes, _LIMIT)
+    _require(
+        type(blueprints) is list
+        and len(blueprints) + len(paths) <= _construction_limits.get().nodes,
+        _LIMIT,
+    )
     for instance in blueprints:
-        _require(type(instance) is dict and set(instance) == {"path", "component", "config", "inputs", "construction_inputs"})
+        _require(
+            type(instance) is dict
+            and set(instance)
+            == {"path", "component", "config", "inputs", "construction_inputs"}
+        )
         path = _identifier(instance["path"], True)
         _require(path not in paths)
         paths.add(path)
@@ -2834,12 +2873,20 @@ def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
         with graph:
             for instance in blueprints:
                 inputs = Registry._bindings(instance["inputs"], {}, {}, references)
-                outputs = registry.instantiate(instance["component"], instance_id=instance["path"],
-                    config=instance["config"], inputs=inputs, construction_inputs=instance["construction_inputs"])
+                outputs = registry.instantiate(
+                    instance["component"],
+                    instance_id=instance["path"],
+                    config=instance["config"],
+                    inputs=inputs,
+                    construction_inputs=instance["construction_inputs"],
+                )
                 references[instance["path"]] = outputs
-                graph._asset_exports[instance["path"]] = types.MappingProxyType({
-                    name: (reference.task_path, reference.output_name) for name, reference in outputs.items()
-                })
+                graph._asset_exports[instance["path"]] = types.MappingProxyType(
+                    {
+                        name: (reference.task_path, reference.output_name)
+                        for name, reference in outputs.items()
+                    }
+                )
     for producer in sorted(producers, key=lambda item: item["path"]):
         module = importlib.import_module(producer["module"])
         original = getattr(module, producer["callable"], None)

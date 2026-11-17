@@ -58,10 +58,16 @@ pub fn source_records<'a>(
             ))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    for (path, language) in [(YAML_SOURCE_PATH, "yaml"), (crate::blueprint::REGISTRY_RESOURCE, "json")] {
-        let Some(resource) = manifest["resources"].as_array().and_then(|resources| {
-            resources.iter().find(|resource| resource["path"] == path)
-        }) else { continue; };
+    for (path, language) in [
+        (YAML_SOURCE_PATH, "yaml"),
+        (crate::blueprint::REGISTRY_RESOURCE, "json"),
+    ] {
+        let Some(resource) = manifest["resources"]
+            .as_array()
+            .and_then(|resources| resources.iter().find(|resource| resource["path"] == path))
+        else {
+            continue;
+        };
         if records.len() >= 128 {
             return Err(Error("RESOURCE_LIMIT"));
         }

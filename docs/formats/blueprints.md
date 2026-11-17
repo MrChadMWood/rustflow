@@ -67,6 +67,14 @@ Construction commit and historical reads join this evidence to captured source
 and environment. All expanded tasks are currently `OPAQUE_NONCACHEABLE`; no
 cross-invocation expansion reuse is implemented.
 
+Expansion prepares private graph containers and installs them only after complete
+validation. Caller-held graph containers are not staging buffers. Existing input
+references retain their graph/token identity; new component references become
+ordinary references on installation. Inputs from another DAG reject even when
+their task paths coincide. Exported producers must be members of the component,
+including legitimate nested members; forwarding an outside input as an export
+does not satisfy that contract.
+
 Required failed, absent or unexecuted validation cannot authorize construction.
 Admission and the worker permission transition recheck required evidence. The
 existing `TRUSTED_COMPILE_OWNER_GENERATION_V1` policy expires at owner-generation
@@ -80,13 +88,19 @@ continues with `min(parser_remaining, schema_work)`, matching the existing
 frontend phase model. Across configuration instances, conservative equal shares
 bound the sum of these allowances; unused work is not renewed or transferred.
 This covers the configuration-validation loop. Native-selected blueprint work
-and depth also bound SDK expansion; failed expansions roll back graph state but
-do not refund work. Native proof-shape and path-depth validation are separate
+and depth also bound SDK expansion. Literal-input conversion and detached copies
+share the invocation work allowance; copying is admitted before allocation.
+Failed private preparation does not refund consumed work, including nested calls.
+Native proof-shape and path-depth validation are separate
 bounded checks. These are scoped bounds, not a whole-process memory measurement.
 
 Stores containing this meaning require `blueprint-provenance:1`. Older readers
 must refuse unsupported semantic capabilities. Existing empty-reference
 definitions do not acquire blueprint validation authority.
+Readers accept legacy manifests without this additive capability for ordinary
+history. New blueprint construction and interpretation still require the declared
+capability. No legacy store is migrated or resealed. This successor does not
+activate branch or keyed-generation capabilities.
 
 ## Inspection, diagnostics and invalidation
 
@@ -109,6 +123,11 @@ new explicit construction authorization and successful validation before use.
 Old historical PASS remains historical evidence, not renewed execution authority.
 
 ## Current evidence and remaining contract work
+
+Independent review held the predecessor for legacy compatibility, input work,
+export membership and transient graph mutation. Corrections and their successor
+evidence live in `blueprint-locks01/corrections-result/`; re-review is required.
+The predecessor evidence below retains its original scope and findings.
 
 `ownlogs/management-20261111/blueprint-locks01/` retains development runs and failed
 controls. `functional16.log` records 108 passing tests, including both frontends

@@ -90,17 +90,85 @@ def validate_requests(definition):
         request["validation_results"] = results
 
 
-def _json_copy(value, budget):
-    # Spend the existing construction value budget before copying caller data.
+def _value(value, budget, *, copies=0):
+    # Reserve a conservative traversal/copy share before growing either result.
+    # Partial traversal charges survive failure; no input or nested expansion
+    # obtains another invocation allowance.
     selected = _budget.get()
+    factor = 1 + copies
+    admitted = list(budget)
     if selected is not None:
-        budget[0] = min(budget[0], selected["work"])
-    before = budget[0]
+        admitted[0] = min(admitted[0], selected["work"] // factor)
+    before = admitted[0]
     try:
-        a._value(value, budget=budget)
+        return a._value(value, budget=admitted)
     finally:
-        _charge(before - max(0, budget[0]))
+        used = before - max(0, admitted[0])
+        budget[0] -= used
+        budget[1] = admitted[1]
+        _charge(used * factor)
+
+
+def _json_copy(value, budget):
+    _value(value, budget, copies=1)
     return copy.deepcopy(value)
+
+
+class _ExpansionGraph(a.DAG):
+    """Private preparation for one expansion, using ordinary DAG operations.
+
+    Only mutable graph containers are detached. Tokens, task declarations and
+    existing public references keep their identities. New references are tracked
+    by their constructors and rebound once, after successful installation.
+    """
+
+    def __init__(self, parent):
+        self.__dict__ = {
+            name: copy.copy(value) if type(value) in (dict, list, set) else value
+            for name, value in parent.__dict__.items()
+        }
+        self._blueprint_parent = parent
+        self._blueprint_references = []
+
+    def _blueprint_reference(self, reference):
+        owner = self
+        while reference._dag is not owner:
+            owner = getattr(owner, "_blueprint_parent", None)
+            a._require(owner is not None, "BLUEPRINT_INPUT_MISMATCH")
+        reference._validate()
+        if reference._dag is self:
+            return reference
+        adapted = copy.copy(reference)
+        adapted._dag = self
+        adapted._validate()
+        return adapted
+
+    def _call(self, declaration, arguments):
+        return super()._call(
+            declaration,
+            {
+                name: self._blueprint_reference(value)
+                if isinstance(value, (a.TaskRef, a.CollectionRef))
+                else value
+                for name, value in arguments.items()
+            },
+        )
+
+    def install(self):
+        parent = self._blueprint_parent
+        references = self._blueprint_references
+        state = dict(self.__dict__)
+        state.pop("_blueprint_parent")
+        state.pop("_blueprint_references")
+        if isinstance(parent, _ExpansionGraph):
+            state["_blueprint_parent"] = parent._blueprint_parent
+            state["_blueprint_references"] = [
+                *parent._blueprint_references,
+                *references,
+            ]
+        parent.__dict__ = state
+        for reference in references:
+            reference._dag = parent
 
 
 def _digest(value):
@@ -312,19 +380,15 @@ class Registry:
     def instantiate(
         self, coordinate, *, instance_id, config, inputs, construction_inputs
     ):
-        """Expand into the active graph; restore all graph state on rejection."""
+        """Prepare privately, then install a fully validated expansion."""
         graph = a._active.get()
         a._require(graph is not None, "BLUEPRINT_REQUIRES_DAG")
         a._identifier(instance_id)
-        # Mutable graph containers are copied, not the declarations/references
-        # they contain. Existing references retain their original graph identity.
-        saved = {
-            name: copy.copy(value) if type(value) in (dict, list, set) else value
-            for name, value in graph.__dict__.items()
-        }
+        candidate = _ExpansionGraph(graph)
+        token = a._active.set(candidate)
         try:
-            return self._expand(
-                graph,
+            outputs = self._expand(
+                candidate,
                 coordinate,
                 instance_id,
                 config,
@@ -332,14 +396,16 @@ class Registry:
                 construction_inputs,
                 _expanding.get(),
             )
+            candidate.install()
+            return outputs
         except BaseException as error:
-            graph.__dict__.clear()
-            graph.__dict__.update(saved)
             if isinstance(error, a.AuthoringError) and hasattr(
                 error, "blueprint_origin"
             ):
                 error.blueprint_instance = instance_id
             raise
+        finally:
+            a._active.reset(token)
 
     def _expand(
         self, graph, coordinate, instance, config, inputs, construction_inputs, stack
@@ -364,7 +430,9 @@ class Registry:
         budget = [4096, 16384]
         config = _json_copy(config, budget)
         construction_inputs = _json_copy(construction_inputs, budget)
-        input_subject = {name: self._input(value) for name, value in inputs.items()}
+        input_subject = {
+            name: self._input(value, graph, budget) for name, value in inputs.items()
+        }
         before = set(graph._paths)
         # These are proposals only. The native compiler must validate portable
         # schema and captured implementation locks before admitting this graph.
@@ -378,15 +446,15 @@ class Registry:
                 builder_inputs = {
                     name: value
                     if isinstance(value, a.OutputRef)
-                    else copy.deepcopy(value)
+                    else _json_copy(value, budget)
                     for name, value in inputs.items()
                 }
                 token = _expanding.set((*stack, coordinate))
                 try:
                     outputs = function(
-                        copy.deepcopy(config),
+                        _json_copy(config, budget),
                         builder_inputs,
-                        copy.deepcopy(construction_inputs),
+                        _json_copy(construction_inputs, budget),
                     )
                 finally:
                     _expanding.reset(token)
@@ -448,8 +516,15 @@ class Registry:
                 "BLUEPRINT_OUTPUT_MISMATCH",
             )
             for result in outputs.values():
-                a._require(isinstance(result, a.OutputRef) and result._dag is graph)
+                a._require(
+                    isinstance(result, a.OutputRef) and result._dag is graph,
+                    "BLUEPRINT_OUTPUT_MISMATCH",
+                )
                 result._validate()
+                a._require(
+                    result.task_path in graph._paths - before,
+                    "BLUEPRINT_OUTPUT_MISMATCH",
+                )
             requests = list(getattr(graph, "_blueprint_instances", ()))
             a._require(len(requests) < graph._budget.nodes, a._LIMIT)
             requests.append(
@@ -473,13 +548,14 @@ class Registry:
             return dict(outputs)
 
     @staticmethod
-    def _input(value):
+    def _input(value, graph, budget):
         if isinstance(value, a.OutputRef):
-            value._validate()
+            graph._blueprint_reference(value)
+            _charge(1)
             return dict(
                 kind="output", task_path=value.task_path, output_name=value.output_name
             )
-        return dict(kind="literal", value=a._value(value))
+        return dict(kind="literal", value=_value(value, budget))
 
     @staticmethod
     def _function(descriptor):

@@ -521,6 +521,9 @@ pub fn validate_definition(payload: &Value, limits: Limits) -> Result<Option<Pro
             }
         }
         for output in instance.exports.values() {
+            if !instance.task_paths.contains(&output.task_path) {
+                return Err(Error("BLUEPRINT_OUTPUT_MISMATCH"));
+            }
             if !output_exists(&output.task_path, &output.output_name) {
                 return Err(INVALID);
             }

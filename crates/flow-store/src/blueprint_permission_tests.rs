@@ -31,6 +31,71 @@ fn permission_rechecks_generation_of_exact_retained_validator_subject() {
     assert!(admission["context"].get("blueprint_validation").is_some());
     let mut owner = stamp(&c).unwrap();
     on_permission(&c, &p, &owner, &admission).unwrap();
+    let construction_id = admission["command"]["arguments"]["construction_id"]
+        .as_str()
+        .unwrap();
+    let construction = constructions::read(&c, &p, construction_id)
+        .unwrap()
+        .unwrap();
+    let sequence: i64 = construction["committed_sequence"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    verify_receipt(&c, &p, &construction, sequence, Some(&root)).unwrap();
+    for status in ["MISSING", "NOT_RUN", "FAIL", "STALE"] {
+        let mut candidate = (*construction).clone();
+        let instance =
+            &mut candidate["definition"]["payload"]["blueprint_provenance"]["instances"][0];
+        match status {
+            "MISSING" => instance["validation_results"] = object!([]),
+            "STALE" => {
+                instance["validation_results"][0]["validator"]["source_digest"] =
+                    object!(format!("sha256:{}", "2".repeat(64)))
+            }
+            _ => instance["validation_results"][0]["status"] = object!(status),
+        }
+        if matches!(status, "NOT_RUN" | "FAIL") {
+            let payload = &mut candidate["definition"]["payload"];
+            let proof = flow_model::blueprint::Provenance::parse(
+                &payload["blueprint_provenance"],
+                p.limits,
+            )
+            .unwrap();
+            let (locks, observations, validators) = proof.references(p.limits).unwrap();
+            payload["component_lock_ids"] = locks;
+            payload["construction_observation_ids"] = observations;
+            for task in payload["tasks"].as_array_mut().unwrap() {
+                task["required_validator_ids"] =
+                    object!(validators[task["path"].as_str().unwrap()]);
+            }
+        }
+        // Same native captured-receipt verifier used by construction/history;
+        // same current-authorization predicate used by admission/permission.
+        assert!(
+            verify_receipt(&c, &p, &candidate, sequence, Some(&root)).is_err(),
+            "{status}"
+        );
+        assert!(require_current(&candidate, &owner, &p).is_err(), "{status}");
+    }
+    for field in ["config", "inputs", "construction_inputs"] {
+        let mut candidate = (*construction).clone();
+        candidate["definition"]["payload"]["blueprint_provenance"]["instances"][0][field] =
+            object!({"changed":1});
+        assert!(
+            verify_receipt(&c, &p, &candidate, sequence, Some(&root)).is_err(),
+            "{field}"
+        );
+        assert!(require_current(&candidate, &owner, &p).is_err(), "{field}");
+    }
+    for invalid in [object!([]), object!(["check:sha256:invalid"])] {
+        let mut candidate = (*admission).clone();
+        candidate["context"]["blueprint_validation"]["required_validator_ids"] = invalid;
+        assert_eq!(
+            on_permission(&c, &p, &owner, &candidate),
+            Err(Error("BLUEPRINT_SUBJECT_MISMATCH"))
+        );
+    }
     // Inject the new authoritative owner stamp at the actual delegate boundary.
     // This is not a claim that an active writer's OS owner lock was stolen.
     owner.generation += 1;

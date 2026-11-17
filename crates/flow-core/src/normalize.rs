@@ -102,10 +102,7 @@ fn definition_inner(
         payload["asset_graph"] =
             serde_json::to_value(graph).map_err(|_| Error("INVALID_ASSET_DECLARATION"))?;
     }
-    for field in [
-        "partition_policy_ids",
-        "required_outputs",
-    ] {
+    for field in ["partition_policy_ids", "required_outputs"] {
         if payload[field] != object!([]) {
             return Err(Error("UNSUPPORTED_BUILDER_MODEL"));
         }

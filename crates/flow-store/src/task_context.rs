@@ -55,7 +55,11 @@ pub(super) const CONTEXT_REQUIRED_FIELDS: [&str; 44] = [
 
 pub(super) fn validate_context_fields(context: &Value) -> Result<(), Error> {
     let mut extended = CONTEXT_REQUIRED_FIELDS.to_vec();
-    for field in ["expansion_membership", "cleanup_scope", "blueprint_validation"] {
+    for field in [
+        "expansion_membership",
+        "cleanup_scope",
+        "blueprint_validation",
+    ] {
         if context.get(field).is_some() {
             extended.push(field);
         }
@@ -492,7 +496,11 @@ impl Store<'_> {
         if let Some(scope) = cleanup_scope {
             report["cleanup_scope"] = scope;
         }
-        if !task["required_validator_ids"].as_array().ok_or(Error("CORRUPT_STORE"))?.is_empty() {
+        if !task["required_validator_ids"]
+            .as_array()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .is_empty()
+        {
             report["blueprint_validation"] = object!({"format_version":1,"required_validator_ids":task["required_validator_ids"]});
         }
         if (matches!(&resolved, Some(std::borrow::Cow::Owned(_)))
