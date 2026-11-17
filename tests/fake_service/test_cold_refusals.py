@@ -49,6 +49,18 @@ class ColdRefusals(native.NativeControls):
         published = self.invoke("publish-retained")
         self.assertEqual(published.returncode, 0, published.stderr)
         self.assertEqual(json.loads(published.stdout)["completion_proposal"], retained["proposal"])
+        # Later metadata ownership must not replace the publication's historical
+        # evidence cut or turn replay into a new completion/generation.
+        later = self.invoke("reconcile", query)
+        self.assertEqual(later.returncode, 0, later.stderr)
+        before = self.rows(["facts", "workspace_header", "task_completions", "runtime_admissions"])
+        replay = self.invoke("publish-retained")
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), json.loads(published.stdout))
+        self.assertEqual(self.rows(before), before)
+        inspected = self.invoke("inspect-completion", {"command_id": query["command_id"]})
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertEqual(json.loads(inspected.stdout), json.loads(published.stdout))
         self.assertEqual(self.remote_commits(), [("account-a", "one")])
 
 

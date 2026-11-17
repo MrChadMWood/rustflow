@@ -55,7 +55,7 @@ fn cold_effect_publication_authority_and_rollback() {
         ),
         (
             "overlapping_owner_projection",
-            "UPDATE read_projection_versions SET valid_to=NULL WHERE entity_key='workspace' AND valid_from=(SELECT min(sequence) FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1')",
+            "UPDATE read_projection_versions SET valid_to=valid_to+1 WHERE entity_key='workspace' AND valid_from=(SELECT min(sequence) FROM facts WHERE kind='EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1')",
             "CORRUPT_STORE",
         ),
         (
