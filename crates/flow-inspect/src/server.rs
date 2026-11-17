@@ -106,9 +106,11 @@ impl Server {
             .map_err(|_| Error("WRITE_FAILED"))
     }
     /// No application queue, at most one native reader. Invalid/public requests
-    /// never invoke `read`. The adapter must use native bounded Snapshot APIs.
+    /// never invoke `read`. Consuming the server closes its listener on every
+    /// exit and prevents renewing the request allowance. The adapter must use
+    /// native bounded Snapshot APIs.
     pub fn run(
-        &self,
+        self,
         stop: &AtomicBool,
         mut read: impl FnMut(&str, Value) -> Result<Reply, Error>,
     ) -> Result<(), Error> {
@@ -484,8 +486,10 @@ mod tests {
             ));
         }
         std::thread::sleep(Duration::from_millis(510));
+        let address = server.listener.local_addr().unwrap();
         server
             .run(&AtomicBool::new(false), |_, _| panic!("expired reader"))
             .unwrap();
+        TcpListener::bind(address).unwrap();
     }
 }

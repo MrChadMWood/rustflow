@@ -203,7 +203,6 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     };
     let result = server.run(&stop, |route, value| adapter.query(route, value));
     drop(adapter);
-    drop(server);
     cap.remove()?;
     result?;
     Ok(Success {
