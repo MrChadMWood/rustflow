@@ -405,6 +405,16 @@ pub(super) fn verify_backup(
             // not today's head/reuse origin or an inactive container identity.
             // Backup's closed scope already excludes partition/family records.
             let prior = birth.checked_sub(1).ok_or(Error("CORRUPT_STORE"))?;
+            // The collector has authenticated the accepted history. Select its
+            // original-cut event, not a newer equal-content head supplied by a
+            // coherently altered saved body. Event identity must survive ABA.
+            let baseline: String = c.query_row(
+                "SELECT event_id FROM accepted_events WHERE committed_sequence<=?1 ORDER BY committed_sequence DESC LIMIT 1",
+                [prior], |row| row.get(0),
+            ).map_err(db_error)?;
+            if saved["plan"]["payload"]["baseline_acceptance_event"] != baseline {
+                return Err(Error("CORRUPT_STORE"));
+            }
             let decision = workflow_reuse::decide(c, p, &saved["command"], &original, prior)?;
             let origin_id = decision
                 .as_ref()
