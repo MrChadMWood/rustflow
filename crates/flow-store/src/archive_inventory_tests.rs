@@ -51,8 +51,9 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/opencode/warchive-build/debug/flow"));
     assert!(binary.is_file(), "build the current-source flow CLI first");
-    let root = repo
-        .join("ownlogs/passive-archives-native")
+    let root = std::env::var_os("FLOW_ARCHIVE_TEST_OUTPUT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join("ownlogs/passive-archives-native"))
         .join(format!("cut-{}", event_id("command").unwrap()));
     fs::create_dir_all(&root).unwrap();
     let profile_path = repo.join("profiles/candidates").join(profile_name);

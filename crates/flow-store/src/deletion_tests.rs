@@ -31,7 +31,10 @@ fn fresh_selected(
     effects: bool,
     recovery: bool,
 ) -> PathBuf {
-    let path = PathBuf::from("/tmp/opencode").join(format!(
+    let path = std::env::var_os("FLOW_RETENTION_TEST_OUTPUT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/opencode"))
+        .join(format!(
         "retention-fixture-{}",
         event_id("command").unwrap()
     ));
