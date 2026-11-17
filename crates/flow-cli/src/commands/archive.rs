@@ -1,127 +1,12 @@
 //! Explicit development-only passive archive commands. No runtime invocation.
 use super::*;
 use flow_inspect::archive::{BudgetPolicy, Member};
-use rustix::fs::{Mode, OFlags, RenameFlags};
-#[cfg(test)]
-use std::fs;
-use std::{io::Write, path::Path};
+use rustix::fs::{Mode, OFlags};
+use std::path::Path;
 
-fn destination(
-    path: &Path,
-    name: &str,
-    write: impl FnOnce(&mut File) -> Result<(), Error>,
-) -> Result<(), Error> {
-    destination_with_gate(path, name, write, |_| Ok(()))
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum DestinationGate {
-    OpenDirectory,
-    CreateStaging,
-    Install,
-}
-
-fn destination_with_gate(
-    path: &Path,
-    name: &str,
-    write: impl FnOnce(&mut File) -> Result<(), Error>,
-    mut gate: impl FnMut(DestinationGate) -> std::io::Result<()>,
-) -> Result<(), Error> {
-    use rustix::fs::{AtFlags, fstat, statat, unlinkat};
-    let leaf = path
-        .file_name()
-        .ok_or(Error("INVALID_ARCHIVE_DESTINATION"))?;
-    let parent_path = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = rustix::fs::open(
-        parent_path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| Error("ARCHIVE_IO"))?;
-    rustix::fs::mkdirat(&parent, leaf, Mode::RUSR | Mode::WUSR | Mode::XUSR)
-        .map_err(|_| Error("ARCHIVE_DESTINATION_EXISTS"))?;
-    // From this point every fallible operation is inside the cleanup scope.
-    // Keep the parent handle and observed directory identity even if open fails.
-    let mut directory_identity = None;
-    let mut root = None;
-    let mut file = None;
-    let mut installed = false;
-    let same =
-        |a: &rustix::fs::Stat, b: &rustix::fs::Stat| a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-    let result = (|| {
-        let observed =
-            statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| Error("ARCHIVE_IO"))?;
-        directory_identity = Some(observed);
-        gate(DestinationGate::OpenDirectory).map_err(|_| Error("ARCHIVE_IO"))?;
-        let opened = rustix::fs::openat(
-            &parent,
-            leaf,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| Error("ARCHIVE_IO"))?;
-        if !same(&observed, &fstat(&opened).map_err(|_| Error("ARCHIVE_IO"))?) {
-            return Err(Error("ARCHIVE_DESTINATION_CHANGED"));
-        }
-        root = Some(opened);
-        let root = root.as_ref().unwrap();
-        gate(DestinationGate::CreateStaging).map_err(|_| Error("ARCHIVE_IO"))?;
-        file = Some(File::from(
-            rustix::fs::openat(
-                root,
-                "incomplete",
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(|_| Error("ARCHIVE_IO"))?,
-        ));
-        let file = file.as_mut().unwrap();
-        write(file)?;
-        file.flush()
-            .and_then(|()| file.sync_all())
-            .map_err(|_| Error("ARCHIVE_IO"))?;
-        gate(DestinationGate::Install).map_err(|_| Error("ARCHIVE_IO"))?;
-        if !same(
-            &observed,
-            &statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| Error("ARCHIVE_IO"))?,
-        ) || !same(
-            &fstat(&*file).map_err(|_| Error("ARCHIVE_IO"))?,
-            &statat(root, "incomplete", AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|_| Error("ARCHIVE_IO"))?,
-        ) {
-            return Err(Error("ARCHIVE_DESTINATION_CHANGED"));
-        }
-        rustix::fs::renameat_with(root, "incomplete", root, name, RenameFlags::NOREPLACE)
-            .map_err(|_| Error("ARCHIVE_IO"))?;
-        installed = true;
-        rustix::fs::fsync(root).map_err(|_| Error("ARCHIVE_IO"))
-    })();
-    if result.is_err() {
-        if let (Some(root), Some(file)) = (&root, &file) {
-            let owned_name = if installed { name } else { "incomplete" };
-            if let (Ok(actual), Ok(owned)) = (
-                statat(root, owned_name, AtFlags::SYMLINK_NOFOLLOW),
-                fstat(file),
-            ) {
-                if same(&actual, &owned) {
-                    let _ = unlinkat(root, owned_name, AtFlags::empty());
-                }
-            }
-        }
-        let removed = directory_identity.as_ref().is_some_and(|owned| {
-            statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|actual| same(owned, &actual))
-                && unlinkat(&parent, leaf, AtFlags::REMOVEDIR).is_ok()
-        });
-        if !removed {
-            return Err(Error("ARCHIVE_CLEANUP_INCOMPLETE"));
-        }
-    }
-    result
-}
+#[path = "archive_destination.rs"]
+mod publication;
+use publication::{destination, destination_excluding};
 
 pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     let mut args = args.iter();
@@ -213,7 +98,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
             });
         }
         let mut bytes = 0;
-        destination(&output, "archive.lfar", |file| {
+        destination_excluding(&output, "archive.lfar", Some(&workspace), |file| {
             bytes = flow_inspect::archive::write_with_final_check(
                 file,
                 archive.view(),
@@ -261,116 +146,4 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         data,
         outcomes: command::no_domain_outcomes(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn early_failures_cleanup_and_install_collision_preserves_unowned_bytes() {
-        for fault in [
-            DestinationGate::OpenDirectory,
-            DestinationGate::CreateStaging,
-        ] {
-            let root = PathBuf::from("/tmp/opencode")
-                .join(format!("archive-early-{}", crate::command_id().unwrap()));
-            assert_eq!(
-                destination_with_gate(
-                    &root,
-                    "archive.lfar",
-                    |_| panic!("before callback"),
-                    |at| {
-                        if at == fault {
-                            Err(std::io::Error::from_raw_os_error(28))
-                        } else {
-                            Ok(())
-                        }
-                    }
-                ),
-                Err(Error("ARCHIVE_IO"))
-            );
-            assert!(!root.exists());
-        }
-        let root = PathBuf::from("/tmp/opencode").join(format!(
-            "archive-collision-{}",
-            crate::command_id().unwrap()
-        ));
-        assert_eq!(
-            destination_with_gate(
-                &root,
-                "archive.lfar",
-                |file| {
-                    file.write_all(b"owned").unwrap();
-                    Ok(())
-                },
-                |at| {
-                    if at == DestinationGate::Install {
-                        fs::write(root.join("archive.lfar"), b"unowned collider")?;
-                    }
-                    Ok(())
-                }
-            ),
-            Err(Error("ARCHIVE_CLEANUP_INCOMPLETE"))
-        );
-        assert_eq!(
-            fs::read(root.join("archive.lfar")).unwrap(),
-            b"unowned collider"
-        );
-        assert!(!root.join("incomplete").exists());
-        fs::remove_file(root.join("archive.lfar")).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn substituted_directory_is_not_removed_or_published_into() {
-        let root = PathBuf::from("/tmp/opencode").join(format!(
-            "archive-substitution-{}",
-            crate::command_id().unwrap()
-        ));
-        let moved = root.with_extension("moved");
-        assert_eq!(
-            destination_with_gate(
-                &root,
-                "archive.lfar",
-                |_| Ok(()),
-                |at| {
-                    if at == DestinationGate::Install {
-                        fs::rename(&root, &moved)?;
-                        fs::create_dir(&root)?;
-                        fs::write(root.join("user-data"), b"preserved")?;
-                    }
-                    Ok(())
-                }
-            ),
-            Err(Error("ARCHIVE_CLEANUP_INCOMPLETE"))
-        );
-        assert_eq!(fs::read(root.join("user-data")).unwrap(), b"preserved");
-        assert!(!moved.join("incomplete").exists());
-        assert!(!root.join("archive.lfar").exists());
-        fs::remove_file(root.join("user-data")).unwrap();
-        fs::remove_dir(root).unwrap();
-        fs::remove_dir(moved).unwrap();
-    }
-    #[test]
-    fn failed_staging_does_not_publish_and_existing_destination_is_preserved() {
-        let root = PathBuf::from("/tmp/opencode")
-            .join(format!("archive-staging-{}", crate::command_id().unwrap()));
-        assert_eq!(
-            destination(&root, "archive.lfar", |file| {
-                file.write_all(b"unpublished bytes").unwrap();
-                Err(Error("ARCHIVE_IO"))
-            }),
-            Err(Error("ARCHIVE_IO"))
-        );
-        assert!(!root.exists());
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("user-data"), b"preserved").unwrap();
-        assert_eq!(
-            destination(&root, "archive.lfar", |_| panic!("must not write")),
-            Err(Error("ARCHIVE_DESTINATION_EXISTS"))
-        );
-        assert_eq!(fs::read(root.join("user-data")).unwrap(), b"preserved");
-        fs::remove_file(root.join("user-data")).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
 }

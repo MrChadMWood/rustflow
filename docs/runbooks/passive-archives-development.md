@@ -7,7 +7,11 @@ development contribution; see the [format and claim limits](../formats/passive-a
 Select the **workflow** command ID from the run response
 `data.workflow.command.command_id`, not its enclosing source command ID. Export
 can also select a known running workflow ID. Use new destination directories
-outside the source workspace:
+outside the source workspace. The destination needs an already-private,
+effective-owner 0700 parent or ancestor, without access/default ACLs, on the
+selected filesystem. An ordinary private home directory can provide this anchor;
+a direct output under a shared temporary directory cannot. The command does not
+change parent permissions or create an anchor:
 
 ```sh
 "$FLOW" archive export --workspace "$WORKSPACE" --workflow "$WORKFLOW_ID" \
@@ -43,9 +47,17 @@ command in this lane.
 
 `INVALID_ARCHIVE_SEMANTICS` rejects contradictory portable identities or outcomes;
 closed schema errors reject unknown required fields even in correctly sealed input.
-`ARCHIVE_CLEANUP_INCOMPLETE` means owned staging cleanup could not fully finish,
-for example because a colliding final name or substituted directory was preserved.
-Inspect the destination manually rather than deleting another process's data.
+`ARCHIVE_PRIVATE_ANCHOR_REQUIRED` refuses a destination without proven private
+staging protection. `ARCHIVE_CLEANUP_INCOMPLETE` means private staging cleanup could
+not safely finish. `ARCHIVE_PUBLICATION_UNCERTAIN` means publication occurred but
+its follow-up failed; the complete output or a subsequent replacement is retained.
+Inspect before retrying; public destinations are never rollback deletion targets.
+
+Nested validation currently exceeds the original 100,000-work profile for the
+retained two-task fixture. New native ordinary/CONTROL observations succeed with
+the unchanged existing `builder-linux-dx008.json` (200,000 work units). These are
+distinct matched-profile observations, not a repair of the original quota failure;
+always supply the exact profile used by the source workspace.
 
 `UNSUPPORTED_ARCHIVE_SCOPE` identifies a selection beyond the closed ordinary
 subset. `RESOURCE_LIMIT` is a real admission failure, not permission to enlarge

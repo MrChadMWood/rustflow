@@ -87,9 +87,9 @@ duplicate names refuse. Link/device/loader fields are outside the closed member
 grammar. The reader never extracts entries, so hostile member names cannot name
 output paths. Compressed and unknown-major signatures refuse at the header.
 
-Export/report destinations must be new directories. Private staging files are
-opened handle-relative with EXCL/NOFOLLOW, synced and installed with NOREPLACE;
-failure removes owned incomplete output. A complete published archive requires
+Export/report destinations must be new directories. The complete directory is
+prepared under an already-protected same-filesystem anchor and published once
+with whole-directory NOREPLACE. A complete published archive requires
 the final seal; interrupted transports are rejected. Inspection never modifies
 the archive. Reports contain escaped data and no script/network resources.
 
@@ -136,14 +136,24 @@ one shared gate; canonical object scratch refuses before allocation. The origina
 checks: earlier positive evidence does not qualify this changed source. Its resource
 obligation remains visible pending composed native observations and review.
 
-Destination creation retains the parent handle and observed directory identity
-across open/create failures. A failed NOREPLACE install grants no ownership of the
-final name. The existing tests establish early-failure cleanup and preservation of
-colliders and substitutions visible before identity checks. They do not establish
-atomic ownership across mkdir-to-stat, stat-to-rename or stat-to-unlink/rmdir:
-concurrent substitution in those windows remains an open correctness finding.
-`ARCHIVE_CLEANUP_INCOMPLETE` covers detected incomplete cleanup; another stat cannot
-close the unobserved windows. No recursive deletion is attempted. Gate-injected
+This development destination restriction requires an existing effective-owner
+0700 parent or ancestor, outside the source workspace, on the compiled selected
+filesystem. NOFOLLOW ancestry checks reject symlinks and unsafe writable ancestry;
+root/operator-owned sticky ancestry is permitted. Access/default POSIX ACLs are
+refused. No parent chmod or newly-created child establishes the private anchor.
+Missing protection returns `ARCHIVE_PRIVATE_ANCHOR_REQUIRED` before staging.
+Unqualified/cross-device publication returns `UNSUPPORTED_FILESYSTEM`.
+
+Unique invocation staging directories and fixed EXCL/NOFOLLOW file handles stay
+inside that protected namespace until the complete directory is synced and renamed
+NOREPLACE. There is no public incomplete-file rename or public rollback. Ordinary
+pre-publication errors remove only known private names, nonrecursively. Protection
+loss preserves residue with `ARCHIVE_CLEANUP_INCOMPLETE`. Publication is recorded
+before fallible follow-up; parent sync or final diagnostic failure returns
+`ARCHIVE_PUBLICATION_UNCERTAIN` and retains the complete output and any replacement.
+The adopted boundary is other-user/passive-input protection, not hostile same-UID
+or root isolation or permanent public-path stability. Actual different-UID denial
+and broader destination/platform support remain qualification gates. Gate-injected
 ENOSPC tests are not physical filesystem-exhaustion or process-kill qualification.
 
 Metadata inspection/report regeneration are AVAILABLE after verification.
