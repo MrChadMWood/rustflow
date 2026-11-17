@@ -34,6 +34,17 @@ impl Read for ArchivePayloadReader<'_> {
     }
 }
 impl ArchiveWorkflow<'_, '_> {
+    pub fn ensure_live(&self) -> Result<(), Error> {
+        self.snapshot._guard.verify(&self.snapshot._root)?;
+        let lifetime = std::time::Duration::from_millis(
+            u64::try_from(self.snapshot.profile.limit("reader_lifetime_ms")?)
+                .map_err(|_| Error("RESOURCE_LIMIT"))?,
+        );
+        if self.snapshot.opened_at.elapsed() >= lifetime {
+            return Err(Error("ARTIFACT_DEADLINE"));
+        }
+        Ok(())
+    }
     pub fn view(&self) -> &Value {
         &self.view
     }
@@ -44,7 +55,7 @@ impl ArchiveWorkflow<'_, '_> {
         &self,
         index: usize,
     ) -> Result<(&str, &str, u64, ArchivePayloadReader<'_>), Error> {
-        self.snapshot._guard.verify(&self.snapshot._root)?;
+        self.ensure_live()?;
         let entry = self.payloads.get(index).ok_or(Error("INVALID_ARCHIVE"))?;
         let deadline = self
             .snapshot
@@ -86,81 +97,28 @@ fn sequence_at(c: &Connection, kind: &str, id: &str, cut: i64) -> Result<Option<
 /// Explicit closed subset: static, non-reused ordinary tasks; no partitions,
 /// branch/join/control extensions, dynamic membership, publication or effects.
 fn ordinary(initial: &workflows::WorkflowInitialView) -> Result<(), Error> {
-    let args = initial["command"]["arguments"]
-        .as_object()
-        .ok_or(Error("CORRUPT_STORE"))?;
-    if args.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "construction_id" | "construction_request_digest" | "targets"
-        )
-    }) || initial.get("reuse").is_some_and(|v| !v.is_null())
-        || initial.get("declared_expansions").is_some()
-    {
-        return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-    }
-    let definition = &initial["construction"]["definition"]["payload"];
-    for key in [
-        "component_lock_ids",
-        "construction_observation_ids",
-        "partition_policy_ids",
-    ] {
-        if definition[key] != object!([]) {
-            return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-        }
-    }
-    if !definition["schedule_id"].is_null()
-        || definition.get("asset_graph").is_some()
-        || definition.get("expansions").is_some()
-        || definition.get("branch_contracts").is_some()
-    {
-        return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-    }
-    for task in definition["tasks"]
-        .as_array()
-        .ok_or(Error("CORRUPT_STORE"))?
-    {
-        if task["control_rule"] != "all_success"
-            || task["implementation"]["kind"] == "provider_operation"
-            || !matches!(
-                task["effect_contract"]["kind"].as_str(),
-                Some("PURE" | "OPAQUE")
-            )
-            || task["required_validator_ids"] != object!([])
-        {
-            return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-        }
-        for key in [
-            "mapping_id",
-            "partition_policy_id",
-            "branch_contract_id",
-            "continuation_contract_id",
-        ] {
-            if !task[key].is_null() {
-                return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-            }
-        }
-        for binding in task["bindings"]
-            .as_object()
-            .ok_or(Error("CORRUPT_STORE"))?
-            .values()
-        {
-            if !matches!(
-                binding["kind"].as_str(),
-                Some("literal" | "output" | "parameter")
-            ) {
-                return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
-            }
-        }
-    }
-    Ok(())
+    flow_model::archive::validate_scope(
+        &initial["command"],
+        &initial["construction"]["definition"],
+        initial.get("reuse").is_some_and(|v| !v.is_null()),
+        initial.get("declared_expansions").is_some(),
+    )
 }
+
+#[cfg(test)]
+#[path = "archive_inventory_tests.rs"]
+mod tests;
 
 // Record identities are closed transitively. Raw digests, command IDs and process
 // IDs are provenance scalars, not record references. User values remain data;
 // collecting an ID-looking string conservatively adds a requirement, never an
 // omission or execution/fetch capability.
-fn references(c: &Connection, value: &Value, pending: &mut BTreeSet<String>) -> Result<(), Error> {
+fn references(
+    c: &Connection,
+    value: &Value,
+    pending: &mut BTreeSet<String>,
+    maximum: usize,
+) -> Result<(), Error> {
     read_operation::step(c, 1)?;
     match value {
         Value::String(text) => {
@@ -172,13 +130,16 @@ fn references(c: &Connection, value: &Value, pending: &mut BTreeSet<String>) -> 
                         || (matches!(domain, "run" | "attempt" | "segment" | "acceptance")
                             && tail.starts_with("r128:")))
                 {
+                    if !pending.contains(text) && pending.len() >= maximum {
+                        return Err(Error("RESOURCE_LIMIT"));
+                    }
                     pending.insert(text.clone());
                 }
             }
         }
         Value::Array(values) => {
             for value in values {
-                references(c, value, pending)?;
+                references(c, value, pending, maximum)?;
             }
         }
         Value::Object(values) => {
@@ -186,7 +147,7 @@ fn references(c: &Connection, value: &Value, pending: &mut BTreeSet<String>) -> 
                 // Environment and implementation descriptors retain this observed
                 // fingerprint as a scalar identity, not a registered record ID.
                 if key != "interpreter_identity" {
-                    references(c, value, pending)?;
+                    references(c, value, pending, maximum)?;
                 }
             }
         }
@@ -217,23 +178,55 @@ impl<'p> Snapshot<'p> {
         self._guard.verify(&self._root)?;
         let c = &self.connection;
         let p = self.profile;
+        let summary = self.summary_fields()?;
+        // This is a selected-workflow export, not a whole-workspace dump. Keep
+        // source/cut identity without implying inclusion of unrelated heads.
+        let workspace = object!({"workspace_id":summary["workspace_id"],"incarnation":summary["incarnation"],
+            "generation":summary["generation"],"read_cut":summary["read_cut"],"profile_id":summary["profile_id"]});
         // Presence is selected at the saved cut before ANY workflow/terminal
         // proof. A later workflow or terminal is not an old-cut dependency.
         let birth = sequence_at(c, "WORKFLOW_INTENDED", id, self.cut)?
             .ok_or(Error("WORKFLOW_NOT_AT_CUT"))?;
         let terminal_sequence = sequence_at(c, "WORKFLOW_COMPLETED", id, self.cut)?;
+        let recovered: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND sequence<=?2 AND kind IN ('WORKFLOW_FINALIZATION_RECOVERED','WORKFLOW_GENERATIONS_FINALIZATION_RECOVERED','WORKFLOW_INVOCATION_SEGMENT_ACQUIRED'))",
+            params![id, self.cut], |row| row.get(0)).map_err(db_error)?;
+        if recovered {
+            return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+        }
         let initial = workflows::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
         if initial["committed_sequence"] != birth.to_string() {
             return Err(Error("CORRUPT_STORE"));
         }
         ordinary(&initial)?;
+        // Account retained report representations together, before attaching
+        // another task/terminal/record. This does not renew native reader work.
+        let maximum = p.query_bytes.min(p.limit("parser_memory_bytes")? / 128);
+        let mut retained = 0usize;
+        let mut retain = |value: &Value| -> Result<(), Error> {
+            let size = identity::canonical_size(value, p.limits)?;
+            retained = retained.checked_add(size).ok_or(Error("RESOURCE_LIMIT"))?;
+            if retained > maximum {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            Ok(())
+        };
+        // This owned logical initial replaces its private native view below;
+        // it is bounded before task results begin accumulating.
+        let initial = initial.into_owned(c)?;
+        retain(&initial)?;
         let mut tasks = serde_json::Map::new();
         for (path, command) in initial["task_commands"]
             .as_object()
             .ok_or(Error("CORRUPT_STORE"))?
         {
             let task_id = command.as_str().ok_or(Error("CORRUPT_STORE"))?;
+            let controlled: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND sequence<=?2 AND kind IN ('WORKFLOW_TASK_CANCELED_UNSTARTED','WORKFLOW_TASK_UNKNOWN_RECONCILED'))",
+                params![task_id, self.cut], |row| row.get(0)).map_err(db_error)?;
+            if controlled {
+                return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+            }
             if let Some(receipt) = self.task_completion(task_id)? {
+                retain(&receipt)?;
                 tasks.insert(path.clone(), receipt);
             }
         }
@@ -243,20 +236,22 @@ impl<'p> Snapshot<'p> {
             if terminal["committed_sequence"] != sequence.to_string() {
                 return Err(Error("CORRUPT_STORE"));
             }
+            retain(&terminal)?;
             Some(terminal)
         } else {
             None
         };
-        let initial = initial.into_owned(c)?;
         let mut pending = BTreeSet::new();
-        references(c, &initial, &mut pending)?;
-        references(c, &Value::Object(tasks.clone()), &mut pending)?;
+        references(c, &initial, &mut pending, p.query_rows)?;
+        for task in tasks.values() {
+            references(c, task, &mut pending, p.query_rows)?;
+        }
         if let Some(terminal) = &terminal {
-            references(c, terminal, &mut pending)?;
+            references(c, terminal, &mut pending, p.query_rows)?;
         }
         pending.insert(p.profile_id.clone());
         let mut records = BTreeMap::new();
-        let mut retained = 0usize;
+        drop(retain);
         let mut payloads = Vec::new();
         let mut payload_inventory = Vec::new();
         let mut payload_names = BTreeSet::new();
@@ -278,13 +273,18 @@ impl<'p> Snapshot<'p> {
                     "source_snapshot" => "ARCHIVE_SOURCE_REFERENCE_UNAVAILABLE",
                     _ => "ARCHIVE_REFERENCE_UNAVAILABLE",
                 }))?;
+            let born: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE sequence=?1 AND incarnation=?2 AND owner_generation BETWEEN 1 AND ?3)",
+                params![sequence, workspace["incarnation"].as_str(), workspace["generation"].as_str().and_then(|s| s.parse::<i64>().ok()).ok_or(Error("CORRUPT_STORE"))?], |row| row.get(0)).map_err(db_error)?;
+            if sequence < 1 || !born {
+                return Err(Error("CORRUPT_STORE"));
+            }
             if length < 0 || length as u64 > p.limits.bytes as u64 {
                 return Err(Error("RESOURCE_LIMIT"));
             }
             retained = retained
                 .checked_add(length as usize)
                 .ok_or(Error("RESOURCE_LIMIT"))?;
-            if retained > p.query_bytes || retained > p.limit("parser_memory_bytes")? / 16 {
+            if retained > maximum {
                 return Err(Error("RESOURCE_LIMIT"));
             }
             read_operation::step(c, length as usize)?;
@@ -326,7 +326,7 @@ impl<'p> Snapshot<'p> {
             }
             // Native workflow/task proofs establish event identity/provenance;
             // this inventory preserves and independently seals their exact rows.
-            references(c, &record["payload"], &mut pending)?;
+            references(c, &record["payload"], &mut pending, p.query_rows)?;
             let source = domain == "source_snapshot";
             if source || (domain == "result" && record["payload"]["codec"] == "file") {
                 let body = &record["payload"];
@@ -373,12 +373,13 @@ impl<'p> Snapshot<'p> {
             }
             records.insert(record_id, record);
         }
-        let view = object!({"schema_version":1,"scope":"ordinary-workflow/1","workspace":self.summary_fields()?,
+        let mut view = object!({"schema_version":1,"scope":"ordinary-workflow/1","workspace":workspace,
             "workflow_id":id,"initial":initial,"tasks":tasks,"terminal":terminal,"records":records,"payloads":payload_inventory,
             "capabilities":{"metadata_inspection":"AVAILABLE","report_regeneration":"AVAILABLE","logical_replay":"UNAVAILABLE",
                 "environment_reconstruction":"UNAVAILABLE","numerical_repeatability":"UNKNOWN","statistical_reproduction":"UNKNOWN"},
             "capability_reasons":["PASSIVE_ARCHIVE_NOT_EXECUTION_AUTHORITY","ENVIRONMENT_BYTES_NOT_CAPTURED","OUTPUTS_ARE_NOT_CORRECTNESS_ORACLES"],
             "integrity":"CHECKSUM_NOT_AUTHENTICITY"});
+        view["capabilities"] = flow_model::archive::capabilities(&view)?;
         read_operation::response(p, &view)?;
         Ok(ArchiveWorkflow {
             snapshot: self,

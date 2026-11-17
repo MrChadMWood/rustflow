@@ -115,6 +115,16 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         }
         let snapshot = flow_store::Snapshot::open(&workspace, &profile)?;
         let archive = snapshot.archive_workflow(id, outputs, source)?;
+        // Bound the retained payload handles plus the fixed native SQLite,
+        // guard/root, staging and standard-stream handles conservatively.
+        if archive
+            .payload_count()
+            .checked_add(16)
+            .ok_or(Error("RESOURCE_LIMIT"))?
+            > profile.limit("live_descriptors")?
+        {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
         let mut members = Vec::new();
         for index in 0..archive.payload_count() {
             let (path, digest, size, reader) = archive.payload(index)?;
@@ -127,8 +137,14 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         }
         let mut bytes = 0;
         destination(&output, "archive.lfar", |file| {
-            bytes =
-                flow_inspect::archive::write(file, archive.view(), &profile, policy, &mut members)?;
+            bytes = flow_inspect::archive::write_with_final_check(
+                file,
+                archive.view(),
+                &profile,
+                policy,
+                &mut members,
+                || archive.ensure_live(),
+            )?;
             Ok(())
         })?;
         object!({"scope":"ordinary-workflow/1","archive_bytes":bytes.to_string(),"budget_policy":policy.name(),"read_cut":archive.view()["workspace"]["read_cut"],"status":"DEVELOPMENT_ONLY"})
@@ -168,4 +184,31 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         data,
         outcomes: command::no_domain_outcomes(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_staging_does_not_publish_and_existing_destination_is_preserved() {
+        let root = PathBuf::from("/tmp/opencode")
+            .join(format!("archive-staging-{}", crate::command_id().unwrap()));
+        assert_eq!(
+            destination(&root, "archive.lfar", |file| {
+                file.write_all(b"unpublished bytes").unwrap();
+                Err(Error("ARCHIVE_IO"))
+            }),
+            Err(Error("ARCHIVE_IO"))
+        );
+        assert!(!root.exists());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("user-data"), b"preserved").unwrap();
+        assert_eq!(
+            destination(&root, "archive.lfar", |_| panic!("must not write")),
+            Err(Error("ARCHIVE_DESTINATION_EXISTS"))
+        );
+        assert_eq!(fs::read(root.join("user-data")).unwrap(), b"preserved");
+        fs::remove_file(root.join("user-data")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 }

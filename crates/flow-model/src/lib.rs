@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod archive;
 pub mod binding;
 pub mod calendar;
 pub mod capture_policy;

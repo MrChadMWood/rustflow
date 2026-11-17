@@ -128,19 +128,68 @@ fn digest_bytes(digest: &str) -> Result<[u8; 32], Error> {
     Ok(result)
 }
 
+fn charge_tree(value: &Value, remaining: &mut usize) -> Result<(), Error> {
+    *remaining = remaining.checked_sub(1).ok_or(Error("RESOURCE_LIMIT"))?;
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                charge_tree(value, remaining)?;
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                charge_tree(value, remaining)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+fn parse_shared(raw: &[u8], p: &OperationalProfile, remaining: &mut usize) -> Result<Value, Error> {
+    if *remaining == 0 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let value = json::parse(
+        raw,
+        flow_model::Limits {
+            nodes: p.limits.nodes.min(*remaining),
+            ..p.limits
+        },
+    )?;
+    charge_tree(&value, remaining)?;
+    Ok(value)
+}
+
 /// Writes no seal on a failed member write. Caller owns private destination staging.
 pub fn write(
+    output: impl Write,
+    view: &Value,
+    p: &OperationalProfile,
+    policy: BudgetPolicy,
+    members: &mut [Member<'_>],
+) -> Result<usize, Error> {
+    write_with_final_check(output, view, p, policy, members, || Ok(()))
+}
+
+/// Native exporters retain their original guard/lifetime through final sealing.
+pub fn write_with_final_check(
     mut output: impl Write,
     view: &Value,
     p: &OperationalProfile,
     policy: BudgetPolicy,
     members: &mut [Member<'_>],
+    final_check: impl FnOnce() -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let (entry_cap, total_cap) = policy.caps(p)?;
     if members.len() >= p.limit("archive_entries")? {
         return Err(Error("RESOURCE_LIMIT"));
     }
     let view_bytes = identity::canonical(view, p.limits)?;
+    if view_bytes.len() > p.query_bytes || view_bytes.len() > p.limit("parser_memory_bytes")? / 128
+    {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
     let mut inventory = Vec::new();
     let view_digest = identity::blob_digest(&view_bytes);
     let all = std::iter::once(("records/view.json", view_bytes.len(), view_digest.as_str())).chain(
@@ -167,9 +216,14 @@ pub fn write(
         }
         inventory.push(object!({"path":path,"size":size.to_string(),"digest":digest}));
     }
-    validate_view(view, &inventory, p)?;
+    validate_view(view, &inventory, p, &mut p.limit("parser_work")?)?;
     let manifest = object!({"schema_version":1,"scope":"ordinary-workflow/1","budget_policy":policy.name(),
-        "source_profile_id":p.profile_id,"members":inventory});
+        "source_profile_id":p.profile_id,"members":inventory,
+        "source_workspace_id":view["workspace"]["workspace_id"],"source_incarnation":view["workspace"]["incarnation"],
+        "read_cut":view["workspace"]["read_cut"],"capabilities":view["capabilities"],
+        "required_records":view["records"].as_object().ok_or(Error("INVALID_ARCHIVE"))?.keys().collect::<Vec<_>>(),
+        "capture_policy":{"environment":"METADATA_ONLY","logs":"OMITTED","source":"EXPLICIT_INVENTORY","redaction":"NO_TRANSFORMATION"},
+        "payload_inventory":view["payloads"]});
     let manifest = identity::canonical(&manifest, p.limits)?;
     let expected = 56usize
         .checked_add(manifest.len())
@@ -209,6 +263,7 @@ pub fn write(
             return Err(Error("ARCHIVE_INTEGRITY"));
         }
     }
+    final_check()?;
     meter.write(&mut output, END)?;
     meter.admit(32)?;
     let (hash, _) = meter.hash.finish();
@@ -227,6 +282,7 @@ pub fn read(
     policy: BudgetPolicy,
 ) -> Result<Value, Error> {
     let (entry_cap, total_cap) = policy.caps(p)?;
+    let mut remaining_work = p.limit("parser_work")?;
     let mut meter = Meter::new(p, total_cap)?;
     let mut magic = [0; 8];
     meter.read(&mut input, &mut magic)?;
@@ -236,13 +292,38 @@ pub fn read(
     let length = meter.length(&mut input)?;
     if length > p.limits.bytes
         || length > total_cap.saturating_sub(56)
-        || length > p.limit("parser_memory_bytes")? / 8
+        || length > p.limit("parser_memory_bytes")? / 64
     {
         return Err(Error("RESOURCE_LIMIT"));
     }
     let mut raw = vec![0; length];
     meter.read(&mut input, &mut raw)?;
-    let manifest = json::parse(&raw, p.limits)?;
+    // Inspect the bounded canonical source without building an owned member
+    // vector. Declared entry count is admitted before proportional JSON growth.
+    let manifest_read = json::FieldRead::canonical(&raw, p.limits)?;
+    let count = manifest_read
+        .member("members")?
+        .ok_or(Error("INVALID_ARCHIVE"))?
+        .array_len()?
+        .ok_or(Error("INVALID_ARCHIVE"))?;
+    if count == 0 || count > p.limit("archive_entries")? {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    for (name, maximum) in [
+        ("required_records", p.query_rows),
+        ("payload_inventory", p.limit("archive_entries")?),
+    ] {
+        if manifest_read
+            .member(name)?
+            .ok_or(Error("INVALID_ARCHIVE"))?
+            .array_len()?
+            .ok_or(Error("INVALID_ARCHIVE"))?
+            > maximum
+        {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+    }
+    let manifest = parse_shared(&raw, p, &mut remaining_work)?;
     if !identity::canonical_matches(&manifest, &raw, p.limits)? {
         return Err(Error("INVALID_ARCHIVE"));
     }
@@ -255,6 +336,13 @@ pub fn read(
             "budget_policy",
             "source_profile_id",
             "members",
+            "source_workspace_id",
+            "source_incarnation",
+            "read_cut",
+            "capabilities",
+            "required_records",
+            "capture_policy",
+            "payload_inventory",
         ],
     )?;
     if manifest["schema_version"] != 1 || manifest["scope"] != "ordinary-workflow/1" {
@@ -314,7 +402,11 @@ pub fn read(
         let mut hash = identity::BlobHasher::default();
         let mut retained = Vec::new();
         if index == 0 {
-            if size > p.limits.bytes || size > p.limit("parser_memory_bytes")? / 8 {
+            if size > p.limits.bytes
+                || size > p.query_bytes
+                || length.checked_add(size).ok_or(Error("RESOURCE_LIMIT"))?
+                    > p.limit("parser_memory_bytes")? / 64
+            {
                 return Err(Error("RESOURCE_LIMIT"));
             }
             retained
@@ -335,7 +427,7 @@ pub fn read(
             return Err(Error("ARCHIVE_INTEGRITY"));
         }
         if index == 0 {
-            view = Some(json::parse(&retained, p.limits)?);
+            view = Some(parse_shared(&retained, p, &mut remaining_work)?);
         }
     }
     meter.read(&mut input, &mut magic)?;
@@ -343,6 +435,7 @@ pub fn read(
         return Err(Error("ARCHIVE_INCOMPLETE"));
     }
     meter.admit(32)?;
+    let consumed = meter.total;
     let actual = digest_bytes(&meter.hash.finish().0)?;
     let mut seal = [0; 32];
     input
@@ -353,14 +446,41 @@ pub fn read(
     }
     let mut trailing = [0];
     if input.read(&mut trailing).map_err(|_| Error("ARCHIVE_IO"))? != 0 {
+        if consumed == total_cap {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
         return Err(Error("INVALID_ARCHIVE"));
     }
     let view = view.ok_or(Error("INVALID_ARCHIVE"))?;
-    validate_view(&view, entries, p)?;
+    let expected_ids = object!(
+        view["records"]
+            .as_object()
+            .ok_or(Error("INVALID_ARCHIVE"))?
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    if manifest["source_workspace_id"] != view["workspace"]["workspace_id"]
+        || manifest["source_incarnation"] != view["workspace"]["incarnation"]
+        || manifest["read_cut"] != view["workspace"]["read_cut"]
+        || manifest["capabilities"] != view["capabilities"]
+        || manifest["payload_inventory"] != view["payloads"]
+        || manifest["required_records"] != expected_ids
+        || manifest["capture_policy"]
+            != object!({"environment":"METADATA_ONLY","logs":"OMITTED","source":"EXPLICIT_INVENTORY","redaction":"NO_TRANSFORMATION"})
+    {
+        return Err(Error("ARCHIVE_INTEGRITY"));
+    }
+    validate_view(&view, entries, p, &mut remaining_work)?;
     Ok(view)
 }
 
-fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Result<(), Error> {
+fn validate_view(
+    view: &Value,
+    entries: &[Value],
+    p: &OperationalProfile,
+    remaining_work: &mut usize,
+) -> Result<(), Error> {
+    charge_tree(view, remaining_work)?;
     exact_fields(
         view.as_object().ok_or(Error("INVALID_ARCHIVE"))?,
         &[
@@ -389,8 +509,34 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
     if view["initial"]["command"]["command_id"] != view["workflow_id"] {
         return Err(Error("INVALID_ARCHIVE"));
     }
-    let capabilities = object!({"metadata_inspection":"AVAILABLE","report_regeneration":"AVAILABLE","logical_replay":"UNAVAILABLE",
-        "environment_reconstruction":"UNAVAILABLE","numerical_repeatability":"UNKNOWN","statistical_reproduction":"UNKNOWN"});
+    let initial = &view["initial"];
+    flow_model::workflow::validate_request(&initial["command"], p)?;
+    let definition = &initial["construction"]["definition"];
+    flow_model::definition::validate(definition, p.limits)?;
+    flow_model::archive::validate_scope(
+        &initial["command"],
+        definition,
+        initial.get("reuse").is_some_and(|value| !value.is_null()),
+        initial.get("declared_expansions").is_some(),
+    )?;
+    let planned = flow_model::workflow::records(
+        &initial["command"],
+        &initial["construction"],
+        initial["baseline"]
+            .as_str()
+            .ok_or(Error("INVALID_ARCHIVE"))?,
+        initial["records"]["run"]["record_id"]
+            .as_str()
+            .ok_or(Error("INVALID_ARCHIVE"))?,
+        initial["owner_generation"]
+            .as_str()
+            .ok_or(Error("INVALID_ARCHIVE"))?,
+        p,
+    )?;
+    if planned != initial["records"] {
+        return Err(Error("ARCHIVE_INTEGRITY"));
+    }
+    let capabilities = flow_model::archive::capabilities(view)?;
     if view["capabilities"] != capabilities || view["integrity"] != "CHECKSUM_NOT_AUTHENTICITY" {
         return Err(Error("INVALID_ARCHIVE_CAPABILITIES"));
     }
@@ -439,6 +585,51 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
         {
             return Err(Error("ARCHIVE_INTEGRITY"));
         }
+        match domain {
+            "definition" => flow_model::definition::validate(record, p.limits)?,
+            "environment" => flow_model::environment::validate(record, p.limits)?,
+            "source_snapshot" => flow_model::source::validate_snapshot(record, p.limits)?,
+            "source_map" => flow_model::source::validate_map(record, p.limits)?,
+            "result" | "profile" | "policy" | "candidate" | "acceptance" | "run" | "attempt"
+            | "segment" | "plan" | "fingerprint" => (),
+            _ => return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE")),
+        }
+    }
+    fn embedded(value: &Value, records: &serde_json::Map<String, Value>) -> Result<(), Error> {
+        match value {
+            Value::Object(map) => {
+                if let Some(id) = map.get("record_id").and_then(Value::as_str) {
+                    if map.contains_key("record_type") && records.get(id) != Some(value) {
+                        return Err(Error("ARCHIVE_INTEGRITY"));
+                    }
+                }
+                for value in map.values() {
+                    embedded(value, records)?;
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    embedded(value, records)?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    for key in ["initial", "tasks", "terminal"] {
+        embedded(&view[key], records)?;
+    }
+    let tasks = view["tasks"].as_object().ok_or(Error("INVALID_ARCHIVE"))?;
+    let commands = view["initial"]["task_commands"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE"))?;
+    for (path, receipt) in tasks {
+        if commands.get(path) != receipt.get("command_id") {
+            return Err(Error("ARCHIVE_INTEGRITY"));
+        }
+    }
+    if !view["terminal"].is_null() && view["terminal"]["tasks"] != view["tasks"] {
+        return Err(Error("ARCHIVE_INTEGRITY"));
     }
     let profile = records
         .get(&p.profile_id)
@@ -482,9 +673,8 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
         }
         Ok(())
     }
-    let mut work = p.limit("parser_work")?;
     for key in ["initial", "tasks", "terminal", "records"] {
-        references(&view[key], records, &mut work)?;
+        references(&view[key], records, remaining_work)?;
     }
     let payloads = view["payloads"]
         .as_array()
@@ -493,6 +683,33 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
         return Err(Error("RESOURCE_LIMIT"));
     }
     let mut names = BTreeSet::new();
+    let mut expected_payloads = std::collections::BTreeMap::new();
+    for record in records.values() {
+        let source = record["record_type"] == "source_snapshot";
+        if source || (record["record_type"] == "result" && record["payload"]["codec"] == "file") {
+            let body = &record["payload"];
+            let digest = body[if source { "source_blob" } else { "blob_digest" }]
+                .as_str()
+                .ok_or(Error("ARCHIVE_REFERENCE_UNAVAILABLE"))?;
+            digest_bytes(digest)?;
+            let hash = digest
+                .strip_prefix("sha256:")
+                .ok_or(Error("INVALID_ARCHIVE"))?;
+            let path = if source {
+                format!("source/{hash}")
+            } else {
+                format!("objects/sha256/{hash}")
+            };
+            expected_payloads.insert(
+                path,
+                (
+                    digest,
+                    &body["byte_count"],
+                    if source { "source" } else { "output" },
+                ),
+            );
+        }
+    }
     let mut included = 0;
     for payload in payloads {
         exact_fields(
@@ -506,6 +723,21 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
         let include = payload["included"]
             .as_bool()
             .ok_or(Error("INVALID_ARCHIVE"))?;
+        let (digest, size, role) = expected_payloads
+            .remove(path)
+            .ok_or(Error("INVALID_ARCHIVE"))?;
+        if payload["digest"] != digest
+            || &payload["size"] != size
+            || payload["role"] != role
+            || payload["reason"]
+                != if include {
+                    "SELECTED"
+                } else {
+                    "CAPTURE_POLICY_OMITTED"
+                }
+        {
+            return Err(Error("ARCHIVE_INTEGRITY"));
+        }
         let entry = entries.iter().find(|entry| entry["path"] == path);
         if include {
             included += 1;
@@ -517,7 +749,7 @@ fn validate_view(view: &Value, entries: &[Value], p: &OperationalProfile) -> Res
             return Err(Error("INVALID_ARCHIVE"));
         }
     }
-    if included + 1 != entries.len() {
+    if included + 1 != entries.len() || !expected_payloads.is_empty() {
         return Err(Error("INVALID_ARCHIVE"));
     }
     Ok(())
