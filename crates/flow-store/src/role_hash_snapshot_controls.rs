@@ -32,7 +32,7 @@ impl Fixture {
         let root = Root::open(&path.canonicalize().unwrap(), false).unwrap();
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &profile, true, false).unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &header(&root, &profile).unwrap().unwrap()).unwrap();
+        check_header(&c, &header(&root, &profile).unwrap().unwrap(), &profile).unwrap();
         let workflows = c
             .prepare("SELECT command_id FROM workflows ORDER BY intended_sequence")
             .unwrap()

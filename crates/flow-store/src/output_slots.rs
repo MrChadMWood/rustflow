@@ -977,7 +977,7 @@ mod completion_leaf_read_tests {
         let descriptor = header(&root, &p).unwrap().unwrap();
         let mut c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &p).unwrap();
         let image = |c: &Connection| {
             let tables = c
                 .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
@@ -1252,7 +1252,7 @@ mod completion_leaf_read_tests {
         let descriptor = header(&root, &p).unwrap().unwrap();
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &p).unwrap();
         // Selection is not authority: the complete native reader below proves
         // the receipt and the later cohort's historical dependency independently.
         let id: String = c.query_row(
@@ -1303,7 +1303,7 @@ mod completion_leaf_read_tests {
         let _content = ContentGuard::shared(&root, false).unwrap();
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &header(&root, &p).unwrap().unwrap()).unwrap();
+        check_header(&c, &header(&root, &p).unwrap().unwrap(), &p).unwrap();
         let image = || {
             let tables = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
                 .unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
@@ -1724,7 +1724,7 @@ mod completion_leaf_read_tests {
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         let descriptor = header(&root, &p).unwrap().unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &p).unwrap();
         let (id, original): (String, Vec<u8>) = c.query_row(
             "SELECT t.command_id,t.body FROM task_completions t JOIN runtime_admissions a USING(command_id) WHERE json_extract(CAST(a.body AS TEXT),'$.command.arguments.task_path') LIKE 'work.__map_%' ORDER BY t.committed_sequence LIMIT 1",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1924,7 +1924,7 @@ mod completion_leaf_read_tests {
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         let descriptor = header(&root, &p).unwrap().unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &p).unwrap();
         let intent: String = c.query_row(
             "SELECT intent_id FROM intents WHERE operation='publish_keyed_discovery' ORDER BY committed_sequence LIMIT 1", [], |row| row.get(0),
         ).unwrap();
@@ -2006,7 +2006,7 @@ mod completion_leaf_read_tests {
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
         let descriptor = header(&root, &p).unwrap().unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &p).unwrap();
         let (id, workflow): (String, String) = c.query_row(
             "SELECT t.command_id,w.workflow_id FROM task_completions t JOIN workflow_tasks w USING(command_id) WHERE w.task_path LIKE 'work.__map_%' ORDER BY t.committed_sequence LIMIT 1",
             [], |row| Ok((row.get(0)?, row.get(1)?)),

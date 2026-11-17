@@ -32,7 +32,7 @@ fn saved_plan_genuine_absence_on_default_and_capable_stores() {
     }
 }
 
-fn image(path: &Path) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+pub(super) fn image(path: &Path) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
     let c = Connection::open(path.join("metadata.sqlite")).unwrap();
     let names: Vec<String> = c
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")

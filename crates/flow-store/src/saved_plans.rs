@@ -3,6 +3,9 @@ use super::*;
 
 const KIND: &str = "WORKFLOW_PLAN_SAVED";
 #[cfg(test)]
+#[path = "saved_namespace_tests.rs"]
+mod namespace_tests;
+#[cfg(test)]
 #[path = "saved_plan_integrity_tests.rs"]
 mod tests;
 pub(super) const FIELDS: &[&str] = &[
@@ -29,22 +32,55 @@ pub(super) fn require(c: &Connection, p: &OperationalProfile) -> Result<(), Erro
 // invalid witness, never an empty inventory. Every extraction is guarded even
 // if SQLite pushes a consumer's workflow predicate into a UNION lane.
 // No new operation or allowance is started here.
-fn witnesses(p: &OperationalProfile) -> String {
+fn witnesses(p: &OperationalProfile, at_cut: bool) -> String {
+    let fact_cut = if at_cut { " AND sequence<=?2" } else { "" };
+    let receipt_cut = if at_cut {
+        " AND committed_sequence<=?2"
+    } else {
+        ""
+    };
+    let projection_cut = if at_cut { "valid_from<=?2 AND " } else { "" };
     format!(
         "SELECT 0 AS lane,entity_id AS key,entity_id AS workflow,sequence FROM facts \
-         WHERE kind='WORKFLOW_PLAN_SAVED' AND sequence<=?2 \
+         WHERE kind='WORKFLOW_PLAN_SAVED'{fact_cut} \
          UNION ALL SELECT 1,intent_id,CASE WHEN length(receipt_body)<={limit} \
          THEN CASE WHEN json_valid(CAST(receipt_body AS TEXT)) THEN \
          coalesce(json_extract(CAST(receipt_body AS TEXT),'$.command.command_id'),'!') ELSE '!' END ELSE '!' END,committed_sequence \
-         FROM intents WHERE operation='save_workflow_plan' AND committed_sequence<=?2 \
+         FROM intents WHERE operation='save_workflow_plan'{receipt_cut} \
          UNION ALL SELECT 2,entity_key,CASE WHEN length(body)<={limit} THEN \
          CASE WHEN json_valid(CAST(body AS TEXT)) THEN coalesce(json_extract(CAST(body AS TEXT),'$.command.command_id'),'!') ELSE '!' END ELSE '!' END,valid_from \
-         FROM read_projection_versions WHERE valid_from<=?2 AND CASE \
+         FROM read_projection_versions WHERE {projection_cut}CASE \
          WHEN length(body)<={limit} THEN CASE WHEN json_valid(CAST(body AS TEXT)) THEN \
          json_extract(CAST(body AS TEXT),'$.readiness_policy.payload.kind')='SAVED_WORKFLOW_READINESS_V1' \
          ELSE projection_name='metadata' END ELSE projection_name='metadata' END",
         limit = p.limits.bytes,
     )
+}
+
+/// Opening coherence, not reservation or execution authority. Default stores
+/// cannot legitimately contain any physical saved witness, even beyond the
+/// header's cut. All three lanes share the caller's one metered operation.
+pub(super) fn require_default_absence(
+    c: &Connection,
+    p: &OperationalProfile,
+    contracts: &Value,
+) -> Result<(), Error> {
+    if contracts["required_contracts"].get(crate::storage_format::SAVED_WORKFLOW_PLANS)
+        == Some(&object!(1))
+    {
+        return Ok(());
+    }
+    let present: bool = c
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM ({}))", witnesses(p, false)),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if present {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(())
 }
 
 pub(super) fn command_reserved(
@@ -65,12 +101,13 @@ pub(super) fn command_reserved(
     if cut == 0 {
         return Ok(false);
     }
-    // A default workspace cannot create a native saved reservation. Authenticate
-    // that immutable capability boundary rather than rescan all historical user
-    // metadata on every ordinary task/launch namespace check. Capable workspaces
-    // retain the full independent fact/receipt/projection proof below. Explicit
-    // saved-plan reads and retention inventories never take this namespace-only
-    // shortcut, and a saved request still requires its exact native binding.
+    // Every native connection admission authenticates the header/genesis AND
+    // physical default-witness absence before exposing a writer or acquiring a
+    // generation. The held native owner excludes other writers; public append
+    // APIs have closed native grammars and saving requires the capability. Thus
+    // ordinary writes preserve that absence, without an authority cache/token.
+    // Raw test connections or fault injection after admission are not this
+    // precondition. Explicit lookup and root inventory never skip witnesses.
     if !expansion_families::capability(c, p, crate::storage_format::SAVED_WORKFLOW_PLANS)? {
         return Ok(false);
     }
@@ -93,7 +130,7 @@ pub(super) fn read(
             .query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM ({}) WHERE workflow=?1 OR workflow='!')",
-                    witnesses(p)
+                    witnesses(p, true)
                 ),
                 params![workflow, cut],
                 |r| r.get(0),
@@ -158,7 +195,7 @@ pub(super) fn read(
     let mut query = c
         .prepare(&format!(
             "SELECT lane,key,sequence FROM ({}) WHERE workflow=?1 OR workflow='!' LIMIT 4",
-            witnesses(p)
+            witnesses(p, true)
         ))
         .map_err(db_error)?;
     let mut rows = query.query(params![workflow, cut]).map_err(db_error)?;
@@ -328,7 +365,7 @@ pub(super) fn visit_roots(
         p,
         &format!(
             "SELECT DISTINCT workflow FROM ({}) WHERE workflow>=?1 ORDER BY workflow LIMIT ?3",
-            witnesses(p)
+            witnesses(p, true)
         ),
         cut,
         |id| {

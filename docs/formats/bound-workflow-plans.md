@@ -120,12 +120,18 @@ is no in-place header upgrade. The separate saved-plan receipt schemas use the
 current authenticated central records schema for the common Plan without changing
 its JSON meaning. The new readiness-policy payload has its own exact grammar in
 the saved-plan receipt schema; it is not an existing central policy variant.
-Ordinary command namespace checks authenticate the immutable native capability
-boundary: default stores cannot create saved reservations. Opted-in stores still
-authenticate every saved fact/receipt/projection witness. This avoids rescanning
-all historical ordinary metadata for each task/launch reservation; passive saved
-lookup and retention inventory retain their independent witness checks in both
-modes. It grants no exception for consuming a saved command on a capable store.
+Native opening coherence authenticates the header/genesis and, on default stores,
+proves physical absence of all three saved-witness lanes before exposing a reader
+or writer or acquiring a generation. It does not infer absence from the capability
+declaration, and does not hide contradictory rows beyond the header's cut. The
+bounded SQL proof shares one native opening operation and returns no reusable
+permission token. The held native owner and closed public append grammars preserve
+this default-store invariant; creating a saved binding requires the capability.
+Opted-in namespaces still authenticate every saved fact/receipt/projection witness.
+This avoids rescanning all historical ordinary metadata for every task/launch
+reservation. Passive saved lookup and retention inventory retain their independent
+witness checks in both modes. It grants no exception for consuming a saved command
+on a capable store, nor protection against arbitrary raw SQL injected after opening.
 
 Future identity descriptors must join exact captured code/environment and fresh
 validator-subject comparisons; current legacy IDs are unchanged, not frozen.

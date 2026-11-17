@@ -261,7 +261,7 @@ impl Store<'_> {
         root.validate_database_files()?;
         let mut c = sqlite::connect(&root.sqlite_path()?, profile, true, false)?;
         sqlite::validate_schema(&c)?;
-        check_header(&c, &header)?;
+        check_header(&c, &header, profile)?;
         let operation = read_operation::Operation::begin(&c, profile, std::time::Instant::now())?;
         let result = reconcile(&root, &owner, &guard, &mut c, profile, command, task_path);
         operation.finish(&c, result)

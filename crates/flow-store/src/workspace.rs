@@ -1069,7 +1069,22 @@ fn state(connection: &Connection) -> Result<Value, Error> {
     }).map_err(db_error)
 }
 
-fn check_header(connection: &Connection, header: &Value) -> Result<(), Error> {
+fn check_header(
+    connection: &Connection,
+    header: &Value,
+    profile: &OperationalProfile,
+) -> Result<(), Error> {
+    // One bounded native opening-coherence operation, before any generation or
+    // caller mutation. Nested callers inherit their existing meter. No proof is
+    // retained across connections, roots, incarnations or owner acquisitions.
+    let operation = read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
+    let result = check_header_inner(connection, header).and_then(|()| {
+        saved_plans::require_default_absence(connection, profile, &header["record_contracts"])
+    });
+    operation.finish(connection, result)
+}
+
+fn check_header_inner(connection: &Connection, header: &Value) -> Result<(), Error> {
     let actual = state(connection)?;
     for name in ["workspace_id", "incarnation", "profile_id"] {
         if actual[name] != header[name] {
@@ -1259,7 +1274,7 @@ impl<'a> Initializer<'a> {
         )?;
         if let Some(header) = existing_header {
             sqlite::validate_schema(&connection)?;
-            check_header(&connection, &header)?;
+            check_header(&connection, &header, profile)?;
         }
         Ok(Self {
             connection,
@@ -1424,6 +1439,9 @@ impl<'a> Initializer<'a> {
         let data = state(&self.connection)?;
         let expected = object!({"schema_version":2,"schema_digest":sqlite::physical_schema_digest()?,"record_contracts":self.request["record_contracts"],"record_contracts_digest":self.request["record_contracts_digest"],"ddl_source_digest":self.request["ddl_source_digest"],
             "selected_store":"SQLITE_WAL","workspace_id":data["workspace_id"],"incarnation":data["incarnation"],"profile_id":self.profile.profile_id});
+        // Also cover bootstrap replay without an installed format descriptor:
+        // no contradictory default witness can be sealed into a usable store.
+        check_header(&self.connection, &expected, self.profile)?;
         match header(&self.root, self.profile)? {
             Some(existing) if existing != expected => return Err(Error("CORRUPT_STORE")),
             Some(_) => (),
@@ -1527,7 +1545,7 @@ impl<'a> Store<'a> {
         root.validate_database_files()?;
         let mut connection = sqlite::connect(&root.sqlite_path()?, profile, true, false)?;
         sqlite::validate_schema(&connection)?;
-        check_header(&connection, &header)?;
+        check_header(&connection, &header, profile)?;
         launch::reject_unfinished(&connection, profile)?;
         retention_state::reject_pending(&connection, profile)?;
         // A completed mapped admission can require the complete native prefix
@@ -1970,7 +1988,7 @@ impl<'a> Snapshot<'a> {
         let mut connection = sqlite::connect(&root.sqlite_path()?, profile, false, false)?;
         sqlite::validate_schema(&connection)?;
         let tx = connection.transaction().map_err(db_error)?;
-        check_header(&tx, &header)?;
+        check_header(&tx, &header, profile)?;
         let cut = tx
             .query_row(
                 "SELECT last_sequence FROM workspace_header WHERE singleton=1",

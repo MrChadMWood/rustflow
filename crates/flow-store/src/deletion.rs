@@ -275,7 +275,7 @@ impl<'p> BlobDeletion<'p> {
         root.validate_database_files()?;
         let connection = Box::new(sqlite::connect(&root.sqlite_path()?, p, true, false)?);
         sqlite::validate_schema(&connection)?;
-        check_header(&connection, &header)?;
+        check_header(&connection, &header, p)?;
         let operation = read_operation::Operation::begin_at_root(&connection, p, &root, started)?;
         let result = (|| {
             retention_state::require(&connection, p)?;

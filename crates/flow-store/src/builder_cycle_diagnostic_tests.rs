@@ -96,7 +96,7 @@ fn original_writer<'p>(path: &std::path::Path, p: &'p OperationalProfile) -> Sto
     let guard = ContentGuard::shared(&root, false).unwrap();
     let connection = sqlite::connect(&root.sqlite_path().unwrap(), p, true, false).unwrap();
     sqlite::validate_schema(&connection).unwrap();
-    check_header(&connection, &header(&root, p).unwrap().unwrap()).unwrap();
+    check_header(&connection, &header(&root, p).unwrap().unwrap(), p).unwrap();
     let current = stamp(&connection).unwrap();
     Store {
         connection,

@@ -240,7 +240,7 @@ impl Store<'_> {
         root.validate_database_files()?;
         let mut c = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
         sqlite::validate_schema(&c)?;
-        check_header(&c, &header)?;
+        check_header(&c, &header, p)?;
         let operation =
             read_operation::Operation::begin_at_root(&c, p, &root, std::time::Instant::now())?;
         let result = recover(&root, &owner, &guard, &mut c, p, command);

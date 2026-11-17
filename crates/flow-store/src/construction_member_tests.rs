@@ -18,7 +18,7 @@ fn construction_definition_identity_cold_and_memo_fallback() {
     let descriptor = header(&root, &p).unwrap().unwrap();
     let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&c).unwrap();
-    check_header(&c, &descriptor).unwrap();
+    check_header(&c, &descriptor, &p).unwrap();
     let id: String = c.query_row("SELECT intent_id FROM constructions WHERE state='COMMITTED' ORDER BY last_sequence LIMIT 1", [], |row| row.get(0)).unwrap();
     let op = read_operation::Operation::begin_at_root(&c, &p, &root, Instant::now()).unwrap();
     let mut positive = None;

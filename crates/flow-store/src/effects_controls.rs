@@ -49,7 +49,7 @@ fn actual_effect_observation_transaction_faults_and_stale_owner() {
     let header = header(&root, &p).unwrap().unwrap();
     let mut connection = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&connection).unwrap();
-    check_header(&connection, &header).unwrap();
+    check_header(&connection, &header, &p).unwrap();
     let prior = stamp(&connection).unwrap();
     let current = acquire_generation(&root, &owner, &mut connection, &p).unwrap();
     let mut store = Store {

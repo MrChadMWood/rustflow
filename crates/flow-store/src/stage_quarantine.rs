@@ -450,7 +450,7 @@ pub fn prepare_stage_quarantine<'p>(
     root.validate_database_files()?;
     let mut connection = sqlite::connect(&root.sqlite_path()?, profile, true, false)?;
     sqlite::validate_schema(&connection)?;
-    check_header(&connection, &header)?;
+    check_header(&connection, &header, profile)?;
     let prior = load(&connection, profile, value)?;
     if let Some(body) = prior.as_ref().and_then(|p| p.terminal.as_ref()) {
         return Ok(PreparedStageQuarantine(Work::Replay(body.clone())));

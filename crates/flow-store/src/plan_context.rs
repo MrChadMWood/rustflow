@@ -260,7 +260,7 @@ impl Store<'_> {
         self.root.sqlite_path()?;
         sqlite::preflight_connection(&self.connection)?;
         sqlite::validate_schema(&self.connection)?;
-        check_header(&self.connection, &header)?;
+        check_header(&self.connection, &header, self.profile)?;
         let cut: i64 = self
             .connection
             .query_row(

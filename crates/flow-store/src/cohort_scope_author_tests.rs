@@ -49,7 +49,7 @@ fn historical_completion_bootstrap_requires_native_checked_historical_scope() {
         let descriptor = header(&root, &profile).unwrap().unwrap();
         let c = sqlite::connect(&root.sqlite_path().unwrap(), &profile, true, false).unwrap();
         sqlite::validate_schema(&c).unwrap();
-        check_header(&c, &descriptor).unwrap();
+        check_header(&c, &descriptor, &profile).unwrap();
         let workflows: Vec<String> = c
             .prepare("SELECT command_id FROM workflows ORDER BY intended_sequence")
             .unwrap()
@@ -1350,7 +1350,7 @@ fn foreign_projection_full_fallback_preserves_cross_row_error_priority() {
     let descriptor = header(&root, &p).unwrap().unwrap();
     let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&c).unwrap();
-    check_header(&c, &descriptor).unwrap();
+    check_header(&c, &descriptor, &p).unwrap();
     let ids: Vec<String> = c
         .prepare("SELECT command_id FROM workflows ORDER BY intended_sequence")
         .unwrap()
@@ -2276,7 +2276,7 @@ fn pure_completion_loan_reaches_fresh_foreign_raw_comparison() {
     let _content = ContentGuard::shared(&root, false).unwrap();
     let c = sqlite::connect(&root.sqlite_path().unwrap(), &p, true, false).unwrap();
     sqlite::validate_schema(&c).unwrap();
-    check_header(&c, &header(&root, &p).unwrap().unwrap()).unwrap();
+    check_header(&c, &header(&root, &p).unwrap().unwrap(), &p).unwrap();
     let workflows = c
         .prepare("SELECT command_id FROM workflows ORDER BY intended_sequence")
         .unwrap()
