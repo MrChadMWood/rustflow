@@ -14,6 +14,7 @@ pub mod storage_format;
 mod workspace;
 #[cfg(target_os = "linux")]
 pub use workspace::{
+    ArchiveWorkflow, ArchivePayloadReader,
     AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, CommittedPermit,
     CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
     ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
