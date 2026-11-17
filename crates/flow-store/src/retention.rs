@@ -219,7 +219,20 @@ fn result_closure(
             let file = root
                 .open_file(&artifacts::object_name(digest)?, false, false)?
                 .ok_or(Error("CONTENT_ROOT_UNAVAILABLE"))?;
-            if retention_state::FileIdentity::observe(&file)? != state.file {
+            let observed = retention_state::FileIdentity::observe(&file)?;
+            if root.database_file_size("historical.sqlite")?.is_some() {
+                // A copied inactive payload has a new inode. The historical
+                // opener verifies manifest bytes before this inventory, then
+                // binds every native digest/length to that same manifest before
+                // exposing a Snapshot or publishing a restore. Original file
+                // identity remains testimony, not the copy's installation stamp.
+                // Recheck the inactive layout: a live metadata pair cannot use
+                // this representation, even if a historical file is substituted.
+                root.historical_sqlite_path()?;
+                if observed.bytes != state.file.bytes {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+            } else if observed != state.file {
                 return Err(Error("ARTIFACT_INSTALL_REPLACED"));
             }
             retain(
