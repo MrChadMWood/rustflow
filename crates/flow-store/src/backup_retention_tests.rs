@@ -109,8 +109,23 @@ fn backup_retention_populated_pin_delete_tombstone_reinstall() {
 
 #[test]
 fn backup_retention_real_deletion_guard_and_final_cut_restart() {
-    let p = profile();
-    let source = fresh(&p, true);
+    // The default lifecycle fixture and the real prepared-identity consumer use
+    // this same race. The optional case is test-only and selects an already
+    // natively constructed, owned fixture; no SQL positive or new product API.
+    let case = std::env::var_os("RF_IDENTITY_BACKUP_GUARD_CASE").map(|path| {
+        serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
+    });
+    let p = case.as_ref().map_or_else(profile, |case| {
+        flow_model::profile::parse(
+            &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),
+            true,
+        )
+        .unwrap()
+    });
+    let source = case.as_ref().map_or_else(
+        || fresh(&p, true),
+        |case| PathBuf::from(case["workspace"].as_str().unwrap()),
+    );
     let digest = install(&source, &p, b"GC candidate at online cut");
     let plan = preview(&source, &p, &digest);
     let before = image(&source, &p);
@@ -145,9 +160,19 @@ fn backup_retention_real_deletion_guard_and_final_cut_restart() {
     work.finish().unwrap();
     let restored = destination(&source, "race-restore");
     restore::restore(&bundle, &restored, &p).unwrap();
-    for id in [digest, added.unwrap()] {
+    let added = added.unwrap();
+    for id in [&digest, &added] {
         let bytes = std::fs::read(restored.join(artifacts::object_name(&id).unwrap())).unwrap();
-        assert_eq!(identity::blob_digest(&bytes), id);
+        assert_eq!(&identity::blob_digest(&bytes), id);
+    }
+    if case.is_some() {
+        println!(
+            "IDENTITY_BACKUP_GUARD {}",
+            object!({"workspace":source,"bundle":bundle,"restored":restored,
+                "before_cut_digest":digest,"after_restart_digest":added,
+                "deletion_before_intent":"GC_BUSY","copied_cut_restart":restarted,
+                "deleted_on_original_after_seal":true,"both_restored_payloads_verified":true})
+        );
     }
 }
 
