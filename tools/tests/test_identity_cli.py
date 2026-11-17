@@ -56,6 +56,8 @@ class NativeIdentity(unittest.TestCase):
         vectors = json.loads((ROOT / 'docs/baseline/examples/identity-vectors.json').read_text())['vectors']
         for vector in vectors:
             with self.subTest(vector=vector['name']):
+                self.assertEqual(reference.canonical(vector['input']).hex(), vector['canonical_utf8_hex'])
+                self.assertEqual(reference.content_id(vector['domain'], vector['input']), vector['content_id'])
                 request = {'domain': vector['domain'], 'payload': vector['input']}
                 result = self.call('identity', json.dumps(request, ensure_ascii=False).encode())
                 self.assertEqual(result.returncode, 0, result.stderr)
