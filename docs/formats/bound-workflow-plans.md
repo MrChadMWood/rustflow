@@ -117,7 +117,9 @@ The default manifest does not require this capability; fresh explicit opt-in als
 requires retention/deletion. Prior readers refuse the unknown required capability
 before writer admission, while ordinary new/default stores remain readable. There
 is no in-place header upgrade. The separate saved-plan receipt schemas use the
-current authenticated central records schema without changing its JSON meaning.
+current authenticated central records schema for the common Plan without changing
+its JSON meaning. The new readiness-policy payload has its own exact grammar in
+the saved-plan receipt schema; it is not an existing central policy variant.
 Ordinary command namespace checks authenticate the immutable native capability
 boundary: default stores cannot create saved reservations. Opted-in stores still
 authenticate every saved fact/receipt/projection witness. This avoids rescanning
