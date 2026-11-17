@@ -91,6 +91,7 @@ pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) ->
     if unsupported {
         return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
     }
+    let mut deletion_history = false;
     retention::visit_ids(
         c,
         p,
@@ -100,7 +101,9 @@ pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) ->
             require(c, p)?;
             // Authenticate selected fact/projection before interpreting absence.
             blob(c, p, id, cut)?.ok_or(Error("CORRUPT_STORE"))?;
-            let mut statement = c.prepare("SELECT sequence FROM facts WHERE kind='RETENTION_BLOB_STATE' AND entity_id=?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3").map_err(db_error)?;
+            // A later reinstall must not hide orphan superseded projections.
+            // Visit each version from either side, under the existing SQL meter.
+            let mut statement = c.prepare("SELECT sequence FROM (SELECT sequence FROM facts WHERE kind='RETENTION_BLOB_STATE' AND entity_id=?1 AND sequence<=?2 UNION SELECT valid_from AS sequence FROM read_projection_versions WHERE projection_name='retention-v1' AND projection_version='RETENTION_BLOB_STATE' AND entity_key=?1 AND valid_from<=?2) ORDER BY sequence LIMIT ?3").map_err(db_error)?;
             let cap = i64::try_from(p.query_rows)
                 .map_err(|_| Error("RESOURCE_LIMIT"))?
                 .checked_add(1)
@@ -112,15 +115,31 @@ pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) ->
                 if count > p.query_rows {
                     return Err(Error("RESOURCE_LIMIT"));
                 }
-                let state =
-                    blob(c, p, id, row.get(0).map_err(db_error)?)?.ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::step(c, std::mem::size_of::<i64>())?;
+                let sequence: i64 = row.get(0).map_err(db_error)?;
+                // load/blob selects the latest fact at a cut. Independently
+                // require this exact version, never an earlier valid pair.
+                let exact: bool = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence=?1 AND kind=?2 AND entity_id=?3)",
+                    params![sequence, BLOB, id], |r| r.get(0),
+                ).map_err(db_error)?;
+                if !exact {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+                let state = blob(c, p, id, sequence)?.ok_or(Error("CORRUPT_STORE"))?;
                 if state.availability != BlobAvailability::AvailableVerified {
-                    return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+                    deletion_history = true;
                 }
             }
             Ok(())
         },
-    )
+    )?;
+    // Authenticate the complete bounded inventory before classifying known
+    // history: an intact earlier deletion cannot mask a later orphan version.
+    if deletion_history {
+        return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
+    }
+    Ok(())
 }
 
 /// Read the selected immutable fact and independently require exactly its index

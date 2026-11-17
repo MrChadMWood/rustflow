@@ -18,6 +18,12 @@ cut (including after reinstallation), or unknown retention meanings. This
 conservative workspace-level restriction also applies when payloads are omitted;
 it never strips loss history or rewrites producer observations. Independent
 fact/projection inventory is checked under the existing finite read operation.
+Every historical version at or before the saved cut is discovered from both
+facts and projection start sequences, including superseded installations and
+deletions. Each requires its exact fact kind/entity/sequence and native matching
+projection body/interval; an earlier valid pair cannot substitute. Missing
+versions are `CORRUPT_STORE` before known deletion history is classified as
+unsupported. Versions after the saved cut do not change that cut's inventory.
 
 One finite invocation confirms one selected digest. Preview holds the shared
 content guard, validates the retained roots at its metadata cut, reports reasons

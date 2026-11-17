@@ -2,6 +2,123 @@
 use super::*;
 
 #[test]
+fn retention_archive_history_versions_native_control() {
+    let Ok(input) = std::env::var("RF_RETENTION_HISTORY_CASE") else {
+        return;
+    };
+    let case: Value = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+    let path = PathBuf::from(case["workspace"].as_str().unwrap());
+    let p = flow_model::profile::parse(
+        &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let bytes = b"a1-unrelated-unreachable-blob";
+    let digest = identity::blob_digest(bytes);
+    let mode = case["mode"].as_str().unwrap();
+    if mode == "install" {
+        assert_eq!(install(&path, &p, bytes), digest);
+        println!("HISTORY_INSTALL {digest}");
+        return;
+    }
+    if mode == "delete-reinstall" {
+        let plan = preview(&path, &p, &digest);
+        assert!(plan.protected_by.is_empty());
+        let deletion = BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).unwrap();
+        deletion.unlink().unwrap();
+        deletion.finish().unwrap();
+        assert_eq!(install(&path, &p, bytes), digest);
+        println!("HISTORY_NATIVE deleting erased reinstalled {digest}");
+        return;
+    }
+    let workflow = case["workflow"].as_str().unwrap();
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    if mode == "future" {
+        let archive = snapshot.archive_workflow(workflow, true, true).unwrap();
+        let original = archive.view().clone();
+        assert_eq!(install(&path, &p, bytes), digest);
+        let pin = snapshot
+            .retention_pin_preview(&RetentionRoot::Blob(digest), RetentionPinAction::Pin)
+            .unwrap();
+        Store::set_retention_pin(&path, &p, &pin, RetentionPinAction::Pin, &pin.confirmation)
+            .unwrap();
+        for include in [true, false] {
+            let saved = snapshot
+                .archive_workflow(workflow, include, include)
+                .unwrap();
+            if include {
+                assert_eq!(saved.view(), &original);
+            }
+            for index in 0..saved.payload_count() {
+                let (_, expected, count, mut reader) = saved.payload(index).unwrap();
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes.len() as u64, count);
+                assert_eq!(identity::blob_digest(&bytes), expected);
+            }
+            saved.ensure_live().unwrap();
+        }
+        println!("HISTORY_FUTURE saved cut include/omit and guarded payload bytes PASS");
+        return;
+    }
+    let before = task_proposals::controls::image(&snapshot.connection);
+    if mode == "meter" {
+        for include in [true, false] {
+            let operation = snapshot.read_operation().unwrap();
+            retention_state::archive_scope(&snapshot.connection, &p, snapshot.cut).unwrap();
+            let remaining = read_operation::remaining_work(&snapshot.connection);
+            read_operation::step(&snapshot.connection, remaining).unwrap();
+            let result = snapshot
+                .archive_workflow(workflow, include, include)
+                .map(|_| ());
+            assert_eq!(
+                operation.finish(&snapshot.connection, result),
+                Err(Error("RESOURCE_LIMIT"))
+            );
+        }
+        assert_eq!(
+            task_proposals::controls::image(&snapshot.connection),
+            before
+        );
+        println!("HISTORY_METER public RESOURCE_LIMIT inherited without renewal; tables unchanged");
+        return;
+    }
+    assert_eq!(mode, "check");
+    let expected = case["expected"].as_str().unwrap();
+    let operation = snapshot.read_operation().unwrap();
+    let result = operation.finish(
+        &snapshot.connection,
+        retention_state::archive_scope(&snapshot.connection, &p, snapshot.cut),
+    );
+    assert_eq!(
+        result.as_ref().map_err(|e| e.0),
+        if expected == "PASS" {
+            Ok(&())
+        } else {
+            Err(expected)
+        }
+    );
+    for include in [true, false] {
+        let result = snapshot
+            .archive_workflow(workflow, include, include)
+            .map(|_| ());
+        assert_eq!(
+            result.as_ref().map_err(|e| e.0),
+            if expected == "PASS" {
+                Ok(&())
+            } else {
+                Err(expected)
+            }
+        );
+    }
+    assert_eq!(
+        task_proposals::controls::image(&snapshot.connection),
+        before
+    );
+    println!("HISTORY_CHECK direct and public native include/omit {expected}; tables unchanged");
+}
+
+#[test]
 fn retention_composed_capture_and_archive() {
     let Ok(input) = std::env::var("RF_RETENTION_COMPOSITION_CASE") else {
         return;
