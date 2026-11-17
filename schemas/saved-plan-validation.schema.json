@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:development:saved-plan-validation:1",
+  "title": "Native SAVED_PLAN_VALIDATED receipt (development)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["intent_id", "workflow_id", "construction_id", "validation_construction_id", "request_digest", "incarnation", "profile_id", "owner_generation", "committed_sequence"],
+  "properties": {
+    "intent_id": {"$ref": "#/$defs/command"},
+    "workflow_id": {"$ref": "#/$defs/command"},
+    "construction_id": {"$ref": "#/$defs/command"},
+    "validation_construction_id": {"$ref": "#/$defs/command"},
+    "request_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "incarnation": {"type": "string", "pattern": "^incarnation:r128:[0-9a-f]{32}$"},
+    "profile_id": {"type": "string", "pattern": "^profile:sha256:[0-9a-f]{64}$"},
+    "owner_generation": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "committed_sequence": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+  },
+  "$defs": {
+    "command": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"}
+  }
+}

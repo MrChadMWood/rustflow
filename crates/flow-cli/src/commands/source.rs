@@ -89,7 +89,10 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             );
         } else if flag == "--prepared-project" && operation != "inspect" && !prepared_project {
             prepared_project = true;
-        } else if flag == "--trusted-python-results" && operation == "run" && !trusted_results {
+        } else if flag == "--trusted-python-results"
+            && matches!(operation, "run" | "plan")
+            && !trusted_results
+        {
             trusted_results = true;
         } else if flag == "--partition-space" && operation == "run" && partition_space.is_none() {
             partition_space = Some(
@@ -162,7 +165,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             && !reuse_eligible
         {
             reuse_eligible = true;
-        } else if flag == "--secret-env" && operation == "run" {
+        } else if flag == "--secret-env" && matches!(operation, "run" | "plan") {
             let mut next = || {
                 args.next()
                     .and_then(|s| s.to_str())
@@ -332,14 +335,16 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         let header = snapshot.summary()?;
         let source = std::path::absolute(source.ok_or(Error("INVALID_ARGUMENTS"))?)
             .map_err(|_| Error("INVALID_ARGUMENTS"))?;
-        let cwd = std::path::absolute(
-            cwd.unwrap_or(
-                source
-                    .parent()
-                    .ok_or(Error("INVALID_ARGUMENTS"))?
-                    .to_path_buf(),
-            ),
-        )
+        let cwd = std::path::absolute(cwd.unwrap_or(if operation == "plan" {
+            // Bind a durable execution directory at review time. Application
+            // never falls back to a different directory when source is gone.
+            workspace.clone()
+        } else {
+            source
+                .parent()
+                .ok_or(Error("INVALID_ARGUMENTS"))?
+                .to_path_buf()
+        }))
         .map_err(|_| Error("INVALID_ARGUMENTS"))?;
         let interpreter = std::path::absolute(interpreter.ok_or(Error("INTERPRETER_REQUIRED"))?)
             .map_err(|_| Error("INVALID_ARGUMENTS"))?;
@@ -355,6 +360,9 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         });
         let mut command = json!({"schema_version":1,"command_id":intent,"workspace":header["workspace_id"],"operation":if operation=="run"{"run_source"}else{"compile_source"},
             "arguments":{"source":source.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,"interpreter":interpreter.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,"cwd":cwd.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,"trust_project":true},"profile_id":profile.profile_id,"trust_grants":[],"expected_incarnation":header["incarnation"]});
+        if operation == "plan" {
+            command["arguments"]["plan_preparation"] = "BOUND_PLAN_V1".into();
+        }
         if let Some(policy) = invocation_policy {
             command["arguments"]["invocation_policy"] = policy;
         }
@@ -407,6 +415,23 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
                 diagnostics.as_mut(),
                 retained.as_mut(),
             );
+            let result = result.and_then(|compiled| {
+                if operation == "plan" && compiled.get("validation_error").is_none() {
+                    // Retain the same native owner/invocation clock from capture
+                    // through binding; preview does not acquire a new allowance.
+                    flow_runtime::saved_plan::prepare(
+                        &mut store,
+                        &profile,
+                        &compiled,
+                        plan_intent.as_deref().ok_or(Error("INVALID_INTENT"))?,
+                        save_intent.as_deref().ok_or(Error("INVALID_INTENT"))?,
+                        targets.as_ref(),
+                        reuse_eligible,
+                    )
+                } else {
+                    Ok(compiled)
+                }
+            });
             // Native workers have shut down on both success and error. Release
             // writer authority before ordinary external output/backpressure.
             drop(store);
@@ -424,7 +449,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     } else {
         data
     };
-    if operation == "plan" && data.get("validation_error").is_none() {
+    if operation == "plan" && data.get("validation_error").is_none() && data.get("plan").is_none() {
         let mut store = flow_store::Store::open(&workspace, &profile)?;
         let data = flow_runtime::saved_plan::prepare(
             &mut store,

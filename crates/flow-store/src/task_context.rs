@@ -389,7 +389,7 @@ impl Store<'_> {
         {
             return Err(Error("UNSUPPORTED_TASK_CONTEXT"));
         }
-        blueprints::require_current(&outcome, &self.stamp, profile)?;
+        blueprints::require_current_at(&self.connection, &outcome, &self.stamp, profile)?;
         let environment = context_records::read(
             &self.connection,
             profile,

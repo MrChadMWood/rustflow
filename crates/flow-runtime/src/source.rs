@@ -137,6 +137,7 @@ pub fn execute_with_completed_task_retention<'p>(
         diagnostics,
         retained,
         &[],
+        None,
     )
 }
 
@@ -158,7 +159,31 @@ pub fn execute_with_effects<'p>(
         return Err(Error("INVALID_COMMAND_INTENT"));
     }
     execute_with_enrollments(
-        store, profile, command, executable, grants, None, None, effects,
+        store, profile, command, executable, grants, None, None, effects, None,
+    )
+}
+
+pub(crate) fn execute_retained_validation<'p>(
+    store: &mut Store<'p>,
+    profile: &'p OperationalProfile,
+    command: &Value,
+    executable: &Path,
+    grants: crate::secrets::EnvironmentGrants,
+    captured: CapturedSource,
+) -> Result<Value, Error> {
+    if command["operation"] != "compile_source" {
+        return Err(Error("INVALID_COMMAND_INTENT"));
+    }
+    execute_with_enrollments(
+        store,
+        profile,
+        command,
+        executable,
+        grants,
+        None,
+        None,
+        &[],
+        Some(captured),
     )
 }
 
@@ -171,6 +196,7 @@ fn execute_with_enrollments<'p>(
     mut diagnostics: Option<&mut TaskLogCapture>,
     mut retained: Option<&mut CompletedTaskLogCapture>,
     effects: &[(String, flow_model::effects::EffectRequest)],
+    retained_source: Option<CapturedSource>,
 ) -> Result<Value, Error> {
     if flow_model::result_reporting::ResultReporting::parse(
         command["arguments"].get("result_reporting"),
@@ -214,13 +240,20 @@ fn execute_with_enrollments<'p>(
         return Err(Error("UNSUPPORTED_INPUT"));
     }
     let source_policy = capture_policy::record(profile)?;
-    let captured = capture(
-        path("source")?,
-        source_policy["record_id"]
-            .as_str()
-            .ok_or(Error("INVALID_RECORD"))?,
-        profile,
-    )?;
+    let captured = if let Some(captured) = retained_source {
+        if captured.record()["payload"]["capture_policy_id"] != source_policy["record_id"] {
+            return Err(Error("STALE_PLAN"));
+        }
+        captured
+    } else {
+        capture(
+            path("source")?,
+            source_policy["record_id"]
+                .as_str()
+                .ok_or(Error("INVALID_RECORD"))?,
+            profile,
+        )?
+    };
     let source_id = captured.record()["record_id"]
         .as_str()
         .ok_or(Error("INVALID_RECORD"))?

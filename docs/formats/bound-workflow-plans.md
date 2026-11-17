@@ -31,6 +31,26 @@ commit; a changed accepted event (including ABA), scope or actions refuses with
 `STALE_PLAN`. Different payload for a reserved workflow/save intent refuses.
 Completed application replays its original native outcome.
 
+Plan preparation uses the capability-gated SOURCE argument
+`plan_preparation = "BOUND_PLAN_V1"`. This permits binding grant metadata and
+the explicit result-reporting policy during compilation; private credential bytes
+remain apply-time inputs. Ordinary compilation retains its existing grammar.
+
+Custom blueprint validation is repeated through the ordinary SOURCE pipeline
+over retained captured bytes under the applying owner. `SAVED_PLAN_VALIDATED`
+records the validation intent, workflow, original and fresh construction IDs,
+request digest, incarnation, profile, owner generation and committed sequence.
+Its `validate_saved_plan` receipt binds the workflow and fresh construction.
+Native readers authenticate both constructions. Subject comparison permits only
+approval-dependent blueprint evidence references to differ; it does not replace
+the saved Definition or Plan. Native current-owner success and failure journeys
+are recorded in the delivery packet; independent review remains required.
+
+In particular, `implementation.source_identity` and
+`dependency_contract.code_ids` remain exact. Frontend identity conformance belongs
+to LF-T013/Q11; this format neither normalizes those fields nor asserts semantic
+cache equivalence between Python and YAML.
+
 Retention's typed owning visitor authenticates saved facts and holds their
 accepted baseline and whole-group reuse origins through existing native root
 closure proofs. There is no TTL-based release. Captured source/metadata are
@@ -41,5 +61,36 @@ this record as arbitrary user JSON.
 
 Remaining engineering/verification obligations are recorded in
 `ownlogs/management-20261111/bound-plan-apply01/WORK.md`. In particular this document
-does not assert that fresh validator authorization, crash continuation, complete
-root-admission or the full bound-field mutation matrix has passed.
+does not assert arbitrary crash continuation, complete root-admission qualification
+or the full task-level bound-field mutation matrix has passed.
+
+## Candidate use and recovery
+
+Use the prepared interpreter and an explicitly selected candidate profile on
+each command. Initialize a fresh workspace with `flow init --bound-plans`, then
+`flow plan SOURCE --interpreter PYTHON --trust-project --plan-intent COMMAND_ID
+--save-intent SAVE_ID`. Inspect with `flow plan-inspect COMMAND_ID`; apply with
+`flow apply COMMAND_ID --interpreter PYTHON --trust-project`. All commands also
+take `--workspace DIR --profile PROFILE --candidate-profile --json`.
+Prepared YAML/blueprint input additionally uses `--prepared-project` at planning.
+The native saved bytes, rather than the original project path, are applied.
+
+Credentialed work binds the same `--secret-env REFERENCE SCOPE ENVIRONMENT_NAME`
+and explicit `--trusted-python-results` selection at plan and apply. The secret
+need only exist for execution. A mismatched grant or result policy refuses.
+Plan compilation may run trusted construction/custom-validator code; it does not
+dispatch workflow tasks. Inspection runs neither.
+
+After a committed terminal outcome, reapply returns that original outcome.
+After owner loss with an outstanding native workflow intent, reapply refuses
+`WORKFLOW_RECOVERY_REQUIRED`; preserve the workspace and use the existing native
+workflow recovery gates. It does not silently restart tasks, reset UNKNOWN work,
+or promise arbitrary continuation. Native pending deletion refuses
+`DELETION_PENDING` until explicit maintenance recovery. An accepted-event change,
+including same-root/same-policy ABA, requires a separately reviewed new plan.
+
+Current whole-group reuse supports eligible pure JSON groups. Managed-file
+execution is exercised, but file-group reuse is not enabled by this feature.
+Saved plans have no implicit TTL/unpin operation. Their accepted-event/reuse roots
+remain native retention inputs. No backup inventory or restore activation is
+introduced here; those consumers must independently adopt the new required contract.

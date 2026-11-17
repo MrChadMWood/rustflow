@@ -3106,6 +3106,50 @@ pub(super) fn verified_terminal_sequence(
     .map_err(db_error)
 }
 impl Store<'_> {
+    /// Preflight before separately authorized fresh blueprint validation. This
+    /// does not accept historical validator PASS as current execution authority.
+    pub fn review_saved_plan_before_validation(
+        &self,
+        command: &Value,
+        run: &str,
+        commands: &Value,
+    ) -> Result<(), Error> {
+        let operation =
+            read_operation::Operation::begin(&self.connection, self.profile, self.owner_started)?;
+        let result = (|| {
+            self.artifact_owner()?;
+            saved_plans::require(&self.connection, self.profile)?;
+            if command["arguments"]["saved_plan"] != "EXPLICIT_APPLY_V1" {
+                return Err(Error("INVALID_WORKFLOW_REQUEST"));
+            }
+            let prepared = IntentionPreparation {
+                root: &self.root,
+                connection: &self.connection,
+                profile: self.profile,
+                stamp: self.stamp.clone(),
+                birth: None,
+                saving_plan: true,
+            }
+            .prepare(command, run, commands)?;
+            let cut = publication::cut(&self.connection)?;
+            saved_plans::match_prepared(
+                &self.connection,
+                self.profile,
+                command,
+                &prepared.body["records"]["plan"],
+                cut,
+            )?;
+            retention::validate_saved_plan_roots(
+                &operation,
+                &self.connection,
+                self.profile,
+                cut,
+                &prepared.body["records"]["plan"],
+            )
+        })();
+        operation.finish(&self.connection, result)
+    }
+
     /// Save the common planner's exact workflow plan without scheduling tasks.
     /// The completed construction and current owner remain independently checked.
     pub fn save_workflow_plan(
@@ -3115,11 +3159,8 @@ impl Store<'_> {
         run: &str,
         commands: &Value,
     ) -> Result<Value, Error> {
-        let operation = read_operation::Operation::begin(
-            &self.connection,
-            self.profile,
-            std::time::Instant::now(),
-        )?;
+        let operation =
+            read_operation::Operation::begin(&self.connection, self.profile, self.owner_started)?;
         let result = (|| {
             self.artifact_owner()?;
             saved_plans::require(&self.connection, self.profile)?;
@@ -3467,7 +3508,12 @@ impl<'a> IntentionPreparation<'_, 'a> {
         }
         let constructed = construction;
         if !self.saving_plan && command["arguments"].get("saved_plan").is_some() {
-            blueprints::require_current(&constructed, &self.stamp, self.profile)?;
+            blueprints::require_current_at(
+                self.connection,
+                &constructed,
+                &self.stamp,
+                self.profile,
+            )?;
         }
         let partition = partition_domains::resolve(
             self.connection,

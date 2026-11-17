@@ -25,6 +25,8 @@ mod retention_state;
 mod retention;
 #[path = "saved_plans.rs"]
 mod saved_plans;
+#[path = "saved_plan_validation.rs"]
+mod saved_plan_validation;
 pub use retention::{RetentionPinAction, RetentionPinPreview, RetentionRoot};
 #[path = "deletion.rs"]
 mod deletion;
@@ -393,6 +395,7 @@ impl ReceiptOperation {
             "commit_construction" => Self::Construction,
             "admit_task" => Self::Fields(runtime_admissions::FIELDS),
             "save_workflow_plan" => Self::Fields(saved_plans::FIELDS),
+            "validate_saved_plan" => Self::Fields(saved_plan_validation::FIELDS),
             "decide_workflow_branch" => Self::Fields(workflow_branches::DECISION_FIELDS),
             "skip_workflow_branch_task" => Self::Fields(workflow_branches::SKIP_FIELDS),
             "approve_trusted_compile" => Self::Fields(&[
