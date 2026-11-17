@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const DECIDE: &str = "decide_workflow_branch";
 const SKIP: &str = "skip_workflow_branch_task";
 const DECIDED: &str = "WORKFLOW_BRANCH_DECIDED";
-const SKIPPED: &str = "WORKFLOW_BRANCH_TASK_SKIPPED";
+pub(super) const SKIPPED: &str = "WORKFLOW_BRANCH_TASK_SKIPPED";
 pub(super) const DECISION_FIELDS: &[&str] = &[
     "workflow_id",
     "selector",
@@ -241,7 +241,15 @@ fn read_decision(
     {
         return Err(Error("CORRUPT_STORE"));
     }
-    let valid: bool = c.query_row("SELECT ?1<=h.last_sequence AND (w.terminal_sequence IS NULL OR ?1<w.terminal_sequence) FROM workflows w JOIN workspace_header h ON h.singleton=1 WHERE w.command_id=?2", params![sequence,initial["command"]["command_id"].as_str()], |r| r.get(0)).map_err(db_error)?;
+    let last = sequence
+        .checked_add(
+            body["skipped"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .len() as i64,
+        )
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    let valid: bool = c.query_row("SELECT ?1<=h.last_sequence AND (w.terminal_sequence IS NULL OR ?1<w.terminal_sequence) FROM workflows w JOIN workspace_header h ON h.singleton=1 WHERE w.command_id=?2", params![last,initial["command"]["command_id"].as_str()], |r| r.get(0)).map_err(db_error)?;
     if !valid {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -281,6 +289,14 @@ pub(super) fn decisions(
 ) -> Result<BTreeMap<String, Value>, Error> {
     let mut result = BTreeMap::new();
     let definition = &initial["construction"]["definition"];
+    if !definition["payload"]["tasks"]
+        .as_array()
+        .ok_or(Error("CORRUPT_STORE"))?
+        .iter()
+        .any(|task| !task["branch_contract_id"].is_null())
+    {
+        return Ok(result);
+    }
     for task in definition["payload"]["tasks"]
         .as_array()
         .ok_or(Error("CORRUPT_STORE"))?
@@ -390,6 +406,10 @@ pub(super) fn classifications(
 }
 
 impl Store<'_> {
+    /// Passive, source-free explanations for committed selector decisions.
+    pub fn workflow_branch_decisions(&self, workflow: &str) -> Result<Value, Error> {
+        inspect_decisions(&self.connection, self.profile, &self.root, workflow)
+    }
     /// Reconcile completed selectors without executing Python or renewing an
     /// invocation. One complete decision and all skips commit in one transaction.
     pub fn resolve_workflow_branches(&mut self, workflow: &str) -> Result<(), Error> {
@@ -550,5 +570,26 @@ impl Store<'_> {
             tx.commit().map_err(db_error)?;
         }
         Ok(())
+    }
+}
+
+fn inspect_decisions(
+    c: &Connection,
+    p: &OperationalProfile,
+    root: &Root,
+    workflow: &str,
+) -> Result<Value, Error> {
+    let operation = read_operation::Operation::begin(c, p, std::time::Instant::now())?;
+    let result = (|| {
+        read_operation::bind_root(c, p, root)?;
+        let initial = workflows::initial(c, p, workflow)?.ok_or(Error("WORKFLOW_NOT_FOUND"))?;
+        serde_json::to_value(decisions(c, p, &initial)?).map_err(|_| Error("CORRUPT_STORE"))
+    })();
+    operation.finish(c, result)
+}
+
+impl Snapshot<'_> {
+    pub fn workflow_branch_decisions(&self, workflow: &str) -> Result<Value, Error> {
+        inspect_decisions(&self.connection, self.profile, &self._root, workflow)
     }
 }

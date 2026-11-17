@@ -909,6 +909,17 @@ def _trigger_rule(value):
     return value
 
 
+def _branch_contract(declaration):
+    _require(type(declaration.branch) is bool)
+    _require(not declaration.branch or (
+        "result" in declaration.outputs and declaration.outputs["result"].codec == "json"
+    ))
+    return (
+        "contract:sha256:aa5321909f6d1e9aa8d1bfe43c28dadf4583f97d0ffb30ebc839d083618e1af3"
+        if declaration.branch else None
+    )
+
+
 class Task:
     provider: dict[str, str]
     asset_keys: "types.MappingProxyType[str, AssetKey]"
@@ -1946,6 +1957,7 @@ class DAG:
 
     def _call(self, declaration, arguments):
         _trigger_rule(declaration.trigger_rule)
+        _branch_contract(declaration)
         _require(len(self._calls) < self._budget.nodes, _LIMIT)
         key, occurrence, path = self._proposed_path(declaration, self._occurrences)
         _require(path not in self._paths and path not in self._asset_exports)
@@ -2226,10 +2238,7 @@ class DAG:
                     resources=requested_resources,
                     mapping_id=None,
                     partition_policy_id=None,
-                    branch_contract_id=(
-                        "contract:sha256:aa5321909f6d1e9aa8d1bfe43c28dadf4583f97d0ffb30ebc839d083618e1af3"
-                        if declaration.branch else None
-                    ),
+                    branch_contract_id=_branch_contract(declaration),
                     continuation_contract_id=None,
                     required_validator_ids=[],
                 )

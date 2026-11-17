@@ -116,7 +116,6 @@ INVALID = (
     "none_failed",
     "none_skipped",
     "all_skipped",
-    "none_failed_min_one_success",
     "all_success_or_skipped",
     "all_done_min_one_success ",
     "ALL_DONE_MIN_ONE_SUCCESS",

@@ -180,3 +180,71 @@ impl<'a> BranchGraph<'a> {
         Ok(skipped)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn closed_contract_identity_is_independently_reconstructed() {
+        let p = crate::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux.json"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::identity::content_id(
+                "contract",
+                &json!({"kind":"DIRECT_PATH_BRANCH_V1","output_name":"result"}),
+                p.limits
+            )
+            .unwrap(),
+            CONTRACT
+        );
+    }
+
+    #[test]
+    fn shared_descendant_and_outside_live_parent_survive_nested_exclusion() {
+        let edges = [
+            ("selector", "a"),
+            ("selector", "b"),
+            ("a", "join"),
+            ("b", "join"),
+            ("b", "exclusive"),
+            ("exclusive", "outside_join"),
+            ("other", "outside_join"),
+        ];
+        let definition =
+            json!({"payload":{"edges":edges.map(|(a,b)| json!({"from_task":a,"to_task":b}))}});
+        let graph = BranchGraph::new(&definition, &mut |_| Ok(())).unwrap();
+        assert_eq!(
+            graph
+                .skips("selector", &BTreeSet::from(["a"]), &mut |_| Ok(()))
+                .unwrap(),
+            BTreeSet::from(["b", "exclusive"])
+        );
+        assert_eq!(
+            graph
+                .skips("selector", &BTreeSet::new(), &mut |_| Ok(()))
+                .unwrap(),
+            BTreeSet::from(["a", "b", "exclusive", "join"])
+        );
+        assert_eq!(
+            graph.skips("selector", &BTreeSet::from(["join"]), &mut |_| Ok(())),
+            Err(Error("INVALID_BRANCH_SELECTION"))
+        );
+    }
+
+    #[test]
+    fn refusal_does_not_mutate_candidate_and_preserves_meter_cause() {
+        let selection =
+            json!({"tag":"list","items":[{"tag":"text","value":"a"},{"tag":"text","value":"b"}]});
+        let before = selection.clone();
+        assert_eq!(
+            choices(&selection, &mut |_| Err(Error("ARTIFACT_DEADLINE"))),
+            Err(Error("ARTIFACT_DEADLINE"))
+        );
+        assert_eq!(selection, before);
+    }
+}

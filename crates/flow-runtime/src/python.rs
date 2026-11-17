@@ -348,6 +348,16 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         )
     }
 
+    /// Commit completed ordinary selector decisions without dispatching work.
+    /// Useful at a finite controller checkpoint; the Store retains all authority.
+    pub fn resolve_branches(&mut self) -> Result<(), Error> {
+        self.store.resolve_workflow_branches(
+            self.command["command_id"]
+                .as_str()
+                .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?,
+        )
+    }
+
     fn step_inner(&mut self) -> Result<Option<Value>, Error> {
         let mut dispatched = false;
         loop {

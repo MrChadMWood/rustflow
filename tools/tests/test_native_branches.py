@@ -1,14 +1,19 @@
 """Native selector/skip authority; injected candidate capability, never activation."""
 import json
+import hashlib
+import os
+import subprocess
 import unittest
 
 from test_terminal_handlers import TerminalHandlers
 from store_fixtures import database
+from test_asset_authoring import AssetAuthoring
+from test_source_cli import SourceCli
 
 
 class NativeBranches(TerminalHandlers):
-    def construct_branch(self, selection="'left'", capability=True, data=False):
-        self.construct(source="""from pathlib import Path
+    def construct_branch(self, selection="'left'", capability=True, data=False, transform=lambda source: source):
+        self.construct(source=transform("""from pathlib import Path
 from flow_sdk import DAG, task
 def mark(name):
     with Path(TASK_MARKER).open('a') as stream:
@@ -35,12 +40,15 @@ with DAG('branches') as workflow:
     selector >> [a, b]
     j = join(BINDING)
     [a, b] >> j
-""".replace("SELECTION", selection).replace("ARGUMENT", "value" if data else "").replace("BINDING", "b" if data else ""))
+""".replace("SELECTION", selection).replace("ARGUMENT", "value" if data else "").replace("BINDING", "b" if data else "")))
         if capability:
-            self.enable_handlers()
-            header = json.loads((self.workspace / "format.json").read_bytes()[5:])
-            header["record_contracts"]["required_contracts"]["workflow-direct-path-branches"] = 1
-            self.write_handler_header(header)
+            self.enable_branches()
+
+    def enable_branches(self):
+        self.enable_handlers()
+        header = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        header["record_contracts"]["required_contracts"]["workflow-direct-path-branches"] = 1
+        self.write_handler_header(header)
 
     def assert_cold(self, outcome):
         before = self.task_marker.read_text()
@@ -138,9 +146,196 @@ with DAG('branches') as workflow:
         self.assertIn("CORRUPT_STORE", inspected.stdout + inspected.stderr)
         self.passed = True
 
+    def recovery_window(self, mode):
+        self.construct_branch()
+        self.declare_invocation_policy(recovery=True)
+        self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True)
+        process, observed = self.paused(mode)
+        expected = "WORKFLOW_FIRST_TASK_COMMITTED" if mode == "after-first-task" else "WORKFLOW_BRANCH_DECISION_COMMITTED"
+        self.assertEqual(observed["state"], expected)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            completion = connection.execute("SELECT body FROM task_completions").fetchone()[0]
+            initial = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
+            decisions = connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_BRANCH_DECIDED'").fetchone()[0]
+            self.assertEqual(decisions, int(mode == "after-branch-decision"))
+            self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions").fetchone()[0], 1)
+        process.kill()
+        process.communicate(timeout=5)
+        result = self.run_workflow("recover-execution")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["execution"], "SUCCEEDED")
+        self.assertEqual(outcome["run"]["record_id"], initial["records"]["run"]["record_id"])
+        self.assertEqual(outcome["execution_segment"]["segment_index"], "2")
+        self.assertEqual(self.task_marker.read_text(), "select\nleft\njoin\n")
+        with database(self.workspace / "metadata.sqlite") as connection:
+            self.assertEqual(connection.execute("SELECT body FROM task_completions ORDER BY committed_sequence LIMIT 1").fetchone()[0], completion)
+            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_BRANCH_DECIDED'").fetchone()[0], 1)
+        self.assert_cold(outcome)
+
+    def test_restart_between_selector_completion_and_decision(self):
+        self.recovery_window("after-first-task")
+
+    def test_restart_between_decision_and_dispatch(self):
+        self.recovery_window("after-branch-decision")
+
+    def yaml_journey(self, selection, expected):
+        self.enable_handlers()
+        header = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        header["record_contracts"]["required_contracts"]["workflow-direct-path-branches"] = 1
+        self.write_handler_header(header)
+        manifest, modules = AssetAuthoring.prepare_yaml(self, """schema_version: 1
+dag_id: branches
+producers:
+  select:
+    callable: tasks.select
+    branch: true
+  left:
+    callable: tasks.left
+    after: [select]
+  right:
+    callable: tasks.right
+    after: [select]
+  join:
+    callable: tasks.join
+    trigger_rule: none_failed_min_one_success
+    after: [left, right]
+""", {"tasks": """from flow_sdk import task
+@task
+def select(): return SELECTION
+@task
+def left(): return 1
+@task
+def right(): return 2
+@task
+def join(): return 3
+""".replace("SELECTION", selection)})
+        manifest.unlink()
+        for path in modules:
+            path.unlink()
+        result = subprocess.run(SourceCli.argv(self) + ["--prepared-project"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        envelope = json.loads(result.stdout)
+        outcome = envelope["data"]["workflow"]
+        self.assertEqual(outcome["execution"], "SUCCEEDED")
+        self.assertEqual(set(outcome["tasks"]), expected)
+        self.source.unlink()
+        cold = subprocess.run(SourceCli.argv(self, operation="inspect"), env={"PATH": "/nonexistent", "HOME": str(self.root)}, capture_output=True, text=True, timeout=20)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        self.assertEqual(json.loads(cold.stdout)["data"], envelope["data"])
+        self.passed = True
+
+    def test_yaml_one_selection_native_and_cold(self):
+        self.yaml_journey("'left'", {"select", "left", "join"})
+
+    def test_yaml_multiple_selection_native_and_cold(self):
+        self.yaml_journey("['left', 'right']", {"select", "left", "right", "join"})
+
+    def test_yaml_empty_selection_native_and_cold(self):
+        self.yaml_journey("[]", {"select"})
+
+    def test_optional_absence_is_not_null_or_empty(self):
+        self.construct_branch("ABSENT", transform=lambda source: source.replace("DAG, task", "DAG, task, ABSENT").replace("branch=True", "branch=True, optional=True"))
+        result = self.run_workflow()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BRANCH_OUTPUT_ABSENT", result.stdout + result.stderr)
+        self.assertEqual(self.task_marker.read_text(), "select\n")
+        self.passed = True
+
+    def test_selected_failure_is_not_hidden_by_successful_handler(self):
+        self.construct_branch(transform=lambda source: source.replace("return 1", "raise ValueError('production')").replace("none_failed_min_one_success", "all_done"))
+        result = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["execution"], "FAILED")
+        self.assertEqual(outcome["tasks"]["join"]["execution"], "SUCCEEDED")
+        self.assert_cold(outcome)
+
+    def test_nested_selector_preserves_shared_outer_join(self):
+        self.construct(source="""from flow_sdk import DAG, task
+@task(branch=True)
+def outer(): return ['inner', 'other']
+@task(branch=True)
+def inner(): return 'yes'
+@task
+def yes(): return 1
+@task
+def no(): raise AssertionError('excluded')
+@task
+def other(): return 2
+@task(trigger_rule='none_failed_min_one_success')
+def joined(): return 3
+with DAG('nested') as workflow:
+    a, b, c, d, e, f = outer(), inner(), yes(), no(), other(), joined()
+    a >> [b, e]
+    b >> [c, d]
+    [c, d, e] >> f
+""")
+        self.enable_branches()
+        result = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["execution"], "SUCCEEDED")
+        self.assertEqual(set(outcome["tasks"]), {"outer", "inner", "yes", "other", "joined"})
+        self.assertEqual(outcome["branch_decisions"]["inner"]["skipped"], ["no"])
+        inspected = self.run_workflow("inspect", interpreter="/nonexistent")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertEqual(json.loads(inspected.stdout), outcome)
+        self.passed = True
+
+    def test_forged_matching_decision_copies_fail_native_provenance(self):
+        self.construct_branch()
+        result = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            sequence, original = connection.execute("SELECT sequence,canonical_body FROM facts WHERE kind='WORKFLOW_BRANCH_DECIDED'").fetchone()
+        body = json.loads(original)
+        for field, value in {"selected": ["right"], "completion_sequence": "1", "result_id": "result:sha256:" + "0" * 64, "run_id": "run:r128:" + "0" * 32}.items():
+            with self.subTest(field=field):
+                forged = dict(body, **{field: value})
+                raw = json.dumps(forged, sort_keys=True, separators=(",", ":")).encode()
+                digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+                with database(self.workspace / "metadata.sqlite") as connection:
+                    connection.execute("UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?", (raw, digest, sequence))
+                    connection.execute("UPDATE intents SET receipt_body=?,receipt_digest=? WHERE intent_id=?", (raw, digest, body["intent_id"]))
+                inspected = self.run_workflow("inspect", interpreter="/nonexistent")
+                self.assertNotEqual(inspected.returncode, 0)
+                self.assertIn("CORRUPT_STORE", inspected.stdout + inspected.stderr)
+        self.passed = True
+
+    def test_deleted_skip_projection_refuses_cold_inspection(self):
+        self.construct_branch()
+        result = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with database(self.workspace / "metadata.sqlite") as connection:
+            connection.execute("DELETE FROM intents WHERE operation='skip_workflow_branch_task'")
+        inspected = self.run_workflow("inspect", interpreter="/nonexistent")
+        self.assertNotEqual(inspected.returncode, 0)
+        self.assertIn("CORRUPT_STORE", inspected.stdout + inspected.stderr)
+        self.passed = True
+
+    @unittest.skipUnless(os.environ.get("RUSTFLOW_BRANCH_PREDECESSOR"), "explicit pre-branch reader required")
+    def test_predecessor_accepts_base_store_then_refuses_branch_semantics(self):
+        reader = os.environ["RUSTFLOW_BRANCH_PREDECESSOR"]
+        argv = [reader, "inspect", "--workspace", str(self.workspace), "--profile", str(self.profile), "--candidate-profile", "--json"]
+        before = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
+        self.enable_branches()
+        refused = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
+        with open(reader, "rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.observations.append(dict(case=self.id(), reader=reader, sha256=digest, before=before.stdout, refused=refused.stdout))
+        self.passed = True
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(NativeBranches(name) for name in sorted(NativeBranches.__dict__) if name.startswith("test_"))
+
 
 if __name__ == "__main__":
     # Deliberately explicit selection: inherited handler cases have their own suite.
-    suite = unittest.TestSuite(NativeBranches(name) for name in NativeBranches.__dict__ if name.startswith("test_"))
+    suite = load_tests(None, None, None)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(not result.wasSuccessful())

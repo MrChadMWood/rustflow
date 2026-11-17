@@ -249,7 +249,10 @@ fn selected_handler_subset_keeps_unactivated_rules_and_control_root_fences() {
         let result = flow_model::workflow::validate_definition(&candidate, &p);
         if matches!(rule, "all_success" | "all_done") {
             result.unwrap();
-        } else if matches!(rule, "one_success" | "one_done") {
+        } else if matches!(
+            rule,
+            "one_success" | "one_done" | "none_failed_min_one_success"
+        ) {
             assert_eq!(result, Err(Error("INVALID_ROOT_CONTROL_RULE")), "{rule}");
         } else {
             assert_eq!(result, Err(Error("UNSUPPORTED_WORKFLOW_CONTRACT")));

@@ -82,6 +82,25 @@ fn uncertainty_and_prerequisite_classifications_block_even_always() {
 }
 
 #[test]
+fn pending_native_decision_is_waiting_not_terminal_failure_or_skip() {
+    let p = profile();
+    for data in [false, true] {
+        let definition = graph("all_success", data);
+        let summary = frontier_summary_for_classified_with_meter(
+            &json!({"arguments":{}}),
+            &definition,
+            [],
+            &[("p", NonExecutionState::Waiting)],
+            &p,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(summary.ready().is_empty());
+        assert!(summary.blocked().is_empty());
+    }
+}
+
+#[test]
 fn classifications_cannot_override_receipts_or_escape_scope_or_repeat() {
     let p = profile();
     let definition = graph("all_done", false);

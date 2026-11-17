@@ -83,7 +83,9 @@ pub(super) fn classifications(
             if canceled.contains_key(path) {
                 return Err(Error("CORRUPT_STORE"));
             }
-            states.retain(|(name, state)| name != path || *state != workflow::NonExecutionState::Waiting);
+            states.retain(|(name, state)| {
+                name != path || *state != workflow::NonExecutionState::Waiting
+            });
             states.push((path.clone(), workflow::NonExecutionState::Uncertain));
         }
     }

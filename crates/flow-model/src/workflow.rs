@@ -1199,7 +1199,9 @@ fn frontier_inner<'a>(
             .push(child);
         let permitted = match dependency {
             completion::Dependency::Data(_) => {
-                if non_execution.contains_key(parent) {
+                if non_execution.get(parent) == Some(&NonExecutionState::Waiting) {
+                    None
+                } else if non_execution.contains_key(parent) {
                     Some(false)
                 } else {
                     admitted
@@ -1218,7 +1220,9 @@ fn frontier_inner<'a>(
                     parents.push(state);
                     continue;
                 }
-                if non_execution.contains_key(parent) {
+                if non_execution.get(parent) == Some(&NonExecutionState::Waiting) {
+                    None
+                } else if non_execution.contains_key(parent) {
                     Some(false)
                 } else {
                     admitted

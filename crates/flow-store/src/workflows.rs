@@ -2460,9 +2460,21 @@ fn completion_header(
                     .any(|task| !task["branch_contract_id"].is_null())
             })
     {
+        let decisions = workflow_branches::decisions(c, p, value)?;
+        for decision in decisions.values() {
+            let last = decision["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .and_then(|n| n.checked_add(decision["skipped"].as_array()?.len() as i64))
+                .ok_or(Error("CORRUPT_STORE"))?;
+            if last >= sequence
+                || authority.is_some_and(|authority| last > authority.evidence_cut())
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
         result["branch_decisions"] =
-            serde_json::to_value(workflow_branches::decisions(c, p, value)?)
-                .map_err(|_| Error("CORRUPT_STORE"))?;
+            serde_json::to_value(decisions).map_err(|_| Error("CORRUPT_STORE"))?;
     }
     drop(classifications);
     if !canceled.is_empty() {
@@ -3688,6 +3700,8 @@ impl Store<'_> {
             },
         );
         let progress = progress?;
+        let branch_decisions =
+            workflow_branches::decisions(&self.connection, self.profile, &progress.initial)?;
         let initial = progress.initial.into_owned(&self.connection);
         #[cfg(test)]
         progress_work_stage(
@@ -3701,6 +3715,10 @@ impl Store<'_> {
         let initial = initial?;
         let mut data = object!({});
         data["initial"] = initial;
+        if !branch_decisions.is_empty() {
+            data["branch_decisions"] =
+                serde_json::to_value(branch_decisions).map_err(|_| Error("CORRUPT_STORE"))?;
+        }
         let mut tasks = serde_json::Map::new();
         for (path, receipt) in progress.tasks {
             let receipt = receipt.into_owned(&self.connection);
