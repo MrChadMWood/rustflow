@@ -112,5 +112,11 @@ DATA barriers, malformed choices, nested joins, failure preservation, cold reads
 matching-copy forgery/deletion and the two restart windows. Its capability injection
 is explicitly test-owned. Set `RUSTFLOW_BRANCH_PREDECESSOR` to an exact retained
 pre-branch reader for the old-reader control; absent input is reported as skipped.
+Set `RUSTFLOW_BRANCH_STORE_TEST_BINARY` to the source-bound flow-store libtest
+executable for the transaction control. That case hands a fresh, natively completed
+selector to the native writer, reaches its final preparation boundary, exhausts
+the inherited operation one work unit short, and injects a late SQL refusal after
+both decision and skip facts were written. Every native table must roll back;
+the subsequent unchanged-budget success commits no new worker admission.
 Actual runs, omissions and source bindings belong in the coordinator's live ledger
 and delivered report, not an assertion of qualification in this document.

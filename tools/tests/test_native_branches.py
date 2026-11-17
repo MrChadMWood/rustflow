@@ -180,6 +180,28 @@ with DAG('branches') as workflow:
     def test_restart_between_decision_and_dispatch(self):
         self.recovery_window("after-branch-decision")
 
+    @unittest.skipUnless(os.environ.get("RUSTFLOW_BRANCH_STORE_TEST_BINARY"), "explicit source-bound native control binary required")
+    def test_native_late_resource_and_sql_failure_rollback(self):
+        self.construct_branch()
+        self.declare_invocation_policy(recovery=True)
+        self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True)
+        process, observed = self.paused("after-first-task")
+        self.assertEqual(observed["state"], "WORKFLOW_FIRST_TASK_COMMITTED")
+        process.kill()
+        process.communicate(timeout=5)
+        fixture = self.root / "branch-native-control.json"
+        fixture.write_text(json.dumps({"workspace": str(self.workspace), "profile": str(self.profile), "command": self.command}))
+        result = subprocess.run([
+            os.environ["RUSTFLOW_BRANCH_STORE_TEST_BINARY"], "--exact",
+            "workspace::workflow_branches::controls::native_preparation_short_budget_and_late_sql_failure_roll_back_every_table",
+            "--ignored", "--nocapture",
+        ], env=dict(os.environ, RUSTFLOW_BRANCH_TEST_FIXTURE=str(fixture)), capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SHORT_RESOURCE_AND_LATE_SQL_ROLLBACK=PASS", result.stdout)
+        self.assertEqual(self.task_marker.read_text(), "select\n")
+        self.observations.append(dict(case=self.id(), scope="NATIVE_BRANCH_TRANSACTION_CONTROL", stdout=result.stdout, stderr=result.stderr))
+        self.passed = True
+
     def yaml_journey(self, selection, expected):
         self.enable_handlers()
         header = json.loads((self.workspace / "format.json").read_bytes()[5:])

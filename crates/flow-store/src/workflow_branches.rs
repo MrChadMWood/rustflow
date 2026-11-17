@@ -613,6 +613,10 @@ impl Store<'_> {
             return Err(Error("RESOURCE_LIMIT"));
         }
         read_operation::step(&tx, bytes)?;
+        #[cfg(test)]
+        if controls::probe(&tx) {
+            return Err(Error("BRANCH_PREPARATION_PROBE"));
+        }
         read_operation::commit_handoff(&tx)?;
         for (index, ((id, _, kind, body), prepared)) in entries.iter().zip(prepared).enumerate() {
             fact(
@@ -624,6 +628,8 @@ impl Store<'_> {
                 body,
                 self.profile,
             )?;
+            #[cfg(test)]
+            controls::fact_written();
             prepared.write(&tx)?;
         }
         tx.execute(
@@ -655,5 +661,127 @@ fn inspect_decisions(
 impl Snapshot<'_> {
     pub fn workflow_branch_decisions(&self, workflow: &str) -> Result<Value, Error> {
         inspect_decisions(&self.connection, self.profile, &self._root, workflow)
+    }
+}
+
+#[cfg(test)]
+mod controls {
+    use super::*;
+    fn image(c: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+        let names: Vec<String> = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        names
+            .into_iter()
+            .map(|name| {
+                // Catalogue names are native admitted schema, not public input.
+                let mut statement = c
+                    .prepare(&format!("SELECT * FROM \"{name}\" ORDER BY rowid"))
+                    .unwrap();
+                let columns = statement.column_count();
+                let rows = statement
+                    .query_map([], |row| {
+                        (0..columns)
+                            .map(|column| row.get(column))
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                (name, rows)
+            })
+            .collect()
+    }
+    thread_local! {
+        static PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static REMAINING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        static FACTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    pub(super) fn probe(c: &Connection) -> bool {
+        if PROBE.with(|flag| flag.replace(false)) {
+            REMAINING.with(|value| value.set(Some(read_operation::remaining_work(c))));
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn fact_written() {
+        FACTS.with(|value| value.set(value.get() + 1));
+    }
+
+    #[test]
+    #[ignore = "requires a fresh native completed-selector fixture from test_native_branches"]
+    fn native_preparation_short_budget_and_late_sql_failure_roll_back_every_table() {
+        let path = std::env::var("RUSTFLOW_BRANCH_TEST_FIXTURE").expect("explicit native fixture");
+        let input: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let p = flow_model::profile::parse(
+            &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+            true,
+        )
+        .unwrap();
+        let root = Path::new(input["workspace"].as_str().unwrap());
+        let mut store = Store::recover_workflow_execution(root, &p, &input["command"]).unwrap();
+        let workflow = input["command"]["command_id"].as_str().unwrap();
+        let before = image(&store.connection);
+        let operation =
+            read_operation::Operation::begin(&store.connection, &p, std::time::Instant::now())
+                .unwrap();
+        let available = read_operation::remaining_work(&store.connection);
+        PROBE.with(|flag| flag.set(true));
+        let measured = store.resolve_workflow_branches(workflow);
+        assert_eq!(measured, Err(Error("BRANCH_PREPARATION_PROBE")));
+        let used = available - REMAINING.with(|value| value.take().expect("preparation reached"));
+        assert_eq!(
+            operation.finish(&store.connection, measured),
+            Err(Error("BRANCH_PREPARATION_PROBE"))
+        );
+        assert_eq!(image(&store.connection), before);
+        assert!(used > 0);
+
+        let operation =
+            read_operation::Operation::begin(&store.connection, &p, std::time::Instant::now())
+                .unwrap();
+        let available = read_operation::remaining_work(&store.connection);
+        read_operation::step(&store.connection, available - (used - 1)).unwrap();
+        FACTS.with(|value| value.set(0));
+        let short = store.resolve_workflow_branches(workflow);
+        assert_eq!(short, Err(Error("RESOURCE_LIMIT")));
+        assert_eq!(
+            operation.finish(&store.connection, short),
+            Err(Error("RESOURCE_LIMIT"))
+        );
+        assert_eq!(FACTS.with(std::cell::Cell::get), 0);
+        assert_eq!(image(&store.connection), before);
+
+        store.connection.execute_batch("CREATE TEMP TRIGGER branch_skip_abort BEFORE INSERT ON intents WHEN NEW.operation='skip_workflow_branch_task' BEGIN SELECT RAISE(ABORT,'after skip fact'); END;").unwrap();
+        let late = store.resolve_workflow_branches(workflow);
+        assert!(
+            late.is_err(),
+            "injected skip receipt failure must not commit"
+        );
+        assert_eq!(
+            FACTS.with(std::cell::Cell::get),
+            2,
+            "both decision and skip facts reached before rollback"
+        );
+        assert_eq!(image(&store.connection), before);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER branch_skip_abort;")
+            .unwrap();
+
+        store.resolve_workflow_branches(workflow).unwrap();
+        let decisions = store.workflow_branch_decisions(workflow).unwrap();
+        assert_eq!(decisions["select"]["skipped"], object!(["right"]));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT count(*) FROM runtime_admissions", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        println!(
+            "NATIVE_BRANCH_PREPARATION_WORK={used}; SHORT_RESOURCE_AND_LATE_SQL_ROLLBACK=PASS; ORIGINAL_ERROR={late:?}"
+        );
     }
 }
