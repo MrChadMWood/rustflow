@@ -19,6 +19,7 @@ _permission = contextvars.ContextVar("blueprint_prepared_permission", default=No
 _registry = contextvars.ContextVar("blueprint_captured_registry", default=None)
 _expanding = contextvars.ContextVar("blueprint_expanding", default=())
 _budget = contextvars.ContextVar("blueprint_budget", default=None)
+_locations = contextvars.ContextVar("blueprint_locations", default=None)
 
 
 @contextmanager
@@ -157,6 +158,16 @@ class _ExpansionGraph(a.DAG):
     def install(self):
         parent = self._blueprint_parent
         references = self._blueprint_references
+        observer = _locations.get()
+        # Admission covers the state dictionary, reference merge and observer
+        # association copies. All allocation/validation precedes public install.
+        _charge(
+            1
+            + len(self.__dict__)
+            + len(references)
+            + len(getattr(parent, "_blueprint_references", ()))
+            + (observer.install_work(self, parent) if observer else 0)
+        )
         state = dict(self.__dict__)
         state.pop("_blueprint_parent")
         state.pop("_blueprint_references")
@@ -166,9 +177,12 @@ class _ExpansionGraph(a.DAG):
                 *parent._blueprint_references,
                 *references,
             ]
+        locations = observer.prepare_install(self, parent) if observer else None
         parent.__dict__ = state
         for reference in references:
             reference._dag = parent
+        if observer:
+            observer.calls = locations
 
 
 def _digest(value):
@@ -384,6 +398,20 @@ class Registry:
         graph = a._active.get()
         a._require(graph is not None, "BLUEPRINT_REQUIRES_DAG")
         a._identifier(instance_id)
+        stack = _expanding.get()
+        self._admit(coordinate, config, inputs, construction_inputs, stack)
+        # One unit per copied field/container and entry. Containers are shallow:
+        # tokens/declarations are shared, not recursively cloned. Nested instances
+        # pay again for their actual private preparation from the same allowance.
+        _charge(
+            1
+            + len(graph.__dict__)
+            + sum(
+                1 + len(value)
+                for value in graph.__dict__.values()
+                if type(value) in (dict, list, set)
+            )
+        )
         candidate = _ExpansionGraph(graph)
         token = a._active.set(candidate)
         try:
@@ -394,7 +422,8 @@ class Registry:
                 config,
                 inputs,
                 construction_inputs,
-                _expanding.get(),
+                stack,
+                admitted=True,
             )
             candidate.install()
             return outputs
@@ -405,11 +434,38 @@ class Registry:
                 error.blueprint_instance = instance_id
             raise
         finally:
+            observer = _locations.get()
+            if observer:
+                observer.calls.pop(candidate, None)
             a._active.reset(token)
 
     def _expand(
-        self, graph, coordinate, instance, config, inputs, construction_inputs, stack
+        self,
+        graph,
+        coordinate,
+        instance,
+        config,
+        inputs,
+        construction_inputs,
+        stack,
+        *,
+        admitted=False,
     ):
+        if not admitted:
+            self._admit(coordinate, config, inputs, construction_inputs, stack)
+        manifest = self._manifests[coordinate]
+        return self._expand_admitted(
+            graph,
+            coordinate,
+            instance,
+            config,
+            inputs,
+            construction_inputs,
+            stack,
+            manifest,
+        )
+
+    def _admit(self, coordinate, config, inputs, construction_inputs, stack):
         a._require(coordinate not in stack, "BLUEPRINT_RECURSION")
         selected = _budget.get()
         a._require(len(stack) < (selected["depth"] if selected else 32), a._LIMIT)
@@ -427,6 +483,18 @@ class Registry:
             "BLUEPRINT_INPUT_MISMATCH",
         )
         a._require(_permission.get() is not None, "BLUEPRINT_TRUST_REQUIRED")
+
+    def _expand_admitted(
+        self,
+        graph,
+        coordinate,
+        instance,
+        config,
+        inputs,
+        construction_inputs,
+        stack,
+        manifest,
+    ):
         budget = [4096, 16384]
         config = _json_copy(config, budget)
         construction_inputs = _json_copy(construction_inputs, budget)

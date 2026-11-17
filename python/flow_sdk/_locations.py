@@ -70,7 +70,7 @@ class CallLocations:
                     if traceback.tb_frame.f_code is sdk.DAG._call.__code__:
                         local = traceback.tb_frame.f_locals
                         path, graph = local.get("path"), local.get("self")
-                        first = self.calls.get(graph, {}).get(path)
+                        first = self.first(graph, path)
                         if (
                             error.code == sdk._INVALID
                             and span is not None
@@ -100,7 +100,9 @@ class CallLocations:
 
         sdk.Task.__call__, sdk.DAG.definition = call, definition
 
-        from .blueprint import Registry
+        from .blueprint import Registry, _locations
+
+        _locations.set(self)
 
         original_instantiate = Registry.instantiate
 
@@ -127,6 +129,29 @@ class CallLocations:
                 raise
 
         Registry.instantiate = instantiate
+
+    def first(self, graph, path):
+        while graph is not None:
+            first = self.calls.get(graph, {}).get(path)
+            if first is not None:
+                return first
+            graph = getattr(graph, "_blueprint_parent", None)
+        return None
+
+    def install_work(self, candidate, parent):
+        return (
+            3
+            + len(self.calls)
+            + len(self.calls.get(parent, {}))
+            + len(self.calls.get(candidate, {}))
+        )
+
+    def prepare_install(self, candidate, parent):
+        calls = dict(self.calls)
+        merged = dict(calls.get(parent, {}))
+        merged.update(calls.pop(candidate, {}))
+        calls[parent] = merged
+        return calls
 
     def entries(self, definition):
         if self.selected is None or self.selected[0] is not definition:

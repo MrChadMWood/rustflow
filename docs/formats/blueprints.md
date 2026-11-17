@@ -75,6 +75,15 @@ their task paths coincide. Exported producers must be members of the component,
 including legitimate nested members; forwarding an outside input as an export
 does not satisfy that contract.
 
+Caller-held `DAG.keyed_map` declarations route to the active private expansion
+when the receiver and references belong to its ancestor chain. Context entry/exit
+cannot switch away from that expansion. Captured task-call locations install with
+the validated graph; failed drafts discard their location associations without
+refunding observation work. Generic static Definitions may describe NOT_RUN
+requirements, but construction publication and validated construction-history reads
+require consistency between blueprint proof and all lock/observation/validator
+references, including when the proof is absent.
+
 Required failed, absent or unexecuted validation cannot authorize construction.
 Admission and the worker permission transition recheck required evidence. The
 existing `TRUSTED_COMPILE_OWNER_GENERATION_V1` policy expires at owner-generation
@@ -91,6 +100,12 @@ This covers the configuration-validation loop. Native-selected blueprint work
 and depth also bound SDK expansion. Literal-input conversion and detached copies
 share the invocation work allowance; copying is admitted before allocation.
 Failed private preparation does not refund consumed work, including nested calls.
+Private preparation admits one state-allocation unit, one per graph field, and one
+per copied container plus entry before constructing a candidate. Nested copies pay
+again from the same invocation balance. Installation separately admits its state,
+reference and observer-map copying before allocation or public mutation. These
+conservative graph-copy units supplement the literal traversal/copy units; exact
+fit tests include both. They are not a byte/RSS or whole-process-memory claim.
 Native proof-shape and path-depth validation are separate
 bounded checks. These are scoped bounds, not a whole-process memory measurement.
 

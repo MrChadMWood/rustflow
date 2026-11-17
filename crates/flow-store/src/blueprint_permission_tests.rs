@@ -62,6 +62,15 @@ fn permission_rechecks_generation_of_exact_retained_validator_subject() {
         require_current(&missing_proof, &owner, &p),
         Err(Error("UNSUPPORTED_BUILDER_MODEL"))
     );
+    assert_eq!(
+        verify_receipt(&c, &p, &missing_proof, sequence, Some(&root)),
+        Err(Error("UNSUPPORTED_BUILDER_MODEL"))
+    );
+    for field in ["component_lock_ids", "construction_observation_ids"] {
+        let mut missing_reference = (*construction).clone();
+        missing_reference["definition"]["payload"][field] = object!([]);
+        assert!(verify_receipt(&c, &p, &missing_reference, sequence, Some(&root)).is_err());
+    }
     for status in ["MISSING", "NOT_RUN", "FAIL", "STALE"] {
         let mut candidate = (*construction).clone();
         let instance =
@@ -123,4 +132,105 @@ fn permission_rechecks_generation_of_exact_retained_validator_subject() {
         Err(Error("STALE_BLUEPRINT_VALIDATION_AUTHORIZATION"))
     );
     operation.finish(&c, Ok(())).unwrap();
+    let original = (*construction).clone();
+    drop(construction);
+    drop(admission);
+    drop(c);
+    drop(_content);
+    drop(_owner);
+    let mut store = Store::open(&path, &p).unwrap();
+    let owner = store.stamp();
+    let mut bindings = original["bindings"].clone();
+    let approval = store.approve_trusted_compile(&owner,
+        "command:r128:00000000000000000000000000bc0001",
+        &object!({"source_snapshot_ids":[bindings["source_id"]],"environment_id":bindings["environment_id"]})).unwrap();
+    bindings["approval_id"] = approval["record"]["record_id"].clone();
+    let id = "command:r128:00000000000000000000000000bc0002";
+    let launch_id = "command:r128:00000000000000000000000000bc0003";
+    let request = object!({"argv":["/bin/true"]});
+    bindings["launch_id"] = object!(launch_id);
+    bindings["launch_request_digest"] =
+        object!(identity::blob_digest(&canonical(&request, &p).unwrap()));
+    store
+        .begin_construction(&owner, id, &original["command"], &bindings)
+        .unwrap();
+    let launch = store.begin_launch(launch_id, &request).unwrap();
+    let process = object!({"pid":"123","start_ticks":"456","boot_id":"fixture-boot","containment":"fixture-namespace","channel_id":"fixture-channel"});
+    store.register_launch(&launch, &process).unwrap();
+    drop(store.permit_launch(&launch).unwrap());
+    let exited = store
+        .record_launch_exit(&launch, &process, Some(0), None)
+        .unwrap();
+    let mut definition = original["definition"].clone();
+    let payload = &mut definition["payload"];
+    payload["blueprint_provenance"]["approval_id"] = bindings["approval_id"].clone();
+    let proof =
+        flow_model::blueprint::Provenance::parse(&payload["blueprint_provenance"], p.limits)
+            .unwrap();
+    let (locks, observations, validators) = proof.references(p.limits).unwrap();
+    payload["component_lock_ids"] = locks;
+    payload["construction_observation_ids"] = observations;
+    for task in payload["tasks"].as_array_mut().unwrap() {
+        task["required_validator_ids"] = object!(validators[task["path"].as_str().unwrap()]);
+    }
+    definition["record_id"] =
+        object!(identity::content_id("definition", &definition["payload"], p.limits).unwrap());
+    let good = object!({"definition":definition,"source_map":original["source_map"],
+        "implementation_identity":original["implementation_identity"],
+        "implementation_descriptor":original["implementation_descriptor"],"process_receipt":exited});
+    let before = state(&store.connection).unwrap();
+    let mut invalid_map = good.clone();
+    invalid_map["source_map"] = Value::Null;
+    let preceding_error = store.commit_construction(&owner, id, &invalid_map);
+    assert!(preceding_error.is_err());
+    for missing in [
+        "blueprint_provenance",
+        "component_lock_ids",
+        "construction_observation_ids",
+        "required_validator_ids",
+    ] {
+        let mut proposal = good.clone();
+        let payload = &mut proposal["definition"]["payload"];
+        if missing == "blueprint_provenance" {
+            payload.as_object_mut().unwrap().remove(missing);
+        } else if missing == "required_validator_ids" {
+            payload["tasks"][0][missing] = object!([]);
+        } else {
+            payload[missing] = object!([]);
+        }
+        proposal["definition"]["record_id"] = object!(
+            identity::content_id("definition", &proposal["definition"]["payload"], p.limits)
+                .unwrap()
+        );
+        // The existing pending-input/map boundary retains priority.
+        let mut bad_map = proposal.clone();
+        bad_map["source_map"] = Value::Null;
+        assert_eq!(
+            store.commit_construction(&owner, id, &bad_map),
+            preceding_error
+        );
+        let result = store.commit_construction(&owner, id, &proposal);
+        if missing == "blueprint_provenance" {
+            assert_eq!(result, Err(Error("UNSUPPORTED_BUILDER_MODEL")));
+        } else {
+            assert!(result.is_err(), "{missing}");
+        }
+        assert_eq!(state(&store.connection).unwrap(), before);
+    }
+    store.commit_construction(&owner, id, &good).unwrap();
+    // Full native validated history, not merely the authorization predicate.
+    let operation = read_operation::Operation::begin_at_root(
+        &store.connection,
+        &p,
+        &store.root,
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(
+        store
+            .construction_outcome(id, &original["command"])
+            .unwrap()
+            .is_some()
+    );
+    operation.finish(&store.connection, Ok(())).unwrap();
 }

@@ -1865,6 +1865,7 @@ class DAG:
         return self
 
     def __exit__(self, *error):
+        _require(_active.get() is self)
         token = self._token
         if token is None:
             raise AuthoringError(_INVALID)
@@ -1950,6 +1951,26 @@ class DAG:
 
     def keyed_map(self, template_call, producer_output, *, input_names: list[str]):
         """Declare an existing call's keyed role, without executing or enumerating it."""
+        active = _active.get()
+        if hasattr(active, "_blueprint_parent") and active is not self:
+            owner = active._blueprint_parent
+            while owner is not self and hasattr(owner, "_blueprint_parent"):
+                owner = owner._blueprint_parent
+            _require(owner is self)
+            # Retain the public receiver's reference/type error precedence.
+            for reference in (template_call, producer_output):
+                _require(type(reference) in (TaskRef, OutputRef))
+                owner = active
+                while reference._dag is not owner and owner is not self:
+                    owner = owner._blueprint_parent
+                _require(reference._dag is owner)
+                reference._validate()
+            active.keyed_map(
+                active._blueprint_reference(template_call),
+                active._blueprint_reference(producer_output),
+                input_names=input_names,
+            )
+            return template_call
         for reference in (template_call, producer_output):
             _require(type(reference) in (TaskRef, OutputRef) and reference._dag is self)
             reference._validate()

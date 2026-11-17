@@ -1057,6 +1057,10 @@ impl Store<'_> {
         )?;
         definition::validate_graph(&proposal["definition"], self.profile)?;
         blueprints::require_contract(&self.connection, self.profile, &proposal["definition"])?;
+        flow_model::blueprint::validate_definition(
+            &proposal["definition"]["payload"],
+            self.profile.limits,
+        )?;
         if proposal["definition"]["payload"]
             .get("blueprint_provenance")
             .is_some()

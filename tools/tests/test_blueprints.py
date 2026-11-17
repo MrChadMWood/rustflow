@@ -347,6 +347,80 @@ class NativeBlueprints(unittest.TestCase):
         self.check_provenance(result)
         self.assertIn("component/inc_4", result.stdout)
 
+    def test_nested_python_locations_survive_install_and_cold_inspection(self):
+        self.tasks.write_text(
+            self.tasks.read_text()
+            + "\ndef nested(config, inputs, construction_inputs):\n"
+            "    return registry.instantiate('local.inner@v1', instance_id='inner', config=config, inputs=inputs, construction_inputs=construction_inputs)\n"
+        )
+        registry = manifests(
+            "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
+        )
+        inner = json.loads(json.dumps(registry[1]))
+        inner["name"] = "inner"
+        registry[1]["builder"]["implementation"]["callable"] = "nested"
+        self.registry.write_text(json.dumps([*registry, inner]))
+        self.prepare("python_four", mixed=True)
+        self.source.write_text(
+            self.source.read_text().replace(
+                "        outputs = Registry.captured().instantiate",
+                "        import tasks\n        tasks.registry = Registry.captured()\n        outputs = tasks.registry.instantiate",
+            )
+        )
+        result = self.call("compile")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with database(f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True) as db:
+            receipt = json.loads(
+                db.execute(
+                    "SELECT body FROM constructions WHERE state='COMMITTED'"
+                ).fetchone()[0]
+            )
+        tasks = receipt["definition"]["payload"]["tasks"]
+        entries = receipt["source_map"]["payload"]["entries"]
+        for index, task in enumerate(tasks):
+            (entry,) = [
+                e for e in entries if e["semantic_pointer"] == f"/tasks/{index}"
+            ]
+            span = entry["span"]
+            raw = (
+                self.tasks.read_bytes()
+                if task["path"].startswith("component/")
+                else self.source.read_bytes()
+            )
+            lexeme = (
+                b"inc(value)"
+                if task["path"].startswith("component/")
+                else b"inc(outputs['result'])"
+            )
+            start = raw.index(lexeme)
+            self.assertEqual(
+                (span["byte_start"], span["byte_end"]),
+                (str(start), str(start + len(lexeme))),
+            )
+        self.tasks.unlink()
+        self.source.unlink()
+        self.registry.unlink()
+        cold = self.call("inspect")
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        self.assertEqual(
+            json.loads(cold.stdout)["data"], json.loads(result.stdout)["data"]
+        )
+
+    def test_duplicate_after_blueprint_install_retains_first_exact_call(self):
+        self.prepare("python_four", mixed=True)
+        self.source.write_text(
+            self.source.read_text().replace(
+                "        inc(outputs['result'])",
+                "        inc.task_id = 'component/inc'\n        inc(999)",
+            )
+        )
+        result = self.call("compile")
+        self.assertNotEqual(result.returncode, 0)
+        spans = json.loads(result.stdout)["error"]["source_spans"]
+        (first,) = [span for span in spans if span["role"] == "FIRST_DEFINITION"]
+        raw = self.tasks.read_bytes()
+        self.assertEqual(raw[first["start_byte"] : first["end_byte"]], b"inc(value)")
+
     def test_python_builder_from_python_and_declarative_from_yaml(self):
         for index, (form, yaml) in enumerate((("python_four", False), ("four", True))):
             with self.subTest(form=form, yaml=yaml):

@@ -151,6 +151,7 @@ pub(super) fn verify_receipt(
         .get("blueprint_provenance")
         .is_none()
     {
+        flow_model::blueprint::validate_definition(&receipt["definition"]["payload"], p.limits)?;
         return Ok(());
     }
     require_contract(c, p, &receipt["definition"])?;

@@ -80,7 +80,7 @@ class BlueprintBoundaries(unittest.TestCase):
         registry = Registry([manifests("sha256:" + "1" * 64)[1]])
         with (
             DAG("work") as graph,
-            prepared_permission({}, budget={"depth": "1", "work": "10"}),
+            prepared_permission({}, budget={"depth": "1", "work": "47"}),
         ):
             before = state(graph)
             with patch.object(Registry, "_function", return_value=lambda *args: {}):
@@ -221,7 +221,9 @@ class BlueprintBoundaries(unittest.TestCase):
 
     def test_aggregate_input_exact_fit_one_over_and_caught_failure(self):
         registry = self.input_registry(["left", "right"])
-        for work in (27, 26):
+        # 37 preparation units (20 fields, 14 containers, two map entries,
+        # one state allocation) in addition to the original 27 literal units.
+        for work in (64, 63):
             with (
                 self.subTest(work=work),
                 DAG("budget") as graph,
@@ -232,7 +234,7 @@ class BlueprintBoundaries(unittest.TestCase):
                     with self.assertRaisesRegex(
                         AuthoringError,
                         "BLUEPRINT_OUTPUT_MISMATCH"
-                        if work == 27
+                        if work == 64
                         else "AUTHORING_RESOURCE_LIMIT",
                     ):
                         registry.instantiate(
@@ -260,7 +262,7 @@ class BlueprintBoundaries(unittest.TestCase):
         registry = self.input_registry(["left", "right"])
         with (
             DAG("large") as graph,
-            prepared_permission({}, budget={"depth": "2", "work": "10"}),
+            prepared_permission({}, budget={"depth": "2", "work": "47"}),
         ):
             before = state(graph)
             with patch.object(Registry, "_function") as load:
@@ -286,7 +288,11 @@ class BlueprintBoundaries(unittest.TestCase):
         outer["name"] = "outer"
         outer["builder"]["implementation"]["callable"] = "outer"
         registry = Registry([inner, outer])
-        for work in (54, 53):
+        from flow_sdk.blueprint import _budget
+
+        required = None
+        for iteration in range(3):
+            work = 1000 if iteration == 0 else required - (iteration == 2)
             with (
                 self.subTest(work=work),
                 DAG("nested") as graph,
@@ -317,7 +323,7 @@ class BlueprintBoundaries(unittest.TestCase):
                     if descriptor["callable"] == "outer"
                     else build_inner,
                 ):
-                    if work == 54:
+                    if iteration != 2:
                         result = registry.instantiate(
                             "local.outer@v1",
                             instance_id="one",
@@ -328,6 +334,11 @@ class BlueprintBoundaries(unittest.TestCase):
                         self.assertIs(result._dag, graph)
                         result._validate()
                         self.assertEqual(result.task_path, "one/inner/value_task")
+                        if iteration == 0:
+                            required = work - _budget.get()["work"]
+                            self.assertGreater(required, 54)
+                        else:
+                            self.assertEqual(_budget.get()["work"], 0)
                     else:
                         for _ in range(2):
                             with self.assertRaisesRegex(
