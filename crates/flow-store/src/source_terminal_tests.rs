@@ -29,6 +29,55 @@ fn expected(
 }
 
 #[test]
+fn ordinary_borrowed_terminal_append_keeps_exact_bytes_absence_and_pre_growth_admission() {
+    let (p, path, _) = fixture();
+    let reader = Snapshot::open(&path, &p).unwrap();
+    let c = &reader.connection;
+    let (start, definition, construction, _) = inputs();
+    // Pure encoding inputs, never a persisted or execution-authorized workflow.
+    let joined = JoinedSource {
+        value: object!({"definition_ref":definition,"construction_sequence":construction}),
+        workflow: None,
+        workflow_bytes: 4,
+        workflow_shape: read_operation::LogicalShape { nodes: 1, depth: 0 },
+    };
+    let expected = expected(&start, &definition, &construction, None, 100);
+    let operation = reader.read_operation().unwrap();
+    let initial = read_operation::remaining_work(c);
+    let (prepared, bounds) = prepare_ordinary_terminal_append(c, &p, &start, &joined, 100).unwrap();
+    let required = initial - read_operation::remaining_work(c);
+    assert_eq!(prepared.body.as_bytes(), canonical(&expected, &p).unwrap());
+    assert_eq!(
+        bounds.definition.0,
+        canonical(&definition, &p).unwrap().len()
+    );
+    assert!(bounds.recovery.is_none());
+    assert!(
+        json::parse(prepared.body.as_bytes(), p.limits)
+            .unwrap()
+            .get("recovery")
+            .is_none()
+    );
+    operation.finish(c, Ok(())).unwrap();
+    for allowance in [required, required - 1, 0] {
+        let operation = reader.read_operation().unwrap();
+        let initial = read_operation::remaining_work(c);
+        read_operation::step(c, initial - allowance).unwrap();
+        let result = prepare_ordinary_terminal_append(c, &p, &start, &joined, 100);
+        let result = operation.finish(c, result);
+        if allowance == required {
+            assert_eq!(
+                result.unwrap().0.body.as_bytes(),
+                canonical(&expected, &p).unwrap()
+            );
+        } else {
+            assert!(matches!(result, Err(Error("RESOURCE_LIMIT"))));
+        }
+        assert_eq!(c.total_changes(), 0);
+    }
+}
+
+#[test]
 fn source_terminal_copy_reserves_complete_object_before_any_field_clone() {
     let (p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();

@@ -554,6 +554,62 @@ fn diagnose_pending_configured_source_assembly_and_serialization() {
 }
 
 #[test]
+#[ignore = "explicit owned negative clone and actual profile; read-only stage attribution, not finalization"]
+fn diagnose_pending_monthly_source_at_unchanged_profile() {
+    let input = PathBuf::from(std::env::var_os("RF_MONTHLY_DIAGNOSTIC_WORKSPACE").unwrap());
+    let p = flow_model::profile::parse(
+        &fs::read(std::env::var_os("RF_MONTHLY_DIAGNOSTIC_PROFILE").unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let id = std::env::var("RF_MONTHLY_DIAGNOSTIC_INTENT").unwrap();
+    valid_intent(&id).unwrap();
+    let reader = Snapshot::open(&input, &p).unwrap();
+    let sequence = reader.summary().unwrap()["read_cut"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap()
+        + 1;
+    let operation = reader.read_operation().unwrap();
+    let note = |label| {
+        println!(
+            "MONTHLY_SOURCE_STAGE {label} remaining={}",
+            read_operation::remaining_work(&reader.connection)
+        )
+    };
+    let result = (|| {
+        let start =
+            initial(&reader.connection, &p, &id)?.ok_or(Error("SOURCE_COMMAND_NOT_FOUND"))?;
+        note("initial");
+        if outcome(&reader.connection, &p, &id)?.is_some() {
+            return Err(Error("SOURCE_ALREADY_TERMINAL"));
+        }
+        note("pending-outcome");
+        let mut joined = joined_prepared(&reader.connection, &p, &start)?;
+        note("joined");
+        let mut body =
+            terminal_transferring_reference(&reader.connection, &p, &start, &mut joined, sequence)?;
+        note("terminal-body");
+        let prepared = prepare_append(&reader.connection, &p, &body, sequence)?;
+        note("prepared-append");
+        joined.value["definition_ref"] = body["definition_ref"].take();
+        let result = assemble_outcome(&reader.connection, &p, start, joined, sequence)?
+            .into_owned(&reader.connection)?;
+        note("assembled");
+        drop((prepared, result));
+        Ok(())
+    })();
+    let result = operation.finish(&reader.connection, result);
+    println!(
+        "MONTHLY_SOURCE_DIAGNOSTIC profile={} unchanged_work={} outcome={result:?} authority=READ_ONLY_NO_COMMIT_NOT_QUALIFICATION",
+        p.profile_id,
+        p.limit("parser_work").unwrap()
+    );
+    assert!(matches!(result, Ok(()) | Err(Error("RESOURCE_LIMIT"))));
+}
+
+#[test]
 fn independent_workflow_parent_uses_complete_native_history_without_source_report() {
     let (p, path, manifest) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();

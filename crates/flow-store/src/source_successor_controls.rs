@@ -443,7 +443,7 @@ fn scoped_source_parent_publication_rolls_back_after_terminal_header_and_project
         .1;
     assert_eq!(
         bounds.recovery,
-        read_operation::admit_logical_bounds(&store.connection, recovery).unwrap()
+        Some(read_operation::admit_logical_bounds(&store.connection, recovery).unwrap())
     );
     let result = assemble_outcome_with_bounds(
         &store.connection,

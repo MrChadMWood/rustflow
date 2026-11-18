@@ -1112,6 +1112,7 @@ fn terminal_body(
     )
 }
 
+#[cfg(test)]
 fn terminal_transferring_reference(
     c: &Connection,
     p: &OperationalProfile,
@@ -1155,6 +1156,7 @@ fn terminal_from_refs(
     )
 }
 
+#[cfg(test)]
 fn terminal_from_reference(
     c: &Connection,
     p: &OperationalProfile,
@@ -1912,16 +1914,21 @@ fn assemble_outcome_with_bounds(
     // checked over the complete logical tree without a second workflow copy.
     // Reuse bounds only for the exact native subtrees admitted immediately by
     // terminal preparation. No supplied/public proof enters this private path.
-    let retained = prepared_bounds
-        .as_ref()
-        .map(|_| (result["definition_ref"].take(), result["recovery"].take()));
+    let retained = prepared_bounds.as_ref().map(|bounds| {
+        (
+            result["definition_ref"].take(),
+            bounds.recovery.as_ref().map(|_| result["recovery"].take()),
+        )
+    });
     let (mut wrapper_bytes, mut wrapper_shape) = read_operation::admit_logical_bounds(c, &result)?;
     if let Some((definition, recovery)) = retained {
         result["definition_ref"] = definition;
-        result["recovery"] = recovery;
+        if let Some(recovery) = recovery {
+            result["recovery"] = recovery;
+        }
     }
     if let Some(bounds) = prepared_bounds {
-        for (bytes, shape) in [bounds.definition, bounds.recovery] {
+        for (bytes, shape) in std::iter::once(bounds.definition).chain(bounds.recovery) {
             wrapper_bytes = wrapper_bytes
                 .checked_sub(4)
                 .and_then(|n| n.checked_add(bytes))
@@ -2134,7 +2141,70 @@ enum AppendBody<'a> {
 
 struct SourcePresentationBounds {
     definition: (usize, read_operation::LogicalShape),
-    recovery: (usize, read_operation::LogicalShape),
+    recovery: Option<(usize, read_operation::LogicalShape)>,
+}
+
+/// Ordinary and recovery finalization use the same canonical object-parts
+/// encoder. These are private native fields from the in-transaction join, never
+/// a supplied receipt or permission carried across write admission.
+fn prepare_ordinary_terminal_append<'a>(
+    c: &Connection,
+    p: &'a OperationalProfile,
+    start: &Value,
+    joined: &JoinedSource,
+    seq: i64,
+) -> Result<(PreparedSourceAppend<'a>, SourcePresentationBounds), Error> {
+    read_operation::copy_string_length(c, sequence_string_length(seq))?;
+    let sequence = Value::String(seq.to_string());
+    let workflow_sequence = joined
+        .workflow
+        .as_ref()
+        .map(|value| &value["committed_sequence"]);
+    let [
+        command,
+        request,
+        construction,
+        workflow,
+        workflow_seq,
+        incarnation,
+        owner,
+        profile,
+    ] = terminal_fields(
+        start,
+        &joined.value["construction_sequence"],
+        workflow_sequence,
+    );
+    let fields = [
+        command,
+        request,
+        construction,
+        workflow,
+        workflow_seq,
+        incarnation,
+        owner,
+        profile,
+        ("definition_ref", &joined.value["definition_ref"]),
+        ("committed_sequence", &sequence),
+    ];
+    let mut definition = None;
+    let prepared = prepare_append_body(
+        c,
+        p,
+        AppendBody::ObjectParts(&fields, &mut |name, bytes, shape| {
+            if name == "definition_ref" {
+                definition = Some((bytes, shape));
+            }
+        }),
+        seq,
+    )?;
+    read_operation::step(c, fields.len() * 2)?;
+    Ok((
+        prepared,
+        SourcePresentationBounds {
+            definition: definition.ok_or(Error("CORRUPT_STORE"))?,
+            recovery: None,
+        },
+    ))
 }
 
 fn prepare_append<'a>(
@@ -2208,7 +2278,7 @@ fn prepare_terminal_append<'a>(
         prepared,
         SourcePresentationBounds {
             definition: definition.ok_or(Error("CORRUPT_STORE"))?,
-            recovery: recovery.ok_or(Error("CORRUPT_STORE"))?,
+            recovery: Some(recovery.ok_or(Error("CORRUPT_STORE"))?),
         },
     ))
 }
@@ -2642,16 +2712,24 @@ impl Store<'_> {
         // Authenticate once under the fenced transaction, and admit the exact
         // public return before any durable terminal write. No post-commit read
         // or reconstruction may turn successful finalization into a late limit.
-        let mut joined = joined_prepared(&tx, self.profile, &start)?;
-        let mut body =
-            terminal_transferring_reference(&tx, self.profile, &start, &mut joined, seq)?;
+        let joined = joined_prepared(&tx, self.profile, &start)?;
+        let (prepared, bounds) =
+            prepare_ordinary_terminal_append(&tx, self.profile, &start, &joined, seq)?;
         #[cfg(test)]
         authorization_tests::mark_finish_assembly(1);
-        let prepared = prepare_append(&tx, self.profile, &body, seq)?;
-        // The immutable canonical append now owns persistence. Transfer the
-        // existing reference into the fully admitted response, not a duplicate.
-        joined.value["definition_ref"] = body["definition_ref"].take();
-        let result = assemble_outcome(&tx, self.profile, start, joined, seq)?.into_owned(&tx)?;
+        // Persistence encoding admitted this exact definition reference. Move it
+        // into the complete response and compose its retained bounds, without
+        // copying a discarded terminal object or adding an absent recovery key.
+        let result = assemble_outcome_with_bounds(
+            &tx,
+            self.profile,
+            start,
+            joined,
+            seq,
+            None,
+            Some(bounds),
+        )?
+        .into_owned(&tx)?;
         #[cfg(test)]
         authorization_tests::mark_finish_assembly(2);
         read_operation::commit_handoff(&tx)?;
