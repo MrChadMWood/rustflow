@@ -18,6 +18,9 @@ fn observation_h1_child() {
     .unwrap();
     let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
     let before = tables(&store.connection);
+    if let Some(images) = input["images"].as_str() {
+        std::fs::write(format!("{images}-before.txt"), format!("{before:#?}")).unwrap();
+    }
     for action in ["hit", "miss", "register"] {
         let result = store.observation_invocation(|store, budget| {
             if action == "register" {
@@ -47,6 +50,13 @@ fn observation_h1_child() {
             assert_eq!(result.unwrap_err().0, "CORRUPT_STORE", "{action}");
         }
         assert_eq!(tables(&store.connection), before, "{action} changed tables");
+    }
+    if let Some(images) = input["images"].as_str() {
+        std::fs::write(
+            format!("{images}-after.txt"),
+            format!("{:#?}", tables(&store.connection)),
+        )
+        .unwrap();
     }
 }
 

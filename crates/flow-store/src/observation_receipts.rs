@@ -866,7 +866,47 @@ fn authenticate_journal(
     // requires the exact key count/ordinals, and reads each physical key fact and
     // projection. Together with reverse anti-joins, that is both directions of
     // the membership proof, including absence; no asserted-key-only shortcut.
-    native_subject_inventory(c, p, b)
+    native_subject_inventory(c, p, b)?;
+    // A primary traversal cannot discover an extra record at an existing birth.
+    // Stream the reverse lane too, binding each physical row to the exact record
+    // selected by its owner-authenticated native receipt, not merely its sequence.
+    let mut query = c
+        .prepare("SELECT r.record_id,length(r.canonical_body),r.created_sequence,f.entity_id,r.format_major FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' WHERE r.domain='observation' ORDER BY r.record_id")
+        .map_err(db_error)?;
+    let mut rows = query.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        record_membership(c, p, row, b)?;
+    }
+    Ok(())
+}
+
+fn record_membership(
+    c: &Connection,
+    p: &OperationalProfile,
+    row: &rusqlite::Row<'_>,
+    b: &mut Budget,
+) -> Result<read_operation::ReadValue, Error> {
+    read_operation::step(c, 1)?;
+    let length: i64 = row.get(1).map_err(db_error)?;
+    if length < 0 || length as u64 > p.limits.bytes as u64 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let id = row.get_ref(0).map_err(db_error)?;
+    let id = id.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+    let intent = row.get_ref(3).map_err(db_error)?;
+    let intent = intent.as_str().map_err(|_| Error("CORRUPT_STORE"))?;
+    let sequence: i64 = row.get(2).map_err(db_error)?;
+    let version: i64 = row.get(4).map_err(db_error)?;
+    if id.len() > 256 || intent.len() > 256 || sequence < 1 || version != 1 {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let verified = read_shared(c, p, intent, b)?.ok_or(Error("CORRUPT_STORE"))?;
+    if verified["record"]["record_id"] != id
+        || model::count(&verified["receipt"]["committed_sequence"])? != sequence as u64
+    {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(verified)
 }
 
 fn native_subject_inventory(
@@ -1068,25 +1108,17 @@ fn inventory(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> Result<V
         b.memory(512)?;
         ids.insert(s.to_owned());
     }
-    let mut query=c.prepare("SELECT r.record_id,length(r.canonical_body),r.created_sequence,f.entity_id FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' WHERE r.domain='observation' ORDER BY r.record_id LIMIT ?1").map_err(db_error)?;
+    let mut query=c.prepare("SELECT r.record_id,length(r.canonical_body),r.created_sequence,f.entity_id,r.format_major FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' WHERE r.domain='observation' ORDER BY r.record_id LIMIT ?1").map_err(db_error)?;
     let mut rows = query.query([p.query_rows as i64 + 1]).map_err(db_error)?;
     let mut seen = 0;
     let mut result = Vec::new();
     let mut records = std::collections::BTreeSet::new();
     while let Some(row) = rows.next().map_err(db_error)? {
         seen += 1;
-        let length: i64 = row.get(1).map_err(db_error)?;
-        if seen > p.query_rows || length < 0 || length as u64 > p.limits.bytes as u64 {
+        if seen > p.query_rows {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        let id = row
-            .get_ref(0)
-            .map_err(db_error)?
-            .as_str()
-            .map_err(|_| Error("CORRUPT_STORE"))?;
-        if id.len() > 256 {
-            return Err(Error("CORRUPT_STORE"));
-        }
+        let verified = record_membership(c, p, row, b)?;
         let intent = row
             .get_ref(3)
             .map_err(db_error)?
@@ -1095,25 +1127,13 @@ fn inventory(c: &Connection, p: &OperationalProfile, b: &mut Budget) -> Result<V
         if intent.len() > 256 {
             return Err(Error("CORRUPT_STORE"));
         }
-        let sequence: i64 = row.get(2).map_err(db_error)?;
-        let exact: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence=?1 AND entity_id=?2 AND kind=?3)",
-                params![sequence, intent, KIND],
-                |r| r.get(0),
-            )
-            .map_err(db_error)?;
-        if !exact || !ids.contains(intent) {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        let verified = read(c, p, intent, b)?.ok_or(Error("CORRUPT_STORE"))?;
-        if verified["record"]["record_id"] != id {
+        if !ids.contains(intent) {
             return Err(Error("CORRUPT_STORE"));
         }
         if !records.insert(intent.to_owned()) {
             return Err(Error("CORRUPT_STORE"));
         }
-        result.push(verified);
+        result.push(owned_proof(c, verified, b)?);
     }
     if records != ids {
         return Err(Error("CORRUPT_STORE"));
