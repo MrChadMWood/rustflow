@@ -209,11 +209,11 @@ fn validate_at(
     if body["request_digest"] != digest || lookup(c, id, &digest, p)? != Some(body.clone()) {
         return Err(Error("CORRUPT_STORE"));
     }
-    let operation_matches: bool = c.query_row(
-        "SELECT operation='validate_saved_plan' AND committed_sequence=?2 FROM intents WHERE intent_id=?1",
-        params![id, sequence], |r| r.get(0),
+    let receipt_matches: bool = c.query_row(
+        "SELECT operation='validate_saved_plan' AND committed_sequence=?2 AND incarnation=?3 FROM intents WHERE intent_id=?1",
+        params![id, sequence, owner.incarnation], |r| r.get(0),
     ).map_err(db_error)?;
-    if !operation_matches {
+    if !receipt_matches {
         return Err(Error("CORRUPT_STORE"));
     }
     let bytes = canonical(&body, p)?;
