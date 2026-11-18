@@ -14,7 +14,10 @@ from observation_crossrefs_development import content_id, digest, encode
 
 
 def tables(path):
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+    # Sealed historical copies are closed; immutable reads must not introduce
+    # WAL/SHM alternatives that would preempt the native membership gate.
+    options = "mode=ro&immutable=1" if path.name == "historical.sqlite" else "mode=ro"
+    with closing(sqlite3.connect(f"file:{path}?{options}", uri=True)) as db:
         names = [row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
         return {name: [[dict(blob=value.hex()) if isinstance(value, bytes) else value for value in row]
                        for row in db.execute('SELECT * FROM "' + name.replace('"', '""') + '" ORDER BY rowid')]
