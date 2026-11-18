@@ -60,6 +60,22 @@ class NativeCrash(unittest.TestCase):
                         if child.poll() is None:
                             child.kill()
                             child.wait(timeout=10)
+                child_log = (fixture.root / "child.log").read_bytes()
+                self.assertIn(b"running 1 test", child_log)
+                if phase in ["rollback", "retention"]:
+                    self.assertIn(b"1 passed", child_log)
+                if phase == "stage":
+                    stage = fixture.call("intent", intent=receipt["stage"]["receipt"]["intent_id"])["data"]
+                    self.assertEqual(stage["record"]["payload"]["kind"], "STAGE")
+                    output = fixture.root / "pre-install-backup"
+                    result = subprocess.run([fixture.flow, "backup", "--workspace", str(fixture.workspace),
+                        "--output", str(output), "--profile", str(fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"),
+                        "--candidate-profile", "--json"], capture_output=True, timeout=30)
+                    (fixture.root / "pre-install-backup.stdout").write_bytes(result.stdout)
+                    (fixture.root / "pre-install-backup.stderr").write_bytes(result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(json.loads(result.stdout)["error"]["code"], "UNSUPPORTED_BACKUP_SCOPE")
+                    self.assertFalse(output.exists())
                 inspected = fixture.inspect_all()
                 self.assertEqual(len(inspected["receipts"]), int(phase in ["postcommit", "retention"]))
                 if phase == "retention":

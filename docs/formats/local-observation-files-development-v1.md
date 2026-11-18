@@ -219,6 +219,10 @@ directions, then authenticates capture bytes against current availability. The
 completed copied database, not an earlier live root selection, determines all
 AVAILABLE managed payloads, including unrelated/unused installations. DELETING
 refuses; an immutable old installation cannot resurrect ERASED bytes.
+A valid durable STAGE before installation remains nonterminal; backup currently
+refuses that incomplete scope as `UNSUPPORTED_BACKUP_SCOPE`, without a complete
+seal. A committed physical receipt missing its managed-byte state is corruption,
+not permission to omit an AVAILABLE capture or invent an unavailable fallback.
 
 Observation proof runs after ordinary workflow/saved-plan/validation/source proof
 in the same native operation. Backup's opaque processed-byte allowance remains

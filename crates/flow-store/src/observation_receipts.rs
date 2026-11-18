@@ -85,8 +85,29 @@ pub(super) fn verify_backup(s: &Snapshot<'_>) -> Result<(), Error> {
             // Current availability is authoritative, never the immutable old
             // installation event. backup_states covers unused AVAILABLE blobs too.
             let digest = model::digest(&data["blob_digest"])?;
-            let state =
-                retention_state::blob(c, p, digest, s.cut)?.ok_or(Error("CORRUPT_STORE"))?;
+            let Some(state) = retention_state::blob(c, p, digest, s.cut)? else {
+                // A durable STAGE can precede installation. It is neither a
+                // terminal receipt nor AVAILABLE payload authority. Refuse this
+                // still-incomplete backup scope without declaring valid progress
+                // corrupt. A committed physical receipt without its managed
+                // state remains corruption, never an unavailable-copy fallback.
+                let receipts = selected(
+                    c,
+                    p,
+                    &[lookup_key(
+                        object!(["physical-receipt", data["physical_key"]]),
+                        p,
+                    )?],
+                    0,
+                    1,
+                    &mut budget,
+                )?;
+                return Err(Error(if receipts.is_empty() {
+                    "UNSUPPORTED_BACKUP_SCOPE"
+                } else {
+                    "CORRUPT_STORE"
+                }));
+            };
             match state.availability {
                 retention_state::BlobAvailability::AvailableVerified => {
                     let raw = verify_available_raw_bytes(&s._root, data, &state, &mut budget)?;
