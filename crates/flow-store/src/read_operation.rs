@@ -955,6 +955,7 @@ struct State {
     limits: flow_model::Limits,
     observation_resources: Mutex<Option<ObservationResources>>,
     native_owned_bytes: AtomicUsize,
+    native_owned_unknown: AtomicBool,
     unbounded_native_loads: AtomicUsize,
     resource_owner: Arc<()>,
 }
@@ -1403,6 +1404,7 @@ impl Operation {
             limits: profile.limits,
             observation_resources: Mutex::new(None),
             native_owned_bytes: AtomicUsize::new(0),
+            native_owned_unknown: AtomicBool::new(false),
             unbounded_native_loads: AtomicUsize::new(0),
             resource_owner: Arc::new(()),
         });
@@ -1550,6 +1552,7 @@ pub(super) fn observation_budget(
         return Err(Error("INVALID_READ_OPERATION"));
     }
     if state.unbounded_native_loads.load(Ordering::Relaxed) != 0
+        || state.native_owned_unknown.load(Ordering::Relaxed)
         || state.cohort_depth.load(Ordering::Relaxed) != 0
     {
         return Err(resource_limit(c));
@@ -2978,6 +2981,7 @@ fn memo_prepared_inner(
     let mut result = load()?;
     state.check()?;
     drop(native_load);
+    let mut measured = None;
     if let Some(value) = &mut result {
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
@@ -2989,6 +2993,7 @@ fn memo_prepared_inner(
                 .bytes
                 .map(Ok)
                 .unwrap_or_else(|| cache_size(&state, value));
+            measured = Some(size.clone());
             if let Ok(bytes) = size {
                 value.bytes = Some(bytes);
                 let retained_bytes = bytes
@@ -3056,11 +3061,22 @@ fn memo_prepared_inner(
             // borrowed tree with the existing work-metered walker; charging an
             // independent full document ceiling for each result categorically
             // excluded ordinary keyed-history retention even with ample capacity.
-            let bytes = match value.bytes {
-                Some(bytes) => bytes,
-                None => cache_size(&state, value)?,
-            };
-            native_owned_memory(connection, value.owned_memory_bound(bytes)?)?;
+            let size = measured.unwrap_or_else(|| {
+                value
+                    .bytes
+                    .map(Ok)
+                    .unwrap_or_else(|| cache_size(&state, value))
+            });
+            match size {
+                Ok(bytes) => native_owned_memory(connection, value.owned_memory_bound(bytes)?)?,
+                Err(_) => {
+                    // Optional cache/response bounds are not native proof bounds.
+                    // Preserve the original native result, but an unmeasured live
+                    // value cannot authorize a later observation memory pool.
+                    state.native_owned_unknown.store(true, Ordering::Relaxed);
+                }
+            }
+            state.check()?;
         }
     }
     Ok(result)
@@ -4795,6 +4811,33 @@ mod tests {
         assert_eq!(value.into_owned(&c).unwrap(), object!({"data":"small"}));
         assert_eq!(before - remaining_work(&c), encoded + 1);
         operation.finish(&c, Ok(())).unwrap();
+    }
+
+    #[test]
+    fn optional_response_size_failure_preserves_native_proof_but_not_pool_admission() {
+        let c = Connection::open_in_memory().unwrap();
+        let mut p = profile(2000);
+        p.limits.bytes = 1;
+        let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let value = memo_shared(&c, "native-proof", || Ok(Some(object!({"valid":true}))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(value["valid"], true);
+        assert!(value.bytes.is_none());
+        operation.finish(&c, Ok(())).unwrap();
+
+        let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let _value = memo_shared(&c, "native-proof", || Ok(Some(object!({"valid":true}))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            observation_budget(&c, &p).err().unwrap().0,
+            "RESOURCE_LIMIT"
+        );
+        assert_eq!(
+            operation.finish(&c, Ok(())).unwrap_err().0,
+            "RESOURCE_LIMIT"
+        );
     }
 
     #[test]

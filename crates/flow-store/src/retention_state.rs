@@ -151,6 +151,16 @@ pub(super) fn load(
     key: &str,
     cut: i64,
 ) -> Result<Option<Value>, Error> {
+    Ok(load_sized(c, p, kind, key, cut)?.map(|(body, _)| body))
+}
+
+fn load_sized(
+    c: &Connection,
+    p: &OperationalProfile,
+    kind: &str,
+    key: &str,
+    cut: i64,
+) -> Result<Option<(Value, usize)>, Error> {
     read_operation::step(c, key.len() + 1)?;
     let sequence: Option<i64> = c
         .query_row(
@@ -205,7 +215,7 @@ pub(super) fn load(
             "committed_sequence",
         ],
     )?;
-    Ok(Some(body))
+    Ok(Some((body, encoded.len())))
 }
 
 pub(super) fn blob(
@@ -215,15 +225,30 @@ pub(super) fn blob(
     cut: i64,
 ) -> Result<Option<BlobState>, Error> {
     artifacts::object_name(digest)?;
-    load(c, p, BLOB, digest, cut)?
-        .map(|body| {
+    load_sized(c, p, BLOB, digest, cut)?
+        .map(|(body, bytes)| {
             exact_fields(
                 body["value"].as_object().ok_or(Error("CORRUPT_STORE"))?,
                 &["digest", "availability", "file", "launch_id", "deletion"],
             )?;
-            read_operation::copy_value(c, p, &body["value"], 0)?;
-            let state: BlobState = serde_json::from_value(body["value"].clone())
-                .map_err(|_| Error("CORRUPT_STORE"))?;
+            // Borrow the fixed typed state instead of cloning a JSON tree.
+            // Reserve the same 128x owned envelope before deserialization;
+            // retain the 24x work charge for strings actually copied.
+            read_operation::native_owned_memory(
+                c,
+                bytes
+                    .checked_mul(128)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            read_operation::step(c, bytes)?;
+            for field in ["digest", "launch_id", "deletion"] {
+                if let Some(text) = body["value"][field].as_str() {
+                    read_operation::copy_text_bytes(c, text)?;
+                }
+            }
+            let state =
+                BlobState::deserialize(&body["value"]).map_err(|_| Error("CORRUPT_STORE"))?;
             valid_intent(&state.launch_id)?;
             if let Some(confirmation) = &state.deletion {
                 artifacts::object_name(confirmation)?;

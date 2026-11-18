@@ -287,43 +287,6 @@ fn replay_list(record: &Value) -> &Value {
     }
 }
 
-/// The first immutable child (or its durable stage) already binds a partially
-/// executed parent. A single-member replay can instead stop at the parent stage.
-/// Authenticate these existing native records before interpreting any terminal
-/// parent or choosing a new candidate; no new durable request kind is needed.
-fn replay_prefix(
-    store: &Store<'_>,
-    request: &ReplayRequest<'_>,
-    budget: &mut model::Budget,
-) -> Result<Option<Value>, Error> {
-    let first = flow_store::observation_intent("0", request.intent, budget.limits)?;
-    let first_stage = flow_store::observation_intent("stage", &first, budget.limits)?;
-    let parent_stage = flow_store::observation_intent("stage", request.intent, budget.limits)?;
-    for (id, stage, complete) in [
-        (first, false, false),
-        (first_stage, true, false),
-        (parent_stage, true, true),
-    ] {
-        if let Some(record) = store.observation_read(&id, budget)? {
-            let kind = &record["record"]["payload"]["kind"];
-            let data = replay_data(&record);
-            if (stage && kind != "STAGE")
-                || (!stage && kind != "RECEIPT" && kind != "ALIAS")
-                || data["scan_intent"] != request.scan_intent
-                || data["candidate_index"] != request.index.to_string()
-                || data["list_complete"] != complete
-                || (!complete && data["entry_index"] != "0")
-            {
-                return Err(Error("INTENT_COLLISION"));
-            }
-            // A receipt authenticates its own stage. A surviving first stage
-            // also binds the request if publication stopped before its receipt.
-            return Ok(Some(record));
-        }
-    }
-    Ok(None)
-}
-
 fn replay_admitted(
     store: &mut Store<'_>,
     request: &ReplayRequest<'_>,
@@ -333,9 +296,14 @@ fn replay_admitted(
         .index
         .checked_add(1)
         .ok_or(Error("RESOURCE_LIMIT"))?;
-    let prefix = replay_prefix(store, request, budget)?;
+    let (prefix, prior) = store.observation_replay_history(
+        request.intent,
+        request.scan_intent,
+        request.index,
+        budget,
+    )?;
     // A committed original or alias intent resolves without source access.
-    if let Some(prior) = store.observation_read(request.intent, budget)? {
+    if let Some(prior) = prior {
         let payload = &prior["record"]["payload"];
         let kind = payload["kind"].as_str().ok_or(Error("CORRUPT_STORE"))?;
         let data = if kind == "RECEIPT" {
@@ -456,12 +424,11 @@ fn capture_candidate(
         return Err(Error("OBSERVATION_SOURCE_CHANGED"));
     }
     let list = model::CompletedList::parse(list_file.bytes(), &registration, budget)?;
-    budget.bytes(list_file.bytes().len(), 1)?;
-    if prefix
-        .as_ref()
-        .is_some_and(|record| replay_list(record) != list.value())
-    {
-        return Err(Error("INTENT_COLLISION"));
+    if let Some(record) = &prefix {
+        budget.bytes(list_file.bytes().len(), 1)?;
+        if replay_list(record) != list.value() {
+            return Err(Error("INTENT_COLLISION"));
+        }
     }
     let mut receipts = Vec::new();
     for (ordinal, entry) in list.entries().iter().enumerate() {

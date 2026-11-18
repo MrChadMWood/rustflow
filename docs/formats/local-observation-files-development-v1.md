@@ -124,6 +124,9 @@ existing work-metered bounded-size walker when no encoded bound is available.
 The 128x factor applies to encoded representations, not already-expanded sidecar
 reservations (notably generation readiness); workflow construction attachments
 compose their encoded and owned portions with the same distinction.
+An optional response/cache-size failure preserves the native proof result but
+marks its live memory debt unknown; that operation cannot subsequently admit an
+observation pool. The measurement is not repeated after optional cache failure.
 This conservative composition does not establish a general bound for all
 native workloads. Observation memo loaders retain their explicit pre-growth bounds.
 Each nested callback envelope is admitted separately. Sixteen native descriptors
@@ -172,6 +175,12 @@ concluding observation-root presence or absence. It joins the existing operation
 after native acceptance/candidate/pin/workflow/admission traversal, not a renewed
 allowance. Retained root maps and accepted-candidate lists accrue native debt;
 plan-request body/fact reads after observations reserve before byte acquisition.
+The plan-request owner stamp is also admitted before its owned SQL read. Blob
+state decoding borrows the authenticated JSON instead of cloning an intermediate
+tree; its typed output reserves 128x the already measured encoded envelope and
+retains the existing string-copy work charges. Prefix/parent selection shares one
+complete same-cut journal proof: primary absence is sufficient only after that
+proof excludes all orphan relationships, and every present intent is fully read.
 Resource/corruption refusal yields no root-absence or erasure permission.
 
 The unchanged five-occurrence incremental single-workspace journey remains

@@ -434,6 +434,22 @@ pub(super) fn protected(
         "SELECT id FROM (SELECT command_id AS id FROM plan_requests WHERE committed_sequence<=?2 UNION SELECT entity_id AS id FROM facts WHERE kind='PLAN_REQUEST_BOUND' AND sequence<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
         cut,
         |id| {
+            // stamp() owns the incarnation string too. This phase follows
+            // observation admission, so admit its bytes before that SQL read.
+            let length: i64 = c.query_row(
+                "SELECT length(CAST(incarnation AS BLOB)) FROM workspace_header WHERE singleton=1",
+                [], |row| row.get(0),
+            ).map_err(db_error)?;
+            if length < 0 || length as u64 > p.limits.bytes as u64 {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            read_operation::native_owned_memory(
+                c,
+                (length as usize)
+                    .checked_mul(128)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             plan_requests::read(c, p, &stamp(c)?, cut, id)?.ok_or(Error("CORRUPT_STORE"))?;
             Ok(())
         },

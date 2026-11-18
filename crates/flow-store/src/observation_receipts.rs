@@ -1248,6 +1248,62 @@ impl Store<'_> {
         journal_structure(&self.connection, self.profile, b)?;
         read(&self.connection, self.profile, intent, b)
     }
+    /// Read only the deterministic replay namespace under one complete journal
+    /// proof. Prefix authority is checked before the parent can be interpreted.
+    pub fn observation_replay_history(
+        &self,
+        parent: &str,
+        scan: &str,
+        index: usize,
+        b: &mut Budget,
+    ) -> Result<(Option<Value>, Option<Value>), Error> {
+        require(&self.root, self.profile)?;
+        journal_structure(&self.connection, self.profile, b)?;
+        valid_intent(parent)?;
+        let first = derived_intent("0", parent, b.limits)?;
+        let first_stage = derived_intent("stage", &first, b.limits)?;
+        let parent_stage = derived_intent("stage", parent, b.limits)?;
+        // Same-cut journal authentication has already excluded orphan facts,
+        // projections and typed remnants. Scalar primary absence is sufficient;
+        // every present intent still goes through the full native reader.
+        read_operation::step(&self.connection, 4)?;
+        let present: (bool, bool, bool, bool) = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1), EXISTS(SELECT 1 FROM intents WHERE intent_id=?2), EXISTS(SELECT 1 FROM intents WHERE intent_id=?3), EXISTS(SELECT 1 FROM intents WHERE intent_id=?4)",
+            params![first, first_stage, parent_stage, parent],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).map_err(db_error)?;
+        let mut prefix = None;
+        for (id, stage, complete, exists) in [
+            (first, false, false, present.0),
+            (first_stage, true, false, present.1),
+            (parent_stage, true, true, present.2),
+        ] {
+            if !exists {
+                continue;
+            }
+            let record =
+                read(&self.connection, self.profile, &id, b)?.ok_or(Error("CORRUPT_STORE"))?;
+            let kind = &record["record"]["payload"]["kind"];
+            let data = observation_data(&record);
+            if (stage && kind != "STAGE")
+                || (!stage && kind != "RECEIPT" && kind != "ALIAS")
+                || data["scan_intent"] != scan
+                || data["candidate_index"] != index.to_string()
+                || data["list_complete"] != complete
+                || (!complete && data["entry_index"] != "0")
+            {
+                return Err(Error("INTENT_COLLISION"));
+            }
+            prefix = Some(record);
+            break;
+        }
+        let prior = if present.3 {
+            Some(read(&self.connection, self.profile, parent, b)?.ok_or(Error("CORRUPT_STORE"))?)
+        } else {
+            None
+        };
+        Ok((prefix, prior))
+    }
     pub fn observation_register(
         &mut self,
         intent: &str,
