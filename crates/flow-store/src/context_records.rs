@@ -2,6 +2,10 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "monthly_definition_tests.rs"]
+mod monthly_definition_tests;
+
+#[cfg(test)]
 thread_local! {
     // Disabled until a control arms it inside an existing operation.
     static COLD_ASSET_ADMISSION: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
@@ -455,7 +459,12 @@ fn read_uncached(
         match kind {
             Kind::Definition => {
                 definition::validate(&record, profile.limits)?;
-                declared_expansions::require_definition(connection, profile, &record)
+                declared_expansions::require_definition(connection, profile, &record)?;
+                partition_domains::time_window::check_definition(
+                    connection,
+                    profile,
+                    &record["payload"],
+                )
             }
             Kind::Environment => flow_model::environment::validate(&record, profile.limits),
             Kind::SourceSnapshot => flow_model::source::validate_snapshot(&record, profile.limits),

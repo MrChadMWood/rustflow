@@ -1732,7 +1732,13 @@ impl<'a> Store<'a> {
         intent: &str,
         record: &Value,
     ) -> Result<Value, Error> {
-        self.register_context_record(expected, intent, record, "definition")
+        let operation = read_operation::Operation::begin(
+            &self.connection,
+            self.profile,
+            std::time::Instant::now(),
+        )?;
+        let result = self.register_context_record(expected, intent, record, "definition");
+        operation.finish(&self.connection, result)
     }
 
     fn register_context_record(
@@ -1802,6 +1808,13 @@ impl<'a> Store<'a> {
             "definition" => {
                 definition::validate(record, self.profile.limits)?;
                 declared_expansions::require_definition(&self.connection, self.profile, record)?;
+                // All ordinary registration/replay variants share this admission
+                // before write admission, not only SOURCE construction.
+                partition_domains::time_window::check_definition(
+                    &self.connection,
+                    self.profile,
+                    &record["payload"],
+                )?;
                 ("register_definition", "DEFINITION_REGISTERED")
             }
             "environment" => {
