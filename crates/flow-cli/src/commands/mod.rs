@@ -7,6 +7,7 @@ mod cleanup;
 mod config;
 mod frontend;
 mod init;
+mod observation;
 mod publication;
 mod source;
 #[cfg(target_os = "linux")]
@@ -33,6 +34,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("identifiers") => "identifiers",
         Some("history") => "history",
         Some("init") => "init",
+        Some("observation") => "observation",
         Some("run") => "run",
         Some("compile") => "compile",
         Some("plan") => "plan",
@@ -63,6 +65,9 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
     }
     if matches!(operation, "apply" | "plan-inspect") {
         return plan::execute(operation, &args[1..]);
+    }
+    if operation == "observation" {
+        return observation::execute(&args[1..]);
     }
     if operation == "archive" {
         return archive::execute(&args[1..]);

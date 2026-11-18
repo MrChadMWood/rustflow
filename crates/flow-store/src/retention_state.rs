@@ -227,6 +227,16 @@ pub(super) fn load(
     key: &str,
     cut: i64,
 ) -> Result<Option<Value>, Error> {
+    Ok(load_sized(c, p, kind, key, cut)?.map(|(body, _)| body))
+}
+
+fn load_sized(
+    c: &Connection,
+    p: &OperationalProfile,
+    kind: &str,
+    key: &str,
+    cut: i64,
+) -> Result<Option<(Value, usize)>, Error> {
     read_operation::step(c, key.len() + 1)?;
     let sequence: Option<i64> = c
         .query_row(
@@ -235,7 +245,7 @@ pub(super) fn load(
             |r| r.get(0),
         )
         .map_err(db_error)?;
-    let mut query = c.prepare("SELECT valid_from,length(body),body_digest FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from<=?4 AND (valid_to IS NULL OR valid_to>?4) ORDER BY valid_from LIMIT 2").map_err(db_error)?;
+    let mut query = c.prepare("SELECT valid_from,length(body) FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from<=?4 AND (valid_to IS NULL OR valid_to>?4) ORDER BY valid_from LIMIT 2").map_err(db_error)?;
     let mut rows = query
         .query(params![PROJECTION, kind, key, cut])
         .map_err(db_error)?;
@@ -244,14 +254,11 @@ pub(super) fn load(
         if n < 0 || n as u64 > p.limits.bytes as u64 {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        Some((
-            row.get::<_, i64>(0).map_err(db_error)?,
-            row.get::<_, String>(2).map_err(db_error)?,
-        ))
+        Some(row.get::<_, i64>(0).map_err(db_error)?)
     } else {
         None
     };
-    if rows.next().map_err(db_error)?.is_some() || sequence != indexed.as_ref().map(|v| v.0) {
+    if rows.next().map_err(db_error)?.is_some() || sequence != indexed {
         return Err(Error("CORRUPT_STORE"));
     }
     let Some(sequence) = sequence else {
@@ -260,8 +267,8 @@ pub(super) fn load(
     let body = file_outputs::read_fact(c, p, sequence, kind, key)?;
     let encoded = canonical(&body, p)?;
     let valid: bool = c.query_row("SELECT body=?4 AND body_digest=?5 AND tombstone=0 FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from=?6", params![PROJECTION,kind,key,encoded,identity::blob_digest(&encoded),sequence], |r| r.get(0)).map_err(db_error)?;
+    // Body and digest of the exact selected row are authenticated together above.
     if !valid
-        || indexed.unwrap().1 != identity::blob_digest(&encoded)
         || body["profile_id"] != p.profile_id
         || body["committed_sequence"].as_str() != Some(sequence.to_string().as_str())
     {
@@ -286,7 +293,7 @@ pub(super) fn load(
             "committed_sequence",
         ],
     )?;
-    Ok(Some(body))
+    Ok(Some((body, encoded.len())))
 }
 
 pub(super) fn blob(
@@ -296,14 +303,30 @@ pub(super) fn blob(
     cut: i64,
 ) -> Result<Option<BlobState>, Error> {
     artifacts::object_name(digest)?;
-    load(c, p, BLOB, digest, cut)?
-        .map(|body| {
+    load_sized(c, p, BLOB, digest, cut)?
+        .map(|(body, bytes)| {
             exact_fields(
                 body["value"].as_object().ok_or(Error("CORRUPT_STORE"))?,
                 &["digest", "availability", "file", "launch_id", "deletion"],
             )?;
-            let state: BlobState = serde_json::from_value(body["value"].clone())
-                .map_err(|_| Error("CORRUPT_STORE"))?;
+            // Borrow the fixed typed state instead of cloning a JSON tree.
+            // Reserve the same 128x owned envelope before deserialization;
+            // retain the 24x work charge for strings actually copied.
+            read_operation::native_owned_memory(
+                c,
+                bytes
+                    .checked_mul(128)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+            read_operation::step(c, bytes)?;
+            for field in ["digest", "launch_id", "deletion"] {
+                if let Some(text) = body["value"][field].as_str() {
+                    read_operation::copy_text_bytes(c, text)?;
+                }
+            }
+            let state =
+                BlobState::deserialize(&body["value"]).map_err(|_| Error("CORRUPT_STORE"))?;
             valid_intent(&state.launch_id)?;
             if let Some(confirmation) = &state.deletion {
                 artifacts::object_name(confirmation)?;

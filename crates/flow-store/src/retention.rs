@@ -89,6 +89,7 @@ pub(super) fn visit_ids(
         if text.len() > 256 {
             return Err(Error("CORRUPT_STORE"));
         }
+        read_operation::native_owned_memory(c, 256 + text.len() * 4)?;
         let id = text.to_owned();
         count = count.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
         if count > p.query_rows || id <= after {
@@ -180,6 +181,7 @@ fn result_closure(
         .checked_add(added)
         .filter(|n| *n <= p.limits.bytes)
         .ok_or(Error("RESOURCE_LIMIT"))?;
+    read_operation::native_owned_memory(c, added)?;
     let completion = task_completions::read(c, p, producer)?.ok_or(Error("CORRUPT_STORE"))?;
     let sequence = completion["committed_sequence"]
         .as_str()
@@ -365,6 +367,7 @@ pub(super) fn protected(
                 Ok(())
             })?;
             if found && !reasons.iter().any(|r| r == reason) {
+                read_operation::native_owned_memory(c, 256 + reason.len() * 4)?;
                 reasons.push(reason.to_owned());
             }
             Ok(())
@@ -404,6 +407,7 @@ pub(super) fn protected(
             |key| {
                 let body = retention_state::load(c, p, retention_state::PIN, key, cut)?
                     .ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::copy_value(c, p, &body["value"], 0)?;
                 let pin: PinState = serde_json::from_value(body["value"].clone())
                     .map_err(|_| Error("CORRUPT_STORE"))?;
                 if pin_key(&pin.root, p)? != key {
@@ -449,6 +453,9 @@ pub(super) fn protected(
             visit_root(&mut roots, c, p, cut, &root, &mut |blob| visitor(blob))
         })
     })?;
+    selected("RETAINED_OBSERVATION", &mut |visitor| {
+        observation_receipts::visit_retained(c, p, visitor)
+    })?;
     // A planning request contains source/definition/environment and selection,
     // not a captured result version. Authenticate its native binding; all source
     // and metadata bytes are outside this blob-only erasure route.
@@ -458,6 +465,22 @@ pub(super) fn protected(
         "SELECT id FROM (SELECT command_id AS id FROM plan_requests WHERE committed_sequence<=?2 UNION SELECT entity_id AS id FROM facts WHERE kind='PLAN_REQUEST_BOUND' AND sequence<=?2) WHERE id>=?1 ORDER BY id LIMIT ?3",
         cut,
         |id| {
+            // stamp() owns the incarnation string too. This phase follows
+            // observation admission, so admit its bytes before that SQL read.
+            let length: i64 = c.query_row(
+                "SELECT length(CAST(incarnation AS BLOB)) FROM workspace_header WHERE singleton=1",
+                [], |row| row.get(0),
+            ).map_err(db_error)?;
+            if length < 0 || length as u64 > p.limits.bytes as u64 {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            read_operation::native_owned_memory(
+                c,
+                (length as usize)
+                    .checked_mul(128)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             plan_requests::read(c, p, &stamp(c)?, cut, id)?.ok_or(Error("CORRUPT_STORE"))?;
             Ok(())
         },

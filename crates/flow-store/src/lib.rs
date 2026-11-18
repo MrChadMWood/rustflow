@@ -28,4 +28,5 @@ pub use workspace::{
     Store, TaskExecutionPermit, VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView,
     initialize, inspect, prepare_stage_quarantine, source_capture_budget,
     backup, restore,
+    observation_intent, observation_physical_key,
 };

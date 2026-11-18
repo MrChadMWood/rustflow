@@ -170,6 +170,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     }
     let mut supported = self::manifest()?;
     supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
+    supported["required_contracts"][flow_model::observation::CAPABILITY] = serde_json::json!(flow_model::observation::CAPABILITY_VERSION);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     supported["required_contracts"][SAVED_WORKFLOW_PLANS] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
@@ -221,6 +222,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         if matches!(
             name.as_str(),
             UNSTARTED_CANCEL
+                | flow_model::observation::CAPABILITY
                 | RETENTION_DELETION
                 | SAVED_WORKFLOW_PLANS
                 | EXTERNAL_EFFECTS

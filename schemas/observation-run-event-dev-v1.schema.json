@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:run-event-dev:1",
+  "title": "RF-OPENLINEAGE-RUNEVENT-DEV/1",
+  "description": "Locally authored development subset, not an upstream OpenLineage conformance claim. Opaque facets preserve exact original bytes and arbitrary bounded JSON number tokens. No remote schema resolution. Native validation additionally enforces duplicate-key rejection, UTF-8 scalars, byte/depth/node/string budgets and RFC3339 calendar validity.",
+  "type": "object",
+  "required": ["eventType", "eventTime", "run", "job", "producer", "schemaURL"],
+  "additionalProperties": false,
+  "properties": {
+    "eventType": {"enum": ["START", "RUNNING", "COMPLETE", "ABORT", "FAIL", "OTHER"]},
+    "eventTime": {"type": "string", "format": "date-time"},
+    "producer": {"type": "string", "format": "uri", "minLength": 1},
+    "schemaURL": {"const": "urn:rustflow:openlineage:run-event-dev:1"},
+    "run": {"type": "object", "required": ["runId"], "additionalProperties": false, "properties": {"runId": {"type": "string", "format": "uuid"}, "facets": {"$ref": "#/$defs/facets"}}},
+    "job": {"$ref": "#/$defs/job"},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/dataset"}},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/dataset"}}
+  },
+  "$defs": {
+    "facets": {"type": "object", "additionalProperties": {"type": "object", "required": ["_producer", "_schemaURL"], "properties": {"_producer": {"type": "string", "minLength": 1}, "_schemaURL": {"type": "string", "minLength": 1}}}},
+    "job": {"type": "object", "required": ["namespace", "name"], "additionalProperties": false, "properties": {"namespace": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "facets": {"$ref": "#/$defs/facets"}}},
+    "dataset": {"type": "object", "required": ["namespace", "name"], "additionalProperties": false, "properties": {"namespace": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "facets": {"$ref": "#/$defs/facets"}, "inputFacets": {"$ref": "#/$defs/facets"}, "outputFacets": {"$ref": "#/$defs/facets"}}}
+  }
+}

@@ -56,6 +56,11 @@ mod asset_resolution;
 mod asset_view;
 #[path = "discovery_publication.rs"]
 mod discovery_publication;
+#[path = "observation_receipts.rs"]
+mod observation_receipts;
+pub use observation_receipts::{
+    derived_intent as observation_intent, physical_key as observation_physical_key,
+};
 #[path = "expansion_template.rs"]
 mod expansion_template;
 pub use expansion_template::{
@@ -502,6 +507,14 @@ impl ReceiptOperation {
                     "scope",
                 ])
             }
+            "observation_v1" => Self::Fields(&[
+                "intent_id",
+                "record_id",
+                "incarnation",
+                "owner_generation",
+                "committed_sequence",
+                "lookup_keys",
+            ]),
             _ => Self::Unknown,
         }
     }
@@ -753,6 +766,13 @@ fn lookup_with_meta(
     if meta.digest_length != 71 {
         return Err(Error("CORRUPT_STORE"));
     }
+    read_operation::native_owned_memory(
+        connection,
+        (meta.length as usize)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let (bytes, digest): (Vec<u8>, String) = connection
         .query_row(
             "SELECT receipt_body,receipt_digest FROM intents WHERE intent_id=?1",
@@ -1222,6 +1242,27 @@ impl<'a> Initializer<'a> {
         saved_plans: bool,
         module_identity: bool,
     ) -> Result<Self, Error> {
+        Self::prepare_native_contracts(path, intent, profile, saved_plans, module_identity, false)
+    }
+
+    /// Explicit fresh development successor; never upgrades an existing genesis.
+    pub fn prepare_observation_development(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+    ) -> Result<Self, Error> {
+        Self::prepare_native_contracts(path, intent, profile, false, false, true)
+    }
+
+    /// Independent opt-in native capabilities share one fresh genesis/writer.
+    pub fn prepare_native_contracts(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        saved_plans: bool,
+        module_identity: bool,
+        observations: bool,
+    ) -> Result<Self, Error> {
         let mut contracts = crate::storage_format::manifest()?;
         if saved_plans {
             contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] = object!(1);
@@ -1229,6 +1270,11 @@ impl<'a> Initializer<'a> {
         }
         if module_identity {
             contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] = object!(1);
+        }
+        if observations {
+            contracts["required_contracts"][flow_model::observation::CAPABILITY] =
+                object!(flow_model::observation::CAPABILITY_VERSION);
+            contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
         }
         Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
