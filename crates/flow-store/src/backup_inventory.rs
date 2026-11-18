@@ -130,7 +130,7 @@ fn collect_inner(
         "SELECT command_id FROM source_commands UNION SELECT entity_id FROM facts WHERE kind IN ('SOURCE_COMMAND_INTENDED','SOURCE_COMMAND_COMPLETED','SOURCE_COMMAND_REJECTED') ORDER BY 1",
         |id| {
             source_commands::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
-            source_commands::outcome(c, p, id)?;
+            source_commands::verify_backup(c, p, id)?;
             Ok(())
         },
     )?;
@@ -139,7 +139,14 @@ fn collect_inner(
         "SELECT command_id FROM workflows UNION SELECT entity_id FROM facts WHERE kind IN ('WORKFLOW_INTENDED','WORKFLOW_COMPLETED') ORDER BY 1",
         |id| {
             workflows::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
-            s.workflow_outcome(id)?;
+            // Inventory needs native terminal authority, not a hydrated report
+            // containing cloned task results. This existing lifecycle verifier
+            // authenticates the same complete history under the bound Root.
+            if workflows::verified_terminal_sequence(c, p, id)?
+                .is_some_and(|sequence| sequence > s.cut)
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
             Ok(())
         },
     )?;
@@ -147,7 +154,14 @@ fn collect_inner(
         s,
         "SELECT command_id FROM task_completions UNION SELECT entity_id FROM facts WHERE kind='TASK_COMPLETED' ORDER BY 1",
         |id| {
-            s.task_completion(id)?.ok_or(Error("CORRUPT_STORE"))?;
+            let completion = task_completions::read(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
+            if completion["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .is_none_or(|sequence| sequence > s.cut)
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
             Ok(())
         },
     )?;
@@ -207,7 +221,8 @@ fn collect_inner(
             return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
         }
         if state.availability == retention_state::BlobAvailability::Erased
-            && !retention::protected(operation, c, p, s.cut, &state.digest)?.is_empty()
+            && !retention::backup_native_protected(operation, c, p, s.cut, &state.digest)?
+                .is_empty()
         {
             return Err(Error("CORRUPT_STORE"));
         }
@@ -215,7 +230,11 @@ fn collect_inner(
         // Inactive containers retain that testimony, but their copied inodes
         // are deliberately new and verified by manifest digest/length instead.
         if state.availability == retention_state::BlobAvailability::AvailableVerified
-            && s._root.database_file_size("historical.sqlite")?.is_none()
+            && !s._root.copied_payload(
+                &artifacts::object_name(&state.digest)?,
+                &state.digest,
+                state.file.bytes,
+            )?
         {
             let file = payload_file(&s._root, &artifacts::object_name(&state.digest)?)?;
             if retention_state::FileIdentity::observe(&file)? != state.file {
@@ -326,6 +345,14 @@ fn collect_inner(
             if bytes.len() > p.limits.bytes {
                 return Err(Error("RESOURCE_LIMIT"));
             }
+            read_operation::native_owned_memory(
+                c,
+                bytes
+                    .len()
+                    .checked_mul(128)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
             let record = json::parse(bytes, p.limits)?;
             if record["payload"]["codec"] == "collection" {
                 return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
@@ -369,6 +396,18 @@ fn collect_inner(
     for entry in s.backup_diagnostics()? {
         add(&mut entries, entry, p)?;
     }
+    // Retained inventory/map, returned vector, manifest and serialized shells
+    // overlap. Admission precedes the observation join, and its pool subtracts
+    // this monotone native debt. entry_limit independently bounds earlier growth.
+    read_operation::native_owned_memory(
+        c,
+        entries
+            .len()
+            .checked_mul(4096)
+            .and_then(|n| n.checked_add(65536))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    observation_receipts::verify_backup(s)?;
     s._guard.verify(&s._root)?;
     Ok(entries.into_values().collect())
 }

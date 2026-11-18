@@ -1107,9 +1107,11 @@ fn check_header(
     // One bounded native opening-coherence operation, before any generation or
     // caller mutation. Nested callers inherit their existing meter. No proof is
     // retained across connections, roots, incarnations or owner acquisitions.
-    let operation = read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
+    let operation =
+        read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
     let result = check_header_inner(connection, header).and_then(|()| {
-        saved_plans::require_default_absence(connection, profile, &header["record_contracts"])
+        saved_plans::require_default_absence(connection, profile, &header["record_contracts"])?;
+        observation_receipts::require_default_absence(connection, &header["record_contracts"])
     });
     operation.finish(connection, result)
 }
@@ -1219,7 +1221,8 @@ impl<'a> Initializer<'a> {
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
         let mut contracts = crate::storage_format::manifest()?;
-        contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] = object!(1);
+        contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] =
+            object!(1);
         Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
 
@@ -1265,11 +1268,13 @@ impl<'a> Initializer<'a> {
     ) -> Result<Self, Error> {
         let mut contracts = crate::storage_format::manifest()?;
         if saved_plans {
-            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] = object!(1);
+            contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] =
+                object!(1);
             contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
         }
         if module_identity {
-            contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] = object!(1);
+            contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] =
+                object!(1);
         }
         if observations {
             contracts["required_contracts"][flow_model::observation::CAPABILITY] =
@@ -2069,6 +2074,17 @@ impl<'a> Snapshot<'a> {
         self._guard.verify(&self._root)?;
         let operation =
             read_operation::Operation::begin(&self.connection, self.profile, self.opened_at)?;
+        if operation.created_profile().is_some() {
+            // The already-held header and private historical-opening envelopes
+            // remain live during every later observation phase of this operation.
+            read_operation::native_owned_memory(
+                &self.connection,
+                self._root
+                    .copied_memory()
+                    .checked_add(65536)
+                    .ok_or(Error("RESOURCE_LIMIT"))?,
+            )?;
+        }
         read_operation::bind_root(&self.connection, self.profile, &self._root)?;
         Ok(operation)
     }

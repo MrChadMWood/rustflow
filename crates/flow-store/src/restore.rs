@@ -103,6 +103,9 @@ fn verify_files(
     if outer["manifest_digest"] != identity::blob_digest(&bytes) {
         return Err(Error("BACKUP_INTEGRITY"));
     }
+    // Raw bytes, parsed tree, typed manifest and later copied-root map overlap.
+    // Admit the structured representation before parsing, not after expansion.
+    manifest_memory(bytes.len(), 0, p)?;
     let value = json::parse(&bytes, p.limits)?;
     let manifest: Manifest = serde_json::from_value(value).map_err(|_| Error("INVALID_BACKUP"))?;
     if manifest.format != "rustflow-native-backup/2"
@@ -124,6 +127,7 @@ fn verify_files(
     if restored && outer["incarnation"] == manifest.historical_incarnation {
         return Err(Error("INVALID_RESTORE_IDENTITY"));
     }
+    manifest_memory(bytes.len(), manifest.payloads.len(), p)?;
     let mut names = BTreeSet::new();
     for entry in &manifest.payloads {
         validate_entry(entry)?;
@@ -145,8 +149,24 @@ fn historical<'p>(
     p: &'p OperationalProfile,
     started: Instant,
     manifest: &Manifest,
+    manifest_bytes: usize,
     budget: &mut Budget,
 ) -> Result<Snapshot<'p>, Error> {
+    let memory = manifest_memory(manifest_bytes, manifest.payloads.len(), p)?;
+    let root = root.bind_verified_copy(
+        manifest
+            .payloads
+            .iter()
+            .filter(|entry| entry.availability == "AVAILABLE")
+            .map(|entry| {
+                (
+                    entry.locator.clone(),
+                    entry.digest.clone(),
+                    entry.byte_count,
+                )
+            }),
+        memory,
+    )?;
     let header = decode_header(
         root.open_file("historical-format.json", false, false)?
             .ok_or(Error("INCOMPLETE_BACKUP"))?,
@@ -200,7 +220,7 @@ pub fn restore(source: &Path, destination: &Path, p: &OperationalProfile) -> Res
     let (manifest, outer, bytes) = verify_files(&root, p, false, &mut budget)?;
     // A backup also carries only a content guard, never an owner lock. Validate
     // native facts before copying it to a separately named incarnation.
-    let snapshot = historical(root, p, started, &manifest, &mut budget)?;
+    let snapshot = historical(root, p, started, &manifest, bytes.len(), &mut budget)?;
     directory(
         destination,
         source,
@@ -242,8 +262,17 @@ pub(super) fn open<'p>(
 ) -> Result<Snapshot<'p>, Error> {
     let _guard = ContentGuard::shared(&root, false)?;
     let mut budget = Budget::new(p, started)?;
-    let (manifest, _, _) = verify_files(&root, p, true, &mut budget)?;
-    historical(root, p, started, &manifest, &mut budget)
+    let (manifest, _, bytes) = verify_files(&root, p, true, &mut budget)?;
+    historical(root, p, started, &manifest, bytes.len(), &mut budget)
+}
+
+fn manifest_memory(bytes: usize, entries: usize, p: &OperationalProfile) -> Result<usize, Error> {
+    bytes
+        .checked_mul(128)
+        .and_then(|n| entries.checked_mul(4096).and_then(|e| n.checked_add(e)))
+        .and_then(|n| n.checked_add(65536))
+        .filter(|n| *n <= p.limit("parser_memory_bytes").unwrap_or(0))
+        .ok_or(Error("RESOURCE_LIMIT"))
 }
 
 impl Snapshot<'_> {

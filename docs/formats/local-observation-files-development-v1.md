@@ -213,9 +213,29 @@ are distinct. Captured event bytes never authorize native task success/publicati
 
 Observation roots are conservatively retained until a separately selected removal
 policy exists. The generic retention adapter protects staged/committed blob
-digests. This is not an all-available backup inventory; future backup integration
-must use authenticated native observation records plus current availability, not
-a deletion-only selector. Backup registration validator is unchanged.
+digests. That visitor is not a backup inventory. Native backup separately proves
+every observation primary/receipt/projection and payload-derived typed key in both
+directions, then authenticates capture bytes against current availability. The
+completed copied database, not an earlier live root selection, determines all
+AVAILABLE managed payloads, including unrelated/unused installations. DELETING
+refuses; an immutable old installation cannot resurrect ERASED bytes.
+
+Observation proof runs after ordinary workflow/saved-plan/validation/source proof
+in the same native operation. Backup's opaque processed-byte allowance remains
+separate from that operation's SQL/parser work. ERASED-root verification separates
+the ordinary native phase from the final complete observation proof; neither phase
+alone authorizes sealing or deletion. Public deletion preview/confirmation always
+uses the complete root traversal, with saved-plan roots preceding observations.
+
+The private historical opener verifies manifest payload bytes before installing
+exact locator/digest/length bindings on its held Root. Inactive native observation
+readers authenticate the original history with those copied-byte bindings, without
+opening producer paths. A historical filename or equal file length alone is not
+that authority. Live readers still require original installation identity; original
+producer root/file witnesses remain testimony, not the copied payload's inode.
+Restoration is passive and supplies no approval, execution or applied-event authority.
+The combined fresh initializer's `--observations-development` flag is independent
+of `--bound-plans` and `--module-identity-v1`; all remain off by default.
 
 New wire/schema/SDK bytes invalidate previous candidate source/bundle bindings.
 Implementation tests, physical crash evidence, review and remaining product/task
@@ -224,9 +244,13 @@ evidence that those checks passed.
 
 ## Current implementation hold
 
-Fresh unchanged 200k-profile development fixtures pass the five-occurrence journey,
-exact-byte conflicts, source-free original/alias retries, empty-list completion and
-unsafe-candidate progress. Original 100k failures remain failures. Native Store test
+The five unchanged producer occurrences pass across finite pairwise workspaces,
+including exact-byte conflicts and multiplicity, not as one aggregate history.
+Original100k/200k single-workspace histories, all-five-before-one-scan and the larger
+two-scan ALIAS-prefix continuation remain resource-held. The single-scan ALIAS
+neighbor, source-free original/alias retries, empty lists and unsafe-candidate
+progress have separately scoped development evidence. No unchanged held history
+is automatically retried or called complete. Native Store test
 processes exercise SIGKILL at stage, verified bytes, receipt precommit and postcommit,
 then native recovery/lost-ACK retry; an injected precommit error checks every SQL
 table against its pretransaction state. Test seams are absent from normal binaries.

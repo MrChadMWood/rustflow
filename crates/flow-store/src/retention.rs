@@ -222,7 +222,7 @@ fn result_closure(
                 .open_file(&artifacts::object_name(digest)?, false, false)?
                 .ok_or(Error("CONTENT_ROOT_UNAVAILABLE"))?;
             let observed = retention_state::FileIdentity::observe(&file)?;
-            if root.database_file_size("historical.sqlite")?.is_some() {
+            if root.copied_payload(&artifacts::object_name(digest)?, digest, state.file.bytes)? {
                 // A copied inactive payload has a new inode. The historical
                 // opener verifies manifest bytes before this inventory, then
                 // binds every native digest/length to that same manifest before
@@ -353,6 +353,30 @@ pub(super) fn protected(
     cut: i64,
     digest: &str,
 ) -> Result<Vec<String>, Error> {
+    protected_inner(operation, c, p, cut, digest, true)
+}
+
+/// Backup's ordinary native phase only. This does not establish root absence:
+/// the collector must still authenticate the entire observation journal and
+/// refuse every erased capture before it can seal the final copied cut.
+pub(super) fn backup_native_protected(
+    operation: &read_operation::Operation,
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    digest: &str,
+) -> Result<Vec<String>, Error> {
+    protected_inner(operation, c, p, cut, digest, false)
+}
+
+fn protected_inner(
+    operation: &read_operation::Operation,
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    digest: &str,
+    observations: bool,
+) -> Result<Vec<String>, Error> {
     let mut roots = ResultRoots::new(operation, c, p);
     let mut reasons = Vec::new();
     let mut selected =
@@ -453,9 +477,11 @@ pub(super) fn protected(
             visit_root(&mut roots, c, p, cut, &root, &mut |blob| visitor(blob))
         })
     })?;
-    selected("RETAINED_OBSERVATION", &mut |visitor| {
-        observation_receipts::visit_retained(c, p, visitor)
-    })?;
+    if observations {
+        selected("RETAINED_OBSERVATION", &mut |visitor| {
+            observation_receipts::visit_retained(c, p, visitor)
+        })?;
+    }
     // A planning request contains source/definition/environment and selection,
     // not a captured result version. Authenticate its native binding; all source
     // and metadata bytes are outside this blob-only erasure route.

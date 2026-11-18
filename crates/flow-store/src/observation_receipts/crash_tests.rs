@@ -117,6 +117,7 @@ fn observation_root_absence_child() {
         .unwrap();
         use crate::storage_format::*;
         for name in [
+            SAVED_WORKFLOW_PLANS,
             EXPANSION_CHILDREN,
             EXPANSION_FAMILIES,
             DECLARED_EXPANSIONS,
@@ -192,6 +193,26 @@ fn observation_root_absence_child() {
     }
     if input["action"] == "mixed-check" {
         let snapshot = Snapshot::open(path, &profile).unwrap();
+        let saved: i64 = snapshot
+            .connection
+            .query_row(
+                "SELECT count(*) FROM facts WHERE kind='WORKFLOW_PLAN_SAVED'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            saved, 1,
+            "mixed retention must traverse a genuine saved-plan root"
+        );
+        let requests: i64 = snapshot
+            .connection
+            .query_row("SELECT count(*) FROM plan_requests", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            requests > 0,
+            "mixed retention must authenticate native plan requests"
+        );
         let before = tables(&snapshot.connection);
         let operation = snapshot.read_operation().unwrap();
         let workflow: String = snapshot

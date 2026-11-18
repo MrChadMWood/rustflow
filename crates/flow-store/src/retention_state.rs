@@ -199,12 +199,14 @@ pub(super) fn backup_states(
                     if states.len() >= backup::entry_limit(p)? {
                         return Err(Error("RESOURCE_LIMIT"));
                     }
+                    read_operation::native_owned_memory(c, 4096)?;
                     states.push(state);
                 } else {
                     *states.last_mut().ok_or(Error("CORRUPT_STORE"))? = state;
                 }
             } else {
                 let body = load(c, p, PIN, key, sequence)?.ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::copy_value(c, p, &body["value"], 0)?;
                 let pin: retention::PinState = serde_json::from_value(body["value"].clone())
                     .map_err(|_| Error("CORRUPT_STORE"))?;
                 if retention::pin_key(&pin.root, p)? != key {
@@ -212,6 +214,10 @@ pub(super) fn backup_states(
                 }
             }
             previous.clear();
+            // One bounded raw copy, not a JSON tree/string serialization.
+            // key is already restricted to 256 bytes above.
+            read_operation::step(c, key.len())?;
+            read_operation::native_owned_memory(c, key.len() * 4 + 256)?;
             previous.push_str(key);
         }
     }

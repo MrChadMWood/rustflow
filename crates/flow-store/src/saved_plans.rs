@@ -496,6 +496,9 @@ pub(super) fn visit_plan_roots(
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
     read_operation::step(c, baseline.len())?;
+    // The existing byte visit covers this one raw String copy; admit its owned
+    // envelope separately, without charging a second JSON-presentation copy.
+    read_operation::native_owned_memory(c, baseline.len() * 4 + 256)?;
     visit(retention::RetentionRoot::Acceptance(baseline.to_owned()))?;
     for unit in payload["units"].as_array().ok_or(Error("CORRUPT_STORE"))? {
         read_operation::step(c, 1)?;
@@ -504,6 +507,7 @@ pub(super) fn visit_plan_roots(
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?;
             read_operation::step(c, origin.len())?;
+            read_operation::native_owned_memory(c, origin.len() * 4 + 256)?;
             visit(retention::RetentionRoot::Workflow(origin.to_owned()))?;
         }
     }

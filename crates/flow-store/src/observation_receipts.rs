@@ -14,12 +14,90 @@ mod crash_tests;
 
 fn require(root: &Root, p: &OperationalProfile) -> Result<(), Error> {
     let h = header(root, p)?.ok_or(Error("CORRUPT_STORE"))?;
+    require_contracts(&h)
+}
+fn require_contracts(h: &Value) -> Result<(), Error> {
     for (name, version) in [
         (model::CAPABILITY, model::CAPABILITY_VERSION),
         (crate::storage_format::RETENTION_DELETION, 1),
     ] {
         if h["record_contracts"]["required_contracts"].get(name) != Some(&object!(version)) {
             return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+        }
+    }
+    Ok(())
+}
+
+/// Physical observation witnesses cannot acquire meaning in a default genesis.
+pub(super) fn require_default_absence(c: &Connection, contracts: &Value) -> Result<(), Error> {
+    if contracts["required_contracts"].get(model::CAPABILITY)
+        == Some(&object!(model::CAPABILITY_VERSION))
+    {
+        return Ok(());
+    }
+    let present: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE domain='observation') OR EXISTS(SELECT 1 FROM facts WHERE kind GLOB 'OBSERVATION_*') OR EXISTS(SELECT 1 FROM intents WHERE operation='observation_v1') OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name GLOB 'observation*')",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if present {
+        Err(Error("CORRUPT_STORE"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Authenticate all native observation history, independently of retention roots.
+/// Called after the ordinary native-reader phase; it joins that same operation.
+pub(super) fn verify_backup(s: &Snapshot<'_>) -> Result<(), Error> {
+    let c = &s.connection;
+    let p = s.profile;
+    require_default_absence(c, &s.header["record_contracts"])?;
+    if s.header["record_contracts"]["required_contracts"]
+        .get(model::CAPABILITY)
+        .is_none()
+    {
+        return Ok(());
+    }
+    require_contracts(&s.header)?;
+    let unknown: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE kind GLOB 'OBSERVATION_*' AND kind NOT IN ('OBSERVATION_V1','OBSERVATION_KEY_V2')) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name GLOB 'observation*' AND projection_name NOT IN ('observation-v1','observation-key-v2'))",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if unknown {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let mut budget = read_operation::observation_budget(c, p)?;
+    journal_structure(c, p, &mut budget)?;
+    let mut query = c
+        .prepare("SELECT entity_id FROM facts WHERE kind='OBSERVATION_V1' ORDER BY sequence")
+        .map_err(db_error)?;
+    let mut rows = query.query([]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let intent = row
+            .get_ref(0)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|_| Error("CORRUPT_STORE"))?;
+        let record = read_shared(c, p, intent, &mut budget)?.ok_or(Error("CORRUPT_STORE"))?;
+        if record["record"]["payload"]["kind"] == "STAGE" {
+            let data = observation_data(&record);
+            // Current availability is authoritative, never the immutable old
+            // installation event. backup_states covers unused AVAILABLE blobs too.
+            let digest = model::digest(&data["blob_digest"])?;
+            let state =
+                retention_state::blob(c, p, digest, s.cut)?.ok_or(Error("CORRUPT_STORE"))?;
+            match state.availability {
+                retention_state::BlobAvailability::AvailableVerified => {
+                    let raw = verify_available_raw_bytes(&s._root, data, &state, &mut budget)?;
+                    model::event::validate(&raw, &mut budget)?;
+                }
+                // These captures are still protected native roots, not legal GC.
+                retention_state::BlobAvailability::Erased => return Err(Error("CORRUPT_STORE")),
+                retention_state::BlobAvailability::Deleting => {
+                    return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
+                }
+            }
         }
     }
     Ok(())
@@ -368,18 +446,47 @@ fn read_uncached(
     let id = receipt["record_id"]
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
-    let expected = lookup_registration_receipt(
-        c,
-        intent,
-        context_request_digest(OP, id, p),
-        OP,
-        sequence,
-        p,
+    exact_fields(
+        receipt.as_object().ok_or(Error("CORRUPT_STORE"))?,
+        &[
+            "intent_id",
+            "record_id",
+            "incarnation",
+            "owner_generation",
+            "committed_sequence",
+            "lookup_keys",
+        ],
     )?;
-    if receipt != expected {
+    if receipt["intent_id"] != intent || receipt["committed_sequence"] != sequence.to_string() {
         return Err(Error("CORRUPT_STORE"));
     }
+    let request = context_request_digest(OP, id, p)?;
+    // Keep ordinary namespace exclusion. The native fact already authenticated
+    // canonical receipt bytes and physical fact owner; compare those exact bytes
+    // to the independent physical intent instead of loading/parsing a second
+    // copy of the same receipt through the generic terminal-response reader.
+    constructions::check_namespace(c, intent, &request)?;
+    source_capture::check_intent(c, intent, &request, p)?;
+    let launch: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM launches WHERE intent_id=?1)",
+            [intent],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if launch {
+        return Err(Error("INTENT_COLLISION"));
+    }
     let bytes = canonical(&receipt, p)?;
+    native_bytes(c, bytes.len(), 2)?;
+    let receipt_matches: bool = c.query_row(
+        "SELECT operation=?2 AND committed_sequence=?3 AND incarnation=?4 AND request_digest=?5 AND receipt_body=?6 AND receipt_digest=?7 FROM intents WHERE intent_id=?1",
+        params![intent, OP, sequence, receipt["incarnation"].as_str(), request, bytes, identity::blob_digest(&bytes)],
+        |row| row.get(0),
+    ).map_err(db_error)?;
+    if !receipt_matches {
+        return Err(Error("CORRUPT_STORE"));
+    }
     let index_ok:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name=?1 AND projection_version='1' AND entity_key=?2 AND valid_from=?3 AND valid_to IS NULL AND tombstone=0 AND body=?4 AND body_digest=?5)",params![INDEX,intent,sequence,bytes,identity::blob_digest(&bytes)],|r|r.get(0)).map_err(db_error)?;
     if !index_ok {
         return Err(Error("CORRUPT_STORE"));
@@ -621,6 +728,13 @@ fn read_uncached(
             .checked_add(ordinal as i64 + 1)
             .ok_or(Error("CORRUPT_STORE"))?;
         let fact_body = file_outputs::read_fact(c, p, key_sequence, KEY_FACT, &key)?;
+        let owner_matches: bool = c.query_row(
+            "SELECT k.incarnation=f.incarnation AND k.owner_generation=f.owner_generation FROM facts k JOIN facts f ON f.sequence=?2 WHERE k.sequence=?1 AND k.causal_sequence=f.sequence",
+            params![key_sequence, sequence], |row| row.get(0),
+        ).optional().map_err(db_error)?.unwrap_or(false);
+        if !owner_matches {
+            return Err(Error("CORRUPT_STORE"));
+        }
         if fact_body
             != object!({"birth":sequence.to_string(),"intent_id":intent,"record_id":id,"key":key})
         {
@@ -703,28 +817,11 @@ fn authenticate_journal(
     p: &OperationalProfile,
     b: &mut Budget,
 ) -> Result<(), Error> {
-    // Metadata-only anti-joins catch records or receipts orphaned from BOTH key
-    // enumerators. VM work remains charged by the enclosing native operation.
-    let (size,max):(i64,i64)=c.query_row("SELECT coalesce(sum(length(canonical_body)),0),coalesce(max(length(canonical_body)),0) FROM facts WHERE kind='OBSERVATION_V1'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
-    if size < 0 || max < 0 || max as u64 > p.limits.bytes as u64 {
-        return Err(Error("RESOURCE_LIMIT"));
-    }
-    b.memory(
-        (max as usize)
-            .checked_mul(128)
-            .ok_or(Error("RESOURCE_LIMIT"))?,
-    )?;
-    // Two primary-body comparisons (both operands) plus JSON validity and one
-    // materialized key expansion: at most six primary-byte visits.
-    native_bytes(c, size as usize, 6)?;
-    let malformed: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM facts WHERE kind='OBSERVATION_V1' AND NOT json_valid(CAST(canonical_body AS TEXT)))",
-        [], |row| row.get(0),
-    ).map_err(db_error)?;
-    if malformed {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    let bad:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.operation='observation_v1' AND i.committed_sequence=f.sequence WHERE r.domain='observation' AND (f.sequence IS NULL OR i.intent_id IS NULL)) OR EXISTS(SELECT 1 FROM intents i LEFT JOIN facts f ON f.sequence=i.committed_sequence AND f.entity_id=i.intent_id AND f.kind='OBSERVATION_V1' WHERE i.operation='observation_v1' AND f.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts f LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.committed_sequence=f.sequence AND i.operation='observation_v1' LEFT JOIN records r ON r.created_sequence=f.sequence AND r.domain='observation' LEFT JOIN read_projection_versions v ON v.projection_name='observation-v1' AND v.entity_key=f.entity_id AND v.valid_from=f.sequence AND v.projection_version='1' AND v.valid_to IS NULL AND v.tombstone=0 WHERE f.kind='OBSERVATION_V1' AND (i.intent_id IS NULL OR r.record_id IS NULL OR v.entity_key IS NULL OR f.canonical_body!=i.receipt_body OR f.body_digest!=i.receipt_digest OR f.canonical_body!=v.body OR f.body_digest!=v.body_digest))",[],|r|r.get(0)).map_err(db_error)?;
+    // Metadata anti-joins discover every physical lane independently. Bodies,
+    // digests and payload-derived keys are then authenticated by the complete
+    // native primary traversal below. Do not parse asserted lookup_keys in SQL
+    // or repeat those same body comparisons in an independent JSON expansion.
+    let bad:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM records r LEFT JOIN facts f ON f.sequence=r.created_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.operation='observation_v1' AND i.committed_sequence=f.sequence WHERE r.domain='observation' AND (f.sequence IS NULL OR i.intent_id IS NULL)) OR EXISTS(SELECT 1 FROM intents i LEFT JOIN facts f ON f.sequence=i.committed_sequence AND f.entity_id=i.intent_id AND f.kind='OBSERVATION_V1' WHERE i.operation='observation_v1' AND f.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts f LEFT JOIN intents i ON i.intent_id=f.entity_id AND i.committed_sequence=f.sequence AND i.operation='observation_v1' LEFT JOIN records r ON r.created_sequence=f.sequence AND r.domain='observation' LEFT JOIN read_projection_versions v ON v.projection_name='observation-v1' AND v.entity_key=f.entity_id AND v.valid_from=f.sequence AND v.projection_version='1' AND v.valid_to IS NULL AND v.tombstone=0 WHERE f.kind='OBSERVATION_V1' AND (i.intent_id IS NULL OR r.record_id IS NULL OR v.entity_key IS NULL))",[],|r|r.get(0)).map_err(db_error)?;
     if bad {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -737,30 +834,17 @@ fn authenticate_journal(
     if orphan {
         return Err(Error("CORRUPT_STORE"));
     }
-    let (key_total, key_max): (i64, i64) = c.query_row(
-        "SELECT coalesce(sum(n),0),coalesce(max(n),0) FROM (SELECT length(canonical_body)+length(body_digest) n FROM facts WHERE kind='OBSERVATION_KEY_V2' UNION ALL SELECT length(body)+length(body_digest) FROM read_projection_versions WHERE projection_name='observation-key-v2')",
-        [], |row| Ok((row.get(0)?,row.get(1)?)),
-    ).map_err(db_error)?;
-    if key_total < 0 || key_max < 0 || key_max as u64 > p.limits.bytes as u64 {
-        return Err(Error("RESOURCE_LIMIT"));
-    }
-    native_bytes(c, key_total as usize, 1)?;
-    b.memory(
-        (key_max as usize)
-            .checked_mul(128)
-            .ok_or(Error("RESOURCE_LIMIT"))?,
-    )?;
     let bad_keys: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM facts k LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN read_projection_versions v ON v.projection_name='observation-key-v2' AND v.projection_version='2' AND v.entity_key=k.entity_id||':'||f.entity_id AND v.valid_from=k.sequence AND v.valid_to IS NULL AND v.tombstone=0 WHERE k.kind='OBSERVATION_KEY_V2' AND (f.sequence IS NULL OR v.entity_key IS NULL OR v.body!=k.canonical_body OR v.body_digest!=k.body_digest)) OR EXISTS(SELECT 1 FROM read_projection_versions v LEFT JOIN facts k ON k.sequence=v.valid_from AND k.kind='OBSERVATION_KEY_V2' LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' WHERE v.projection_name='observation-key-v2' AND (k.sequence IS NULL OR f.sequence IS NULL OR v.entity_key!=k.entity_id||':'||f.entity_id OR v.projection_version!='2' OR v.valid_to IS NOT NULL OR v.tombstone!=0))",
+        "SELECT EXISTS(SELECT 1 FROM facts k LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' LEFT JOIN read_projection_versions v ON v.projection_name='observation-key-v2' AND v.projection_version='2' AND v.entity_key=k.entity_id||':'||f.entity_id AND v.valid_from=k.sequence AND v.valid_to IS NULL AND v.tombstone=0 WHERE k.kind='OBSERVATION_KEY_V2' AND (f.sequence IS NULL OR v.entity_key IS NULL)) OR EXISTS(SELECT 1 FROM read_projection_versions v LEFT JOIN facts k ON k.sequence=v.valid_from AND k.kind='OBSERVATION_KEY_V2' LEFT JOIN facts f ON f.sequence=k.causal_sequence AND f.kind='OBSERVATION_V1' WHERE v.projection_name='observation-key-v2' AND (k.sequence IS NULL OR f.sequence IS NULL OR v.entity_key!=k.entity_id||':'||f.entity_id OR v.projection_version!='2' OR v.valid_to IS NOT NULL OR v.tombstone!=0))",
         [], |row| row.get(0),
     ).map_err(db_error)?;
     if bad_keys {
         return Err(Error("CORRUPT_STORE"));
     }
-    let missing:bool=c.query_row("WITH expected AS MATERIALIZED (SELECT f.sequence birth,f.sequence+CAST(k.key AS INTEGER)+1 sequence,k.value entity FROM facts f,json_each(CAST(f.canonical_body AS TEXT),'$.lookup_keys') k WHERE f.kind='OBSERVATION_V1') SELECT EXISTS(SELECT 1 FROM expected e LEFT JOIN facts x ON x.sequence=e.sequence AND x.kind='OBSERVATION_KEY_V2' AND x.entity_id=e.entity AND x.causal_sequence=e.birth WHERE x.sequence IS NULL) OR EXISTS(SELECT 1 FROM facts x LEFT JOIN expected e ON e.sequence=x.sequence AND e.entity=x.entity_id AND e.birth=x.causal_sequence WHERE x.kind='OBSERVATION_KEY_V2' AND e.sequence IS NULL)",[],|r|r.get(0)).map_err(db_error)?;
-    if missing {
-        return Err(Error("CORRUPT_STORE"));
-    }
+    // read_uncached derives each primary's keys from its authenticated payload,
+    // requires the exact key count/ordinals, and reads each physical key fact and
+    // projection. Together with reverse anti-joins, that is both directions of
+    // the membership proof, including absence; no asserted-key-only shortcut.
     native_subject_inventory(c, p, b)
 }
 
@@ -1718,6 +1802,22 @@ fn verify_raw_bytes(
     let digest = model::digest(&data["blob_digest"])?;
     let availability = retention_state::blob(c, p, digest, publication::cut(c)?)?
         .ok_or(Error("ARTIFACT_UNREGISTERED"))?;
+    verify_available_raw_bytes(root, data, &availability, b)
+}
+
+// Same-operation authenticated availability is a typed input, not a caller's
+// filename/size assertion. Backup already read it to distinguish loss/deletion;
+// avoid a second native state read while retaining every byte/inode/event check.
+fn verify_available_raw_bytes(
+    root: &Root,
+    data: &Value,
+    availability: &retention_state::BlobState,
+    b: &mut Budget,
+) -> Result<Vec<u8>, Error> {
+    let digest = model::digest(&data["blob_digest"])?;
+    if availability.digest != digest {
+        return Err(Error("CORRUPT_STORE"));
+    }
     if availability.availability != retention_state::BlobAvailability::AvailableVerified {
         return Err(Error("ARTIFACT_UNAVAILABLE"));
     }
@@ -1734,7 +1834,11 @@ fn verify_raw_bytes(
         .open_file(&name, false, false)?
         .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
     let before = retention_state::FileIdentity::observe(&file)?;
-    if before != availability.file || before.bytes != count {
+    let copied = root.copied_payload(&name, digest, count)?;
+    if (!copied && before != availability.file)
+        || before.bytes != count
+        || availability.file.bytes != count
+    {
         return Err(Error("CORRUPT_ARTIFACT"));
     }
     let mut bytes = Vec::new();
@@ -1795,7 +1899,7 @@ pub(super) fn visit_retained(
 }
 impl Snapshot<'_> {
     pub fn observation_intent(&self, intent: &str) -> Result<Value, Error> {
-        require(&self._root, self.profile)?;
+        require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
             let mut budget = read_operation::observation_budget(&self.connection, self.profile)?;
@@ -1810,7 +1914,7 @@ impl Snapshot<'_> {
     /// Passive source-free inspection. Raw data is returned as UTF-8 text, never
     /// rounded through structural JSON's numeric representation.
     pub fn observation_inspect(&self, cursor: Option<&str>) -> Result<Value, Error> {
-        require(&self._root, self.profile)?;
+        require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
             let mut b = read_operation::observation_budget(&self.connection, self.profile)?;
@@ -1887,7 +1991,7 @@ impl Snapshot<'_> {
     /// Exact pairwise logical comparison across bounded receipt pages. A digest
     /// is storage addressing only; equality is decided on retained original bytes.
     pub fn observation_compare(&self, left: &str, right: &str) -> Result<Value, Error> {
-        require(&self._root, self.profile)?;
+        require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
             let mut b = read_operation::observation_budget(&self.connection, self.profile)?;

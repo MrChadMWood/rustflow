@@ -2020,9 +2020,7 @@ pub(super) fn bind_root(c: &Connection, p: &OperationalProfile, root: &Root) -> 
             return Err(Error("CORRUPT_STORE"));
         }
     } else {
-        *current = Some(Arc::new(Root {
-            file: root.file.try_clone().map_err(|_| Error("STORAGE_IO"))?,
-        }));
+        *current = Some(Arc::new(root.try_clone()?));
     }
     Ok(())
 }
@@ -2110,7 +2108,8 @@ impl CohortOrigin {
         state.cohort_bound.store(true, Ordering::Relaxed);
         clear_context_cache(&state);
         use std::os::unix::fs::MetadataExt;
-        let expected = std::fs::metadata(root.sqlite_path()?).map_err(|_| Error("STORAGE_IO"))?;
+        let expected =
+            std::fs::metadata(root.read_sqlite_path()?).map_err(|_| Error("STORAGE_IO"))?;
         let actual = std::fs::metadata(c.path().ok_or(Error("CORRUPT_STORE"))?)
             .map_err(|_| Error("STORAGE_IO"))?;
         if (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
@@ -2120,9 +2119,7 @@ impl CohortOrigin {
         Ok(Self {
             state: Arc::downgrade(&state),
             connection: key(c),
-            root: Root {
-                file: root.file.try_clone().map_err(|_| Error("STORAGE_IO"))?,
-            },
+            root: root.try_clone()?,
             changes: c.total_changes(),
             data_version: c
                 .query_row("PRAGMA data_version", [], |row| row.get(0))

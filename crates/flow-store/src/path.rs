@@ -12,6 +12,14 @@ use std::{
 
 pub(crate) struct Root {
     pub file: File,
+    // Installed only by the private historical opener after manifest/file proof.
+    // Clones retain the same held-root binding; ordinary Root::open has none.
+    copied_payloads: Option<std::sync::Arc<CopiedPayloads>>,
+}
+
+struct CopiedPayloads {
+    entries: std::collections::BTreeMap<String, (String, u64)>,
+    owned_memory: usize,
 }
 
 fn path_error(error: Errno) -> Error {
@@ -59,7 +67,10 @@ impl Root {
         if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
             return Err(Error("UNSAFE_WORKSPACE_PATH"));
         }
-        Ok(Some(Self { file }))
+        Ok(Some(Self {
+            file,
+            copied_payloads: None,
+        }))
     }
 
     pub fn open(path: &Path, create: bool) -> Result<Self, Error> {
@@ -98,7 +109,68 @@ impl Root {
         if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
             return Err(Error("UNSAFE_WORKSPACE_PATH"));
         }
-        Ok(Self { file: directory })
+        Ok(Self {
+            file: directory,
+            copied_payloads: None,
+        })
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self {
+            file: self.file.try_clone().map_err(|_| Error("STORAGE_IO"))?,
+            copied_payloads: self.copied_payloads.clone(),
+        })
+    }
+
+    /// Private historical-opening context, not a size-only live-reader bypass.
+    /// The caller has verified every AVAILABLE manifest payload on this Root.
+    pub(crate) fn bind_verified_copy(
+        mut self,
+        payloads: impl Iterator<Item = (String, String, u64)>,
+        owned_memory: usize,
+    ) -> Result<Self, Error> {
+        self.historical_sqlite_path()?;
+        self.copied_payloads = Some(std::sync::Arc::new(CopiedPayloads {
+            entries: payloads
+                .map(|(name, digest, bytes)| (name, (digest, bytes)))
+                .collect(),
+            owned_memory,
+        }));
+        Ok(self)
+    }
+
+    pub(crate) fn copied_payload(
+        &self,
+        name: &str,
+        digest: &str,
+        bytes: u64,
+    ) -> Result<bool, Error> {
+        let Some(payloads) = &self.copied_payloads else {
+            return Ok(false);
+        };
+        self.historical_sqlite_path()?;
+        if payloads
+            .entries
+            .get(name)
+            .is_none_or(|entry| entry.0 != digest || entry.1 != bytes)
+        {
+            return Err(Error("BACKUP_INVENTORY_MISMATCH"));
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn copied_memory(&self) -> usize {
+        self.copied_payloads
+            .as_ref()
+            .map_or(0, |value| value.owned_memory)
+    }
+
+    pub(crate) fn read_sqlite_path(&self) -> Result<PathBuf, Error> {
+        if self.copied_payloads.is_some() {
+            self.historical_sqlite_path()
+        } else {
+            self.sqlite_path()
+        }
     }
 
     pub fn filesystem(&self, required_free: usize) -> Result<(), Error> {

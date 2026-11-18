@@ -91,6 +91,18 @@ class Corrections(unittest.TestCase):
         (fixture.root / "keyed-run.stderr").write_bytes(result.stderr)
         outcome = json.loads(result.stdout)
         self.assertEqual(outcome["outcomes"]["execution"], "FAILED", outcome)
+        saved_source = fixture.root / "saved.py"
+        saved_source.write_text('from flow_sdk import DAG, task\n'
+            '@task\ndef useful():\n    return 3\n'
+            'with DAG("saved_retention") as graph:\n    useful()\n')
+        saved = subprocess.run([fixture.flow, "plan", str(saved_source), "--workspace", str(fixture.workspace),
+            "--profile", str(profile), "--candidate-profile", "--interpreter",
+            os.environ.get("OBSERVATION_PYTHON", "/home/developer/Projects/RustFlow/rustflow/.venv-dev/bin/python"),
+            "--trust-project", "--intent", fixture.intent(), "--plan-intent", fixture.intent(),
+            "--save-intent", fixture.intent(), "--json"], capture_output=True, timeout=60)
+        (fixture.root / "saved-plan.json").write_bytes(saved.stdout)
+        (fixture.root / "saved-plan.stderr").write_bytes(saved.stderr)
+        self.assertEqual(saved.returncode, 0, saved.stdout + saved.stderr)
         fixture.source_intent = fixture.intent()
         fixture.call("register", intent=fixture.source_intent, directory=fixture.source, registration=fixture.registration)
         scan, _ = fixture.scan()

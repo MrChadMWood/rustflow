@@ -12,6 +12,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     let mut candidate = false;
     let mut saved_plans = false;
     let mut module_identity = false;
+    let mut observations = false;
     while let Some(flag) = args.next() {
         if flag == "--workspace" && workspace.is_none() {
             workspace = Some(PathBuf::from(
@@ -31,6 +32,8 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             saved_plans = true;
         } else if flag == "--module-identity-v1" && operation == "init" && !module_identity {
             module_identity = true;
+        } else if flag == "--observations-development" && operation == "init" && !observations {
+            observations = true;
         } else if flag == "--candidate-profile" && !candidate {
             candidate = true;
         } else {
@@ -42,13 +45,14 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         candidate,
     )?;
     let workspace = workspace.ok_or(Error("WORKSPACE_REQUIRED"))?;
-    let data = if operation == "init" && (saved_plans || module_identity) {
-        let mut initializer = flow_store::Initializer::prepare_plan_contracts(
+    let data = if operation == "init" && (saved_plans || module_identity || observations) {
+        let mut initializer = flow_store::Initializer::prepare_native_contracts(
             &workspace,
             intent.ok_or(Error("INTENT_REQUIRED"))?,
             &profile,
             saved_plans,
             module_identity,
+            observations,
         )?;
         initializer.commit()?;
         initializer.finish()?

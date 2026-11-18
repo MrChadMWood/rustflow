@@ -1793,6 +1793,14 @@ fn verified_terminal_history(
     )))
 }
 
+/// Inventory authenticates native history, including rejected and incomplete
+/// sources, without constructing/exporting an inspection response. This is the
+/// same verifier used by native construction/publication authorization, not a
+/// projection-only or sequence-only backup substitute.
+pub(super) fn verify_backup(c: &Connection, p: &OperationalProfile, id: &str) -> Result<(), Error> {
+    verified_terminal_history(c, p, id).map(|_| ())
+}
+
 fn outcome_prepared(
     c: &Connection,
     p: &OperationalProfile,
