@@ -1726,6 +1726,9 @@ pub(super) fn visit_retained(
         return Ok(());
     }
     let mut budget = read_operation::observation_budget(c, p)?;
+    // Root absence has the same authority as an ordinary observation miss.
+    // Inventory alone cannot discover orphan typed keys with lost primaries.
+    journal_structure(c, p, &mut budget)?;
     for record in inventory(c, p, &mut budget)? {
         let payload = &record["record"]["payload"];
         if payload["kind"] == "STAGE" || payload["kind"] == "RECEIPT" {

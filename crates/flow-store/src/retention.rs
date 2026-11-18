@@ -89,6 +89,7 @@ pub(super) fn visit_ids(
         if text.len() > 256 {
             return Err(Error("CORRUPT_STORE"));
         }
+        read_operation::native_owned_memory(c, 256 + text.len() * 4)?;
         let id = text.to_owned();
         count = count.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
         if count > p.query_rows || id <= after {
@@ -180,6 +181,7 @@ fn result_closure(
         .checked_add(added)
         .filter(|n| *n <= p.limits.bytes)
         .ok_or(Error("RESOURCE_LIMIT"))?;
+    read_operation::native_owned_memory(c, added)?;
     let completion = task_completions::read(c, p, producer)?.ok_or(Error("CORRUPT_STORE"))?;
     let sequence = completion["committed_sequence"]
         .as_str()
@@ -339,6 +341,7 @@ pub(super) fn protected(
                 Ok(())
             })?;
             if found && !reasons.iter().any(|r| r == reason) {
+                read_operation::native_owned_memory(c, 256 + reason.len() * 4)?;
                 reasons.push(reason.to_owned());
             }
             Ok(())
@@ -378,6 +381,7 @@ pub(super) fn protected(
             |key| {
                 let body = retention_state::load(c, p, retention_state::PIN, key, cut)?
                     .ok_or(Error("CORRUPT_STORE"))?;
+                read_operation::copy_value(c, p, &body["value"], 0)?;
                 let pin: PinState = serde_json::from_value(body["value"].clone())
                     .map_err(|_| Error("CORRUPT_STORE"))?;
                 if pin_key(&pin.root, p)? != key {

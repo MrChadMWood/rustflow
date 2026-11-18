@@ -498,6 +498,35 @@ impl ReadValue {
     pub(super) fn encoded_bytes(&self) -> Result<usize, Error> {
         self.bytes.ok_or(Error("CORRUPT_STORE"))
     }
+    /// The memo's retention metric mixes encoded wire sizes and already expanded
+    /// sidecar reservations. Expand only the former. In particular a generation
+    /// readiness's retained_bytes is already an owned-representation bound, not
+    /// another JSON byte count to multiply by 128.
+    fn owned_memory_bound(&self, bytes: usize) -> Result<usize, Error> {
+        let mut bound = bytes
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(self.extra_retained_bytes))
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        for present in [self.partition_space.is_some(), self.time_axis.is_some()] {
+            if present {
+                bound = bound
+                    .checked_add(bytes.checked_mul(127).ok_or(Error("RESOURCE_LIMIT"))?)
+                    .ok_or(Error("RESOURCE_LIMIT"))?;
+            }
+        }
+        if let Some(members) = &self.workflow {
+            let construction = &members.construction;
+            let wire = construction.encoded_bytes()?;
+            let memo_bytes = wire
+                .checked_add(construction.extra_retained_bytes)
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+            bound = bound
+                .checked_sub(memo_bytes)
+                .and_then(|n| n.checked_add(construction.owned_memory_bound(wire).ok()?))
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+        }
+        Ok(bound)
+    }
     pub(super) fn with_allocation_slot_encoding(
         mut self,
         encoding: Arc<expansion_children::AllocationSlotEncoding>,
@@ -1521,10 +1550,12 @@ pub(super) fn observation_budget(
         return Err(Error("INVALID_READ_OPERATION"));
     }
     if state.unbounded_native_loads.load(Ordering::Relaxed) != 0
-        || state.cohort_bound.load(Ordering::Relaxed)
+        || state.cohort_depth.load(Ordering::Relaxed) != 0
     {
         return Err(resource_limit(c));
     }
+    #[cfg(test)]
+    OBSERVATION_JOINED_COHORT.set(state.cohort_bound.load(Ordering::Relaxed));
     {
         let mut resources = state
             .observation_resources
@@ -1611,6 +1642,36 @@ pub(super) fn observation_memory_remaining(c: &Connection) -> usize {
         .as_ref()
         .unwrap()
         .memory
+}
+
+#[cfg(test)]
+thread_local! {
+    static OBSERVATION_JOINED_COHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn take_observation_cohort_join() -> bool {
+    OBSERVATION_JOINED_COHORT.replace(false)
+}
+
+#[cfg(test)]
+pub(super) fn observation_composition_usage(
+    c: &Connection,
+) -> (usize, usize, Option<usize>, usize, bool) {
+    let state = active(c).unwrap();
+    let memory = state
+        .observation_resources
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|r| r.memory);
+    (
+        state.remaining.load(Ordering::Relaxed),
+        state.native_owned_bytes.load(Ordering::Relaxed),
+        memory,
+        state.cohort_depth.load(Ordering::Relaxed),
+        state.cohort_bound.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]
@@ -2857,7 +2918,10 @@ fn memo_prepared_inner(
         clear_context_cache(&state);
     }
     let _context = cohort_context(connection)?;
-    let contextual = state.cohort_bound.load(Ordering::Relaxed);
+    // Observation proofs bind their complete journal cut and mutation count,
+    // not a cohort's context. A completed native cohort phase must not disable
+    // that existing operation-local proof reuse for the later root inventory.
+    let contextual = !observation && state.cohort_bound.load(Ordering::Relaxed);
     if !contextual {
         let mut cache = state.cache.lock().map_err(|_| Error("CORRUPT_STORE"))?;
         // Every cache access already spends one finite operation-work unit, so
@@ -2918,7 +2982,7 @@ fn memo_prepared_inner(
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
             || value["state"] == "REGISTERED";
-        if !pending && !state.cohort_bound.load(Ordering::Relaxed) {
+        if !pending && (observation || !state.cohort_bound.load(Ordering::Relaxed)) {
             // Cache admission is an optional optimization. Its finite retention
             // cap does not reinterpret query_bytes as an internal byte quota.
             let size = value
@@ -2986,18 +3050,17 @@ fn memo_prepared_inner(
     }
     state.check()?;
     if !observation {
-        if let Some(value) = &result {
-            // Cache admission already computed this bound when available. A
-            // noncacheable result uses the original native document ceiling;
-            // do not add a traversal or silently omit its potentially live tree.
-            let bytes = value.bytes.unwrap_or(state.limits.bytes);
-            native_owned_memory(
-                connection,
-                bytes
-                    .checked_add(value.extra_retained_bytes)
-                    .and_then(|n| n.checked_mul(128))
-                    .ok_or(Error("RESOURCE_LIMIT"))?,
-            )?;
+        if let Some(value) = &mut result {
+            // Pending/contextual results are not memo candidates but can remain
+            // live during a later observation phase. Measure their actual bounded
+            // borrowed tree with the existing work-metered walker; charging an
+            // independent full document ceiling for each result categorically
+            // excluded ordinary keyed-history retention even with ample capacity.
+            let bytes = match value.bytes {
+                Some(bytes) => bytes,
+                None => cache_size(&state, value)?,
+            };
+            native_owned_memory(connection, value.owned_memory_bound(bytes)?)?;
         }
     }
     Ok(result)

@@ -767,6 +767,7 @@ pub(super) fn visit_current_retained_results<'a>(
     if bytes > p.limits.bytes {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    read_operation::native_owned_memory(c, bytes)?;
     let mut accepted = Vec::with_capacity(p.query_rows);
     let selected = head_with_candidates(c, p, cut, &mut |id, event, sequence| {
         if accepted.len() >= p.query_rows || id.len() > 256 || event.len() > 256 {

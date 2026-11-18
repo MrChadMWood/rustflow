@@ -92,6 +92,215 @@ struct Control {
 }
 
 #[test]
+#[ignore = "owned controller supplies genuine capture history and private negative database clones"]
+fn observation_root_absence_child() {
+    use std::io::Write;
+    let input: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let path = Path::new(input["workspace"].as_str().unwrap());
+    let raw = std::fs::read(input["raw"].as_str().unwrap()).unwrap();
+    let digest = identity::blob_digest(&raw);
+    let preview_path = Path::new(input["preview"].as_str().unwrap());
+    if input["action"] == "mixed-init" {
+        let mut init = Initializer::prepare_observation_development(
+            path,
+            &event_id("command").unwrap(),
+            &profile,
+        )
+        .unwrap();
+        use crate::storage_format::*;
+        for name in [
+            EXPANSION_CHILDREN,
+            EXPANSION_FAMILIES,
+            DECLARED_EXPANSIONS,
+            DECLARED_EXPANSION_GENERATIONS,
+            EXPANSION_CONTROL_JOIN,
+            EXPANSION_COLLECTION_DATA,
+            INVOCATION_BUDGET,
+            INVOCATION_CLOCK_DOMAIN,
+            INVOCATION_EXECUTION,
+            INVOCATION_RECOVERY,
+            INVOCATION_MAPPED_RECOVERY,
+            SOURCE_INVOCATION_EXECUTION,
+        ] {
+            init.request["record_contracts"]["required_contracts"][name] = object!(1);
+        }
+        let contracts = crate::storage_format::digest(&init.request["record_contracts"]).unwrap();
+        init.request["record_contracts_digest"] = contracts.clone().into();
+        let semantic = object!({"operation":"init","profile_id":profile.profile_id,
+            "selected_store":"SQLITE_WAL","schema_digest":sqlite::physical_schema_digest().unwrap(),
+            "record_contracts_digest":contracts});
+        init.request["request_digest"] =
+            identity::blob_digest(&canonical(&semantic, &profile).unwrap()).into();
+        let mut file = init
+            .root
+            .open_file("init-request.json", true, false)
+            .unwrap()
+            .unwrap();
+        file.set_len(0).unwrap();
+        file.write_all(&canonical(&init.request, &profile).unwrap())
+            .unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        init.finish().unwrap();
+        return;
+    }
+    if input["action"] == "plan-memory" {
+        let mut store = Store::open(path, &profile).unwrap();
+        plan_requests::observation_memory_control(&mut store);
+        return;
+    }
+    if input["action"] == "prepare" {
+        let mut store = Store::open(path, &profile).unwrap();
+        let spawn = object!({"argv":["/bin/true"],"file_size_limit_bytes":raw.len().to_string()});
+        let launch = store
+            .begin_launch(&event_id("command").unwrap(), &spawn)
+            .unwrap();
+        let stage = store.begin_artifact_stage(&launch).unwrap();
+        let mut file = store
+            .root
+            .open_file("artifact.stage.pending", true, false)
+            .unwrap()
+            .unwrap();
+        file.write_all(&raw).unwrap();
+        drop(file);
+        let stage = store.register_artifact_stage(stage, &launch).unwrap();
+        let process = object!({"pid":"345","start_ticks":"678","boot_id":"fixture-boot","containment":"fixture-namespace","channel_id":"observation-root-producer"});
+        store.register_launch(&launch, &process).unwrap();
+        drop(store.permit_launch(&launch).unwrap());
+        store
+            .record_launch_exit(&launch, &process, Some(0), None)
+            .unwrap();
+        let installed = store.install_blob(stage, &launch, &digest).unwrap();
+        assert_eq!(installed.report()["blob_digest"], digest);
+        drop(installed);
+        drop(store);
+        let preview = Snapshot::open(path, &profile)
+            .unwrap()
+            .deletion_preview(&digest)
+            .unwrap();
+        assert!(preview.protected_by.is_empty());
+        std::fs::write(preview_path, serde_json::to_vec(&preview).unwrap()).unwrap();
+        return;
+    }
+    if input["action"] == "mixed-check" {
+        let snapshot = Snapshot::open(path, &profile).unwrap();
+        let before = tables(&snapshot.connection);
+        let operation = snapshot.read_operation().unwrap();
+        let workflow: String = snapshot
+            .connection
+            .query_row("SELECT command_id FROM workflows", [], |r| r.get(0))
+            .unwrap();
+        let initial = workflows::initial(&snapshot.connection, &profile, &workflow)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            initial["construction"]["definition"]["payload"]["keyed_expansions"]["format_version"],
+            2
+        );
+        drop(initial);
+        operation.finish(&snapshot.connection, Ok(())).unwrap();
+        read_operation::take_observation_cohort_join();
+        let outer = snapshot.read_operation().unwrap();
+        let result = snapshot.deletion_preview(&digest);
+        eprintln!(
+            "MIXED_RETENTION_USAGE {:?}",
+            read_operation::observation_composition_usage(&snapshot.connection)
+        );
+        let preview = result.unwrap();
+        outer.finish(&snapshot.connection, Ok(())).unwrap();
+        assert!(
+            read_operation::take_observation_cohort_join(),
+            "mixed public traversal must reach observation admission after cohort history"
+        );
+        assert!(preview.protected_by.is_empty());
+        assert_eq!(tables(&snapshot.connection), before);
+        let capture = snapshot
+            .deletion_preview(input["capture_digest"].as_str().unwrap())
+            .unwrap();
+        assert!(
+            capture
+                .protected_by
+                .iter()
+                .any(|reason| reason == "RETAINED_OBSERVATION")
+        );
+        assert_eq!(tables(&snapshot.connection), before);
+        let operation = snapshot.read_operation().unwrap();
+        read_operation::native_owned_memory(
+            &snapshot.connection,
+            profile.limit("parser_memory_bytes").unwrap() - 1024,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.deletion_preview(&digest).unwrap_err().0,
+            "RESOURCE_LIMIT"
+        );
+        assert_eq!(
+            operation
+                .finish(&snapshot.connection, Ok(()))
+                .unwrap_err()
+                .0,
+            "RESOURCE_LIMIT"
+        );
+        assert_eq!(tables(&snapshot.connection), before);
+        drop(snapshot);
+        let deletion =
+            BlobDeletion::confirm(path, &profile, &preview, &preview.confirmation).unwrap();
+        drop(deletion);
+        assert_eq!(
+            std::fs::read(path.join(artifacts::object_name(&digest).unwrap())).unwrap(),
+            raw
+        );
+        return;
+    }
+    let preview: DeletionPreview =
+        serde_json::from_slice(&std::fs::read(preview_path).unwrap()).unwrap();
+    assert!(preview.protected_by.is_empty());
+    let snapshot = Snapshot::open(path, &profile).unwrap();
+    let before = tables(&snapshot.connection);
+    if input["action"] == "protected" {
+        let current = snapshot.deletion_preview(&digest).unwrap();
+        assert!(
+            current
+                .protected_by
+                .iter()
+                .any(|reason| reason == "RETAINED_OBSERVATION")
+        );
+    } else {
+        assert_eq!(
+            snapshot.deletion_preview(&digest).unwrap_err().0,
+            "CORRUPT_STORE"
+        );
+    }
+    assert_eq!(tables(&snapshot.connection), before);
+    drop(snapshot);
+    // The earlier genuine unprotected preview passes the preliminary flag gate;
+    // confirm must prove current roots before considering its old cut/file stamp.
+    let refused = BlobDeletion::confirm(path, &profile, &preview, &preview.confirmation)
+        .err()
+        .unwrap();
+    assert_eq!(
+        refused.0,
+        if input["action"] == "protected" {
+            "CONTENT_PROTECTED"
+        } else {
+            "CORRUPT_STORE"
+        }
+    );
+    let snapshot = Snapshot::open(path, &profile).unwrap();
+    assert_eq!(tables(&snapshot.connection), before);
+    let retained = std::fs::read(path.join(artifacts::object_name(&digest).unwrap())).unwrap();
+    assert_eq!(retained, raw);
+}
+
+#[test]
 #[ignore = "owned correction controller supplies a genuine two-member producer list"]
 fn observation_prefix_child() {
     let input: Value = serde_json::from_slice(

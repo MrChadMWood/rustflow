@@ -46,6 +46,198 @@ def displace(db, intent, prefix):
 
 
 class Corrections(unittest.TestCase):
+    def test_mixed_keyed_history_observation_retention_and_plan_admission(self):
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        fixture.publish("a")
+        request = fixture.root / "mixed-root-input.json"
+        profile = fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"
+        unrelated = fixture.root / "unrelated.raw"
+        unrelated.write_bytes(b"unreferenced mixed-retention fixture")
+        data = dict(workspace=str(fixture.workspace), raw=str(unrelated), capture_digest=digest(fixture.event),
+                    profile=str(profile), preview=str(fixture.root / "unprotected-preview.json"))
+
+        def run(action):
+            request.write_text(json.dumps(dict(data, action=action)))
+            result = subprocess.run([os.environ["OBSERVATION_STORE_TEST"],
+                "workspace::observation_receipts::crash_tests::observation_root_absence_child",
+                "--ignored", "--exact", "--nocapture"],
+                env=dict(os.environ, OBSERVATION_CORRECTION_INPUT=str(request)),
+                capture_output=True, timeout=60)
+            (fixture.root / (action + ".log")).write_bytes(result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(b"1 passed", result.stdout)
+
+        run("mixed-init")
+        run("prepare")
+        run("plan-memory")
+        source = fixture.root / "keyed.py"
+        source.write_text('from flow_sdk import DAG, task, TaskContext\n'
+            '@task(codec="file", max_bytes=1024)\ndef rows(*, context: TaskContext):\n    raise RuntimeError("deliberate producer failure")\n'
+            '@task\ndef mapped(item=None):\n    return item\n'
+            'with DAG("mixed_retention", keyed_expansions_version=2) as workflow:\n'
+            '    producer = rows()\n    child = mapped()\n'
+            '    workflow.keyed_map(child, producer, input_names=["item"])\n')
+        policy = fixture.root / "invocation-policy.json"
+        policy.write_text(json.dumps(dict(version=2, clock_kind="LINUX_BOOTTIME_TIME_NAMESPACE_CS:2",
+            recovery="QUIESCENT_NEVER_ADMITTED:1", maximum_segments="3",
+            overall_deadline_ms="30000", segment_deadline_ms="9000")))
+        result = subprocess.run([fixture.flow, "run", str(source), "--workspace", str(fixture.workspace),
+            "--profile", str(profile), "--candidate-profile", "--interpreter",
+            os.environ.get("OBSERVATION_PYTHON", "/home/developer/Projects/RustFlow/rustflow/.venv-dev/bin/python"),
+            "--trust-project", "--invocation-policy-file", str(policy),
+            "--intent", fixture.intent(), "--json"], capture_output=True, timeout=60)
+        (fixture.root / "keyed-run.json").write_bytes(result.stdout)
+        (fixture.root / "keyed-run.stderr").write_bytes(result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["outcomes"]["execution"], "FAILED", outcome)
+        fixture.source_intent = fixture.intent()
+        fixture.call("register", intent=fixture.source_intent, directory=fixture.source, registration=fixture.registration)
+        scan, _ = fixture.scan()
+        fixture.call("replay", intent=fixture.intent(), cursor=scan, index=0, directory=fixture.source)
+        run("mixed-check")
+
+    def test_retention_preview_and_confirm_require_complete_observation_journal(self):
+        for corruption in ("orphan_fact", "orphan_projection", "lost_capture_primaries"):
+            with self.subTest(corruption=corruption):
+                fixture = fixtures.LocalObservation()
+                fixture.setUp()
+                fixture.publish("a")
+                fixture.initialize()
+                request = fixture.root / "root-proof-input.json"
+                data = dict(workspace=str(fixture.workspace), raw=str(fixture.source / "a.json"),
+                    profile=str(fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"),
+                    preview=str(fixture.root / "earlier-unprotected-preview.json"))
+
+                def run(action):
+                    request.write_text(json.dumps(dict(data, action=action)))
+                    result = subprocess.run([os.environ["OBSERVATION_STORE_TEST"],
+                        "workspace::observation_receipts::crash_tests::observation_root_absence_child",
+                        "--ignored", "--exact", "--nocapture"],
+                        env=dict(os.environ, OBSERVATION_CORRECTION_INPUT=str(request)),
+                        capture_output=True, timeout=60)
+                    (fixture.root / ("roots-" + action + ".log")).write_bytes(result.stdout + result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(b"1 passed", result.stdout)
+
+                run("prepare")
+                scan, _ = fixture.scan()
+                fixture.call("replay", intent=fixture.intent(), cursor=scan, index=0, directory=fixture.source)
+                run("protected")
+                # Clone only the owned database, preserving the genuine managed
+                # file inode/witness in this private fixture. Keep the untouched
+                # seed database/WAL/SHM; never mutate the preserved positive DB.
+                database = fixture.workspace / "metadata.sqlite"
+                clone = fixture.root / "negative.sqlite"
+                with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as source:
+                    with closing(sqlite3.connect(clone)) as destination:
+                        source.backup(destination)
+                for suffix in ("", "-wal", "-shm"):
+                    original = fixture.workspace / ("metadata.sqlite" + suffix)
+                    if original.exists():
+                        original.rename(fixture.root / ("positive-metadata.sqlite" + suffix))
+                clone.rename(database)
+                database.chmod(0o600)
+                with closing(sqlite3.connect(database)) as db:
+                    if corruption == "orphan_fact":
+                        columns = [row[1] for row in db.execute("PRAGMA table_info(facts)")]
+                        values = list(db.execute("SELECT * FROM facts WHERE kind='OBSERVATION_KEY_V2' LIMIT 1").fetchone())
+                        values[columns.index("sequence")] = db.execute("SELECT max(sequence)+1 FROM facts").fetchone()[0]
+                        values[columns.index("causal_sequence")] = 1
+                        values[columns.index("entity_id")] = "orphan-key"
+                        db.execute("INSERT INTO facts VALUES(" + ",".join("?" for _ in values) + ")", values)
+                    elif corruption == "orphan_projection":
+                        columns = [row[1] for row in db.execute("PRAGMA table_info(read_projection_versions)")]
+                        values = list(db.execute("SELECT * FROM read_projection_versions WHERE projection_name='observation-key-v2' LIMIT 1").fetchone())
+                        values[columns.index("entity_key")] = "orphan-projection"
+                        values[columns.index("valid_from")] = db.execute("SELECT max(sequence)+1 FROM facts").fetchone()[0]
+                        db.execute("INSERT INTO read_projection_versions VALUES(" + ",".join("?" for _ in values) + ")", values)
+                    else:
+                        records = [(id, json.loads(raw)) for id, raw in db.execute("SELECT record_id,canonical_body FROM records WHERE domain='observation'")]
+                        removed = 0
+                        for record_id, payload in records:
+                            if payload["kind"] not in ("STAGE", "RECEIPT"):
+                                continue
+                            intent = payload["intent_id"]
+                            db.execute("DELETE FROM facts WHERE kind='OBSERVATION_V1' AND entity_id=?", (intent,))
+                            db.execute("DELETE FROM read_projection_versions WHERE projection_name='observation-v1' AND entity_key=?", (intent,))
+                            db.execute("DELETE FROM intents WHERE intent_id=?", (intent,))
+                            db.execute("DELETE FROM records WHERE record_id=?", (record_id,))
+                            removed += 1
+                        self.assertEqual(removed, 2)
+                        self.assertGreater(db.execute("SELECT count(*) FROM facts WHERE kind='OBSERVATION_KEY_V2'").fetchone()[0], 0)
+                    db.commit()
+                run(corruption)
+
+    def test_parent_prefix_rejects_empty_single_and_other_scan(self):
+        self.parent_prefix_case(False)
+
+    def test_parent_alias_prefix_continues_original_request(self):
+        self.parent_prefix_case(True)
+
+    def test_parent_alias_prefix_single_scan_continuation(self):
+        # Distinct ordinary finite history. The two-scan alias continuation's
+        # retained resource failure remains a separate held test above.
+        self.parent_prefix_case(True, other_scan=False)
+
+    def parent_prefix_case(self, alias_prefix, other_scan=True):
+        fixture = fixtures.LocalObservation()
+        fixture.setUp()
+        a = fixture.publish("a")
+        b = fixture.publish("b")
+        fd = os.open(fixture.source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name, entries in [("m", a["payload"]["objects"] + b["payload"]["objects"]), ("z", [])]:
+                _, raw = _sealed_list(fixture.reg, entries, 1024)
+                _publish(fd, name + ".rf-list.json", raw)
+        finally:
+            os.close(fd)
+        fixture.initialize()
+        scan, page = fixture.scan()
+        other_scan = fixture.scan()[0] if other_scan else scan
+        names = [candidate["locator"] for candidate in page["data"]["record"]["payload"]["data"]["candidates"]]
+        request = fixture.root / "parent-prefix-input.json"
+        request.write_text(json.dumps(dict(workspace=str(fixture.workspace), directory=str(fixture.source),
+            profile=str(fixtures.ROOT / "profiles/candidates/builder-linux-dx008.json"),
+            scan=scan, other_scan=other_scan, alias_prefix=alias_prefix, index=names.index("m.rf-list.json"),
+            empty_index=names.index("z.rf-list.json"), single_index=names.index("a.rf-list.json"))))
+
+        def tables():
+            with closing(sqlite3.connect(f"file:{fixture.workspace}/metadata.sqlite?mode=ro", uri=True)) as db:
+                names = [row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
+                return {name: db.execute('SELECT * FROM "' + name.replace('"', '""') + '" ORDER BY rowid').fetchall() for name in names}
+
+        child = subprocess.Popen([os.environ["OBSERVATION_RUNTIME_TEST"],
+            "observation::replay::parent_prefix_binding_child", "--ignored", "--exact", "--nocapture"],
+            env=dict(os.environ, OBSERVATION_CORRECTION_INPUT=str(request)),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        output = bytearray()
+
+        def wait(marker):
+            while marker not in output:
+                self.assertTrue(select.select([child.stdout], [], [], 30)[0], output)
+                byte = os.read(child.stdout.fileno(), 1)
+                self.assertTrue(byte, output)
+                output.extend(byte)
+
+        try:
+            wait(b"PREFIX_READY\n")
+            before = tables()
+            child.stdin.write(b"x")
+            child.stdin.flush()
+            wait(b"REFUSED\n")
+            self.assertEqual(before, tables())
+            rest, error = child.communicate(b"x", timeout=60)
+            output.extend(rest)
+            (fixture.root / "parent-prefix-native.log").write_bytes(output + error)
+            self.assertEqual(child.returncode, 0, output + error)
+            self.assertIn(b"1 passed", output)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                rest, error = child.communicate(timeout=10)
+                (fixture.root / "parent-prefix-failed.log").write_bytes(output + rest + error)
+
     def test_same_five_occurrence_corpus_in_finite_pairwise_workspaces(self):
         # Full corpus retained unchanged in one producer directory. These are
         # separate ordinary workspace consumers, not a replacement PASS for the

@@ -159,7 +159,7 @@ pub(super) fn load(
             |r| r.get(0),
         )
         .map_err(db_error)?;
-    let mut query = c.prepare("SELECT valid_from,length(body),body_digest FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from<=?4 AND (valid_to IS NULL OR valid_to>?4) ORDER BY valid_from LIMIT 2").map_err(db_error)?;
+    let mut query = c.prepare("SELECT valid_from,length(body) FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from<=?4 AND (valid_to IS NULL OR valid_to>?4) ORDER BY valid_from LIMIT 2").map_err(db_error)?;
     let mut rows = query
         .query(params![PROJECTION, kind, key, cut])
         .map_err(db_error)?;
@@ -168,14 +168,11 @@ pub(super) fn load(
         if n < 0 || n as u64 > p.limits.bytes as u64 {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        Some((
-            row.get::<_, i64>(0).map_err(db_error)?,
-            row.get::<_, String>(2).map_err(db_error)?,
-        ))
+        Some(row.get::<_, i64>(0).map_err(db_error)?)
     } else {
         None
     };
-    if rows.next().map_err(db_error)?.is_some() || sequence != indexed.as_ref().map(|v| v.0) {
+    if rows.next().map_err(db_error)?.is_some() || sequence != indexed {
         return Err(Error("CORRUPT_STORE"));
     }
     let Some(sequence) = sequence else {
@@ -184,10 +181,9 @@ pub(super) fn load(
     let body = file_outputs::read_fact(c, p, sequence, kind, key)?;
     let encoded = canonical(&body, p)?;
     let valid: bool = c.query_row("SELECT body=?4 AND body_digest=?5 AND tombstone=0 FROM read_projection_versions WHERE projection_name=?1 AND projection_version=?2 AND entity_key=?3 AND valid_from=?6", params![PROJECTION,kind,key,encoded,identity::blob_digest(&encoded),sequence], |r| r.get(0)).map_err(db_error)?;
-    if !valid
-        || indexed.unwrap().1 != identity::blob_digest(&encoded)
-        || body["profile_id"] != p.profile_id
-    {
+    // The exact selected row's body and digest are authenticated together above;
+    // do not allocate an unadmitted copy of its asserted digest during selection.
+    if !valid || body["profile_id"] != p.profile_id {
         return Err(Error("CORRUPT_STORE"));
     }
     let current = stamp(c)?;
@@ -225,6 +221,7 @@ pub(super) fn blob(
                 body["value"].as_object().ok_or(Error("CORRUPT_STORE"))?,
                 &["digest", "availability", "file", "launch_id", "deletion"],
             )?;
+            read_operation::copy_value(c, p, &body["value"], 0)?;
             let state: BlobState = serde_json::from_value(body["value"].clone())
                 .map_err(|_| Error("CORRUPT_STORE"))?;
             valid_intent(&state.launch_id)?;

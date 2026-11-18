@@ -2,10 +2,74 @@
 use super::*;
 use flow_model::plan_request;
 
+#[cfg(test)]
+thread_local! {
+    static OWNED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct BoundRequest {
     pub body: Value,
     pub digest: String,
     pub sequence: i64,
+}
+
+#[cfg(test)]
+pub(super) fn observation_memory_control(store: &mut Store<'_>) {
+    let p = store.profile;
+    let owner = store.stamp();
+    let id = event_id("command").unwrap();
+    // A native planning request only names context; it grants no existence,
+    // execution or acceptance authority for the named content identifiers.
+    let reference = |domain| identity::content_id(domain, &object!({}), p.limits).unwrap();
+    let request = object!({"schema_version":1,"command_id":id,
+        "workspace":state(&store.connection).unwrap()["workspace_id"],
+        "operation":"plan","arguments":{"definition_id":reference("definition"),
+        "source_map_id":reference("source_map"),"environment_id":reference("environment"),
+        "selected_units":[]},"profile_id":p.profile_id,"trust_grants":[],
+        "expected_incarnation":owner.incarnation});
+    store.register_plan_request(&owner, &request).unwrap();
+    let before = task_proposals::controls::image(&store.connection);
+    let operation =
+        read_operation::Operation::begin(&store.connection, p, std::time::Instant::now()).unwrap();
+    let mut budget = read_operation::observation_budget(&store.connection, p).unwrap();
+    budget
+        .memory(read_operation::observation_memory_remaining(
+            &store.connection,
+        ))
+        .unwrap();
+    OWNED_READS.set(0);
+    let result = read(
+        &store.connection,
+        p,
+        &owner,
+        publication::cut(&store.connection).unwrap(),
+        &id,
+    );
+    assert_eq!(result.err().unwrap().0, "RESOURCE_LIMIT");
+    assert_eq!(
+        OWNED_READS.get(),
+        0,
+        "request bytes grew before memory admission"
+    );
+    assert_eq!(
+        operation.finish(&store.connection, Ok(())).unwrap_err().0,
+        "RESOURCE_LIMIT"
+    );
+    assert_eq!(task_proposals::controls::image(&store.connection), before);
+    let operation =
+        read_operation::Operation::begin(&store.connection, p, std::time::Instant::now()).unwrap();
+    let _budget = read_operation::observation_budget(&store.connection, p).unwrap();
+    let original = read(
+        &store.connection,
+        p,
+        &owner,
+        publication::cut(&store.connection).unwrap(),
+        &id,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(original.body, request);
+    operation.finish(&store.connection, Ok(())).unwrap();
 }
 
 pub(super) fn read(
@@ -37,6 +101,15 @@ pub(super) fn read(
     if length < 0 || length as u64 > cap as u64 || !(1..=256).contains(&digest_length) {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    read_operation::native_owned_memory(
+        connection,
+        (length as usize)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
+    #[cfg(test)]
+    OWNED_READS.set(OWNED_READS.get() + 1);
     let (bytes, digest): (Vec<u8>, String) = connection
         .query_row(
             "SELECT body,body_digest FROM plan_requests WHERE command_id=?1",
@@ -60,6 +133,13 @@ pub(super) fn read(
     if fact_length < 0 || fact_length as u64 > cap as u64 || scalar_length > 256 {
         return Err(Error("RESOURCE_LIMIT"));
     }
+    read_operation::native_owned_memory(
+        connection,
+        (fact_length as usize)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or(Error("RESOURCE_LIMIT"))?,
+    )?;
     let (fact_bytes,fact_digest): (Vec<u8>,String) = connection.query_row("SELECT canonical_body,body_digest FROM facts WHERE sequence=?1 AND entity_id=?2 AND kind='PLAN_REQUEST_BOUND' AND incarnation=?3 AND owner_generation BETWEEN 1 AND ?4",
         params![sequence,id,owner.incarnation,owner.generation],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
     if identity::blob_digest(&fact_bytes) != fact_digest {

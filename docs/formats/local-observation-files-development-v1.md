@@ -117,8 +117,14 @@ Admission subtracts that debt and the profile/state envelope from the same memor
 pool; subsequent native copies debit it before growth. Shared JSON-copy helpers
 reserve container cells and text separately. No refund assumes an exported value
 was dropped. Generic native memo misses after observation admission refuse before
-loading; observation entry during a generic loader or cohort-bound operation also
-refuses. This conservative composition does not establish a general bound for all
+loading; observation entry during a generic loader or a live cohort guard also
+refuses. A completed cohort phase's sticky history bit is not a live guard and
+does not exclude subsequent observation roots. Noncached native results use the
+existing work-metered bounded-size walker when no encoded bound is available.
+The 128x factor applies to encoded representations, not already-expanded sidecar
+reservations (notably generation readiness); workflow construction attachments
+compose their encoded and owned portions with the same distinction.
+This conservative composition does not establish a general bound for all
 native workloads. Observation memo loaders retain their explicit pre-growth bounds.
 Each nested callback envelope is admitted separately. Sixteen native descriptors
 are withheld for roots, locks, SQLite and transient native file verification, with
@@ -152,11 +158,30 @@ and connection total_changes. Public writer retries validate the submitted reque
 before returning its original receipt, including incomplete-list child intents.
 New aliases perform the final held-file/list recheck immediately before append.
 
+A partial replay binds its parent through the deterministic first child or that
+child's immutable STAGE; a single-member interruption binds through the parent
+STAGE. Runtime authenticates these existing native records before interpreting a
+terminal parent or choosing a scan/candidate, including empty-list replacements.
+The original scan/candidate and exact sealed list must agree. A committed first
+child can be reused from its authenticated retained receipt while continuation
+advances to the next member. A STAGE alone is binding, not terminal success. No
+new durable kind, namespace permission or capability version is introduced.
+
+Retention runs the same complete journal/orphan-key/native-subject proof before
+concluding observation-root presence or absence. It joins the existing operation
+after native acceptance/candidate/pin/workflow/admission traversal, not a renewed
+allowance. Retained root maps and accepted-candidate lists accrue native debt;
+plan-request body/fact reads after observations reserve before byte acquisition.
+Resource/corruption refusal yields no root-absence or erasure permission.
+
 The unchanged five-occurrence incremental single-workspace journey remains
 resource-held at 200k native work; publishing all five before one scan also refuses.
 Separate finite pairwise workspaces exercise all five unchanged producer occurrences
 and their equality/conflict, multiplicity, alias and offline-replay semantics. This
 does not qualify the original aggregate history or the default100k profile.
+The supplemental two-scan alias-prefix continuation also remains resource-held
+after a durable final STAGE. Its single-scan finite counterpart completes and
+replays offline; this does not relabel the larger alias history as successful.
 
 Inspection is paged by immutable receipt birth at an incarnation/cut-bound cursor.
 Cross-page `compare` uses exact retained bytes plus schema digest, never digest-only

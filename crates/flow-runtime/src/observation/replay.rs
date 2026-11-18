@@ -8,6 +8,110 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 #[cfg(test)]
+thread_local! {
+    static PAUSE_AFTER_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "owned controller supplies real multi-member and replacement candidates"]
+fn parent_prefix_binding_child() {
+    use std::io::{Read, Write};
+    let input: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("OBSERVATION_CORRECTION_INPUT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let profile = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut store = Store::open(Path::new(input["workspace"].as_str().unwrap()), &profile).unwrap();
+    let parent = "command:r128:dddddddddddddddddddddddddddddddd";
+    let scan = input["scan"].as_str().unwrap();
+    let index = input["index"].as_u64().unwrap() as usize;
+    let directory = Path::new(input["directory"].as_str().unwrap());
+    if input["alias_prefix"] == true {
+        replay(
+            &mut store,
+            "command:r128:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            scan,
+            input["single_index"].as_u64().unwrap() as usize,
+            directory,
+        )
+        .unwrap();
+    }
+    PAUSE_AFTER_PREFIX.set(true);
+    assert_eq!(
+        replay(&mut store, parent, scan, index, directory)
+            .unwrap_err()
+            .0,
+        "OBSERVATION_TEST_PREFIX_PAUSED"
+    );
+    let first = flow_store::observation_intent("0", parent, profile.limits).unwrap();
+    store
+        .observation_invocation(|store, budget| {
+            let child = store.observation_read(&first, budget)?.unwrap();
+            assert_eq!(replay_data(&child)["list_complete"], false);
+            assert!(store.observation_read(parent, budget)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    println!("PREFIX_READY");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_exact(&mut [0]).unwrap();
+    for (replacement_scan, replacement_index) in [
+        (scan, input["empty_index"].as_u64().unwrap() as usize),
+        (scan, input["single_index"].as_u64().unwrap() as usize),
+        (input["other_scan"].as_str().unwrap(), index),
+    ] {
+        if replacement_scan == scan && replacement_index == index {
+            continue;
+        }
+        assert_eq!(
+            replay(
+                &mut store,
+                parent,
+                replacement_scan,
+                replacement_index,
+                directory
+            )
+            .unwrap_err()
+            .0,
+            "INTENT_COLLISION"
+        );
+    }
+    println!("REFUSED");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_exact(&mut [0]).unwrap();
+    let continuation = replay(&mut store, parent, scan, index, directory);
+    let completed =
+        if input["alias_prefix"] == true && matches!(continuation, Err(Error("RESOURCE_LIMIT"))) {
+            // This larger alias history can commit the final STAGE before its
+            // invocation expires. Require that actual durable progress, then resume
+            // through a second ordinary public invocation, not a renewed helper pool.
+            let stage_id = flow_store::observation_intent("stage", parent, profile.limits).unwrap();
+            store
+                .observation_invocation(|store, budget| {
+                    let stage = store.observation_read(&stage_id, budget)?.unwrap();
+                    assert_eq!(stage["record"]["payload"]["kind"], "STAGE");
+                    assert_eq!(replay_data(&stage)["list_complete"], true);
+                    Ok(())
+                })
+                .unwrap();
+            println!("ALIAS_CONTINUATION_STAGE_RETRY");
+            replay(&mut store, parent, scan, index, directory).unwrap()
+        } else {
+            continuation.unwrap()
+        };
+    assert_eq!(completed["receipts"].as_array().unwrap().len(), 2);
+    std::fs::rename(directory, directory.with_extension("offline")).unwrap();
+    let original = replay(&mut store, parent, scan, index, directory).unwrap();
+    assert_eq!(original["source_access"], "NOT_REQUIRED");
+    assert_eq!(original["receipts"], completed["receipts"]);
+}
+
+#[cfg(test)]
 #[test]
 #[ignore = "owned correction controller supplies real source descriptors and a native history"]
 fn alias_list_replacement_child() {
@@ -162,6 +266,64 @@ fn failure(status: &str) -> Error {
     }
 }
 
+fn replay_data(record: &Value) -> &Value {
+    if record["record"]["payload"]["kind"] == "RECEIPT" {
+        &record["stage"]["record"]["payload"]["data"]
+    } else {
+        &record["record"]["payload"]["data"]
+    }
+}
+
+fn replay_list(record: &Value) -> &Value {
+    let data = replay_data(record);
+    if record["record"]["payload"]["kind"] == "ALIAS" {
+        if data["list_capture"].is_null() {
+            &record["target"]["stage"]["record"]["payload"]["data"]["list"]
+        } else {
+            &data["list_capture"]["list"]
+        }
+    } else {
+        &data["list"]
+    }
+}
+
+/// The first immutable child (or its durable stage) already binds a partially
+/// executed parent. A single-member replay can instead stop at the parent stage.
+/// Authenticate these existing native records before interpreting any terminal
+/// parent or choosing a new candidate; no new durable request kind is needed.
+fn replay_prefix(
+    store: &Store<'_>,
+    request: &ReplayRequest<'_>,
+    budget: &mut model::Budget,
+) -> Result<Option<Value>, Error> {
+    let first = flow_store::observation_intent("0", request.intent, budget.limits)?;
+    let first_stage = flow_store::observation_intent("stage", &first, budget.limits)?;
+    let parent_stage = flow_store::observation_intent("stage", request.intent, budget.limits)?;
+    for (id, stage, complete) in [
+        (first, false, false),
+        (first_stage, true, false),
+        (parent_stage, true, true),
+    ] {
+        if let Some(record) = store.observation_read(&id, budget)? {
+            let kind = &record["record"]["payload"]["kind"];
+            let data = replay_data(&record);
+            if (stage && kind != "STAGE")
+                || (!stage && kind != "RECEIPT" && kind != "ALIAS")
+                || data["scan_intent"] != request.scan_intent
+                || data["candidate_index"] != request.index.to_string()
+                || data["list_complete"] != complete
+                || (!complete && data["entry_index"] != "0")
+            {
+                return Err(Error("INTENT_COLLISION"));
+            }
+            // A receipt authenticates its own stage. A surviving first stage
+            // also binds the request if publication stopped before its receipt.
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
+}
+
 fn replay_admitted(
     store: &mut Store<'_>,
     request: &ReplayRequest<'_>,
@@ -171,6 +333,7 @@ fn replay_admitted(
         .index
         .checked_add(1)
         .ok_or(Error("RESOURCE_LIMIT"))?;
+    let prefix = replay_prefix(store, request, budget)?;
     // A committed original or alias intent resolves without source access.
     if let Some(prior) = store.observation_read(request.intent, budget)? {
         let payload = &prior["record"]["payload"];
@@ -232,7 +395,7 @@ fn replay_admitted(
         .observation_read(source_intent, budget)?
         .ok_or(Error("CORRUPT_STORE"))?;
     let name = model::locator(&candidate["locator"])?;
-    match capture_candidate(store, request, candidate, &source, budget) {
+    match capture_candidate(store, request, candidate, &source, prefix, budget) {
         Ok(receipts) => Ok(
             json!({"receipts":receipts, "next_candidate":next.to_string(), "directory_completeness":"UNKNOWN", "applied_cut":null}),
         ),
@@ -274,6 +437,7 @@ fn capture_candidate(
     request: &ReplayRequest<'_>,
     candidate: &Value,
     source: &Value,
+    mut prefix: Option<Value>,
     budget: &mut model::Budget,
 ) -> Result<Vec<Value>, Error> {
     let source_intent = model::text(&source["receipt"]["intent_id"])?;
@@ -292,8 +456,35 @@ fn capture_candidate(
         return Err(Error("OBSERVATION_SOURCE_CHANGED"));
     }
     let list = model::CompletedList::parse(list_file.bytes(), &registration, budget)?;
+    budget.bytes(list_file.bytes().len(), 1)?;
+    if prefix
+        .as_ref()
+        .is_some_and(|record| replay_list(record) != list.value())
+    {
+        return Err(Error("INTENT_COLLISION"));
+    }
     let mut receipts = Vec::new();
     for (ordinal, entry) in list.entries().iter().enumerate() {
+        if ordinal == 0
+            && prefix.as_ref().is_some_and(|record| {
+                let kind = &record["record"]["payload"]["kind"];
+                (kind == "RECEIPT" || kind == "ALIAS")
+                    && replay_data(record)["list_complete"] == false
+            })
+        {
+            // The original child and retained bytes were authenticated by this
+            // operation's native read. Continue without reingesting that child.
+            let mut record = prefix.take().ok_or(Error("CORRUPT_STORE"))?;
+            receipts.push(if record["record"]["payload"]["kind"] == "ALIAS" {
+                record
+                    .get_mut("target")
+                    .ok_or(Error("CORRUPT_STORE"))?
+                    .take()
+            } else {
+                record
+            });
+            continue;
+        }
         let frame = scope.read_observed(model::locator(&entry["locator"])?, budget)?;
         if model::count(&entry["byte_count"])? != frame.bytes().len() as u64
             || entry["source_digest"] != identity::blob_digest(frame.bytes())
@@ -336,6 +527,10 @@ fn capture_candidate(
         } else {
             receipt
         });
+        #[cfg(test)]
+        if !complete && ordinal == 0 && PAUSE_AFTER_PREFIX.replace(false) {
+            return Err(Error("OBSERVATION_TEST_PREFIX_PAUSED"));
+        }
     }
     if receipts.is_empty() {
         budget.work(4)?;
