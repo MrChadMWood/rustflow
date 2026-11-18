@@ -32,6 +32,7 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
             | "map"
             | "time-axis"
             | "time-window"
+            | "monthly-windows"
             | "completeness"
             | "dependencies"
             | "impact"
@@ -220,7 +221,10 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
                 }))?
             };
             proposal.into_reply(receipt)?
-        } else if matches!(action, "map" | "time-axis" | "time-window" | "completeness") {
+        } else if matches!(
+            action,
+            "map" | "time-axis" | "time-window" | "monthly-windows" | "completeness"
+        ) {
             let snapshot = flow_store::Snapshot::open(
                 &workspace.ok_or(Error("WORKSPACE_REQUIRED"))?,
                 &profile,
@@ -231,6 +235,8 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
                 snapshot.resolve_time_axis(&input)?
             } else if action == "time-window" {
                 snapshot.partition_time_window(&input)?
+            } else if action == "monthly-windows" {
+                snapshot.monthly_calendar_windows(&input)?
             } else {
                 snapshot.partition_completeness(&input)?
             }

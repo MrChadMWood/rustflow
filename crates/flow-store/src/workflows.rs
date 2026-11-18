@@ -827,6 +827,7 @@ fn read_initial_candidate(
         "invocation_origin",
         "source_intention_recovery",
         "declared_expansions",
+        "monthly_windows",
     ])?;
     let command_field = fields[0].unwrap_or(json::FieldRead::Value(&Value::Null));
     let policy_present = command_field
@@ -854,6 +855,7 @@ fn read_initial_candidate(
         invocation_origin,
         _,
         roles,
+        monthly_windows,
     ] = fields;
     fn required(field: Option<json::FieldRead<'_>>) -> Result<json::FieldRead<'_>, Error> {
         field.ok_or(Error("CORRUPT_STORE"))
@@ -1017,6 +1019,19 @@ fn read_initial_candidate(
         &command,
         &construction["definition"],
         partition.as_ref(),
+    )?;
+    let retained_months = match monthly_windows {
+        None => None,
+        Some(json::FieldRead::Canonical(slice)) => Some(slice),
+        _ => return Err(Error("CORRUPT_STORE")),
+    };
+    partition_domains::time_window::verify_monthly_pins(
+        c,
+        p,
+        &owner,
+        partition_cut,
+        &construction["definition"],
+        retained_months,
     )?;
     let origin = workflow_reuse::verify_parts(
         c,
@@ -3547,6 +3562,13 @@ impl<'a> IntentionPreparation<'_, 'a> {
             &constructed["definition"],
             partition.as_ref(),
         )?;
+        let monthly_windows = partition_domains::time_window::monthly_pins(
+            self.connection,
+            self.profile,
+            &self.stamp,
+            partition_cut,
+            &constructed["definition"],
+        )?;
         validate_commands(
             self.connection,
             self.profile,
@@ -3716,6 +3738,9 @@ impl<'a> IntentionPreparation<'_, 'a> {
         let mut body = object!({"command":command,"request_digest":digest,"records":bundle,"task_commands":commands,"baseline":state_before["head_acceptance"],
             "profile_id":self.profile.profile_id,"incarnation":self.stamp.incarnation,"owner_generation":self.stamp.generation.to_string(),"committed_sequence":next.to_string()});
         body["construction"] = constructed.into_owned(self.connection)?;
+        if let Some(pins) = monthly_windows {
+            body["monthly_windows"] = pins;
+        }
         let (roles, declared) = declared_expansions::prepare(
             self.connection,
             self.profile,

@@ -6,6 +6,7 @@ use crate::{Error, Limits, identity};
 use serde::Serialize;
 use serde_json::json;
 
+pub(crate) mod civil;
 pub mod posix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -22,6 +23,10 @@ pub struct PinnedCalendar {
     intervals: Vec<OffsetInterval>,
     local_start: i64,
     local_end: i64,
+    // The exclusive endpoint is not covered by the last interval. Monthly
+    // boundary proof must use the actual pinned type/rule at that instant.
+    end_offset: Option<i32>,
+    end_future: Option<posix::PosixTimeZone>,
 }
 
 #[derive(Clone, Copy)]
@@ -293,9 +298,10 @@ impl PinnedCalendar {
         }
         let mut intervals = Vec::new();
         let (mut cursor, mut kind) = (start_utc, 0usize);
+        let mut end_kind = 0usize;
         let mut previous = None;
         for index in 0..counts.times {
-            charge(1)?;
+            charge(2)?; // Existing transition processing plus endpoint-type tracking.
             let time = at(index);
             if previous.is_some_and(|prior| prior >= time)
                 || raw[indexes + index] as usize >= counts.types
@@ -303,6 +309,9 @@ impl PinnedCalendar {
                 return Err(Error("INVALID_TZIF"));
             }
             previous = Some(time);
+            if time <= end_utc {
+                end_kind = raw[indexes + index] as usize;
+            }
             if time <= start_utc {
                 kind = raw[indexes + index] as usize;
                 continue;
@@ -365,12 +374,16 @@ impl PinnedCalendar {
         let local_end = end_utc
             .checked_add(i64::from(min_offset))
             .ok_or(Error("INVALID_CALENDAR_HORIZON"))?;
+        let end_future = future.filter(|_| counts.times == 0 || end_utc >= at(counts.times - 1));
+        let end_offset = (!unspecified[end_kind]).then(|| offset(end_kind));
         Ok(Self {
             contract_id,
             source_digest,
             intervals,
             local_start,
             local_end,
+            end_offset,
+            end_future,
         })
     }
     pub fn contract_id(&self) -> &str {
@@ -415,6 +428,82 @@ impl PinnedCalendar {
             }
         }
         Ok(intervals)
+    }
+
+    /// Monthly interval boundaries must denote unique instants. Internal DST
+    /// transitions remain explicit intersections, not fixed elapsed durations.
+    /// An exclusive horizon endpoint requires its actual pinned offset, never
+    /// the offset of the interval immediately before it.
+    pub fn resolve_local_window_unique_boundaries(
+        &self,
+        window: crate::partition::window::LocalWindow,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Vec<OffsetInterval>, Error> {
+        self.validate_local_window(window, limits, charge)?;
+        let closing = if window.end() == self.local_end {
+            Some(self.offset_at_horizon_end(limits, charge)?)
+        } else {
+            None
+        };
+        for local in [window.start(), window.end()] {
+            let mut candidates = 0usize;
+            for interval in &self.intervals {
+                charge(8)?;
+                let utc = i128::from(local) - i128::from(interval.offset_seconds);
+                if i128::from(interval.start_utc) <= utc && utc < i128::from(interval.end_utc) {
+                    candidates += 1;
+                }
+            }
+            if local == window.end()
+                && let Some(offset) = closing
+            {
+                charge(8)?;
+                let end = self
+                    .intervals
+                    .last()
+                    .ok_or(Error("INVALID_CALENDAR_HORIZON"))?
+                    .end_utc;
+                if i128::from(local) - i128::from(offset) == i128::from(end) {
+                    candidates += 1;
+                }
+            }
+            match candidates {
+                0 => return Err(Error("NONEXISTENT_CALENDAR_BOUNDARY")),
+                1 => (),
+                _ => return Err(Error("AMBIGUOUS_CALENDAR_BOUNDARY")),
+            }
+        }
+        self.resolve_local_window(window, limits, charge)
+    }
+
+    fn offset_at_horizon_end(
+        &self,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<i32, Error> {
+        charge(8)?;
+        if let Some(future) = self.end_future {
+            let (minimum, maximum) = future.offset_bounds();
+            if minimum == maximum {
+                return Ok(minimum);
+            }
+            let end = self
+                .intervals
+                .last()
+                .ok_or(Error("INVALID_CALENDAR_HORIZON"))?
+                .end_utc;
+            let after = end
+                .checked_add(1)
+                .ok_or(Error("CALENDAR_HORIZON_UNPROVEN"))?;
+            // Reuse the same finite pinned-rule compiler and inherited budget.
+            let point = future.compile(end, after, limits, charge)?;
+            return point
+                .first()
+                .map(|interval| interval.offset_seconds)
+                .ok_or(Error("CALENDAR_HORIZON_UNPROVEN"));
+        }
+        self.end_offset.ok_or(Error("CALENDAR_HORIZON_UNPROVEN"))
     }
 
     /// Prove the whole finite civil range without allocating its UTC projection.

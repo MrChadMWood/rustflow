@@ -152,6 +152,10 @@ pub(super) fn verify_backup_registrations(
                     | "materialization"
                     | "external_data_ref"
                     | "virtual_definition"
+                    | "partition_space"
+                    | "partition_mapping"
+                    | "partition_time_axis"
+                    | "partition_membership"
             )
         );
         if !registration && !supported_key {
@@ -225,8 +229,11 @@ pub(super) fn verify_backup_registrations(
                 "materialization" => "materialization",
                 "external_data_ref" => "external_data_ref",
                 "virtual_definition" => "virtual_definition",
-                // Partition/collection/family closure needs its own complete
-                // membership proof before this backup version can support it.
+                "partition_space" => "partition_space",
+                "partition_mapping" => "partition_mapping",
+                "partition_time_axis" => "partition_time_axis",
+                "partition_membership" => "partition_membership",
+                // Collection/family closure retains its independent scope hold.
                 _ => return Err(Error("UNSUPPORTED_BACKUP_SCOPE")),
             }),
             _ => return Err(Error("CORRUPT_STORE")),

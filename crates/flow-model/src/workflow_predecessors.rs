@@ -242,7 +242,9 @@ impl<'a> PredecessorGroups<'a> {
             let start = number("start_local_seconds")?;
             let end = number("end_local_seconds")?;
             let lag = number("lag_grains")?;
-            let width = grain.seconds();
+            let width = grain
+                .fixed_seconds()
+                .ok_or(Error("INVALID_PREDECESSOR_RANGE"))?;
             if start >= end
                 || lag <= 0
                 || start.rem_euclid(width) != 0

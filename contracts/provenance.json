@@ -18,7 +18,7 @@
   },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "7c4d2da0a4ba85e470c5caa3bf8300d1b6a122f0aabb6ac7b391bb2655a52843",
+    "sha256": "bbd8ba1226ab44b6a6bd9d6cf05e43bc43234dce1bb82396414212103910f3da",
     "asset_records_adaptation_version": 2,
     "all_done_min_one_success_adaptation_version": 1,
     "one_failed_adaptation_version": 1,
@@ -27,6 +27,7 @@
     "workflow_expansion_generations_adaptation_version": 1,
     "cohort_contracts_adaptation_version": 1,
     "blueprint_provenance_adaptation_version": 1,
+    "monthly_windows_adaptation_version": 1,
     "source_sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022",
     "adaptation": "docs/decisions/genesis-candidate-null-context.md",
     "successor_adaptations": [
@@ -45,9 +46,11 @@
       "docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md",
       "docs/formats/declared-expansion-generations-model-v2.md",
       "docs/formats/expansion-cohort-contract-model-v3.md",
-      "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md"
+      "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md",
+      "docs/formats/monthly-calendar-windows.md"
     ],
     "adaptation_inputs": {
+      "docs/formats/monthly-calendar-windows.md": "43d8ad901aeecdf2d7221b52c9101c2aade43f38b21651aa2cdfeb5c59f683c9",
       "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md": "0f3f4a1d5c32796a68f2104daf3c72450bf2737cde76213fa7737b195ed9ac1e",
       "docs/formats/blueprints.md": "bb6beb83f365c7851ce23b7e472571d8f36bfc2b60a97608a587f54974ef654b",
       "schemas/blueprint-provenance-defs.json": "6237481a0cbc48832460b9306539789f2adaf9afd90da129aa7f63322aeede85",

@@ -66,7 +66,7 @@ fn collect_inner(
     s._guard.verify(&s._root)?;
     s.summary_fields()?;
     let owner = stamp(c)?;
-    let unsupported: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE domain IN ('partition_space','partition_mapping','partition_time_axis','partition_membership','collection','family')) OR EXISTS(SELECT 1 FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED') OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='workflow-expansion-family')", [], |r|r.get(0)).map_err(db_error)?;
+    let unsupported: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE domain IN ('collection','family')) OR EXISTS(SELECT 1 FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED') OR EXISTS(SELECT 1 FROM read_projection_versions WHERE projection_name='workflow-expansion-family')", [], |r|r.get(0)).map_err(db_error)?;
     if unsupported {
         return Err(Error("UNSUPPORTED_BACKUP_SCOPE"));
     }
@@ -262,6 +262,17 @@ fn collect_inner(
         )?;
     }
     context_records::verify_backup_registrations(c, p, s.cut)?;
+    // SQLite-resident partition/calendar bytes require no external payload
+    // locator. Authenticate every native record, registration and full sparse
+    // closure, including roots not currently selected by a workflow.
+    each_id(
+        s,
+        "SELECT record_id FROM records WHERE domain IN ('partition_space','partition_mapping','partition_time_axis','partition_membership') UNION SELECT entity_id FROM facts WHERE kind='ASSET_RECORD_REGISTERED' AND (entity_id LIKE 'partition_space:%' OR entity_id LIKE 'partition_mapping:%' OR entity_id LIKE 'partition_time_axis:%' OR entity_id LIKE 'partition_membership:%') UNION SELECT entity_key FROM read_projection_versions WHERE projection_name='metadata' AND (entity_key LIKE 'partition_space:%' OR entity_key LIKE 'partition_mapping:%' OR entity_key LIKE 'partition_time_axis:%' OR entity_key LIKE 'partition_membership:%') ORDER BY 1",
+        |id| {
+            s.asset_record(id)?;
+            Ok(())
+        },
+    )?;
     source_capture::verify_backup_registrations(c, p, s.cut)?;
     each_id(
         s,

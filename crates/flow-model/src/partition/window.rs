@@ -5,13 +5,24 @@ use super::{Error, Limits, Value, admit, asset, time::seconds};
 pub enum LocalGrain {
     Hour,
     Day,
+    Month,
 }
 
 impl LocalGrain {
-    pub fn seconds(self) -> i64 {
+    /// Fixed local-clock widths only; a month has no constant width.
+    pub fn fixed_seconds(self) -> Option<i64> {
         match self {
-            Self::Hour => 3600,
-            Self::Day => 86400,
+            Self::Hour => Some(3600),
+            Self::Day => Some(86400),
+            Self::Month => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hour => "HOUR",
+            Self::Day => "DAY",
+            Self::Month => "MONTH",
         }
     }
 }
@@ -29,10 +40,19 @@ impl LocalWindow {
         if preceding < 0 {
             return Err(Error("INVALID_TIME_WINDOW"));
         }
-        let width = i128::from(grain.seconds());
-        let aligned = i128::from(anchor).div_euclid(width) * width;
-        let start = aligned - i128::from(preceding) * width;
-        let end = aligned + width;
+        let (start, end) = if let Some(width) = grain.fixed_seconds() {
+            let width = i128::from(width);
+            let aligned = i128::from(anchor).div_euclid(width) * width;
+            (aligned - i128::from(preceding) * width, aligned + width)
+        } else {
+            use crate::calendar::civil::{month_start, year_month};
+            let (year, month) = year_month(anchor);
+            let index = year * 12 + i128::from(month) - 1;
+            (
+                month_start(index - i128::from(preceding)),
+                month_start(index + 1),
+            )
+        };
         Ok(Self {
             start: start.try_into().map_err(|_| Error("INVALID_TIME_WINDOW"))?,
             end: end.try_into().map_err(|_| Error("INVALID_TIME_WINDOW"))?,
@@ -97,6 +117,12 @@ impl<'a> TimeWindowQuery<'a> {
         let grain = match grain {
             "HOUR" => LocalGrain::Hour,
             "DAY" => LocalGrain::Day,
+            "MONTH" => {
+                // Constant arithmetic bound, not a per-month allowance. No
+                // iteration or allocation depends on preceding_grains.
+                charge(256)?;
+                LocalGrain::Month
+            }
             _ => return Err(Error("INVALID_TIME_WINDOW_GRAIN")),
         };
         let anchor = seconds(anchor)?;

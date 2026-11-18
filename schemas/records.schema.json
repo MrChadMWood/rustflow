@@ -8169,7 +8169,8 @@
             "grain": {
               "enum": [
                 "HOUR",
-                "DAY"
+                "DAY",
+                "MONTH"
               ]
             },
             "anchor_local_seconds": {

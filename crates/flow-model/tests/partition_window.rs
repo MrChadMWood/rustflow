@@ -135,7 +135,7 @@ fn whole_window_query_is_strict_and_bounds_do_not_mutate_candidates() {
         assert!(TimeWindowQuery::parse(&missing, limits(), &mut |_| Ok(())).is_err());
     }
     for (field, invalid) in [
-        ("grain", json!("MONTH")),
+        ("grain", json!("WEEK")),
         ("preceding_grains", json!("-1")),
         ("preceding_grains", json!(2)),
         ("anchor_local_seconds", json!("01")),

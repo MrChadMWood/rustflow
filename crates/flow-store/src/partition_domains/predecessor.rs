@@ -1,7 +1,6 @@
 //! Native finite predecessor derivation, independent of DAG/execution authority.
 use super::*;
 use flow_core::partition::predecessor::{PredecessorPlan, PredecessorRange};
-use flow_model::partition::window::LocalGrain;
 
 /// Authenticate every root at this exact proof context. The caller owns the
 /// operation and cut; a warmed calendar cannot establish registration authority.
@@ -223,7 +222,7 @@ impl Snapshot<'_> {
                 "axis":metadata.axis(),"calendar_contract_id":calendar.contract_id(),
                 "source_digest":calendar.source_digest(),
                 "start_utc":start_utc.to_string(),"end_utc":end_utc.to_string(),
-                "grain":match range.grain() { LocalGrain::Hour => "HOUR", LocalGrain::Day => "DAY" },
+                "grain":range.grain().as_str(),
                 "start_local_seconds":range.start().to_string(),"end_local_seconds":range.end().to_string(),
                 "lag_grains":range.lag_grains().to_string(),
                 "relation":plan.relation,"seed_requirements":plan.seeds,

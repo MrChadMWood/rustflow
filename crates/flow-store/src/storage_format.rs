@@ -46,6 +46,36 @@ pub const INVOCATION_CANCEL_RECOVERY: &str = "workflow-invocation-cancel-recover
 pub const BUILDER_CYCLE_DIAGNOSTIC: &str = "builder-cycle-diagnostic";
 pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
 pub const PREPARED_MODULE_IDENTITY: &str = "prepared-module-identity";
+/// Civil MONTH window grammar; selected only at fresh explicit initialization.
+pub const MONTHLY_CALENDAR_WINDOWS: &str = "monthly-calendar-windows";
+
+#[cfg(test)]
+#[test]
+fn monthly_windows_are_fresh_opt_in_and_require_exact_supported_meaning() {
+    let legacy = manifest().unwrap();
+    assert!(
+        legacy["required_contracts"]
+            .get(MONTHLY_CALENDAR_WINDOWS)
+            .is_none()
+    );
+    validate_manifest(&legacy).unwrap();
+    let mut selected = legacy.clone();
+    selected["required_contracts"][MONTHLY_CALENDAR_WINDOWS] = serde_json::json!(1);
+    validate_manifest(&selected).unwrap();
+    for version in [
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!("1"),
+        serde_json::json!(2),
+    ] {
+        selected["required_contracts"][MONTHLY_CALENDAR_WINDOWS] = version;
+        assert_eq!(
+            validate_manifest(&selected),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+    }
+    assert_eq!(manifest().unwrap(), legacy);
+}
 pub fn manifest() -> Result<Value, Error> {
     // Explicit additive candidate successor. The retained base catalogue bytes
     // and existing workspace genesis/header digests are never rewritten.
@@ -170,7 +200,9 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     }
     let mut supported = self::manifest()?;
     supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
-    supported["required_contracts"][flow_model::observation::CAPABILITY] = serde_json::json!(flow_model::observation::CAPABILITY_VERSION);
+    supported["required_contracts"][MONTHLY_CALENDAR_WINDOWS] = serde_json::json!(1);
+    supported["required_contracts"][flow_model::observation::CAPABILITY] =
+        serde_json::json!(flow_model::observation::CAPABILITY_VERSION);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     supported["required_contracts"][SAVED_WORKFLOW_PLANS] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
@@ -261,6 +293,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | BUILDER_CYCLE_DIAGNOSTIC
                 | BLUEPRINT_PROVENANCE
                 | PREPARED_MODULE_IDENTITY
+                | MONTHLY_CALENDAR_WINDOWS
         ) && !required.contains_key(name)
         {
             continue;

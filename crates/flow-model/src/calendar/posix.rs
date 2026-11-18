@@ -343,22 +343,10 @@ fn leap(year: i128) -> bool {
 
 // Proleptic Gregorian civil arithmetic in wide integers. No platform date or
 // timezone API participates, including for negative epochs and i64 edge seconds.
-fn days(year: i128, month: u8, day: u8) -> i128 {
-    let year = year - i128::from(month <= 2);
-    let era = year.div_euclid(400);
-    let y = year - era * 400;
-    let m = i128::from(month) + if month > 2 { -3 } else { 9 };
-    era * 146097 + y * 365 + y / 4 - y / 100 + (153 * m + 2) / 5 + i128::from(day) - 1 - 719468
-}
+use super::civil::days;
 
 fn year_at(seconds: i64) -> i128 {
-    let z = i128::from(seconds).div_euclid(86400) + 719468;
-    let era = z.div_euclid(146097);
-    let day = z - era * 146097;
-    let y = (day - day / 1460 + day / 36524 - day / 146096) / 365;
-    let ordinal = day - (365 * y + y / 4 - y / 100);
-    let month = (5 * ordinal + 2) / 153;
-    era * 400 + y + i128::from(month >= 10)
+    super::civil::year_month(seconds).0
 }
 
 fn instant(year: i128, transition: Transition, old_offset: i32) -> i128 {

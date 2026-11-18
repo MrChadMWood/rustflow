@@ -38,7 +38,9 @@ impl PredecessorRange {
     }
 
     pub fn new(grain: LocalGrain, start: i64, end: i64, lag: i64) -> Result<Self, Error> {
-        let width = grain.seconds();
+        let width = grain
+            .fixed_seconds()
+            .ok_or(Error("INVALID_PREDECESSOR_RANGE"))?;
         if start >= end || lag <= 0 || start.rem_euclid(width) != 0 || end.rem_euclid(width) != 0 {
             return Err(Error("INVALID_PREDECESSOR_RANGE"));
         }
@@ -138,7 +140,10 @@ pub fn derive(
     }
     charge(retained)?;
     let mut states: Vec<State> = Vec::with_capacity(space.len());
-    let width = range.grain.seconds();
+    let width = range
+        .grain
+        .fixed_seconds()
+        .ok_or(Error("INVALID_PREDECESSOR_RANGE"))?;
     let preceding = ((i128::from(range.end) - i128::from(range.start)) / i128::from(width) - 1)
         .try_into()
         .map_err(|_| Error("INVALID_PREDECESSOR_RANGE"))?;

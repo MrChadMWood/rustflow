@@ -147,7 +147,16 @@ class ContractImport(unittest.TestCase):
 
     def test_current_record_schema_is_exactly_reproducible_from_preserved_authority(self):
         current=(ROOT/'schemas/records.schema.json').read_bytes()
-        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True))
+        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True))
+
+    def test_monthly_window_adaptation_changes_only_window_grain_not_predecessors(self):
+        prior = json.loads(tool.adapted_records(self.raw, partition_predecessors=True))
+        current = json.loads(tool.adapted_records(self.raw, partition_predecessors=True, monthly_windows=True))
+        grain = current['$defs']['RequiredInputWindow']['properties']['window']['properties']['grain']
+        self.assertEqual(grain, {'enum': ['HOUR', 'DAY', 'MONTH']})
+        grain['enum'].remove('MONTH')
+        self.assertEqual(current, prior)
+        self.assertEqual(current['$defs']['PartitionPredecessorGroup']['properties']['grain'], {'enum': ['HOUR', 'DAY']})
 
     def test_blueprint_adaptation_is_only_the_reviewed_optional_shape(self):
         options = dict(partition_predecessors=True, asset_records_version=2,
@@ -225,7 +234,7 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(current, json.loads(prior))
         historical = json.loads((ROOT/'qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json').read_bytes())
         self.assertEqual(hashlib.sha256(prior).hexdigest(), historical['product']['files']['schemas/records.schema.json']['sha256'])
-        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True),
+        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True),
                          (ROOT/'schemas/records.schema.json').read_bytes())
         self.assertEqual(preview, tool.adapted_records(self.raw, partition_predecessors=True))
         self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['partition-predecessors'], 1)
@@ -345,6 +354,7 @@ class ImportInstallation(unittest.TestCase):
                            'docs/formats/declared-expansion-generations-model-v2.md',
                             'docs/formats/expansion-cohort-contract-model-v3.md',
                             'docs/formats/blueprints.md',
+                            'docs/formats/monthly-calendar-windows.md',
                             'docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md'):
             (self.root / decision).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / decision, self.root / decision)

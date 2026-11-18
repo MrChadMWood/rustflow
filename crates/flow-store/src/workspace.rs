@@ -1266,7 +1266,32 @@ impl<'a> Initializer<'a> {
         module_identity: bool,
         observations: bool,
     ) -> Result<Self, Error> {
+        Self::prepare_calendar_contracts(
+            path,
+            intent,
+            profile,
+            saved_plans,
+            module_identity,
+            observations,
+            false,
+        )
+    }
+
+    /// Independent fresh-workspace selection; never rewrites populated formats.
+    pub fn prepare_calendar_contracts(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        saved_plans: bool,
+        module_identity: bool,
+        observations: bool,
+        monthly_windows: bool,
+    ) -> Result<Self, Error> {
         let mut contracts = crate::storage_format::manifest()?;
+        if monthly_windows {
+            contracts["required_contracts"][crate::storage_format::MONTHLY_CALENDAR_WINDOWS] =
+                object!(1);
+        }
         if saved_plans {
             contracts["required_contracts"][crate::storage_format::SAVED_WORKFLOW_PLANS] =
                 object!(1);

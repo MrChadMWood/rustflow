@@ -677,6 +677,37 @@ def _sync_function(function):
     )
 
 
+def _civil_month_start(index: int) -> int:
+    """Local-clock coordinate only, not a timezone interpretation or permission."""
+    year, month = divmod(index, 12)
+    month += 1
+    year -= month <= 2
+    era, year_of_era = divmod(year, 400)
+    shifted = month + (-3 if month > 2 else 9)
+    days = (
+        era * 146097 + year_of_era * 365 + year_of_era // 4
+        - year_of_era // 100 + (153 * shifted + 2) // 5 - 719468
+    )
+    return days * 86400
+
+
+def _local_window_bounds(grain: str, anchor: int, preceding: int) -> tuple[int, int]:
+    if grain != "MONTH":
+        width = 3600 if grain == "HOUR" else 86400
+        aligned = anchor // width * width
+        return aligned - preceding * width, aligned + width
+    # Wide, constant-work Gregorian calculation; never iterate preceding months
+    # or consult datetime/zoneinfo (the native pinned calendar owns offsets).
+    era, day = divmod(anchor // 86400 + 719468, 146097)
+    year = (day - day // 1460 + day // 36524 - day // 146096) // 365
+    ordinal = day - (365 * year + year // 4 - year // 100)
+    shifted = (5 * ordinal + 2) // 153
+    civil_year = era * 400 + year + (shifted >= 10)
+    month = shifted + (3 if shifted < 10 else -9)
+    index = civil_year * 12 + month - 1
+    return _civil_month_start(index - preceding), _civil_month_start(index + 1)
+
+
 class RequiredInputWindow:
     """Require named mapped inputs to cover an absolute registered sparse window."""
 
@@ -707,7 +738,7 @@ class RequiredInputWindow:
         _require(
             len(suffix) == 64 and all(char in "0123456789abcdef" for char in suffix)
         )
-        _require(type(grain) is str and grain in ("HOUR", "DAY"))
+        _require(type(grain) is str and grain in ("HOUR", "DAY", "MONTH"))
         numbers = []
         for text in (anchor_local_seconds, preceding_grains):
             _require(type(text) is str and 0 < len(text) <= 20 and text.isascii())
@@ -718,9 +749,8 @@ class RequiredInputWindow:
             numbers.append(number)
         anchor, preceding = numbers
         _require(preceding >= 0)
-        width = 3600 if grain == "HOUR" else 86400
-        aligned = anchor // width * width
-        _require(-(2**63) <= aligned - preceding * width and aligned + width < 2**63)
+        start, end = _local_window_bounds(grain, anchor, preceding)
+        _require(-(2**63) <= start and end < 2**63)
         object.__setattr__(self, "input_names", names)
         object.__setattr__(
             self,

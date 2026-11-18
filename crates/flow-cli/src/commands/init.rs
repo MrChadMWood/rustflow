@@ -13,6 +13,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
     let mut saved_plans = false;
     let mut module_identity = false;
     let mut observations = false;
+    let mut monthly_windows = false;
     while let Some(flag) = args.next() {
         if flag == "--workspace" && workspace.is_none() {
             workspace = Some(PathBuf::from(
@@ -34,6 +35,8 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
             module_identity = true;
         } else if flag == "--observations-development" && operation == "init" && !observations {
             observations = true;
+        } else if flag == "--monthly-calendar-windows" && operation == "init" && !monthly_windows {
+            monthly_windows = true;
         } else if flag == "--candidate-profile" && !candidate {
             candidate = true;
         } else {
@@ -45,14 +48,17 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         candidate,
     )?;
     let workspace = workspace.ok_or(Error("WORKSPACE_REQUIRED"))?;
-    let data = if operation == "init" && (saved_plans || module_identity || observations) {
-        let mut initializer = flow_store::Initializer::prepare_native_contracts(
+    let data = if operation == "init"
+        && (saved_plans || module_identity || observations || monthly_windows)
+    {
+        let mut initializer = flow_store::Initializer::prepare_calendar_contracts(
             &workspace,
             intent.ok_or(Error("INTENT_REQUIRED"))?,
             &profile,
             saved_plans,
             module_identity,
             observations,
+            monthly_windows,
         )?;
         initializer.commit()?;
         initializer.finish()?

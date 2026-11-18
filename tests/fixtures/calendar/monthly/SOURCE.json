@@ -1,0 +1,17 @@
+{
+  "source": "/usr/share/zoneinfo/America/New_York",
+  "tzdata_identity": "e500467b589740d2c0311c844896f2f3727ffc4baff7e82d65d0f8c1e7e6f0c1",
+  "sha256": "e9ed07d7bee0c76a9d442d091ef1f01668fee7c4f26014c0a868b19fe6c18a95",
+  "policy": "Retained fixture bytes, not ambient lookup at execution. Independent expected UTC vectors in monthly_window.rs.",
+  "files": {
+    "America_New_York.tzif": {
+      "source": "/usr/share/zoneinfo/America/New_York",
+      "sha256": "e9ed07d7bee0c76a9d442d091ef1f01668fee7c4f26014c0a868b19fe6c18a95"
+    },
+    "America_Havana.tzif": {
+      "source": "/usr/share/zoneinfo/America/Havana",
+      "sha256": "1d441e02e281b04908e522d98eaca75c808e51539a8e42b3287e6bf8ebf939d7"
+    }
+  },
+  "independent_reference": "gregorian-vectors.json generated with Python datetime, no native arithmetic or timezone resolver. Fixed New York UTC expectations and Havana gap/fold dates in monthly_window.rs."
+}

@@ -617,6 +617,7 @@ fn verify_outputs_with_identity(
     let definition = &receipt["definition"];
     let mapping = &receipt["source_map"];
     definition::validate_graph(definition, profile).map_err(|_| Error("CORRUPT_STORE"))?;
+    partition_domains::time_window::check_definition(connection, profile, &definition["payload"])?;
     asset_pins::definition(
         connection,
         profile,
@@ -1117,6 +1118,11 @@ impl Store<'_> {
             &self.connection,
             self.profile,
             publication::cut(&self.connection)?,
+            &proposal["definition"]["payload"],
+        )?;
+        partition_domains::time_window::check_definition(
+            &self.connection,
+            self.profile,
             &proposal["definition"]["payload"],
         )?;
         if proposal["implementation_descriptor"]["kind"] == flow_model::prepared_identity::KIND {

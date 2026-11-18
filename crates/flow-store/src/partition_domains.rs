@@ -14,6 +14,9 @@ pub(super) mod membership;
 #[cfg(test)]
 #[path = "partition_domains/membership_tests.rs"]
 mod membership_tests;
+#[cfg(test)]
+#[path = "partition_domains/monthly_tests.rs"]
+mod monthly_tests;
 #[path = "partition_domains/predecessor.rs"]
 mod predecessor;
 #[cfg(test)]
@@ -31,7 +34,7 @@ pub(super) mod time_axis;
 #[path = "partition_domains/time_axis_tests.rs"]
 mod time_axis_tests;
 #[path = "partition_domains/time_window.rs"]
-mod time_window;
+pub(super) mod time_window;
 
 fn invocation_time_pin_view(
     c: &Connection,
