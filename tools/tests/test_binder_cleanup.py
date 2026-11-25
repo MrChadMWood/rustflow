@@ -4,15 +4,16 @@ import json
 import unittest
 
 import test_trusted_builder as existing
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 
 class BinderCleanup(unittest.TestCase):
-    setUpClass = classmethod(existing.TrustedBuilder.setUpClass.__func__)
-    setUp = existing.TrustedBuilder.setUp
-    builder_source = existing.TrustedBuilder.builder_source
-    argv = existing.TrustedBuilder.argv
-    call = existing.TrustedBuilder.call
+    setUpClass = classmethod(TrustedBuilderFixture.setUpClass.__func__)
+    setUp = TrustedBuilderFixture.setUp
+    builder_source = TrustedBuilderFixture.builder_source
+    argv = TrustedBuilderFixture.argv
+    call = TrustedBuilderFixture.call
     assert_stopped_launch = existing.TrustedBuilder.assert_stopped_launch
 
     def test_independent_primitive_and_late_batch_rejections_observe_native_cleanup(self):

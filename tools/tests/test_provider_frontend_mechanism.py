@@ -11,6 +11,7 @@ import test_asset_authoring as prepared
 import test_http_version_driver as http
 import test_secret_worker as private
 import test_source_cli as fixture
+from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 ROOT = fixture.ROOT
@@ -18,16 +19,16 @@ BRIDGE = ROOT / "tests/fixtures/authoring/provider_graph_parity.py"
 
 
 class ProviderFrontendMechanism(unittest.TestCase):
-    setUpClass = classmethod(fixture.SourceCli.setUpClass.__func__)
-    setUp = fixture.SourceCli.setUp
-    call = fixture.SourceCli.call
+    setUpClass = classmethod(build_journey_cli)
+    setUp = setup_workspace
+    call = call_source
     prepare = prepared.AssetAuthoring.prepare
     prepare_yaml = prepared.AssetAuthoring.prepare_yaml
     assert_not_persisted = private.SecretWorker.assert_not_persisted
     profile = fixture.PROFILE
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        argv = fixture.SourceCli.argv(self, operation, intent, trust, interpreter)
+        argv = source_argv(self, operation, intent, trust, interpreter)
         if operation != "inspect" and getattr(self, "prepared", False):
             argv.append("--prepared-project")
         if operation != "inspect" and getattr(self, "provider", False):

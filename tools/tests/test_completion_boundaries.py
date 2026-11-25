@@ -4,30 +4,21 @@ import json
 import unittest
 
 from store_fixtures import database
-import test_trusted_builder as builder
+from trusted_builder_fixture import ROOT, TrustedBuilderFixture, write_builder_observations
 
 
-class CompletionBoundaries(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        builder.TrustedBuilder.setUpClass()
-
+class CompletionBoundaries(TrustedBuilderFixture, unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
-        builder.TrustedBuilder.tearDownClass()
+        write_builder_observations(cls.observations)
 
     def setUp(self):
-        # Compose the existing fresh-owned worker harness, without inheriting its
-        # whole suite or opening any retained inactive history.
-        self.worker = builder.TrustedBuilder("test_terminal_task_lost_ack_replays_without_interpreter_or_reexecution")
-        self.worker.id = self.id
         if self._testMethodName == 'test_retained_stage_error_precedes_late_encoded_output_mismatch':
-            self.worker.profile_path = builder.ROOT / 'profiles/candidates/builder-linux-dx008.json'
-        self.addCleanup(self.worker.doCleanups)
-        self.worker.setUp()
+            self.profile_path = ROOT / 'profiles/candidates/builder-linux-dx008.json'
+        super().setUp()
 
     def test_retained_stage_error_precedes_late_encoded_output_mismatch(self):
-        worker = self.worker
+        worker = self
         worker.authoring_source('''from pathlib import Path
 from flow_sdk import DAG,task,Output,TaskContext,ABSENT
 @task(outputs={'scalar':Output(),'file':Output(codec='file',optional=True)},max_bytes=1)
@@ -122,7 +113,7 @@ with DAG('mixed') as workflow:
             self.assertFalse(worker.task_marker.exists())
 
     def test_public_snapshot_size_and_private_owner_open_keep_distinct_errors(self):
-        worker = self.worker
+        worker = self
         command = worker.runtime_task_setup()
         completed = worker.task_context(command, "run-task")
         self.assertEqual(completed.returncode, 0, completed.stderr)

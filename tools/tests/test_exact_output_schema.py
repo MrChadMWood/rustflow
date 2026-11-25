@@ -11,7 +11,7 @@ import unittest
 
 from jsonschema import Draft202012Validator
 
-import test_source_cli as source
+from source_journey import ROOT, build_journey_cli
 from test_environment_store import content_id
 
 
@@ -22,7 +22,7 @@ class ExactOutputSchema(unittest.TestCase):
         if selected:
             cls.flow = Path(selected).resolve(strict=True)
         else:
-            source.SourceCli.setUpClass.__func__(cls)
+            build_journey_cli(cls)
 
     def setUp(self):
         retained = os.environ.get("FLOW_EXACT_SCHEMA_FIXTURES")
@@ -34,7 +34,7 @@ class ExactOutputSchema(unittest.TestCase):
             self.root = Path(temporary.name)
         self.transcript = self.root / "transcript.jsonl"
         self.workspace = self.root / "workspace"
-        self.profile = source.ROOT / "profiles/candidates/builder-linux-dx008.json"
+        self.profile = ROOT / "profiles/candidates/builder-linux-dx008.json"
         self.counter = 0
 
     def intent(self):
@@ -109,7 +109,7 @@ class ExactOutputSchema(unittest.TestCase):
         prepared = self.execute([
             sys.executable, "-I", "-S", "-c",
             "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
-            source.ROOT / "python", "--entry", entry, "--module", "helper", helper, "--out", archive,
+            ROOT / "python", "--entry", entry, "--module", "helper", helper, "--out", archive,
         ])
         self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
         result = self.cli("run", archive, "--interpreter", sys.executable,
@@ -230,7 +230,7 @@ class ExactOutputSchema(unittest.TestCase):
         self.cli("init", mutate=True)
         full = self.declaration({"界" * 42 + "xy": "null", **{f"f{i}": "map" for i in range(31)}})
         good = self.seal(full)
-        schema = json.loads((source.ROOT / "schemas/records.schema.json").read_text())
+        schema = json.loads((ROOT / "schemas/records.schema.json").read_text())
         Draft202012Validator(schema).validate(good)
         self.cli("check", "register", write=good, mutate=True, error="UNSUPPORTED_STORE_CONTRACT")
         self.cli("check", "inspect", good["record_id"], error="CHECK_CONTRACT_NOT_FOUND")

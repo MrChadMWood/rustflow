@@ -9,20 +9,20 @@ import sys
 import tempfile
 import unittest
 
-import test_source_cli as fixture
+from source_journey import ROOT, build_journey_cli, call_source, source_argv
 import test_secret_worker as secrets
 import test_asset_authoring as assets
 
 
 class TaskFailureDiagnostics(unittest.TestCase):
-    setUpClass = classmethod(fixture.SourceCli.setUpClass.__func__)
+    setUpClass = classmethod(build_journey_cli)
     setUp = secrets.SecretWorker.setUp
-    call = fixture.SourceCli.call
+    call = call_source
     prepare = assets.AssetAuthoring.prepare
     assert_not_persisted = secrets.SecretWorker.assert_not_persisted
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        argv = fixture.SourceCli.argv(self, operation, intent, trust, interpreter)
+        argv = source_argv(self, operation, intent, trust, interpreter)
         if operation == "run" and getattr(self, "credentialed", False):
             for grant in self.grants:
                 argv += ["--secret-env", *grant]
@@ -160,7 +160,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
                 "-S",
                 "-c",
                 script,
-                str(fixture.ROOT / "python"),
+                str(ROOT / "python"),
                 str(self.source),
                 str(self.workspace),
                 str(self.profile),
@@ -230,14 +230,14 @@ with DAG('hostile') as workflow: hostile(secret_ref('credential','account-a'))
     ):
         packet = json.loads(
             (
-                fixture.ROOT
+                ROOT
                 / "qualification/progress/LF-T011/sdk-external-client-development-v1/receipt.json"
             ).read_text()
         )
         archived = next(
             item for item in packet["binaries"] if item["name"] == "flow-release"
         )
-        raw = (fixture.ROOT / archived["path"]).read_bytes()
+        raw = (ROOT / archived["path"]).read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), archived["sha256"])
 
         def invoke(argv):
@@ -341,7 +341,7 @@ with DAG('hostile') as workflow: hostile(secret_ref('credential','account-a'))
         destination = os.environ.get("RUSTFLOW_TASK_FAILURE_EVIDENCE")
         if destination:
             path = Path(destination)
-            if not path.resolve().is_relative_to(fixture.ROOT / "target"):
+            if not path.resolve().is_relative_to(ROOT / "target"):
                 raise AssertionError("Evidence path")
             with path.open("x") as stream:
                 json.dump(

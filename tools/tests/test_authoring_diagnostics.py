@@ -7,19 +7,19 @@ import subprocess
 import sys
 import unittest
 from jsonschema import Draft202012Validator
-import test_trusted_builder as existing
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
 class AuthoringDiagnostics(unittest.TestCase):
-    builder_source=existing.TrustedBuilder.builder_source
+    builder_source=TrustedBuilderFixture.builder_source
 
     @classmethod
-    def setUpClass(cls):existing.TrustedBuilder.setUpClass.__func__(cls)
+    def setUpClass(cls):TrustedBuilderFixture.setUpClass.__func__(cls)
 
-    def setUp(self):existing.TrustedBuilder.setUp(self)
+    def setUp(self):TrustedBuilderFixture.setUp(self)
 
     @classmethod
     def tearDownClass(cls):

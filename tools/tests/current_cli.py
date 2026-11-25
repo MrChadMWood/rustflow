@@ -1,4 +1,6 @@
 """Select current-source native executables from Cargo's build messages."""
+from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -6,13 +8,30 @@ import subprocess
 
 
 def build_current_cli(root: Path, *, release: bool = False) -> Path:
+    setting = 'RUSTFLOW_CURRENT_' + ('RELEASE' if release else 'DEBUG') + '_CLI'
+    path, digest = os.environ.get(setting), os.environ.get(setting + '_SHA256')
+    if path is not None or digest is not None:
+        if not path or not digest or not Path(path).is_absolute():
+            raise AssertionError(f'{setting} and {setting}_SHA256 require an absolute path and SHA-256')
+        executable = Path(path).resolve(strict=True)
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise AssertionError(f'{setting} is not an executable file: {executable}')
+        with executable.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != digest:
+            raise AssertionError(f'{setting} SHA-256 mismatch: {executable}')
+        readers = json.loads((root / 'tests/fixtures/compatibility/readers.json').read_bytes())
+        if any(reader['sha256'] == actual for reader in readers.values()):
+            raise AssertionError(f'{setting} identifies a pinned compatibility executable, not current: {executable}')
+        return executable
     return _build_executable(root, 'flow-cli', 'bin', 'flow', release=release)
 
 
-def build_current_example(root: Path, package: str, name: str) -> Path:
-    return _build_executable(root, package, 'example', name)
+def build_current_example(root: Path, package: str, name: str, *, release: bool = False) -> Path:
+    return _build_executable(root, package, 'example', name, release=release)
 
 
+@cache  # One Cargo invocation per executable/profile in this test process.
 def _build_executable(root: Path, package: str, kind: str, name: str,
                       *, release: bool = False) -> Path:
     env = dict(os.environ)

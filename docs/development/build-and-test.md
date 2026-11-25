@@ -25,9 +25,13 @@ Choose the smallest check that reaches the changed boundary. For example, run
 `cargo test --locked -p flow-model --lib` for native model tests. Use
 `cargo test --workspace --all-targets --locked` for workspace verification.
 
-The Python selector uses exact `module.Class.test_method` names. Use a prepared
-development environment for discovery, which imports test modules but does not
-run tests. If you need to prepare one, use an already installed CPython 3.13 and
+The Python selector uses exact `module.Class.test_method` names. Discovery
+lists cases at their defining test class, not inherited copies in fixture
+subclasses. Current `--case` selections are validated even with `--list`;
+historical reader cases (including inherited aliases) require `--compatibility`.
+Use a prepared development environment for discovery and current selection,
+which import test modules even when only listing. If you need to prepare one,
+use an already installed CPython 3.13 and
 the hash-locked development wheels (add `--offline` when the wheels are cached):
 
 ```sh
@@ -59,7 +63,18 @@ Their request files go in system scratch, not a checkout-local `target`.
 The ordinary SOURCE, asset authoring/reuse, and publication journey harnesses
 also select the current executable from Cargo's reports. Asset authoring and
 reuse select the release build; the SOURCE and publication harnesses select
-debug, including the publication API example. For these journeys, set
+debug, including the publication API example. The trusted-builder and native
+Python workflow fixtures also use Cargo-reported debug executables. The shared
+selector caches each Cargo-built executable per test process and build profile.
+To reuse an explicitly built current `flow`, supply its absolute path as
+`RUSTFLOW_CURRENT_DEBUG_CLI` or `RUSTFLOW_CURRENT_RELEASE_CLI` and the expected
+SHA-256 as the matching `*_SHA256` variable. Record the source and build profile
+when producing the digest. The selector verifies the bytes and rejects pinned
+compatibility binaries; the digest alone does not establish source provenance.
+This override applies only to harnesses using the shared selector. Companion
+examples are selected from their own Cargo reports, not from beside the CLI;
+the parallel-workflow harness selects both its CLI and example in release mode.
+Suites with their own named artifact inputs retain those paths. For these journeys, set
 `FLOW_NATIVE_TEST_FIXTURE_ROOT` to an existing scratch directory if the checkout
 has no local `target` directory.
 Keep harness-only development dependencies outside the relocated interpreter
@@ -68,6 +83,9 @@ Python invocations do not add bytecode to the admitted runtime tree.
 SOURCE, publication, and asset tests share workspace setup and command
 transport through `tools/tests/source_journey.py`; keep case-specific assertions
 in the suites rather than importing a test class for these mechanics.
+The trusted-builder and Python workflow harnesses likewise share setup and
+command transport through non-test fixtures. Collection operator and asset
+profile overrides apply to their selected cases, not to discovery or other suites.
 The frontend corpus test verifies its immutable manifest against the five
 exact oracle sources retained under `tests/fixtures/yaml/oracles`. The v1
 manifest's historical locators are provenance, not required paths.

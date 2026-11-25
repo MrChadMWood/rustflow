@@ -11,7 +11,7 @@ import struct
 import hashlib
 import unittest
 import test_named_outputs as existing
-import test_trusted_builder as fixtures
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,11 +54,11 @@ class OutputSets(unittest.TestCase):
                 stream.write("\n")
 
         self.addCleanup(preserve)
-    call = fixtures.TrustedBuilder.call
-    argv = fixtures.TrustedBuilder.argv
-    task_command = fixtures.TrustedBuilder.task_command
-    task_context = fixtures.TrustedBuilder.task_context
-    runtime_task_pause = fixtures.TrustedBuilder.runtime_task_pause
+    call = TrustedBuilderFixture.call
+    argv = TrustedBuilderFixture.argv
+    task_command = TrustedBuilderFixture.task_command
+    task_context = TrustedBuilderFixture.task_context
+    runtime_task_pause = TrustedBuilderFixture.runtime_task_pause
 
     @classmethod
     def tearDownClass(cls):

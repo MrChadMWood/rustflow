@@ -6,91 +6,19 @@ import select
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from store_fixtures import database
+from trusted_builder_fixture import TrustedBuilderFixture, write_builder_observations
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT/'profiles/candidates/builder-linux.json'
 
 
-class TrustedBuilder(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.observations = []
-        build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','trusted_builder','--example','task_context','--example','sibling_workers','--example','python_bootstrap',
-            '--example','gated_command','-p','flow-store','--example','source_capture','--example','execution_policy','-p','flow-cli','--bin','flow'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if build.returncode: raise AssertionError('Trusted builder must build: '+build.stderr)
-        target = ROOT/os.environ.get('CARGO_TARGET_DIR','target')
-        cls.driver = target/'debug/examples/trusted_builder'; cls.gate = target/'debug/examples/gated_command'; cls.flow = target/'debug/flow'
-        cls.source_inspector = target/'debug/examples/source_capture'
-        cls.task_driver = target/'debug/examples/task_context'
-        cls.sibling_driver=target/'debug/examples/sibling_workers'
-        cls.policy_driver=target/'debug/examples/execution_policy'
-        cls.bootstrap_driver=target/'debug/examples/python_bootstrap'
-
+class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
-        destination = os.environ.get('RUSTFLOW_BUILDER_EVIDENCE')
-        if destination:
-            if not Path(destination).resolve().is_relative_to(ROOT/'target'): raise AssertionError('Evidence path')
-            with Path(destination).open('x') as stream:
-                json.dump({'scope':'TRUSTED_BUILDER_CANDIDATE','observations':cls.observations},stream,indent=2); stream.write('\n')
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='trusted-builder-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target')); self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name); self.workspace = self.root/'workspace'
-        self.profile=getattr(self, 'profile_path', PROFILE)
-        self.source = self.root/'builder.py'; self.input = self.root/'input.json'
-        self.import_marker = self.root/'imported'; self.task_marker = self.root/'task-ran'
-        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
-        self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
-        self.source.write_text(self.builder_source())
-        description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(self.profile),
-            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True,timeout=10)
-        self.assertEqual(description.returncode,0,description.stderr)
-        capture_policy_id=json.loads(description.stdout)['record_id']
-        self.input.write_text(json.dumps({'interpreter':sys.executable,'source_path':str(self.source),'cwd':str(self.root),
-            'capture_policy_id':capture_policy_id}))
-
-    def builder_source(self, extra=''):
-        return f'''from pathlib import Path
-Path({str(self.import_marker)!r}).write_text("imported")
-{extra}
-def run(context):
-    Path({str(self.task_marker)!r}).write_text("task body")
-def build_definition(c):
-    task = dict(path="task", implementation=dict(kind="python",module=c["module_name"],qualname="run",source_identity=c["implementation_identity"],environment_id=c["environment_id"]),
-        bindings={{}},outputs=[dict(name="result",optional=False,codec="json",codec_version="1",schema_id=None,managed=True)],control_rule="all_success",
-        effect_contract=dict(kind="OPAQUE",adapter_id=None,scope_id=None,dedup_contract_id=None),
-        dependency_contract=dict(mode="OPAQUE_NONCACHEABLE",code_ids=[c["implementation_identity"]],environment_id=c["environment_id"],context_fields=[],scope_observation_ids=[]),
-        configuration={{"tag":"map","entries":{{}}}},execution_policy_id=c["policy_id"],resources=c["resources"],mapping_id=None,partition_policy_id=None,branch_contract_id=None,continuation_contract_id=None,required_validator_ids=[])
-    return dict(dag_id="built",tasks=[task],edges=[],component_lock_ids=[],construction_observation_ids=[],parameters={{"tag":"map","entries":{{}}}},schedule_id=None,partition_policy_ids=[],required_outputs=[],operational_policy_id=c["policy_id"])
-'''
-
-    def argv(self, mode, trust=True):
-        args = [str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)]
-        return args+(['--trust-project'] if trust else [])
-
-    def call(self, mode='build', trust=True):
-        result = subprocess.run(self.argv(mode,trust),capture_output=True,text=True,timeout=15)
-        self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
-        return result
-
-    def paused(self, mode):
-        process = subprocess.Popen(self.argv(mode),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-        def cleanup():
-            if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
-            self.observations.append({'case':self.id(),'owner_pid':process.pid,'returncode':process.returncode})
-        self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
-        line = process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
-        ready = json.loads(line); self.observations.append({'case':self.id(),'ready':ready})
-        return process,ready
+        write_builder_observations(cls.observations)
 
     def test_explicit_trust_is_required_before_any_source_import(self):
         result = self.call(trust=False)
@@ -98,10 +26,6 @@ def build_definition(c):
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='approval'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM launches').fetchone()[0],0)
-
-    def authoring_source(self,source=None):
-        text=(ROOT/'tests/fixtures/minimal/two_tasks.py').read_text() if source is None else source
-        self.source.write_text('TASK_MARKER='+repr(str(self.task_marker))+'\n'+text)
 
     def test_ordinary_two_task_declarations_build_natively_without_task_bodies_or_custom_manifest(self):
         self.authoring_source();result=self.call();self.assertEqual(result.returncode,0,result.stderr)
@@ -512,20 +436,6 @@ with DAG('bad') as workflow:
         result = self.call(); self.assertIn('CORRUPT_STORE',result.stderr)
         self.assertFalse(self.import_marker.exists())
 
-    def task_command(self, receipt, task='task'):
-        with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
-            workspace,incarnation = connection.execute('SELECT workspace_id,incarnation FROM workspace_header').fetchone()
-        return {'schema_version':1,'command_id':'command:r128:'+'9'*32,'workspace':workspace,'operation':'run',
-            'arguments':{'construction_id':receipt['intent_id'],'construction_request_digest':receipt['request_digest'],'task_path':task},
-            'profile_id':json.loads(self.profile.read_text())['profile_id'],'trust_grants':[],'expected_incarnation':incarnation}
-
-    def task_context(self, command, mode='review', interpreter=None):
-        path = self.root/'task-command.json'
-        path.write_text(json.dumps({'command':command,'interpreter':interpreter or sys.executable}))
-        result = subprocess.run([str(self.task_driver),mode,str(self.workspace),str(self.profile),str(path)],capture_output=True,text=True,timeout=10)
-        self.observations.append({'case':self.id(),'event':'task_context_review','exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
-        return result
-
     def test_construction_task_context_joins_retained_code_without_import_or_launch(self):
         self.source.write_text(self.builder_source().replace('bindings={}',
             'bindings={"x":{"kind":"literal","value":{"tag":"text","value":"a.b; $(literal)"}}}'))
@@ -677,13 +587,6 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_ADMITTED'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT record_count FROM workspace_header').fetchone()[0],count)
         self.assertFalse(self.task_marker.exists())
-
-    def runtime_task_setup(self, source=None):
-        if source is not None: self.source.write_text(source)
-        built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
-        receipt=json.loads(built.stdout)['receipt']
-        self.import_marker.unlink(missing_ok=True)
-        return self.task_command(receipt)
 
     def decorated_runtime_setup(self,extra=''):
         self.authoring_source('''import json,os
@@ -1026,18 +929,6 @@ with DAG('chain') as workflow:
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',(raw,'sha256:'+hashlib.sha256(raw).hexdigest(),environment))
         _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0)
         self.assertIn('CORRUPT_STORE',error);self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
-
-    def runtime_task_pause(self, command, mode,restore_signals=True):
-        path=self.root/'task-run.json'; path.write_text(json.dumps({'command':command,'interpreter':sys.executable}))
-        process=subprocess.Popen([str(self.task_driver),mode,str(self.workspace),str(PROFILE),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
-        def cleanup():
-            if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
-        self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
-        line=process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
-        ready=json.loads(line); self.observations.append({'case':self.id(),'event':'runtime_task_boundary','ready':ready})
-        return process,ready
 
     def test_admitted_task_runs_only_after_typed_execution_permission(self):
         command=self.runtime_task_setup()

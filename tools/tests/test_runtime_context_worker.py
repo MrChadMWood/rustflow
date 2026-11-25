@@ -4,27 +4,24 @@ import os
 import signal
 from pathlib import Path
 import unittest
-import subprocess
-import test_source_cli as fixtures
-import test_trusted_builder as selected
+from current_cli import build_current_example
+from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 
 class RuntimeContextWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixtures.SourceCli.setUpClass.__func__(cls)
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','task_context'],cwd=fixtures.ROOT,
-            env=dict(os.environ,CARGO_HOME=str(fixtures.ROOT/'.cargo-home')),capture_output=True,text=True)
-        if built.returncode:raise AssertionError(built.stderr)
-        cls.task_driver=fixtures.ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/task_context'
+        build_journey_cli(cls)
+        cls.task_driver = build_current_example(ROOT, 'flow-runtime', 'task_context')
 
     def setUp(self):
-        fixtures.SourceCli.setUp(self);self.profile=fixtures.PROFILE
-    argv=fixtures.SourceCli.argv
-    call=fixtures.SourceCli.call
-    task_context=selected.TrustedBuilder.task_context
-    runtime_task_pause=selected.TrustedBuilder.runtime_task_pause
+        setup_workspace(self);self.profile=PROFILE
+    argv=source_argv
+    call=call_source
+    task_context=TrustedBuilderFixture.task_context
+    runtime_task_pause=TrustedBuilderFixture.runtime_task_pause
 
     def source_for(self,field='run_id',expression='value',extra=''):
         self.source.write_text('''from pathlib import Path
@@ -49,7 +46,7 @@ with DAG('context_ref') as workflow:
         destination=os.environ.get('RUSTFLOW_RUNTIME_CONTEXT_EVIDENCE')
         if destination:
             path=Path(destination)
-            if not path.resolve().is_relative_to(fixtures.ROOT/'target'):raise AssertionError('Evidence path')
+            if not path.resolve().is_relative_to(ROOT/'target'):raise AssertionError('Evidence path')
             with path.open('x') as stream:json.dump({'scope':'FENCED_NATIVE_RUNTIME_CONTEXT','observations':cls.observations},stream,indent=2);stream.write('\n')
 
     def test_owned_worker_wait_releases_writer_borrow_without_releasing_reservation_early(self):

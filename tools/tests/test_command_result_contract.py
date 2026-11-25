@@ -9,6 +9,7 @@ import unittest
 from jsonschema import Draft202012Validator
 
 import test_source_cli as fixture
+from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 ROOT = fixture.ROOT
@@ -46,10 +47,10 @@ def envelopes(value):
 
 
 class CommandResultContract(unittest.TestCase):
-    setUpClass = classmethod(fixture.SourceCli.setUpClass.__func__)
-    setUp = fixture.SourceCli.setUp
-    argv = fixture.SourceCli.argv
-    call = fixture.SourceCli.call
+    setUpClass = classmethod(build_journey_cli)
+    setUp = setup_workspace
+    argv = source_argv
+    call = call_source
 
     def validator(self):
         return Draft202012Validator(json.loads(SCHEMA.read_text()))

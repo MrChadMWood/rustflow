@@ -11,25 +11,16 @@ import struct
 import subprocess
 import sys
 import unittest
-import test_trusted_builder as fixtures
-import test_python_workflow as workflows
 import test_sdk_bundle as sdk_fixtures
+from python_workflow_fixture import PythonWorkflowFixture
 from store_fixtures import database
+from trusted_builder_fixture import TrustedBuilderFixture
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
-class PythonContext(unittest.TestCase):
-    setUpClass=classmethod(workflows.PythonWorkflow.setUpClass.__func__)
-    setUp=fixtures.TrustedBuilder.setUp
-    builder_source=fixtures.TrustedBuilder.builder_source
-    authoring_source=fixtures.TrustedBuilder.authoring_source
-    argv=fixtures.TrustedBuilder.argv
-    call=fixtures.TrustedBuilder.call
-    task_command=fixtures.TrustedBuilder.task_command
-    task_context=fixtures.TrustedBuilder.task_context
-    runtime_task_pause=fixtures.TrustedBuilder.runtime_task_pause
-    run_workflow=workflows.PythonWorkflow.run_workflow
+class PythonContext(PythonWorkflowFixture, unittest.TestCase):
+    argv = TrustedBuilderFixture.argv
 
     @classmethod
     def tearDownClass(cls):
@@ -132,7 +123,7 @@ with DAG('context') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
 
     def test_two_task_workflow_context_shares_run_and_keeps_distinct_attempts(self):
-        workflows.PythonWorkflow.construct(self,source='''import json
+        super().construct(source='''import json
 from pathlib import Path
 from flow_sdk import DAG,task,TaskContext
 @task

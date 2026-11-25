@@ -9,7 +9,9 @@ import unittest
 
 from jsonschema import Draft202012Validator
 
-import test_source_cli as fixture
+import source_journey as fixture
+from current_cli import build_current_example
+from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 from test_environment_store import content_id
 
@@ -17,29 +19,11 @@ from test_environment_store import content_id
 class AssetRegistry(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixture.SourceCli.setUpClass.__func__(cls)
-        result = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "asset_materialization_api",
-            ],
-            cwd=fixture.ROOT,
-            env=dict(os.environ, CARGO_HOME=str(fixture.ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            raise AssertionError(result.stderr)
-        cls.asset_api = cls.flow.parent / "examples/asset_materialization_api"
+        build_journey_cli(cls)
+        cls.asset_api = build_current_example(fixture.ROOT, "flow-store", "asset_materialization_api")
 
-    call = fixture.SourceCli.call
-    argv = fixture.SourceCli.argv
+    call = call_source
+    argv = source_argv
 
     @classmethod
     def tearDownClass(cls):
@@ -57,7 +41,7 @@ class AssetRegistry(unittest.TestCase):
                 stream.write("\n")
 
     def setUp(self):
-        fixture.SourceCli.setUp(self)
+        setup_workspace(self)
         self.profile = fixture.PROFILE
         self.next_intent = 100
         self.scope = dict(

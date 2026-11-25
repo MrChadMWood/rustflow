@@ -17,7 +17,7 @@ from flow_sdk import DAG, task  # noqa: E402
 from flow_sdk import authoring as sdk  # noqa: E402
 from flow_sdk._locations import CallLocations  # noqa: E402
 from test_environment_store import content_id  # noqa: E402
-import test_source_cli as existing  # noqa: E402
+from source_journey import PROFILE, build_journey_cli, call_source, setup_workspace, source_argv  # noqa: E402
 from store_fixtures import database  # noqa: E402
 
 
@@ -247,16 +247,16 @@ class AuthoringBudget(unittest.TestCase):
 
 
 class NativeAuthoringBudget(unittest.TestCase):
-    argv = existing.SourceCli.argv
-    call = existing.SourceCli.call
+    argv = source_argv
+    call = call_source
 
     @classmethod
     def setUpClass(cls):
-        existing.SourceCli.setUpClass.__func__(cls)
+        build_journey_cli(cls)
 
     def setUp(self):
-        existing.SourceCli.setUp(self)
-        selected = json.loads(existing.PROFILE.read_text())
+        setup_workspace(self)
+        selected = json.loads(PROFILE.read_text())
         selected.pop("profile_id")
         selected["limits"].update(graph_nodes="2", graph_edges="0")
         selected["profile_id"] = content_id("profile", selected)

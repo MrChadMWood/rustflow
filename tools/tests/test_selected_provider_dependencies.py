@@ -14,7 +14,7 @@ import unittest
 from test_input_scopes import capture
 from store_fixtures import database
 from test_environment_store import content_id
-import test_source_cli as source_fixture
+from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
@@ -401,10 +401,10 @@ class SelectedProviderDependencies(unittest.TestCase):
 
 
 class ProviderWorkspaceRevision(unittest.TestCase):
-    setUpClass = classmethod(source_fixture.SourceCli.setUpClass.__func__)
-    setUp = source_fixture.SourceCli.setUp
-    argv = source_fixture.SourceCli.argv
-    call = source_fixture.SourceCli.call
+    setUpClass = classmethod(build_journey_cli)
+    setUp = setup_workspace
+    argv = source_argv
+    call = call_source
 
     def test_revision_two_and_populated_revision_one_require_their_matched_readers(
         self,

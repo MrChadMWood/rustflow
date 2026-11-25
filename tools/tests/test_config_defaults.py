@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import unittest
 import test_config_cli as fixtures
-import test_source_cli as workers
+from source_journey import ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 
 
 class ConfigDefaults(unittest.TestCase):
@@ -120,10 +120,10 @@ class ConfigDefaults(unittest.TestCase):
 
 
 class DefaultWorker(unittest.TestCase):
-    setUpClass=classmethod(workers.SourceCli.setUpClass.__func__)
-    setUp=workers.SourceCli.setUp
-    argv=workers.SourceCli.argv
-    call=workers.SourceCli.call
+    setUpClass=classmethod(build_journey_cli)
+    setUp=setup_workspace
+    argv=source_argv
+    call=call_source
 
     def source_for(self,override=False):
         request={'schema_version':1,'schema':{'type':'object','properties':{'count':{'type':'integer','default':7},'nullable':{'type':['null','string'],'default':None},'missing':{'type':'string'}},'additionalProperties':False},
@@ -147,7 +147,7 @@ with DAG('defaults') as workflow:
         destination=os.environ.get('RUSTFLOW_DEFAULT_WORKER_EVIDENCE')
         if destination:
             path=Path(destination)
-            if not path.resolve().is_relative_to(workers.ROOT/'target'):raise AssertionError('Evidence path')
+            if not path.resolve().is_relative_to(ROOT/'target'):raise AssertionError('Evidence path')
             with path.open('x') as stream:json.dump({'scope':'NATIVE_SCHEMA_DEFAULT_WORKER','observations':cls.observations},stream,indent=2);stream.write('\n')
 
     def test_schema_defaults_reach_worker_context_and_native_retained_proof(self):
