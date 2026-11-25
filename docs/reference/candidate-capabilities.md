@@ -14,6 +14,22 @@ the current candidate is not the scope of the full product obligations.
 | Test a linked native artifact outside the checkout | The local x86-64 GNU/Linux smoke in `tools/package_smoke.py` checks a linked `flow` built from a committed source cut. It checks help, version, and passive history in an isolated test environment using required host ELF libraries; it does not ship those libraries or qualify an SDK, workflow execution, or installation. The tar is a diagnostic artifact only; redistribution is not cleared. |
 | Reuse or recover work | [Bounded eligible whole-group reuse](../runbooks/workflow-reuse-candidate.md) is distinct from same-intent replay. [Pending-reuse application and its writer](../adr/lifecycle-authority.md) remain held. An inactive restore never grants continuation or dispatch authority. |
 
+## Profiles and evidence
+
+`profiles/candidates/` contains unapproved test inputs, not a platform matrix.
+The quickstart explicitly selects `builder-linux.json`; native inspection and
+specialized tests use the profiles named by their procedures. Do not substitute
+a larger development profile for a refused or unrun original-profile check.
+The unit of evidence is the selected source, build, profile, and fixture—not
+all routes that use the same command name.
+
+[Developer verification](../development/build-and-test.md#find-the-contract-for-a-change)
+distinguishes the static acceptance map from actual runs. A successful focused
+check, expected refusal, or documentation build does not qualify installation,
+a new platform, or a default profile. The native evidence checker validates
+necessary record and digest joins; it does not approve public claims or attest
+that the observations occurred.
+
 ## Prepare an explicit closure
 
 Resolve the full compatible wheel set separately with tooling of your choice.

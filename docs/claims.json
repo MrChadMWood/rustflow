@@ -13,6 +13,7 @@
       "limitations": [
         "Schema and digest/identity joins are necessary checks, not authenticity or proof of observations.",
         "Synthetic E0 inputs cannot qualify the product.",
+        "This claim concerns the evidence checker only, not an approved operational profile, installation or platform matrix. The checker does not dispatch acceptance cases or accept a release.",
         "Whole-case coverage, approved release applicability, independent critical review and release gates remain open."
       ]
     }
