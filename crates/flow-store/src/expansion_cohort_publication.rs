@@ -3141,9 +3141,11 @@ fn validate_bound_prefix_with_pure(
                 &binding.record["payload"],
                 binding.birth,
                 &inventory,
-                loan,
-                capture_enabled,
-                &mut captured_digest,
+                SealProofTransfer {
+                    loan,
+                    capture: capture_enabled,
+                    captured_digest: &mut captured_digest,
+                },
                 &mut |path, ordinal| {
                     if !allow_views {
                         return Ok(false);

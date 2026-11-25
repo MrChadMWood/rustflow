@@ -1648,6 +1648,12 @@ impl Snapshot<'_> {
     }
 }
 
+struct SealProofTransfer<'a> {
+    loan: &'a mut Option<cohorts::PureCompletionLoan>,
+    capture: bool,
+    captured_digest: &'a mut Option<cohorts::PendingDigest>,
+}
+
 struct SealReader<'a> {
     connection: &'a Connection,
     profile: &'a OperationalProfile,
@@ -1833,9 +1839,11 @@ impl SealReader<'_> {
             payload,
             birth,
             prior_inventory,
-            &mut None,
-            false,
-            &mut None,
+            SealProofTransfer {
+                loan: &mut None,
+                capture: false,
+                captured_digest: &mut None,
+            },
             use_view,
             candidate_observer,
         )
@@ -1846,9 +1854,7 @@ impl SealReader<'_> {
         payload: &Value,
         birth: i64,
         prior_inventory: &[cohorts::CandidateInventory],
-        loan: &mut Option<cohorts::PureCompletionLoan>,
-        capture: bool,
-        captured_digest: &mut Option<cohorts::PendingDigest>,
+        transfer: SealProofTransfer<'_>,
         use_view: &mut impl FnMut(&str, u64) -> Result<bool, Error>,
         candidate_observer: &mut impl FnMut(&str, u64, &SealCandidate<'_>, &Value) -> Result<(), Error>,
     ) -> Result<
@@ -1862,6 +1868,11 @@ impl SealReader<'_> {
             dispatch::{DispatchReferences, InvocationReferences},
             expansion_template::ValidatedExpansionDefinition,
         };
+        let SealProofTransfer {
+            loan,
+            capture,
+            captured_digest,
+        } = transfer;
         let c = self.connection;
         let p = self.profile;
         let workflow = payload["workflow"]["workflow_id"]
