@@ -148,7 +148,10 @@ does not ship these private inputs or acquire them. When replaying old
 `record_*` recipes that refer to retired commands, use the recorded source cut
 and its matching inputs. These recipes and old receipts are not a default
 developer suite, and their E1/E2 or exit meanings do not transfer to current
-focused runs.
+focused runs. All `record_slice.py` command-line recipes are recorded-cut
+only. Current authoring and config component recorders retain failed receipts
+when required review bytes are unavailable or changed; this does not grant
+component credit.
 
 For the candidate-store transition matrix, set
 `RUSTFLOW_CANDIDATE_TRANSITION_PACKETS` to an absolute directory containing

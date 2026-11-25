@@ -225,9 +225,11 @@ def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) 
     with tool_import_paths(root):
         discovered, compatibility, replay = case_selection(root)
         if historical:
-            return report_selection(unittest.TestSuite(test for test in discovered if test.id() in replay),
+            recorded = recorded_cut_only_cases(root)
+            runnable = replay - set(recorded)
+            return report_selection(unittest.TestSuite(test for test in discovered if test.id() in runnable),
                                     'HISTORICAL_REPLAY_CASES', list_only,
-                                    recorded_cut_only_cases=recorded_cut_only_cases(root))
+                                    recorded_cut_only_cases=recorded)
         return report_selection(unittest.TestSuite(test for test in discovered if test.id() not in compatibility | replay),
                                 'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS', list_only,
                                 separate_compatibility_cases=sorted(compatibility),

@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
+from record_support import checked_review, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -195,6 +195,9 @@ def main():
         rustc=subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
     if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
+    review=ROOT/'qualification/reviews/LF-T008'/('identity-readiness-review.md' if args.identity_audit else
+        {'construction':'authoring-construction-review.md','decorated-worker':'decorated-worker-review.md','scalar-result':'scalar-result-review.md','scalar-data':'scalar-data-review.md','workflow':'native-workflow-review.md','offline-workflow':'offline-workflow-review.md','typed-context':'typed-context-review.md','managed-file':'decorated-file-review.md','file-data':'file-data-review.md','source':'public-source-review.md'}[args.scope])
+    data=checked_review(ROOT,review,source,errors)
     passed=not errors and all(row['exit_code']==0 for row in rows);out.mkdir(parents=True);raw=[]
     def write(name,value,role):
         path=out/name;path.write_text(json.dumps(value,indent=2)+'\n');ref={'path':name,'sha256':sha(path),'size_bytes':path.stat().st_size,'role':role};raw.append(ref);return ref
@@ -225,11 +228,8 @@ def main():
         'status':'CANDIDATE_UNQUALIFIED','network_denied_dag_execution':'OBSERVED_TEST_HOST_NAMESPACE' if offline_scope else 'NOT_RUN',
         'network_helper_contract':'contracts/namespace-helper.json' if offline_scope else None},'profile_manifest')
     if plan is not None:write('task-exit-readiness.json',plan,'supplement')
-    review=ROOT/'qualification/reviews/LF-T008'/({'construction':'authoring-construction-review.md','decorated-worker':'decorated-worker-review.md','scalar-result':'scalar-result-review.md','scalar-data':'scalar-data-review.md','workflow':'native-workflow-review.md','offline-workflow':'offline-workflow-review.md','typed-context':'typed-context-review.md','managed-file':'decorated-file-review.md','file-data':'file-data-review.md','source':'public-source-review.md'}[args.scope]);data=review.read_bytes()
-    if args.identity_audit:
-        review=ROOT/'qualification/reviews/LF-T008'/'identity-readiness-review.md';data=review.read_bytes()
-    if source.get(str(review.relative_to(ROOT)))!=hashlib.sha256(data).hexdigest():passed=False;errors.append('REVIEW_SOURCE_CHANGED')
-    (out/review.name).write_bytes(data);raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':len(data),'role':'supplement'})
+    if data is not None:
+        (out/review.name).write_bytes(data);raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':len(data),'role':'supplement'})
     write('receipt.json',{'task_id':'LF-T008','source_revision':revision,'source_sha256':digest,'executed_at':datetime.now(timezone.utc).isoformat(),
         'checks_passed':passed,'slice_complete':False,'historical_exit':'NOT_RUN_REQUIRES_RECORDED_CUT','scope':{'construction':'NATIVE_ORDINARY_AUTHORING_CONSTRUCTION_ONLY','decorated-worker':'NATIVE_DECORATED_LITERAL_WORKER_COMPONENT','scalar-result':'NATIVE_DECORATED_SCALAR_RESULT_COMMIT','scalar-data':'NATIVE_EXPLICIT_SCALAR_DATA_MATERIALIZATION','workflow':'NATIVE_SCALAR_DAG_SHARED_RUN','offline-workflow':'NATIVE_SCALAR_DAG_NETWORK_DENIED_TEST_HOST','typed-context':'NATIVE_RESTRICTED_TYPED_TASK_CONTEXT','managed-file':'NATIVE_DECORATED_MANAGED_FILE_OUTPUT','file-data':'NATIVE_SHARED_RUN_MANAGED_FILE_DATA','source':'PUBLIC_NATIVE_SOURCE_FRONTEND_AND_THIN_CLIENT'}[args.scope],'evidence_level':'E2',
         'raw_evidence':list(raw),'reviewer':'OpenCode implementation agent; self-review only','product_qualification':'PARTIAL_COMPONENT_ONLY',

@@ -35,6 +35,7 @@ class RecordCommands(unittest.TestCase):
         root = TOOLS.parent
         routes = [(['tools/record_slice.py','LF-T007','--task-exit',*args],'LF-T007')
                   for args in ([],['--plan'])]
+        routes += [(['tools/record_slice.py',task],task) for task in ('LF-T003','LF-T004','LF-T005')]
         routes += [([f'tools/record_{name}_progress.py','--out','must-not-be-opened'],task)
                    for name,task in (('artifact','LF-T007'),('evidence','LF-T040'),('startup','LF-T053'))]
         for argv, task in routes:
@@ -46,11 +47,14 @@ class RecordCommands(unittest.TestCase):
                 self.assertEqual(report['task_id'],task)
                 self.assertEqual(report['input_errors'],['HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT'])
                 self.assertFalse(report['task_exit_recorded'])
-        case = 'test_slice_exit.SliceExit.test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit'
-        result = subprocess.run([sys.executable,'-B','tools/project.py','test-tools','--historical','--case',case],
-                                cwd=root,text=True,capture_output=True,timeout=10)
-        self.assertEqual(result.returncode,2,result.stdout)
-        self.assertIn('Recorded source cut only: '+case,result.stderr)
+        for case in (
+            'test_slice_exit.SliceExit.test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit',
+            'test_frontend_exit.FrontendExit.test_public_exit_plan_reports_dirty_source_block_without_running_checks',
+        ):
+            result = subprocess.run([sys.executable,'-B','tools/project.py','test-tools','--historical','--case',case],
+                                    cwd=root,text=True,capture_output=True,timeout=10)
+            self.assertEqual(result.returncode,2,result.stdout)
+            self.assertIn('Recorded source cut only: '+case,result.stderr)
 
     def test_graph_requires_full_id_pass_and_witness_from_same_batch(self):
         from record_graph_progress import current_graph_oracles
@@ -122,9 +126,7 @@ class RecordCommands(unittest.TestCase):
                          'contracts/python-bootstrap-location.json', 'contracts/python-builder-interpreter.json',
                          'python/rustflow_worker/bootstrap.py', 'tests/fixtures/compatibility/cases.txt',
                          'tools/historical-test-cases.txt', 'tests/fake_service/.keep', 'tools/tests/.keep',
-                         'tests/fixtures/minimal/two_tasks.py',
-                         'qualification/reviews/LF-T008/authoring-construction-review.md',
-                         'qualification/reviews/LF-T009/literal-config-review.md'):
+                         'tests/fixtures/minimal/two_tasks.py'):
                 write(name)
             write('.gitignore','target/\n')
             write('tools/dependencies.py', f'''from pathlib import Path
@@ -179,6 +181,8 @@ raise SystemExit(recorder.main())
             self.assertIn('partial output',stdout)
             self.assertNotIn(key,first)
             self.assertIn('UNREADABLE_NATIVE_PACKET:'+key,observed['errors'])
+            if cohort in ('authoring', 'config'):
+                self.assertIn('REVIEW_SOURCE_UNAVAILABLE', observed['errors'])
             self.assertTrue(any(row['argv'][-1]=='check-contracts' for row in observed['commands']))
 
     def test_graph_cohort_projection_and_separate_control_drift(self):

@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
+from record_support import checked_review, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -196,6 +196,8 @@ def main():
         rustc=subprocess.check_output(['rustc','--version','--verbose'],env=env,cwd=ROOT,text=True)
     if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
+    review=ROOT/'qualification/reviews/LF-T009'/('schema-default-review.md' if args.schema_defaults else 'layered-worker-review.md' if args.layered_config else 'secret-worker-review.md' if args.secrets else 'runtime-context-review.md' if args.runtime_context else 'binding-phase-review.md' if args.bindings else 'literal-config-review.md')
+    data=checked_review(ROOT,review,source,errors)
     passed=not errors and all(row['exit_code']==0 for row in rows);out.mkdir(parents=True);raw=[]
     def write(name,value,role):
         path=out/name;path.write_text(json.dumps(value,indent=2)+'\n');raw.append({'path':name,'sha256':sha(path),'size_bytes':path.stat().st_size,'role':role})
@@ -222,9 +224,8 @@ def main():
         'schema':'schemas/config-request.schema.json','worker_execution':'NATIVE_DEFINITION_PARAMETERS_OBSERVED' if args.bindings else 'NOT_CLAIMED_BY_CFG1_COMPONENT'},'fixture_manifest')
     write('profile-manifest.json',{'path':'profiles/candidates/builder-linux.json','sha256':sha(ROOT/'profiles/candidates/builder-linux.json'),
         'status':'CANDIDATE_UNQUALIFIED','core_limits':'query_bytes/value limits/schema_work; no physical RSS qualification'},'profile_manifest')
-    review=ROOT/'qualification/reviews/LF-T009'/('schema-default-review.md' if args.schema_defaults else 'layered-worker-review.md' if args.layered_config else 'secret-worker-review.md' if args.secrets else 'runtime-context-review.md' if args.runtime_context else 'binding-phase-review.md' if args.bindings else 'literal-config-review.md')
-    if source.get(str(review.relative_to(ROOT)))!=sha(review):raise SystemExit('Review source changed')
-    (out/review.name).write_bytes(review.read_bytes());raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':review.stat().st_size,'role':'supplement'})
+    if data is not None:
+        (out/review.name).write_bytes(data);raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':len(data),'role':'supplement'})
     write('receipt.json',{'task_id':'LF-T009','source_revision':revision,'source_sha256':source_sha,'executed_at':datetime.now(timezone.utc).isoformat(),
         'checks_passed':passed,'slice_complete':False,'historical_exit':'NOT_RUN_REQUIRES_RECORDED_CUT','scope':'EXPLICIT_SCHEMA_DEFAULT_LOWERING_COMPONENT' if args.schema_defaults else 'NATIVE_LAYERED_TASK_CONFIGURATION_COMPONENT' if args.layered_config else 'SCOPED_EPHEMERAL_SECRET_WORKER_COMPONENT' if args.secrets else 'FENCED_NATIVE_RUNTIME_CONTEXT_COMPONENT' if args.runtime_context else 'NATIVE_TYPED_BINDING_PHASE_AND_PARAMETER_COMPONENT' if args.bindings else 'NATIVE_LITERAL_CFG1_COMPONENT','evidence_level':'E2','raw_evidence':list(raw),
         'reviewer':'OpenCode implementing agent; self-review only','product_qualification':'PARTIAL_COMPONENT_ONLY',

@@ -82,6 +82,19 @@ def read_native_packet(path, row, key, errors, *, require_cases=False):
     return True
 
 
+def checked_review(root, path, source, errors):
+    """A missing or changed review blocks credit, not receipt creation."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        errors.append('REVIEW_SOURCE_UNAVAILABLE')
+        return None
+    if source.get(str(path.relative_to(root))) != hashlib.sha256(data).hexdigest():
+        errors.append('REVIEW_SOURCE_CHANGED')
+        return None
+    return data
+
+
 def run_command(argv, *, cwd, env=None, timeout, retain_timeout=False):
     """Record the process exit as-is. A timeout is not a numeric child exit."""
     try:
