@@ -83,9 +83,8 @@ fn take_command_encoding_mint_probe() -> (usize, usize) {
     COMMAND_ENCODING_MINT_PROBE.with(|probe| probe.replace((0, 0)))
 }
 
-/// Legacy same-call encoding adapter, not admission or task authority. The live
-/// admission reader now carries raw bytes through its command consumers; retain
-/// this adapter's current-limit fallback semantics for existing Value callers.
+/// Differential control for the former same-call Value encoding representation.
+#[cfg(test)]
 pub(super) struct CommandEncoding<'a> {
     command: &'a Value,
     digest: &'a str,
@@ -94,7 +93,7 @@ pub(super) struct CommandEncoding<'a> {
 
 /// The same checked encoding pair before legacy semantic consumers need Value.
 /// Its candidate borrows completely screened bytes, not a decoded metadata tree.
-/// Like CommandEncoding this is representation only, never admission authority.
+/// This is representation only, never admission authority.
 pub(super) struct RawCommandEncoding<'a> {
     candidate: raw_binding::Candidate<'a>,
     digest: String,
@@ -164,6 +163,7 @@ impl<'a> RawCommandEncoding<'a> {
     }
 }
 
+#[cfg(test)]
 impl<'a> CommandEncoding<'a> {
     pub(super) fn command(&self) -> &'a Value {
         self.command
@@ -182,6 +182,7 @@ impl<'a> CommandEncoding<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum CommandView<'a> {
     Raw(&'a Value),
+    #[cfg(test)]
     Encoded(&'a CommandEncoding<'a>),
 }
 
@@ -189,6 +190,7 @@ impl<'a> CommandView<'a> {
     pub(super) fn value(self) -> &'a Value {
         match self {
             Self::Raw(command) => command,
+            #[cfg(test)]
             Self::Encoded(encoding) => encoding.command(),
         }
     }

@@ -94,6 +94,7 @@ impl<'a> TaskCommand<'a> {
     pub(super) fn digest_for_limits(self, limits: flow_model::Limits) -> Option<&'a str> {
         match self {
             Self::Legacy(runtime_admissions::CommandView::Raw(_)) => None,
+            #[cfg(test)]
             Self::Legacy(runtime_admissions::CommandView::Encoded(command)) => {
                 command.digest_for_limits(limits)
             }
