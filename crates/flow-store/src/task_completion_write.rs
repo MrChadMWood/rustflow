@@ -204,13 +204,14 @@ impl<'a> PreparedCompletion<'a> {
             let (actual, added) = output_slots::write_with_pure(
                 c,
                 p,
-                owner,
-                self.input.admission,
+                output_slots::SlotPublication {
+                    owner,
+                    admission: self.input.admission,
+                    sequence: cursor,
+                    authority: self.authority,
+                },
                 &slot,
-                cursor,
-                self.authority,
-                hint,
-                alternate,
+                output_slots::ProducerHints { hint, alternate },
                 loan,
             )?;
             if actual != self.body["outputs"][name] {

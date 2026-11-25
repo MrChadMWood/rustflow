@@ -298,26 +298,10 @@ fn optional_text(value: Option<FieldRead<'_>>) -> Option<std::borrow::Cow<'_, st
     value.and_then(|value| value.text(Error("CORRUPT_STORE")).ok())
 }
 
-fn verify_inline(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    result: &Value,
-    selected: &str,
-    cut: i64,
-    hint: Option<&workflows::WorkflowInitialView>,
-    alternate: Option<&workflows::WorkflowInitialView>,
-    loan: &mut Option<expansion_publication::PureCompletionLoan>,
-) -> Result<(), Error> {
-    verify_inline_read(
-        connection,
-        profile,
-        FieldRead::Value(result),
-        selected,
-        cut,
-        hint,
-        alternate,
-        loan,
-    )
+#[derive(Default)]
+pub(super) struct ProducerHints<'a> {
+    pub hint: Option<&'a workflows::WorkflowInitialView>,
+    pub alternate: Option<&'a workflows::WorkflowInitialView>,
 }
 
 fn verify_inline_read(
@@ -326,8 +310,7 @@ fn verify_inline_read(
     result: FieldRead<'_>,
     selected: &str,
     cut: i64,
-    hint: Option<&workflows::WorkflowInitialView>,
-    alternate: Option<&workflows::WorkflowInitialView>,
+    hints: ProducerHints<'_>,
     loan: &mut Option<expansion_publication::PureCompletionLoan>,
 ) -> Result<(), Error> {
     let id = result
@@ -389,7 +372,12 @@ fn verify_inline_read(
             // Consume its exact named birth output instead of verifying that same
             // projection twice. Another equal Result/name/sequence is insufficient.
             let original = task_completions::read_with_pure_inputs(
-                connection, profile, &origin, hint, alternate, loan,
+                connection,
+                profile,
+                &origin,
+                hints.hint,
+                hints.alternate,
+                loan,
             )?
             .ok_or(Error("CORRUPT_STORE"))?;
             let output = original["outputs"]
@@ -406,21 +394,30 @@ fn verify_inline_read(
     })
 }
 
+pub(super) struct SlotPublication<'a> {
+    pub owner: &'a OwnerStamp,
+    pub admission: &'a Value,
+    pub sequence: i64,
+    pub authority: Option<&'a task_publication::Authority>,
+}
+
 pub(super) fn write_with_pure(
     connection: &Connection,
     profile: &OperationalProfile,
-    owner: &OwnerStamp,
-    admission: &Value,
+    publication: SlotPublication<'_>,
     slot: &Slot<'_>,
-    sequence: i64,
-    authority: Option<&task_publication::Authority>,
-    hint: Option<&workflows::WorkflowInitialView>,
-    alternate: Option<&workflows::WorkflowInitialView>,
+    hints: ProducerHints<'_>,
     loan: &mut Option<expansion_publication::PureCompletionLoan>,
 ) -> Result<(Value, bool), Error> {
     // The first output owns the only offer. Misses and non-JSON slots release it
     // before the first SQL write; subsequent output calls receive None.
     let mut output_loan = loan.take();
+    let SlotPublication {
+        owner,
+        admission,
+        sequence,
+        authority,
+    } = publication;
     let Slot {
         name,
         codec,
@@ -443,14 +440,13 @@ pub(super) fn write_with_pure(
             if codec == "file" {
                 task_files::verify_result(connection, profile, result, sequence)?;
             } else {
-                verify_inline(
+                verify_inline_read(
                     connection,
                     profile,
-                    result,
+                    FieldRead::Value(result),
                     id,
                     sequence,
-                    hint,
-                    alternate,
+                    hints,
                     &mut output_loan,
                 )?;
             }
@@ -729,8 +725,7 @@ fn with_candidate_result<T>(
                     result,
                     id.as_ref(),
                     sequence,
-                    None,
-                    None,
+                    ProducerHints::default(),
                     &mut None,
                 )?;
                 return consume(Some(result), sequence);
@@ -1083,14 +1078,16 @@ mod completion_leaf_read_tests {
             let ((outcome, observed), alignment_hits) =
                 runtime_admissions::construction_owner_control::run(false, || {
                     read_operation::completed_owner_witness::with(&tx, || {
-                        verify_inline(
+                        verify_inline_read(
                             &tx,
                             profile,
-                            &result,
+                            FieldRead::Value(&result),
                             &selected,
                             cut + 1,
-                            foreign.as_ref(),
-                            Some(&initial),
+                            ProducerHints {
+                                hint: foreign.as_ref(),
+                                alternate: Some(&initial),
+                            },
                             &mut pure_loan,
                         )
                     })
