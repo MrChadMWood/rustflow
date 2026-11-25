@@ -9,27 +9,33 @@ pub(super) mod independent_native2_cache_inspection;
 #[path = "authority_scope_author_tests.rs"]
 mod authority_scope_author_tests;
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-thread_local! {
-    // Handles are scoped to one synchronous operation and one connection, never
-    // shared across workspaces or retained as process-wide validation authority.
-    static ACTIVE: RefCell<BTreeMap<usize, Weak<State>>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-fn key(connection: &Connection) -> usize {
-    std::ptr::from_ref(connection) as usize
-}
-fn active(connection: &Connection) -> Option<Arc<State>> {
-    ACTIVE.with(|map| map.borrow().get(&key(connection)).and_then(Weak::upgrade))
-}
+#[path = "read_operation/operation.rs"]
+mod operation;
+use operation::{Allowance, active, key};
+pub(super) use operation::{
+    Operation, PureInvocationGuard, check_observation_budget, commit_handoff,
+    current_invocation_guard, native_owned_memory, native_phase, observation_budget,
+    resource_limit, scratch_meter, step, work_available,
+};
+#[cfg(test)]
+pub(super) use operation::{
+    expire_after_native_phase, latch_artifact_deadline_for_test, observation_composition_usage,
+    observation_memory_remaining, remaining_work, scratch_remaining_probe,
+    take_observation_cohort_join,
+};
+#[cfg(test)]
+use operation::{
+    expire_native_phase_for_test, native_phase_expiry_for_test, operation_failure,
+    set_remaining_work_for_test,
+};
 
 struct Cache {
     values: BTreeMap<String, CachedProof>,
@@ -933,18 +939,13 @@ struct CachedProof {
     used: usize,
 }
 struct State {
-    active: AtomicBool,
-    commit_handoff: AtomicBool,
-    remaining: AtomicUsize,
-    stopped: AtomicU8,
-    deadline: Instant,
+    allowance: Allowance,
     depth: usize,
     profile_id: String,
     profile: Arc<OperationalProfile>,
     profile_comparison_bytes: AtomicUsize,
     root: Mutex<Option<Arc<Root>>>,
     memo_changes: AtomicU64,
-    cohort_bound: AtomicBool,
     cohort_depth: AtomicUsize,
     frames: Mutex<GuardSet>,
     proofs: Mutex<GuardSet>,
@@ -953,21 +954,49 @@ struct State {
     cache_rows: usize,
     cache_bytes: usize,
     limits: flow_model::Limits,
-    observation_resources: Mutex<Option<ObservationResources>>,
-    native_owned_bytes: AtomicUsize,
-    native_owned_unknown: AtomicBool,
-    unbounded_native_loads: AtomicUsize,
-    resource_owner: Arc<()>,
 }
 
-// One monotone reservation authority for the lifetime of this native operation.
-// It is deliberately not keyed by a cut: values can remain live across writes.
-// Dropping an observation Budget or evicting a memo never refunds these counters.
-struct ObservationResources {
-    memory: usize,
-    staging: usize,
-    descriptors: usize,
-    source_work: usize,
+impl State {
+    fn new(
+        connection: &Connection,
+        profile: &OperationalProfile,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
+        let work = profile.limit("parser_work")?;
+        Ok(Self {
+            depth: profile.limits.depth,
+            profile_id: profile.profile_id.clone(),
+            profile: Arc::new(profile.clone()),
+            profile_comparison_bytes: AtomicUsize::new(0),
+            root: Mutex::new(None),
+            memo_changes: AtomicU64::new(connection.total_changes()),
+            cohort_depth: AtomicUsize::new(0),
+            frames: Mutex::new(GuardSet::default()),
+            proofs: Mutex::new(GuardSet::default()),
+            cache: Mutex::new(Cache {
+                values: BTreeMap::new(),
+                bytes: 0,
+                serial: 0,
+            }),
+            cohort_context: Mutex::new(None),
+            cache_rows: profile.query_rows,
+            cache_bytes: profile
+                .limits
+                .bytes
+                .checked_mul(profile.query_rows)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+            limits: profile.limits,
+            allowance: Allowance::new(work, deadline),
+        })
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        self.allowance.check()
+    }
+
+    fn step(&self, units: usize) -> Result<(), Error> {
+        self.allowance.step(units)
+    }
 }
 
 // Cache retention needs encoded length, not an allocated canonical byte vector.
@@ -1204,90 +1233,6 @@ pub(super) fn append_logical_member(
     Ok(shape)
 }
 
-impl State {
-    fn failure(&self) -> Option<Error> {
-        match self.stopped.load(Ordering::Relaxed) {
-            1 => Some(Error("RESOURCE_LIMIT")),
-            2 => Some(Error("ARTIFACT_DEADLINE")),
-            _ => None,
-        }
-    }
-    fn check(&self) -> Result<(), Error> {
-        if self.commit_handoff.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(error) = self.failure() {
-            return Err(error);
-        }
-        if Instant::now() >= self.deadline {
-            self.stopped.store(2, Ordering::Relaxed);
-            return Err(Error("ARTIFACT_DEADLINE"));
-        }
-        Ok(())
-    }
-    fn step(&self, units: usize) -> Result<(), Error> {
-        if self.commit_handoff.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        self.check()?;
-        if self
-            .remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(units)
-            })
-            .is_err()
-        {
-            self.stopped.store(1, Ordering::Relaxed);
-            return Err(Error("RESOURCE_LIMIT"));
-        }
-        Ok(())
-    }
-}
-
-pub(super) struct Operation {
-    state: Arc<State>,
-    key: usize,
-    outer: bool,
-}
-
-/// Identity of an existing invocation only, never a read/native authority or a
-/// way to renew its meter. No State field or registry entry is installed.
-pub(super) struct PureInvocationGuard {
-    state: Weak<State>,
-    connection: usize,
-}
-
-impl PureInvocationGuard {
-    /// Weak immutable data owner only; no native check or allowance renewal.
-    pub(super) fn profile_owner(&self) -> Option<Weak<OperationalProfile>> {
-        self.state
-            .upgrade()
-            .map(|state| Arc::downgrade(&state.profile))
-    }
-
-    pub(super) const fn fixed_backing_bytes() -> usize {
-        std::mem::size_of::<State>() + 2 * std::mem::size_of::<usize>()
-    }
-    /// A bounded, nonfallible optional-computation guard. Native origin/root/
-    /// cut/physical checks remain independent and run at their original points.
-    pub(super) fn matches(&self, c: &Connection) -> bool {
-        self.connection == key(c)
-            && self.state.upgrade().is_some_and(|state| {
-                state.active.load(Ordering::Relaxed)
-                    && !state.commit_handoff.load(Ordering::Relaxed)
-            })
-    }
-}
-
-pub(super) fn current_invocation_guard(c: &Connection) -> Result<PureInvocationGuard, Error> {
-    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
-    state.check()?;
-    Ok(PureInvocationGuard {
-        state: Arc::downgrade(&state),
-        connection: key(c),
-    })
-}
-
 #[cfg(test)]
 mod pure_invocation_tests {
     use super::*;
@@ -1302,11 +1247,8 @@ mod pure_invocation_tests {
         let c = Connection::open_in_memory().unwrap();
         let other = Connection::open_in_memory().unwrap();
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
-        let saved = operation.state.clone();
-        let guard = PureInvocationGuard {
-            state: Arc::downgrade(&saved),
-            connection: key(&c),
-        };
+        let saved = active(&c).unwrap();
+        let guard = current_invocation_guard(&c).unwrap();
         let remaining = remaining_work(&c);
         assert!(guard.matches(&c));
         assert!(!guard.matches(&other));
@@ -1331,173 +1273,6 @@ mod pure_invocation_tests {
         next.finish(&c, Ok(())).unwrap();
     }
 }
-impl Operation {
-    pub(super) fn begin_at_root(
-        c: &Connection,
-        p: &OperationalProfile,
-        root: &Root,
-        started: Instant,
-    ) -> Result<Self, Error> {
-        let operation = Self::begin(c, p, started)?;
-        bind_root(c, p, root)?;
-        #[cfg(test)]
-        super::author_permission_controls::at_root_begin(c, p, root);
-        Ok(operation)
-    }
-    pub(super) fn check(&self, connection: &Connection) -> Result<(), Error> {
-        if self.key != key(connection) {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        if !self.state.active.load(Ordering::Relaxed)
-            || self.state.commit_handoff.load(Ordering::Relaxed)
-            || active(connection).is_none_or(|installed| !Arc::ptr_eq(&installed, &self.state))
-        {
-            return Err(Error("RESOURCE_LIMIT"));
-        }
-        self.state.step(1)
-    }
-
-    pub(super) fn begin(
-        connection: &Connection,
-        profile: &OperationalProfile,
-        started: Instant,
-    ) -> Result<Self, Error> {
-        if let Some(state) = active(connection) {
-            state.check()?;
-            if state.profile_id != profile.profile_id
-                || (state.cohort_bound.load(Ordering::Relaxed)
-                    && !same_profile(&state.profile, profile))
-            {
-                return Err(Error("PROFILE_CONFLICT"));
-            }
-            return Ok(Self {
-                state,
-                key: key(connection),
-                outer: false,
-            });
-        }
-        let deadline = started
-            .checked_add(Duration::from_millis(
-                u64::try_from(profile.limit("reader_lifetime_ms")?)
-                    .map_err(|_| Error("RESOURCE_LIMIT"))?,
-            ))
-            .ok_or(Error("RESOURCE_LIMIT"))?;
-        let state = Arc::new(State {
-            active: AtomicBool::new(true),
-            commit_handoff: AtomicBool::new(false),
-            remaining: AtomicUsize::new(profile.limit("parser_work")?),
-            stopped: AtomicU8::new(0),
-            deadline,
-            depth: profile.limits.depth,
-            profile_id: profile.profile_id.clone(),
-            profile: Arc::new(profile.clone()),
-            profile_comparison_bytes: AtomicUsize::new(0),
-            root: Mutex::new(None),
-            memo_changes: AtomicU64::new(connection.total_changes()),
-            cohort_bound: AtomicBool::new(false),
-            cohort_depth: AtomicUsize::new(0),
-            frames: Mutex::new(GuardSet::default()),
-            proofs: Mutex::new(GuardSet::default()),
-            cache: Mutex::new(Cache {
-                values: BTreeMap::new(),
-                bytes: 0,
-                serial: 0,
-            }),
-            cohort_context: Mutex::new(None),
-            cache_rows: profile.query_rows,
-            cache_bytes: profile
-                .limits
-                .bytes
-                .checked_mul(profile.query_rows)
-                .ok_or(Error("RESOURCE_LIMIT"))?,
-            limits: profile.limits,
-            observation_resources: Mutex::new(None),
-            native_owned_bytes: AtomicUsize::new(0),
-            native_owned_unknown: AtomicBool::new(false),
-            unbounded_native_loads: AtomicUsize::new(0),
-            resource_owner: Arc::new(()),
-        });
-        state.check()?;
-        let meter = Arc::clone(&state);
-        connection
-            .progress_handler(
-                1,
-                Some(move || {
-                    if !meter.active.load(Ordering::Relaxed)
-                        || meter.commit_handoff.load(Ordering::Relaxed)
-                        || meter.failure().is_some()
-                    {
-                        // Once a statement is interrupted, allow SQLite's rollback and
-                        // cleanup statements. The latched reason still prevents success.
-                        return false;
-                    }
-                    meter.step(1).is_err()
-                }),
-            )
-            .map_err(db_error)?;
-        ACTIVE.with(|map| {
-            map.borrow_mut()
-                .insert(key(connection), Arc::downgrade(&state))
-        });
-        Ok(Self {
-            state,
-            key: key(connection),
-            outer: true,
-        })
-    }
-    /// Only a newly created outer operation cloned this exact offered profile.
-    /// Borrowing it avoids equal-field comparisons without a new owner or proof.
-    /// Nested callers must keep their offered profile: before cohort binding,
-    /// begin() deliberately defers some effective-field conflict checks.
-    pub(super) fn created_profile(&self) -> Option<&OperationalProfile> {
-        self.outer.then_some(self.state.profile.as_ref())
-    }
-
-    pub(super) fn finish<T>(
-        self,
-        connection: &Connection,
-        result: Result<T, Error>,
-    ) -> Result<T, Error> {
-        let bounded = self.state.check();
-        if self.key != key(connection) {
-            return Err(Error("CORRUPT_STORE"));
-        }
-        if self.outer {
-            connection
-                .progress_handler(0, None::<fn() -> bool>)
-                .map_err(db_error)?;
-        }
-        bounded?;
-        result
-    }
-}
-impl Drop for Operation {
-    fn drop(&mut self) {
-        if self.outer {
-            // Also makes an installed callback inert during panic unwinding.
-            self.state.active.store(false, Ordering::Relaxed);
-            if let Ok(mut cache) = self.state.cache.lock() {
-                cache.values.clear();
-                cache.bytes = 0;
-            }
-            ACTIVE.with(|map| map.borrow_mut().remove(&self.key));
-            #[cfg(test)]
-            EXPIRE_NATIVE_PHASE.with(|remaining| {
-                if remaining.get().is_some_and(|(owner, _)| owner == self.key) {
-                    remaining.set(None);
-                }
-            });
-        }
-    }
-}
-
-pub(super) fn step(connection: &Connection, units: usize) -> Result<(), Error> {
-    if let Some(state) = active(connection) {
-        state.step(units)?;
-    }
-    Ok(())
-}
-
 /// Preserve memo_prepared's post-load check before a workflow rejects a fully
 /// authenticated INTENDED construction without exporting an owned tree. This
 /// adds no work debit, operation, allowance or deadline. The pending result would
@@ -1510,180 +1285,6 @@ pub(super) fn check_pending_construction_handoff(connection: &Connection) -> Res
         state.check()?;
     }
     Ok(())
-}
-
-/// Refuse a manual resource admission without fabricating a work debit. Retain
-/// an earlier failure/deadline and latch the active pre-commit read operation.
-/// Commit handoff keeps its existing semantics; outside a read this is local.
-pub(super) fn resource_limit(connection: &Connection) -> Error {
-    if let Some(state) = active(connection) {
-        if let Err(error) = state.check() {
-            return error;
-        }
-        if !state.commit_handoff.load(Ordering::Relaxed) {
-            let _ = state
-                .stopped
-                .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
-            return state.failure().unwrap_or(Error("RESOURCE_LIMIT"));
-        }
-    }
-    Error("RESOURCE_LIMIT")
-}
-
-/// Choose an optional implementation only when its complete fallback fits. This
-/// grants no credit or authority and never refuses: an absent/short operation
-/// must take the original path, which retains its ordinary errors and debits.
-pub(super) fn work_available(connection: &Connection, units: usize) -> bool {
-    active(connection).is_some_and(|state| {
-        state.failure().is_none() && state.remaining.load(Ordering::Relaxed) >= units
-    })
-}
-
-/// Reuse this operation's exact meter/deadline on a private scratch connection.
-/// The callback carries no writer authority and creates no independent budget.
-pub(super) fn scratch_meter(
-    connection: &Connection,
-) -> Result<crate::expansion_spool::SharedMeter, Error> {
-    let state = active(connection).ok_or(Error("INVALID_READ_OPERATION"))?;
-    Ok(std::sync::Arc::new(move |units| state.step(units)))
-}
-
-/// Join observation work to the active connection's lifetime, not to a call or
-/// proof cut. Previously exported native memo/output envelopes are a monotone
-/// debt, including evicted trees and outputs still held by the caller.
-pub(super) fn observation_budget(
-    c: &Connection,
-    p: &OperationalProfile,
-) -> Result<flow_model::observation::Budget, Error> {
-    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
-    state.check()?;
-    if !same_profile(&state.profile, p) {
-        return Err(Error("INVALID_READ_OPERATION"));
-    }
-    if state.unbounded_native_loads.load(Ordering::Relaxed) != 0
-        || state.native_owned_unknown.load(Ordering::Relaxed)
-        || state.cohort_depth.load(Ordering::Relaxed) != 0
-    {
-        return Err(resource_limit(c));
-    }
-    #[cfg(test)]
-    OBSERVATION_JOINED_COHORT.set(state.cohort_bound.load(Ordering::Relaxed));
-    {
-        let mut resources = state
-            .observation_resources
-            .lock()
-            .map_err(|_| Error("CORRUPT_STORE"))?;
-        if resources.is_none() {
-            let fixed = flow_model::identity::canonical_size(&p.payload, p.limits)?
-                .checked_mul(128)
-                .and_then(|n| n.checked_add(65536))
-                .ok_or_else(|| resource_limit(c))?;
-            let memory = p
-                .limit("parser_memory_bytes")?
-                .checked_sub(state.native_owned_bytes.load(Ordering::Relaxed))
-                .and_then(|n| n.checked_sub(fixed))
-                .ok_or_else(|| resource_limit(c))?;
-            *resources = Some(ObservationResources {
-                memory,
-                staging: p.limit("observation_staging_bytes")?,
-                // Root + operation root + owner/content locks + SQLite main,
-                // WAL/SHM + at most four transient native capture/verify handles.
-                // The observation reader adds its own monotone reservations.
-                descriptors: p
-                    .limit("live_descriptors")?
-                    .checked_sub(16)
-                    .ok_or_else(|| resource_limit(c))?,
-                source_work: p.limit("observation_invocation_work")?,
-            });
-        }
-    }
-    // Each nested budget owns callback allocations even though it shares every
-    // counter. Admit those before allocating them; dropping a budget is no refund.
-    native_owned_memory(c, 1024)?;
-    let reserve = Arc::clone(&state);
-    flow_model::observation::Budget::with_shared_resources(
-        p,
-        scratch_meter(c)?,
-        Arc::new(move |request| {
-            if !reserve.active.load(Ordering::Relaxed) {
-                return Err(Error("INVALID_READ_OPERATION"));
-            }
-            reserve.check()?;
-            let mut resources = reserve
-                .observation_resources
-                .lock()
-                .map_err(|_| Error("CORRUPT_STORE"))?;
-            let resources = resources.as_mut().ok_or(Error("INVALID_READ_OPERATION"))?;
-            use flow_model::observation::Reservation;
-            let (remaining, amount) = match request {
-                Reservation::Memory(n) => (&mut resources.memory, n),
-                Reservation::Staging(n) => (&mut resources.staging, n),
-                Reservation::Descriptors(n) => (&mut resources.descriptors, n),
-                Reservation::SourceWork(n) => (&mut resources.source_work, n),
-            };
-            let Some(next) = remaining.checked_sub(amount) else {
-                reserve.stopped.store(1, Ordering::Relaxed);
-                return Err(Error("RESOURCE_LIMIT"));
-            };
-            *remaining = next;
-            Ok(())
-        }),
-        Arc::clone(&state.resource_owner),
-    )
-}
-
-pub(super) fn check_observation_budget(
-    c: &Connection,
-    b: &flow_model::observation::Budget,
-) -> Result<(), Error> {
-    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
-    state.check()?;
-    if !b.has_resource_owner(&state.resource_owner) {
-        return Err(Error("INVALID_READ_OPERATION"));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(super) fn observation_memory_remaining(c: &Connection) -> usize {
-    active(c)
-        .unwrap()
-        .observation_resources
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .memory
-}
-
-#[cfg(test)]
-thread_local! {
-    static OBSERVATION_JOINED_COHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(super) fn take_observation_cohort_join() -> bool {
-    OBSERVATION_JOINED_COHORT.replace(false)
-}
-
-#[cfg(test)]
-pub(super) fn observation_composition_usage(
-    c: &Connection,
-) -> (usize, usize, Option<usize>, usize, bool) {
-    let state = active(c).unwrap();
-    let memory = state
-        .observation_resources
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|r| r.memory);
-    (
-        state.remaining.load(Ordering::Relaxed),
-        state.native_owned_bytes.load(Ordering::Relaxed),
-        memory,
-        state.cohort_depth.load(Ordering::Relaxed),
-        state.cohort_bound.load(Ordering::Relaxed),
-    )
 }
 
 #[cfg(test)]
@@ -1788,7 +1389,7 @@ mod observation_resource_tests {
         .unwrap()
         .unwrap();
         let output = proof.clone().into_owned(&c).unwrap();
-        let debt = outer.state.native_owned_bytes.load(Ordering::Relaxed);
+        let debt = observation_composition_usage(&c).1;
         assert!(debt >= proof.encoded_bytes().unwrap() * 256);
         let mut first = observation_budget(&c, &p).unwrap();
         let available = observation_memory_remaining(&c);
@@ -1849,53 +1450,6 @@ mod observation_resource_tests {
             assert_eq!(outer.finish(&c, Ok(())).unwrap_err().0, "RESOURCE_LIMIT");
         }
     }
-}
-
-/// Account a native owned envelope before copying it. Before the first
-/// observation entry this records debt; afterwards it debits the same pool.
-pub(super) fn native_owned_memory(c: &Connection, bytes: usize) -> Result<(), Error> {
-    let Some(state) = active(c) else {
-        return Ok(());
-    };
-    state.check()?;
-    let mut resources = state
-        .observation_resources
-        .lock()
-        .map_err(|_| Error("CORRUPT_STORE"))?;
-    if let Some(resources) = resources.as_mut() {
-        resources.memory = resources
-            .memory
-            .checked_sub(bytes)
-            .ok_or_else(|| resource_limit(c))?;
-    }
-    state
-        .native_owned_bytes
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-            used.checked_add(bytes)
-        })
-        .map_err(|_| resource_limit(c))?;
-    Ok(())
-}
-
-#[cfg(test)]
-pub(super) fn scratch_remaining_probe(connection: &Connection) -> Box<dyn Fn() -> usize> {
-    let state = active(connection).expect("test owns inherited operation");
-    Box::new(move || state.remaining.load(Ordering::Relaxed))
-}
-
-/// Check the inherited operation on both sides of a native authentication phase.
-/// This does not charge proportional work or interrupt the phase itself. Like
-/// `step`, it adds no operation or deadline when called outside an active read.
-pub(super) fn native_phase<T>(
-    connection: &Connection,
-    phase: impl FnOnce() -> Result<T, Error>,
-) -> Result<T, Error> {
-    step(connection, 0)?;
-    let result = phase();
-    #[cfg(test)]
-    expire_native_phase_for_test(connection);
-    step(connection, 0)?;
-    result
 }
 
 /// Scoped native cohort evidence for historical dependency reads. The carrier's
@@ -1960,12 +1514,7 @@ pub(super) fn enter_cohort_context(
 ) -> Result<CohortContextGuard, Error> {
     let state = active(c).ok_or(Error("CORRUPT_STORE"))?;
     state.check()?;
-    if state
-        .observation_resources
-        .lock()
-        .map_err(|_| Error("CORRUPT_STORE"))?
-        .is_some()
-    {
+    if state.allowance.observations_joined()? {
         return Err(resource_limit(c));
     }
     context.check_origin(c)?;
@@ -2082,10 +1631,7 @@ impl CohortOrigin {
     /// Copy only weak invocation identity out of an already checked origin.
     /// The pure guard cannot check/renew this origin or admit native reads.
     pub(super) fn pure_invocation_guard(&self) -> PureInvocationGuard {
-        PureInvocationGuard {
-            state: self.state.clone(),
-            connection: self.connection,
-        }
+        PureInvocationGuard::new(self.state.clone(), self.connection)
     }
     fn charge_profile_comparison(state: &State, offered: &OperationalProfile) -> Result<(), Error> {
         if std::ptr::eq(&*state.profile, offered) {
@@ -2114,7 +1660,7 @@ impl CohortOrigin {
         if !same_profile(&state.profile, p) {
             return Err(Error("PROFILE_CONFLICT"));
         }
-        state.cohort_bound.store(true, Ordering::Relaxed);
+        state.allowance.bind_cohort();
         clear_context_cache(&state);
         use std::os::unix::fs::MetadataExt;
         let expected =
@@ -2215,70 +1761,10 @@ impl CohortOrigin {
 }
 
 #[cfg(test)]
-thread_local! {
-    static EXPIRE_NATIVE_PHASE: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn expire_after_native_phase(connection: &Connection, phases: usize) {
-    assert!(phases > 0);
-    assert!(active(connection).is_some());
-    EXPIRE_NATIVE_PHASE.with(|remaining| remaining.set(Some((key(connection), phases))));
-}
-
-#[cfg(test)]
-fn expire_native_phase_for_test(connection: &Connection) {
-    let expire = EXPIRE_NATIVE_PHASE.with(|remaining| match remaining.get() {
-        Some((owner, _)) if owner != key(connection) => false,
-        Some((_, 1)) => {
-            remaining.set(None);
-            true
-        }
-        Some((owner, count)) => {
-            remaining.set(Some((owner, count - 1)));
-            false
-        }
-        None => false,
-    });
-    if expire {
-        let state = active(connection).expect("phase expiry control owns an operation");
-        std::thread::sleep(
-            state.deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-        );
-    }
-}
-
-#[cfg(test)]
-pub(super) fn remaining_work(connection: &Connection) -> usize {
-    active(connection)
-        .expect("test owns a native read operation")
-        .remaining
-        .load(Ordering::Relaxed)
-}
-
-#[cfg(test)]
-pub(super) fn latch_artifact_deadline_for_test(connection: &Connection) {
-    let state = active(connection).expect("test owns a native read operation");
-    assert!(state.failure().is_none());
-    state.stopped.store(2, Ordering::Relaxed);
-}
-
-#[cfg(test)]
 pub(super) fn retained_cache(connection: &Connection) -> (usize, usize) {
     let state = active(connection).expect("test owns a native read operation");
     let cache = state.cache.lock().unwrap();
     (cache.values.len(), cache.bytes)
-}
-
-/// Final read/proposal admissibility precedes the irreversible commit attempt.
-/// SQLite may call progress handlers after committing. From this handoff onward
-/// preserve the writer's durable receipt/IO outcome, never invent a late refusal.
-pub(super) fn commit_handoff(connection: &Connection) -> Result<(), Error> {
-    if let Some(state) = active(connection) {
-        state.check()?;
-        state.commit_handoff.store(true, Ordering::Relaxed);
-    }
-    Ok(())
 }
 
 pub(super) fn response(profile: &OperationalProfile, data: &Value) -> Result<(), Error> {
@@ -2470,7 +1956,7 @@ pub(super) fn completion_frame_for_history(
         let mut frames = state.frames.lock().map_err(|_| Error("CORRUPT_STORE"))?;
         if let Err(error) = frames.enter(id, waiting, state.depth) {
             if error == Error("RESOURCE_LIMIT") {
-                state.stopped.store(1, Ordering::Relaxed);
+                state.allowance.latch_resource_exhaustion();
             }
             return Err(error);
         }
@@ -2872,7 +2358,7 @@ fn prepared_frame(state: &Arc<State>, name: &str) -> Result<CompletionFrame, Err
     let mut proofs = state.proofs.lock().map_err(|_| Error("CORRUPT_STORE"))?;
     if let Err(error) = proofs.enter(name, nested_completion, state.depth) {
         if error == Error("RESOURCE_LIMIT") {
-            state.stopped.store(1, Ordering::Relaxed);
+            state.allowance.latch_resource_exhaustion();
         }
         return Err(error);
     }
@@ -2894,7 +2380,7 @@ pub(super) fn cohort_prepared<T>(
 ) -> Result<T, Error> {
     let state = active(connection).ok_or(Error("INVALID_READ_OPERATION"))?;
     state.step(1)?;
-    if !state.cohort_bound.load(Ordering::Relaxed) {
+    if !state.allowance.cohort_bound() {
         return Err(Error("INVALID_READ_OPERATION"));
     }
     if state
@@ -2919,15 +2405,6 @@ pub(super) fn memo_prepared(
     memo_prepared_inner(connection, name, load, false)
 }
 
-struct NativeLoad<'a>(&'a State);
-impl Drop for NativeLoad<'_> {
-    fn drop(&mut self) {
-        self.0
-            .unbounded_native_loads
-            .fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 fn memo_prepared_inner(
     connection: &Connection,
     name: &str,
@@ -2940,7 +2417,7 @@ fn memo_prepared_inner(
     state.step(1)?;
     // A scope transition cannot make an immutable-row memo a current prefix
     // proof. Historical contexts deliberately use fresh dependency proofs.
-    if state.cohort_bound.load(Ordering::Relaxed)
+    if state.allowance.cohort_bound()
         && state
             .memo_changes
             .swap(connection.total_changes(), Ordering::Relaxed)
@@ -2952,7 +2429,7 @@ fn memo_prepared_inner(
     // Observation proofs bind their complete journal cut and mutation count,
     // not a cohort's context. A completed native cohort phase must not disable
     // that existing operation-local proof reuse for the later root inventory.
-    let contextual = !observation && state.cohort_bound.load(Ordering::Relaxed);
+    let contextual = !observation && state.allowance.cohort_bound();
     if !contextual {
         let mut cache = state.cache.lock().map_err(|_| Error("CORRUPT_STORE"))?;
         // Every cache access already spends one finite operation-work unit, so
@@ -2983,20 +2460,10 @@ fn memo_prepared_inner(
             }));
         }
     }
-    if !observation
-        && state
-            .observation_resources
-            .lock()
-            .map_err(|_| Error("CORRUPT_STORE"))?
-            .is_some()
-    {
-        return Err(resource_limit(connection));
-    }
     let native_load = if observation {
         None
     } else {
-        state.unbounded_native_loads.fetch_add(1, Ordering::Relaxed);
-        Some(NativeLoad(&state))
+        Some(state.allowance.begin_unbounded_native_load()?)
     };
     native_owned_memory(
         connection,
@@ -3014,7 +2481,7 @@ fn memo_prepared_inner(
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
             || value["state"] == "REGISTERED";
-        if !pending && (observation || !state.cohort_bound.load(Ordering::Relaxed)) {
+        if !pending && (observation || !state.allowance.cohort_bound()) {
             // Cache admission is an optional optimization. Its finite retention
             // cap does not reinterpret query_bytes as an internal byte quota.
             let size = value
@@ -3101,7 +2568,7 @@ fn memo_prepared_inner(
                     // Optional cache/response bounds are not native proof bounds.
                     // Preserve the original native result, but an unmeasured live
                     // value cannot authorize a later observation memory pool.
-                    state.native_owned_unknown.store(true, Ordering::Relaxed);
+                    state.allowance.note_unmeasured_native_output();
                 }
             }
             state.check()?;
@@ -3113,6 +2580,7 @@ fn memo_prepared_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn sized_observation_memo_retains_exact_tree_and_uses_a_new_mutation_key() {
@@ -3186,10 +2654,7 @@ mod tests {
         assert!(nested.created_profile().is_none());
         nested.finish(&c, Ok(())).unwrap();
         // Keep the preexisting full effective-field conflict once cohort-bound.
-        active(&c)
-            .unwrap()
-            .cohort_bound
-            .store(true, Ordering::Relaxed);
+        active(&c).unwrap().allowance.bind_cohort();
         assert_eq!(
             Operation::begin(&c, &offered, Instant::now())
                 .err()
@@ -3548,6 +3013,35 @@ mod tests {
     }
 
     #[test]
+    fn nested_begin_keeps_deadline_and_dropped_outer_leaves_sqlite_inert() {
+        let c = Connection::open_in_memory().unwrap();
+        let p = profile(100);
+        let expired_start = Instant::now()
+            - Duration::from_millis(u64::try_from(p.limit("reader_lifetime_ms").unwrap()).unwrap());
+        let outer = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let guard = current_invocation_guard(&c).unwrap();
+        let nested = Operation::begin(&c, &p, expired_start).unwrap();
+        nested.finish(&c, Ok(())).unwrap();
+
+        // Dropping an unfinished outer scope does not get a connection for
+        // uninstalling the SQLite callback. The old callback must be inert,
+        // even if the shared meter would interrupt its next VM step.
+        step(&c, remaining_work(&c)).unwrap();
+        drop(outer);
+        assert!(!guard.matches(&c));
+        assert!(active(&c).is_none());
+        assert_eq!(
+            c.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            Operation::begin(&c, &p, expired_start).err(),
+            Some(Error("ARTIFACT_DEADLINE"))
+        );
+    }
+
+    #[test]
     fn expensive_sql_interrupts_rolls_back_and_preserves_the_named_limit() {
         let mut c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE numbers(value INTEGER)")
@@ -3586,16 +3080,13 @@ mod tests {
         expire_after_native_phase(&c, 2);
         let other = Connection::open_in_memory().unwrap();
         assert_eq!(native_phase(&other, || Ok(7)), Ok(7));
-        assert_eq!(
-            EXPIRE_NATIVE_PHASE.with(std::cell::Cell::get),
-            Some((key(&c), 2))
-        );
+        assert_eq!(native_phase_expiry_for_test(), Some((key(&c), 2)));
         assert_eq!(
             native_phase::<()>(&c, || Err(Error("CORRUPT_STORE"))),
             Err(Error("CORRUPT_STORE"))
         );
         operation.finish(&c, Ok(())).unwrap();
-        assert_eq!(EXPIRE_NATIVE_PHASE.with(std::cell::Cell::get), None);
+        assert_eq!(native_phase_expiry_for_test(), None);
     }
 
     #[test]
@@ -4011,7 +3502,7 @@ mod tests {
         assert!(Arc::ptr_eq(&owner, &warm.shared_value()));
         assert_eq!(warm.optional_logical_shape(), Some(shape));
         assert_eq!(cold.extra_retained_bytes, plain.extra_retained_bytes);
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, bytes);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes);
         memo_prepared(&c, "neighbor", || {
             Ok(Some(ReadValue::with_size_bound(Value::Null, 4)))
         })
@@ -4047,12 +3538,12 @@ mod tests {
             if rows == 1 {
                 assert!(std::ptr::eq(&*cold, &*warm));
                 assert_eq!(
-                    operation.state.cache.lock().unwrap().bytes,
+                    active(&c).unwrap().cache.lock().unwrap().bytes,
                     bytes + std::mem::size_of::<LogicalShape>()
                 );
             } else {
                 assert!(!std::ptr::eq(&*cold, &*warm));
-                assert_eq!(operation.state.cache.lock().unwrap().bytes, 0);
+                assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 0);
             }
             memo_prepared(&c, "neighbor", || {
                 Ok(Some(ReadValue::with_size_bound(Value::Null, 4)))
@@ -4199,7 +3690,7 @@ mod tests {
             assert_eq!(proof.source_command_bytes().unwrap(), command_bytes);
             if cached {
                 assert_eq!(
-                    operation.state.cache.lock().unwrap().bytes,
+                    active(&c).unwrap().cache.lock().unwrap().bytes,
                     raw_bytes + std::mem::size_of::<usize>()
                 );
             }
@@ -4589,7 +4080,7 @@ mod tests {
         };
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
         let cold = memo_prepared(&c, "typed-space", load).unwrap().unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, bytes * 2);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes * 2);
         let warm = memo_prepared(&c, "typed-space", || {
             panic!("completed content must be shared")
         })
@@ -4609,18 +4100,18 @@ mod tests {
             Ok(Some(ReadValue::with_size_bound(Value::Bool(true), 4)))
         })
         .unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 4);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 4);
         let reloaded = memo_prepared(&c, "typed-space", load).unwrap().unwrap();
         assert!(!Arc::ptr_eq(
             &cold.partition_space().unwrap(),
             &reloaded.partition_space().unwrap()
         ));
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, bytes * 2);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes * 2);
         operation.finish(&c, Ok(())).unwrap();
 
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
         let typed = memo_prepared(&c, "typed-space", load).unwrap().unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, bytes * 2);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes * 2);
         let before = remaining_work(&c);
         assert_eq!(
             typed.into_owned_releasing(&c, "typed-space").unwrap(),
@@ -4630,9 +4121,9 @@ mod tests {
             before - remaining_work(&c),
             ("typed-space".len() + 1) * 2 + 1
         );
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 0);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 0);
         memo_prepared(&c, "typed-space", load).unwrap().unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, bytes * 2);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes * 2);
         operation.finish(&c, Ok(())).unwrap();
 
         // Wire-size admission does not silently grant another retained copy.
@@ -4648,8 +4139,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(uncached.partition_space().is_ok());
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 0);
-        assert!(operation.state.cache.lock().unwrap().values.is_empty());
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 0);
+        assert!(active(&c).unwrap().cache.lock().unwrap().values.is_empty());
         operation.finish(&c, Ok(())).unwrap();
     }
 
@@ -4682,7 +4173,7 @@ mod tests {
         let cold = memo_prepared(&c, "time-derived", load).unwrap().unwrap();
         let retained = cold.calendar().unwrap().retained_bytes().unwrap();
         assert_eq!(
-            operation.state.cache.lock().unwrap().bytes,
+            active(&c).unwrap().cache.lock().unwrap().bytes,
             bytes + retained
         );
         let warm = memo_prepared(&c, "time-derived", || panic!("reuse immutable derivation"))
@@ -4699,14 +4190,14 @@ mod tests {
             Ok(Some(ReadValue::with_size_bound(Value::Bool(true), 4)))
         })
         .unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 4);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 4);
         let reloaded = memo_prepared(&c, "time-derived", load).unwrap().unwrap();
         assert!(!Arc::ptr_eq(
             &cold.calendar().unwrap(),
             &reloaded.calendar().unwrap()
         ));
         assert_eq!(
-            operation.state.cache.lock().unwrap().bytes,
+            active(&c).unwrap().cache.lock().unwrap().bytes,
             bytes + retained
         );
         operation.finish(&c, Ok(())).unwrap();
@@ -4727,7 +4218,7 @@ mod tests {
             &second.calendar().unwrap()
         ));
         assert_eq!(
-            operation.state.cache.lock().unwrap().bytes,
+            active(&c).unwrap().cache.lock().unwrap().bytes,
             2 * (bytes + retained)
         );
         // Eviction removes only that entry's accounted representation. An
@@ -4737,7 +4228,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            operation.state.cache.lock().unwrap().bytes,
+            active(&c).unwrap().cache.lock().unwrap().bytes,
             bytes + retained + 4
         );
         assert!(Arc::ptr_eq(&shared, &first.calendar().unwrap()));
@@ -4749,8 +4240,8 @@ mod tests {
         let operation = Operation::begin(&c, &short, Instant::now()).unwrap();
         let uncached = memo_prepared(&c, "time-derived", load).unwrap().unwrap();
         assert!(uncached.calendar().is_ok());
-        assert!(operation.state.cache.lock().unwrap().values.is_empty());
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 0);
+        assert!(active(&c).unwrap().cache.lock().unwrap().values.is_empty());
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 0);
         operation.finish(&c, Ok(())).unwrap();
         let hex = raw
             .iter()
@@ -4781,7 +4272,10 @@ mod tests {
             &cold.time_axis().unwrap(),
             &warm.time_axis().unwrap()
         ));
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, root_bytes * 2);
+        assert_eq!(
+            active(&c).unwrap().cache.lock().unwrap().bytes,
+            root_bytes * 2
+        );
         let before = remaining_work(&c);
         warm.reserve_owned(&c).unwrap();
         assert_eq!(before - remaining_work(&c), root_bytes);
@@ -4837,7 +4331,7 @@ mod tests {
             warm.invocation_pin.as_ref().unwrap()
         ));
         assert_eq!(
-            operation.state.cache.lock().unwrap().bytes,
+            active(&c).unwrap().cache.lock().unwrap().bytes,
             wire_bytes + calendar_bytes + pin_bytes
         );
         let before = remaining_work(&c);
@@ -4855,7 +4349,7 @@ mod tests {
             Ok(Some(ReadValue::with_size_bound(Value::Bool(true), 4)))
         })
         .unwrap();
-        assert_eq!(operation.state.cache.lock().unwrap().bytes, 4);
+        assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, 4);
         operation.finish(&c, Ok(())).unwrap();
     }
 
@@ -4938,7 +4432,7 @@ mod tests {
             pending.into_owned(&c).unwrap(),
             object!({"state":"INTENDED"})
         );
-        operation.state.stopped.store(2, Ordering::Relaxed);
+        latch_artifact_deadline_for_test(&c);
         assert_eq!(retained.into_owned(&c), Err(Error("ARTIFACT_DEADLINE")));
         assert_eq!(
             operation.finish(&c, Ok(())),
@@ -5003,10 +4497,7 @@ mod tests {
             let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
             let tx = c.transaction().unwrap();
             tx.execute("INSERT INTO committed VALUES(1)", []).unwrap();
-            operation
-                .state
-                .remaining
-                .store(remaining, Ordering::Relaxed);
+            set_remaining_work_for_test(&tx, remaining);
             commit_handoff(&tx).unwrap();
             let result = tx.commit().map_err(db_error);
             assert_eq!(
@@ -5246,7 +4737,7 @@ mod tests {
                             "scope":"RETAINED_BUDGET_REFUSAL_ATTRIBUTION_NOT_CAP_ORACLE",
                             "failed_record_index":index,
                             "raw_error":result.as_ref().err().map(|error| error.0),
-                            "latched_error":operation.state.failure().map(|error| error.0),
+                            "latched_error":operation_failure(&store.connection).map(|error| error.0),
                             "remaining_work":remaining_work(&store.connection)
                         })
                     );
@@ -5255,7 +4746,10 @@ mod tests {
                         // as STORAGE_IO internally. The owning operation must
                         // return its latched RESOURCE_LIMIT, never that raw
                         // implementation error at the completed call boundary.
-                        assert_eq!(operation.state.failure(), Some(Error("RESOURCE_LIMIT")));
+                        assert_eq!(
+                            operation_failure(&store.connection),
+                            Some(Error("RESOURCE_LIMIT"))
+                        );
                         assert_eq!(
                             operation.finish(&store.connection, result.map(|_| ())),
                             Err(Error("RESOURCE_LIMIT"))
@@ -5273,9 +4767,10 @@ mod tests {
             );
             let loading_work = initial - remaining_work(&store.connection);
             {
-                let cache = operation.state.cache.lock().unwrap();
+                let state = active(&store.connection).unwrap();
+                let cache = state.cache.lock().unwrap();
                 assert_eq!(cache.values.len(), 128);
-                assert!(cache.bytes <= operation.state.cache_bytes);
+                assert!(cache.bytes <= state.cache_bytes);
                 assert!(
                     !cache
                         .values
@@ -5324,7 +4819,16 @@ mod tests {
             for index in 0..130 {
                 read(index, cut, &owner).unwrap();
             }
-            assert_eq!(operation.state.cache.lock().unwrap().values.len(), 128);
+            assert_eq!(
+                active(&store.connection)
+                    .unwrap()
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .values
+                    .len(),
+                128
+            );
             assert_eq!(read(130, cut, &owner), Err(Error("CORRUPT_STORE")));
             let corrupt_phase_work = initial - remaining_work(&store.connection);
             operation.finish(&store.connection, Ok(())).unwrap();
