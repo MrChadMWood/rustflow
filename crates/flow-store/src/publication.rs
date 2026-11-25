@@ -1136,6 +1136,15 @@ struct Mutation<'a> {
     transition: PublicationTransition,
 }
 
+enum CheckedPolicyActivation<H> {
+    Replay(PublicationReceipt),
+    Fresh {
+        record: Value,
+        digest: String,
+        current: H,
+    },
+}
+
 /// Policy activation creates and accepts its own candidate in one transaction;
 /// ordinary publication first proposes, then explicitly accepts an existing one.
 enum PublicationTransition {
@@ -1555,30 +1564,13 @@ impl Store<'_> {
             self.profile,
             std::time::Instant::now(),
         )?;
-        let checked = (|| {
-            valid_intent(intent)?;
-            self.artifact_owner()?;
-            if expected != &self.stamp {
-                return Err(Error("STALE_OWNER"));
-            }
-            let record = declaration.record(self.profile.limits)?;
-            let digest = request("activate_publication_policy", parent, &record, self.profile)?;
-            if let Some(receipt) = replay(&self.connection, self.profile, intent, &digest)? {
-                return Ok(Some(encoded(&receipt)?));
-            }
-            if head(&self.connection, self.profile, cut(&self.connection)?)?.event != parent {
-                return Err(Error("STALE_PARENT_ACCEPTANCE"));
-            }
-            read_operation::bind_root(&self.connection, self.profile, &self.root)?;
-            validate_policy_references(
-                &self.connection,
-                self.profile,
-                &self.stamp,
-                cut(&self.connection)?,
-                declaration,
-            )?;
-            Ok(None)
-        })();
+        // Do not write a policy record on replay or on a preflight refusal.
+        let checked = self
+            .check_policy_activation(expected, intent, parent, declaration, drop)
+            .and_then(|checked| match checked {
+                CheckedPolicyActivation::Replay(prior) => encoded(&prior).map(Some),
+                CheckedPolicyActivation::Fresh { .. } => Ok(None),
+            });
         if let Some(prior) = operation.finish(&self.connection, checked)? {
             return Ok(prior);
         }
@@ -1595,13 +1587,14 @@ impl Store<'_> {
         let result = self.activate_publication_policy_inner(expected, intent, parent, declaration);
         operation.finish(&self.connection, result)
     }
-    fn activate_publication_policy_inner(
-        &mut self,
+    fn check_policy_activation<H>(
+        &self,
         expected: &OwnerStamp,
         intent: &str,
         parent: &str,
         declaration: &PublicationPolicy,
-    ) -> Result<Value, Error> {
+        retain_head: impl FnOnce(Head) -> H,
+    ) -> Result<CheckedPolicyActivation<H>, Error> {
         valid_intent(intent)?;
         self.artifact_owner()?;
         if expected != &self.stamp {
@@ -1610,12 +1603,15 @@ impl Store<'_> {
         let record = declaration.record(self.profile.limits)?;
         let digest = request("activate_publication_policy", parent, &record, self.profile)?;
         if let Some(receipt) = replay(&self.connection, self.profile, intent, &digest)? {
-            return encoded(&receipt);
+            return Ok(CheckedPolicyActivation::Replay(receipt));
         }
         let current = head(&self.connection, self.profile, cut(&self.connection)?)?;
         if current.event != parent {
             return Err(Error("STALE_PARENT_ACCEPTANCE"));
         }
+        // Preflight uses only the equality check. It need not retain the head
+        // while authenticating references; the fresh write phase still needs it.
+        let current = retain_head(current);
         read_operation::bind_root(&self.connection, self.profile, &self.root)?;
         validate_policy_references(
             &self.connection,
@@ -1624,6 +1620,36 @@ impl Store<'_> {
             cut(&self.connection)?,
             declaration,
         )?;
+        Ok(CheckedPolicyActivation::Fresh {
+            record,
+            digest,
+            current,
+        })
+    }
+
+    fn activate_publication_policy_inner(
+        &mut self,
+        expected: &OwnerStamp,
+        intent: &str,
+        parent: &str,
+        declaration: &PublicationPolicy,
+    ) -> Result<Value, Error> {
+        // Registration committed separately. Recheck under the fresh operation;
+        // preflight data does not authorize publication after that handoff.
+        let (record, digest, current) = match self.check_policy_activation(
+            expected,
+            intent,
+            parent,
+            declaration,
+            std::convert::identity,
+        )? {
+            CheckedPolicyActivation::Replay(prior) => return encoded(&prior),
+            CheckedPolicyActivation::Fresh {
+                record,
+                digest,
+                current,
+            } => (record, digest, current),
+        };
         let mut nodes = Nodes {
             c: &self.connection,
             p: self.profile,
