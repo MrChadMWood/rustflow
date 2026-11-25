@@ -1,7 +1,9 @@
 # Candidate command results and offline logical history
 
-LF-T004 / D06 / D16. Public freeze remains LF-T013; real run retention and
-store-backed read cuts require later runtime/store slices.
+LF-T004 / D06 / D16. The development candidate supports retained native
+workspace outcomes and bounded store reads, alongside the offline logical
+history format. These paths do not establish the full frontend and identity
+qualification required by LF-T013.
 
 Every implemented command accepts `--json`, producing exactly one terminal
 `schemas/command-result.schema.json` envelope on stdout. It has an operation

@@ -51,7 +51,32 @@ Its `data.record.record_id` is the materialization ID. Capture composes immutabl
 registration commits followed by materialization; a later refusal may retain
 declarations. Same-intent retry/collision remains native, not whole-command rollback.
 
-Declare/register an ordinary native check with `flow check seal/register`, then:
+Write this contract to `check-contract.json`. It compares the Result in the
+exact `data` role with a typed integer, rather than comparing provider status:
+
+```json
+{
+  "kind": "NATIVE_CHECK_CONTRACT_V1",
+  "revision": "1",
+  "subjects": ["data"],
+  "predicate": {
+    "kind": "VALUE_EQUALS",
+    "subject": "data",
+    "expected": {"tag": "int", "decimal": "2"}
+  }
+}
+```
+
+Seal it, extract the sealed record from the command envelope, and register it.
+`sealed-check.json` contains the contract's `record_id`:
+
+```sh
+flow check seal check-contract.json --profile PROFILE --candidate-profile --json > sealed-check-result.json
+PYTHON -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["data"]))' < sealed-check-result.json > sealed-check.json
+flow check register sealed-check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000016 --json
+```
+
+Run the check for the captured Result:
 
 ```sh
 flow check run check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000012 --json

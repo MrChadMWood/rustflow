@@ -7,25 +7,33 @@ CPython 3.13.15. This is not an approved default or platform-support promise.
 
 ## Prerequisites
 
-Use a source checkout on a prepared Linux development host with the Rust
-toolchain pinned in `rust-toolchain.toml`, a local Cargo cache populated for
-`Cargo.lock`, and `.venv-dev/bin/python` (the prepared CPython 3.13.15 on the
-development host). If those inputs are unavailable, stop: these commands do not
-provision a host, download dependencies, or establish that another interpreter
-is compatible. Run from the repository root in the same shell. To use a known
-compatible `flow` build, set `FLOW` to its absolute path first; its behavior is
-bound to its own source cut.
+Use a Linux x86-64 GNU host, the Rust toolchain pinned in `rust-toolchain.toml`,
+and a Cargo registry already populated for `Cargo.lock`. Set `PYTHON` to the
+absolute path of the reviewed CPython 3.13.15 image. The candidate also accepts
+that exact image in an operator-controlled relocated tree when its library tree
+matches the built-in pin. A different build with the same version string does
+not qualify. Nothing here installs Python or establishes a new trusted image.
+
+The relocated tree contains only `bin/python3.13` and the reviewed `lib` tree.
+For this particular prepared input, omit `lib/pkgconfig`, the
+`lib/libpython3.13.so` symlink, `lib/python3.13/site-packages`, and all
+`__pycache__` directories when copying it. These are preparation rules, not
+exclusions from runtime verification. Keep the tree outside the project and
+stable for the whole invocation. No uv process is needed for this example.
+
+Run the setup from the repository root. To use an existing release-mode
+candidate binary, set `FLOW` to its absolute path; the result remains bound to
+that binary's actual source cut.
 
 ```sh
 if [ -z "${FLOW:-}" ]; then
-  export CARGO_HOME="${CARGO_HOME:-$PWD/.cargo-home}"
-  cargo build --locked --offline -p flow-cli --bin flow
+  cargo build --release --locked --offline -p flow-cli --bin flow
   case "${CARGO_TARGET_DIR:-target}" in
-    /*) FLOW="$CARGO_TARGET_DIR/debug/flow" ;;
-    *)  FLOW="$PWD/${CARGO_TARGET_DIR:-target}/debug/flow" ;;
+    /*) FLOW="$CARGO_TARGET_DIR/release/flow" ;;
+    *)  FLOW="$PWD/${CARGO_TARGET_DIR:-target}/release/flow" ;;
   esac
 fi
-PYTHON="${PYTHON:-$PWD/.venv-dev/bin/python}"
+: "${PYTHON:?Set PYTHON to the absolute path of the admitted CPython executable}"
 PROFILE="$PWD/profiles/candidates/builder-linux.json"
 DEMO_ROOT="${DEMO_ROOT:-$PWD/target}"
 mkdir -p "$DEMO_ROOT"

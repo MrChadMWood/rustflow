@@ -25,3 +25,7 @@ artifacts fail by name, not by substituting the current executable.
 [Public docs tooling](docs/development/public-docs.md) builds and checks a strict
 static preview. The rendering and Basic Memory tools are optional contributor
 extras and are not required by RustFlow itself.
+
+The [local native artifact smoke](docs/development/native-package-smoke.md)
+checks a committed cut outside the checkout. It is not a distribution or release
+command.
