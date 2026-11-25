@@ -12,7 +12,7 @@ fn source_request_has_independent_budget_and_selection_oracle() {
     // Reuse/partitions are deliberately absent: version-two invocation policy
     // forbids them. The separate nonbudget control covers valid reuse forwarding.
     let extra = object!({"targets":[{"task_path":"unit","output_name":"result"}]});
-    let (store, source, children, built) = fresh_with_arguments(&p, Some(&extra), true);
+    let (_scratch, store, source, children, built) = fresh_with_arguments(&p, Some(&extra), true);
     let policy = object!({"version":2,"clock_kind":"LINUX_BOOTTIME_TIME_NAMESPACE_CS:2",
         "recovery":"QUIESCENT_NEVER_ADMITTED:1","maximum_segments":"3",
         "overall_deadline_ms":"30000","segment_deadline_ms":"9000"});
@@ -73,7 +73,7 @@ fn source_request_metadata_under_successor_does_not_grant_original_owner_permiss
         true,
     )
     .unwrap();
-    let (mut store, source, children, built) = fresh(&p);
+    let (_scratch, mut store, source, children, built) = fresh(&p);
     let expected = object!({"schema_version":1,"command_id":children["workflow"],
         "workspace":source["workspace"],"operation":"run_workflow",
         "arguments":{"construction_id":children["construction"],"construction_request_digest":built["request_digest"],

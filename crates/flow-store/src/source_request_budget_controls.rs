@@ -9,7 +9,7 @@ fn source_request_warm_work_response_and_deadline_bounds_preserve_catalog() {
         true,
     )
     .unwrap();
-    let (store, source, _, _) = fresh(&p);
+    let (_scratch, store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     let operation =
         read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();

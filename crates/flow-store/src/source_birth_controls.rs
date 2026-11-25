@@ -89,7 +89,7 @@ fn recorded_initial_reuse_parts_keep_raw_decision_results_and_work() {
         true,
     )
     .unwrap();
-    let (mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
     record(&mut store, &p, &source).unwrap();
     let c = &store.connection;
     let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
@@ -176,7 +176,7 @@ fn recorded_initial_budget_value_and_raw_preserve_native_checks_and_presence() {
         true,
     )
     .unwrap();
-    let (mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
     record(&mut store, &p, &source).unwrap();
     let c = &store.connection;
     let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
@@ -287,7 +287,7 @@ fn recovered_birth_raw_initial_keeps_native_body_and_later_marker_priority() {
         true,
     )
     .unwrap();
-    let (mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
     record(&mut store, &p, &source).unwrap();
     let c = &store.connection;
     let id = children["workflow"].as_str().unwrap();
@@ -341,7 +341,7 @@ fn missing_source_intention_is_metadata_only_then_existing_segment_executes() {
         true,
     )
     .unwrap();
-    let (mut store, source, children, built) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, children, built) = fresh_with_stage(&p, None, true, false);
     let original = store.stamp();
     let before = catalog(&store.connection);
     assert_eq!(
@@ -447,7 +447,7 @@ fn source_birth_rolls_back_owner_authority_records_memberships_and_projections()
         true,
     )
     .unwrap();
-    let (mut store, source, _, _) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, _, _) = fresh_with_stage(&p, None, true, false);
     let before = catalog(&store.connection);
     for (condition, count) in [
         ("BEFORE INSERT ON facts WHEN NEW.kind='OWNER_ACQUIRED'", 0),
@@ -540,7 +540,7 @@ fn source_birth_coherent_provenance_removal_and_substitution_refuse_replay_and_a
         true,
     )
     .unwrap();
-    let (mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
+    let (_scratch, mut store, source, children, _) = fresh_with_stage(&p, None, true, false);
     let receipt = record(&mut store, &p, &source).unwrap();
     let workflow = children["workflow"].as_str().unwrap();
     let (sequence, raw): (i64, Vec<u8>) = store
@@ -703,7 +703,7 @@ fn source_birth_first_acquisition_refuses_surviving_inactive_task_evidence() {
     )
     .unwrap();
     for evidence in ["fact", "inactive-admission", "completion"] {
-        let (mut store, source, _, _) = fresh_with_stage(&p, None, true, false);
+        let (_scratch, mut store, source, _, _) = fresh_with_stage(&p, None, true, false);
         let receipt = record(&mut store, &p, &source).unwrap();
         let task = receipt["task_commands"]["unit"].as_str().unwrap();
         let generation: i64 = receipt["owner_generation"]
@@ -836,7 +836,7 @@ fn source_birth_original_overall_and_segment_exhaustion_refuse_before_publicatio
         let extra = object!({"invocation_policy":{"version":2,"clock_kind":"LINUX_BOOTTIME_TIME_NAMESPACE_CS:2",
             "recovery":"QUIESCENT_NEVER_ADMITTED:1","maximum_segments":if exhausted {"1"} else {"3"},
             "overall_deadline_ms":if exhausted {"30000"} else {"1000"},"segment_deadline_ms":if exhausted {"9000"} else {"1000"}}});
-        let (mut store, source, _, _) = fresh_with_stage(&p, Some(&extra), true, false);
+        let (_scratch, mut store, source, _, _) = fresh_with_stage(&p, Some(&extra), true, false);
         if !exhausted {
             std::thread::sleep(std::time::Duration::from_millis(1001));
         }

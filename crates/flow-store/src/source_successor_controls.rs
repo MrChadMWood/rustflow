@@ -24,7 +24,7 @@ fn record(store: &Store<'_>, id: &str, domain: &str) -> Value {
     object!({"schema_version":1,"record_type":domain,"record_id":id,"payload":serde_json::from_slice::<Value>(&raw).unwrap()})
 }
 
-fn fresh(p: &OperationalProfile) -> (Store<'_>, Value, Value, Value) {
+fn fresh(p: &OperationalProfile) -> (Scratch, Store<'_>, Value, Value, Value) {
     fresh_with_arguments(p, None, true)
 }
 
@@ -32,7 +32,7 @@ fn fresh_with_arguments<'p>(
     p: &'p OperationalProfile,
     extra: Option<&Value>,
     budgeted: bool,
-) -> (Store<'p>, Value, Value, Value) {
+) -> (Scratch, Store<'p>, Value, Value, Value) {
     fresh_with_stage(p, extra, budgeted, true)
 }
 
@@ -41,8 +41,8 @@ fn fresh_with_stage<'p>(
     extra: Option<&Value>,
     budgeted: bool,
     intend: bool,
-) -> (Store<'p>, Value, Value, Value) {
-    let (_scratch, retained_profile, historical, manifest) = fixture();
+) -> (Scratch, Store<'p>, Value, Value, Value) {
+    let (scratch, retained_profile, historical, manifest) = fixture();
     assert_eq!(retained_profile.profile_id, p.profile_id);
     let old = Store::open(&historical, p).unwrap();
     let operation = read_operation::Operation::begin(&old.connection, p, Instant::now()).unwrap();
@@ -228,7 +228,7 @@ fn fresh_with_stage<'p>(
             )
             .unwrap();
     }
-    (store, command, children, built)
+    (scratch, store, command, children, built)
 }
 
 fn acquire(
@@ -265,7 +265,7 @@ fn scoped_source_acquisition_reaches_rollback_and_exact_transaction_bounds() {
         true,
     )
     .unwrap();
-    let (mut store, source, _, _) = fresh(&p);
+    let (_scratch, mut store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     assert_eq!(
         acquire(&mut store, &p, &source, true),
@@ -369,7 +369,7 @@ fn scoped_source_parent_publication_rolls_back_after_terminal_header_and_project
         true,
     )
     .unwrap();
-    let (mut store, source, children, built) = fresh(&p);
+    let (_scratch, mut store, source, children, built) = fresh(&p);
     store.stamp = acquire(&mut store, &p, &source, false).unwrap();
     let workflow = complete_live_workflow(&mut store, &p, &source, &children, &built);
     assert_eq!(workflow["execution"], "SUCCEEDED");
@@ -534,7 +534,7 @@ fn scoped_source_refusals_preserve_pending_work_and_execution_ownership() {
         true,
     )
     .unwrap();
-    let (mut store, source, _, _) = fresh(&p);
+    let (_scratch, mut store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     let derived = store.source_workflow_request(&source).unwrap();
     let operation =
@@ -597,7 +597,7 @@ fn source_child_request_derivation_preserves_declared_selection_and_reuse() {
     .unwrap();
     let extra =
         object!({"targets":[{"task_path":"unit","output_name":null}],"reuse_eligible":true});
-    let (store, source, children, built) = fresh_with_arguments(&p, Some(&extra), false);
+    let (_scratch, store, source, children, built) = fresh_with_arguments(&p, Some(&extra), false);
     let before = catalog(&store.connection);
     let child = store.source_workflow_request(&source).unwrap();
     assert_eq!(
@@ -621,7 +621,7 @@ fn scoped_source_metadata_publication_rolls_back_and_preserves_execution_predece
         true,
     )
     .unwrap();
-    let (mut store, source, children, built) = fresh(&p);
+    let (_scratch, mut store, source, children, built) = fresh(&p);
     let producer = store.stamp();
     store.stamp = acquire(&mut store, &p, &source, false).unwrap();
     let execution_owner = store.stamp();
