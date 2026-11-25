@@ -1690,6 +1690,7 @@ pub(super) fn verify_task_scope(
     )
 }
 
+#[cfg(test)]
 pub(super) fn verify_task_scope_with_command_view(
     c: &Connection,
     p: &OperationalProfile,

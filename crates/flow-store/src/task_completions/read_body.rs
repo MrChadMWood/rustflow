@@ -138,6 +138,7 @@ impl CompletionData {
         self.0.sequence
     }
 
+    #[cfg(test)]
     pub(in crate::workspace) fn view(&self) -> JsonRead<'_> {
         JsonRead::Canonical {
             raw: &self.0.bytes,

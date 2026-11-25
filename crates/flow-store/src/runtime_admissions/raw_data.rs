@@ -13,7 +13,9 @@ pub(in crate::workspace) struct RawAdmissionData {
 struct Inner {
     canonical: identity::CanonicalValue,
     source_limits: flow_model::Limits,
-    binding: Binding,
+    // Keep the decoded binding with the immutable bytes; no production
+    // consumer has been changed to use it in place of current-limit validation.
+    _decoded_binding: Binding,
 }
 
 impl std::fmt::Debug for RawAdmissionData {
@@ -39,7 +41,7 @@ impl RawAdmissionData {
             inner: Arc::new(Inner {
                 canonical,
                 source_limits,
-                binding,
+                _decoded_binding: binding,
             }),
         })
     }
@@ -53,8 +55,9 @@ impl RawAdmissionData {
 
     /// A prior native read's decoded data. If a consumer formerly parsed this
     /// binding under CURRENT profile limits, it must still revalidate there.
-    pub(in crate::workspace) fn binding(&self) -> &Binding {
-        &self.inner.binding
+    #[cfg(test)]
+    fn binding(&self) -> &Binding {
+        &self.inner._decoded_binding
     }
 
     pub(in crate::workspace) fn as_bytes(&self) -> &[u8] {
