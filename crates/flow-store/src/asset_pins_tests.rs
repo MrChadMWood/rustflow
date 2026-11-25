@@ -10,7 +10,7 @@ fn fixture() -> (Scratch, PathBuf, OperationalProfile, Value) {
     )
     .unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/workflow-members-one-source-meter")
+        .join("../../tests/fixtures/store/workflow-members-one-source-meter-v2")
         .canonicalize()
         .unwrap();
     let manifest: Value =

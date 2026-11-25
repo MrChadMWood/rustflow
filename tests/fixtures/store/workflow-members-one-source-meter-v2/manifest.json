@@ -1,16 +1,16 @@
 {
   "files": {
     "format.json": {
-      "sha256": "9f3948257e1a68149b151a510901e42b072112572a59587f0e92dfef773a5303",
-      "size_bytes": 1239
+      "sha256": "936744421e7704852deadfe1e8930c095d6c7cd9d7c59ceefe348e9dc36e6ec1",
+      "size_bytes": 1405
     },
     "init-request.json": {
-      "sha256": "6972c06464b85e76eaba1c4bfd8842d77a0afd7c524c9819d0394a682e01fa25",
-      "size_bytes": 1221
+      "sha256": "9677e7f1fcad52ca722592387aab3d5a43aa907a391b488d62427ef17e9b7342",
+      "size_bytes": 1387
     },
     "metadata.sqlite": {
-      "sha256": "afc9e5ee3a9ca7fc53bf8da9048bc23f9508b451c8e0ca2eb3caf1f005804df6",
-      "size_bytes": 1224704
+      "sha256": "4bae6b7431e3251cc3f08c40ba90698f3e26728f821a36fd178c2ebe08aab3b2",
+      "size_bytes": 1232896
     },
     "owner.lock": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -20,21 +20,22 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "size_bytes": 0
     },
-    "source-13c068f3ebe7a7382db7c3e58b8b965d47392c11b7836da0c1ad656d280c0bbf.utf8": {
-      "sha256": "13c068f3ebe7a7382db7c3e58b8b965d47392c11b7836da0c1ad656d280c0bbf",
-      "size_bytes": 5165
+    "source-0a3f1c4a88812c7885614673e86840cbe967ec305a6a80cf0f434451dc10b627.utf8": {
+      "sha256": "0a3f1c4a88812c7885614673e86840cbe967ec305a6a80cf0f434451dc10b627",
+      "size_bytes": 8283
     },
-    "source-bccb3a9f7f29027b29519d162bbd86528c160fabeaf1a49308f44f84829be784.utf8": {
-      "sha256": "bccb3a9f7f29027b29519d162bbd86528c160fabeaf1a49308f44f84829be784",
-      "size_bytes": 250
+    "source-a78009a9b1bfef299b2804dfbfbdb087e5ba49fa6bee1fdaccc6f3363371a930.utf8": {
+      "sha256": "a78009a9b1bfef299b2804dfbfbdb087e5ba49fa6bee1fdaccc6f3363371a930",
+      "size_bytes": 264
     },
-    "source-d7300064d18d350ce23e6b70d0654aa0eaf628c9a98c79929ce18be7ba1d9412.utf8": {
-      "sha256": "d7300064d18d350ce23e6b70d0654aa0eaf628c9a98c79929ce18be7ba1d9412",
-      "size_bytes": 8241
+    "source-eb98d6a27fe0de878ece6239b72491f726de8bc51843da4856c92ff6c76cdfe4.utf8": {
+      "sha256": "eb98d6a27fe0de878ece6239b72491f726de8bc51843da4856c92ff6c76cdfe4",
+      "size_bytes": 5207
     }
   },
   "generator": "tools/prepare_mapped_store_fixtures.py",
   "profile": "profiles/candidates/prepared-python-linux.json",
+  "profile_sha256": "27cfbee63ed27622a37e5c7ffb1a51b52eb4747069b083fa6538f8218e6312a3",
   "provenance": "Fresh native invocation:3 execution; historical fixtures unchanged",
   "record_contracts": {
     "manifest_version": 1,
@@ -44,9 +45,12 @@
       "asset-authoring": 1,
       "asset-graph": 3,
       "asset-records": 2,
+      "blueprint-provenance": 1,
+      "builder-cycle-diagnostic": 1,
       "builder-rejection": 1,
       "construction-members": 1,
       "core-records": 1,
+      "keyed-discovery": 1,
       "native-bootstrap": 2,
       "native-checks": 3,
       "output-slots": 1,
@@ -65,9 +69,12 @@
       "stage-set": 1,
       "task-completion": 3,
       "task-context": 3,
+      "workflow-cancel-outcome": 1,
+      "workflow-keyed-expansion-seal": 1,
       "workflow-members": 1,
       "workflow-reuse": 1,
-      "workflow-selection": 1
+      "workflow-selection": 1,
+      "workflow-unstarted-cancel": 1
     }
   },
   "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_SOURCE_FIXTURE",
@@ -97,7 +104,7 @@
         ],
         "resource_scope": "local"
       },
-      "target_binding_id": "asset_binding:sha256:c6d45d250737c6fc68ec145bfddd13d79488364d517044a21c4fcf0d8ce793ef",
+      "target_binding_id": "asset_binding:sha256:8608bc7e60197b4249dfee88a90e37e3f2d1f0104471d88acbdf3bad44c07c85",
       "target_key": {
         "namespace": "demo",
         "path": [
@@ -119,7 +126,7 @@
         ],
         "resource_scope": "local"
       },
-      "target_binding_id": "asset_binding:sha256:f544c618f3276b1a317626425400a43226ebe83dc6b4a0fb9caf1c7053351c5f",
+      "target_binding_id": "asset_binding:sha256:82688c31aa1789760c34b21bcd428cd65b69d1f28fe38e14b8f5ab698df40026",
       "target_key": {
         "namespace": "demo",
         "path": [
