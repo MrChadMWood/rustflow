@@ -161,7 +161,9 @@ class NativeStore(unittest.TestCase):
         self.assertEqual(inspected['data']['accepted_event_count'], '1')
 
     def test_existing_directory_permissions_and_symlinks_reject(self):
-        self.workspace.mkdir(mode=0o755)
+        self.workspace.mkdir(mode=0o700)
+        # Set the unsafe mode explicitly: a private test umask can mask mkdir's mode.
+        self.workspace.chmod(0o755)
         result, body = self.call()
         self.assertEqual(body['error']['code'], 'UNSAFE_WORKSPACE_PATH')
         self.assertEqual(list(self.workspace.iterdir()), [])
