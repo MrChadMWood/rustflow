@@ -365,7 +365,7 @@ impl BuilderSession {
         self.send(&object!({"major":1,"challenge":challenge,"binding":self.config["binding"]}))?;
         let hello = self.receive()?;
         let expected = contract()?;
-        let location = python_worker::location()?;
+        let location = self.gate.python_location()?;
         if hello
             != object!({"major":1,"kind":"BUILDER_HELLO","binding":self.config["binding"],"challenge_response":challenge,
                 "source_digest":identity::blob_digest(SOURCE.as_bytes()),"implementation":expected["implementation"],"version":expected["version"],"abi":expected["abi"],
@@ -581,7 +581,8 @@ impl BuilderSession {
             "source_digest":capture.record()["payload"]["original_digest"],"source_utf8":std::str::from_utf8(capture.bytes()).map_err(|_|Error("INVALID_SOURCE_ENCODING"))?,
             "environment_id":env["record_id"],"context":{"module_name":MODULE,"source_id":capture.record()["record_id"],
                 "environment_id":env["record_id"],"interpreter_identity":env["payload"]["interpreter_identity"],"policy_id":policy_id,"resources":resources}});
-        let package = crate::sdk_bundle::SdkPackage::shipped(profile)?;
+        let package = crate::sdk_bundle::SdkPackage::shipped(profile)?
+            .with_python_paths(self.gate.python_location()?["paths"].clone());
         let source =
             std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
         let semantic_descriptor = flow_model::prepared_identity::derive(

@@ -228,7 +228,10 @@ impl TaskSession {
             let binding = python_worker::parse_binding(&config["binding"], profile.limits)?;
             let inputs = permit.prepare_inputs()?;
             let sdk_package = if inputs.get("sdk_bundle_digest").is_some() {
-                Some(crate::sdk_bundle::SdkPackage::shipped(profile)?)
+                Some(
+                    crate::sdk_bundle::SdkPackage::shipped(profile)?
+                        .with_python_paths(gate.python_location()?["paths"].clone()),
+                )
             } else {
                 None
             };

@@ -21,12 +21,10 @@ fn streaming_image_hash_matches_known_bytes_and_short_reads() {
 
 #[test]
 fn streaming_image_hash_keeps_exact_cap_and_one_byte_over_refusal() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!(
-            "image-cap-{}",
-            crate::python::event("command").unwrap()
-        ));
+    let path = std::env::temp_dir().join(format!(
+        "image-cap-{}",
+        crate::python::event("command").unwrap()
+    ));
     let file = File::create(&path).unwrap();
     file.set_len(IMAGE_CAP).unwrap();
     let mut image = File::open(&path).unwrap();
@@ -48,12 +46,10 @@ fn streaming_image_hash_keeps_exact_cap_and_one_byte_over_refusal() {
 
 #[test]
 fn streaming_image_hash_preserves_empty_digest_and_read_error() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!(
-            "image-empty-{}",
-            crate::python::event("command").unwrap()
-        ));
+    let path = std::env::temp_dir().join(format!(
+        "image-empty-{}",
+        crate::python::event("command").unwrap()
+    ));
     let mut write_only = File::create(&path).unwrap();
     assert_eq!(digest_image(&mut write_only), Err(Error("INTERPRETER_IO")));
     assert_eq!(

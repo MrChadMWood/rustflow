@@ -134,7 +134,7 @@ impl SdkPackage {
         }
         let description = json!({"format":1,"bundle_id":manifest["bundle_id"],"sha256":identity::blob_digest(&bytes),
             "size_bytes":bytes.len(),"loader_offset":loader_offset,"loader_bytes":LOADER.len(),"loader_digest":identity::blob_digest(LOADER.as_bytes()),"budget":limits,
-            "python_paths":crate::python_worker::location()?["paths"]});
+            "python_paths":crate::python_location::legacy()?["paths"]});
         Ok(Self {
             manifest,
             bytes,
@@ -150,6 +150,11 @@ impl SdkPackage {
     }
     pub fn description(&self) -> &Value {
         &self.description
+    }
+
+    pub(crate) fn with_python_paths(mut self, paths: Value) -> Self {
+        self.description["python_paths"] = paths;
+        self
     }
 
     #[cfg(target_os = "linux")]

@@ -236,18 +236,11 @@ pub fn gate_entry() -> Result<i32, Error> {
     } else {
         None
     };
-    let executable = match &interpreter_image {
-        Some(image) => format!("/proc/self/fd/{}", image.as_raw_fd()),
-        None => argv[0]
-            .as_str()
-            .ok_or(Error("INVALID_ARGV_REQUEST"))?
-            .to_owned(),
+    let argv0 = argv[0].as_str().ok_or(Error("INVALID_ARGV_REQUEST"))?;
+    let mut command = match &interpreter_image {
+        Some((image, location)) => location.command(image, argv0),
+        None => Command::new(argv0),
     };
-    let mut command = Command::new(executable);
-    if interpreter_image.is_some() {
-        use std::os::unix::process::CommandExt;
-        command.arg0(argv[0].as_str().ok_or(Error("INVALID_BOOTSTRAP"))?);
-    }
     for (index, arg) in argv.iter().enumerate().skip(1) {
         let argument = arg.as_str().ok_or(Error("INVALID_ARGV_REQUEST"))?;
         // The already validated native bootstrap digest selects immutable
@@ -698,6 +691,10 @@ impl GatedChild {
             config.clone(),
             deadline,
         ))
+    }
+
+    pub(crate) fn python_location(&self) -> Result<Value, Error> {
+        crate::python_location::Location::from_request(&self.request)?.hello()
     }
 
     /// Consumes the nonserializable permit. The request and process identity are

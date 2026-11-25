@@ -69,14 +69,49 @@ Executing a pinned interpreter descriptor without a qualified argv[0] produced
 the observed CPython diagnostic `Could not find platform dependent libraries
 <exec_prefix>`. The implementation now preserves descriptor-pinned execution but
 sets argv[0] to the observed canonical prepared interpreter path. Identical binary
-copies under unqualified prefixes reject; mutable project aliases cannot choose
-the bootstrap's library prefix. HELLO checks actual prefix/search-path values.
+copies under unqualified prefixes still reject. In the relocated candidate,
+the canonical path must be `<root>/bin/python3.13` on Linux x86-64 GNU. The root
+must contain only `bin` and `lib`; `bin` must contain only the reviewed image.
+`python-relocated-runtime.json` pins one exact `lib` tree, independently of
+where the copy is placed. Neither the project nor the selected interpreter can
+supply a replacement digest. The native constructor verifies it before
+admission; the native gate verifies it again before launching Python. Builder
+HELLO and the SDK receiver check the selected prefix/search paths, not paths
+proposed by the child. Launch still clears the environment and uses `-I -S`;
+the relocated lane also uses `-B` so it does not populate the verified tree.
+
+The relocated contract hashes a domain marker (`rustflow-python-runtime-lib-v1`
+plus NUL), then the sorted depth-first `lib` tree. Each entry has a one-byte
+kind (`D`/`F`), four-byte big-endian UTF-8 path length and root-relative path;
+files also have an eight-byte big-endian length and their bytes. Links and
+non-regular files are rejected, as are extras such as `python313.zip`, venv
+config, site packages and bytecode caches. The verifier caps work at 2,048
+entries, 96 MiB of file content, depth 12 from `lib` and 512 bytes per path.
 
 `python-bootstrap-location.json` and `python-builder-interpreter.json` record
-observations from the already prepared interpreter. They are host-local candidate
-inputs, not portable distribution contracts or a sealed stdlib-content claim.
-The environment remains unqualified for hostile same-user mutation and complete
-dependency-closure reuse. No interpreter installation occurs at launch.
+observations from the already prepared interpreter. The fixed-location lane
+retains its existing behavior; the relocated lane does not broaden that
+exception. Put the relocated copy outside project control and keep it stable
+for the invocation. The gate pins the executable descriptor, not the live
+filesystem or the host system loader/libraries. This is not a distribution
+contract, arbitrary-code sandbox or cacheable dependency-closure claim. The
+interpreter identity and `OPAQUE_NONCACHEABLE` environment semantics are
+unchanged. No installation occurs at launch.
+
+For a disposable relocated fixture, use the existing reviewed CPython 3.13.15
+installation as input. Copy only `bin/python3.13` and `lib` to a new root
+(including one with spaces). Omit `lib/pkgconfig`, `lib/libpython3.13.so` (the
+symlink), `lib/python3.13/site-packages` and all `__pycache__` directories.
+These are preparation rules for this particular input, not runtime exclusions.
+Set `RUSTFLOW_TEST_RELOCATED_PYTHON` to the copied image and run the focused
+tests with external `CARGO_HOME`, `CARGO_TARGET_DIR` and `TMPDIR`:
+
+```sh
+cargo test --locked --offline -p flow-runtime --lib python_worker::observation_tests -- --include-ignored --test-threads=1
+```
+
+The focused test temporarily mutates the disposable copy and checks that the
+gate will not exec it. Do not point it at a shared installation.
 
 ## Executed oracles
 

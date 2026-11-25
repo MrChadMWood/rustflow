@@ -15,12 +15,13 @@ pub mod provider_registry;
 pub mod python;
 #[cfg(target_os = "linux")]
 pub mod python_builder;
+mod python_location;
 #[cfg(target_os = "linux")]
 pub mod python_worker;
+pub mod saved_plan;
 pub mod sdk_bundle;
 pub mod secrets;
 pub mod source;
-pub mod saved_plan;
 mod source_handle;
 #[cfg(target_os = "linux")]
 pub mod supervisor;

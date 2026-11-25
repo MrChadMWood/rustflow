@@ -2,6 +2,7 @@
 //! admitted literal-task capability is driven by task_worker with a store permit.
 use crate::{
     ipc::{self, BoundReceiver, Budget},
+    python_location::{self, Location},
     supervisor::GatedChild,
 };
 use flow_model::{
@@ -49,37 +50,21 @@ pub(crate) struct ObservedInterpreter {
 }
 impl ObservedInterpreter {
     pub(crate) fn capture(interpreter: &Path) -> Result<Self, Error> {
-        let digest =
-            digest_image(&mut File::open(interpreter).map_err(|_| Error("INTERPRETER_IO"))?)?;
-        if location()?["interpreter_digest"] != digest {
+        let path = std::fs::canonicalize(interpreter).map_err(|_| Error("INTERPRETER_IO"))?;
+        let digest = digest_image(&mut python_location::open_regular(
+            &path,
+            Error("INTERPRETER_IO"),
+        )?)?;
+        if python_location::legacy()?["interpreter_digest"] != digest {
             return Err(Error("UNREVIEWED_INTERPRETER"));
         }
-        let path = qualified_interpreter(interpreter)?;
+        let location = Location::select(&path)?;
+        location.verify_import_tree()?;
         Ok(Self { path, digest })
     }
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
-}
-
-pub(crate) fn location() -> Result<Value, Error> {
-    serde_json::from_str(include_str!(
-        "../../../contracts/python-bootstrap-location.json"
-    ))
-    .map_err(|_| Error("INVALID_BOOTSTRAP"))
-}
-pub(crate) fn qualified_interpreter(path: &Path) -> Result<PathBuf, Error> {
-    let location = location()?;
-    let expected = PathBuf::from(
-        location["executable"]
-            .as_str()
-            .ok_or(Error("INVALID_BOOTSTRAP"))?,
-    );
-    let actual = std::fs::canonicalize(path).map_err(|_| Error("INTERPRETER_IO"))?;
-    if actual != expected {
-        return Err(Error("INTERPRETER_LOCATION_MISMATCH"));
-    }
-    Ok(expected)
 }
 
 pub(crate) fn digest_image(file: &mut File) -> Result<String, Error> {
@@ -279,11 +264,7 @@ pub(crate) fn validate_request(request: &Value, limits: Limits) -> Result<(), Er
     {
         return Err(Error("UNREVIEWED_INTERPRETER"));
     }
-    qualified_interpreter(Path::new(
-        request["argv"][0]
-            .as_str()
-            .ok_or(Error("INVALID_BOOTSTRAP"))?,
-    ))?;
+    Location::from_request(request)?;
     if !digest.starts_with("sha256:")
         || digest.len() != 71
         || !digest[7..]
@@ -320,16 +301,19 @@ pub(crate) fn validate_request(request: &Value, limits: Limits) -> Result<(), Er
 
 /// Return the same opened image whose digest was captured before admission.
 /// The native gate execs this file by descriptor, closing the pathname race.
-pub(crate) fn interpreter_image(request: &Value) -> Result<File, Error> {
-    let path = request["argv"][0]
-        .as_str()
-        .ok_or(Error("INVALID_BOOTSTRAP"))?;
-    let qualified = qualified_interpreter(Path::new(path))?;
-    checked_interpreter_file(&qualified, &request["bootstrap"]["interpreter_digest"])
+pub(crate) fn interpreter_image(request: &Value) -> Result<(File, Location), Error> {
+    let location = Location::from_request(request)?;
+    let expected = &request["bootstrap"]["interpreter_digest"];
+    if *expected != python_location::legacy()?["interpreter_digest"] {
+        return Err(Error("UNREVIEWED_INTERPRETER"));
+    }
+    let image = checked_interpreter_file(&location.executable, expected)?;
+    location.verify_import_tree()?;
+    Ok((image, location))
 }
 
 fn checked_interpreter_file(path: &Path, expected: &Value) -> Result<File, Error> {
-    let mut image = File::open(path).map_err(|_| Error("INTERPRETER_IO"))?;
+    let mut image = python_location::open_regular(path, Error("INTERPRETER_IO"))?;
     if *expected != digest_image(&mut image)? {
         return Err(Error("INTERPRETER_IDENTITY_MISMATCH"));
     }
