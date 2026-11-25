@@ -105,7 +105,9 @@ embedded historical source and wheel paths are evidence, not lookup paths.
 The tests do not discover, reconstruct or download the pair.
 
 The graph recorder's `--historical-replay --prepared-native --input-scopes`
-recipe uses the same two inputs and records their selected paths and digests.
+recipe runs the suite on private copies of the validated bytes and records the
+selected paths and validated digests. Changed or missing caller inputs at the
+final check leave a failed receipt and command logs, not a new fixture identity.
 Supplying the pair does not provision the recorder's other historical inputs
 or qualify the replay on a different runtime.
 

@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 from dependencies import ROOT,sha
-from native_extension_fixture import PROVENANCE_ENV, WHEEL_ENV, load_native_fixture
+from native_extension_fixture import WHEEL, load_native_fixture
 from project import compatibility_cases, historical_case, historical_selectors, local_path
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
@@ -23,6 +23,25 @@ from record_support import clean_git_tree, git_identity, run_command, suite_pass
 
 WORKFLOW_REUSE_UNAVAILABLE_ORACLE = 'test_native_preparation_refusal_terminalizes_only_unstarted_source_and_preserves_use'
 UNAVAILABLE_ORACLE_ERROR = 'UNAVAILABLE_REQUIRED_NATIVE_GROUP_ORACLE:'
+
+PREPARED_NATIVE_REQUIRED_CASES = frozenset({
+    'test_native_extension_runs_from_retained_bytes_without_ambient_package_then_inspects',
+    'test_clean_offline_install_and_relocated_interpreter_source_ignore_ambient_hooks',
+    'test_native_initialization_waits_for_permission_and_normal_exit_reclaims_backing',
+    'test_denied_trust_and_owner_death_before_permission_never_map_native_image',
+    'test_owner_death_after_native_load_reclaims_backing_without_fabricated_completion',
+    'test_native_descriptor_exact_and_one_short_are_not_an_extra_allowance',
+    'test_failed_dynamic_load_reuses_one_sealed_backing_and_refuses_replacement',
+    'test_manifest_elf_runtime_table_and_v1_compatibility_controls',
+    'test_required_native_semantics_preserve_matched_readers_and_refuse_crossed_stores',
+    'test_native_flag_is_explicit_and_existing_hard_source_cap_still_refuses',
+    'test_native_dependency_yaml_preparation_uses_the_same_native_worker',
+    'test_retained_second_module_and_hashed_dependency_execute_then_passive_replay',
+    'test_established_prepared_library_uses_same_native_path',
+    'test_public_builder_and_fresh_task_use_complete_installed_sdk_and_replay_bound_package',
+    'test_source_waits_for_both_native_permission_and_compile_grant',
+    'test_isolated_interpreter_skips_real_startup_hooks',
+})
 
 NAMED_OUTPUT_CASES = frozenset({
     'test_named_scalar_port_binds_and_commits_selected_name_end_to_end',
@@ -1017,9 +1036,10 @@ def main():
                               if args.workflow_reuse and not args.historical_replay else [],
                               product_qualification='NOT_RUN'), indent=2))
         return 0
+    native_inputs = ()
     if args.prepared_native:
         try:
-            native_wheel, native_provenance, _ = load_native_fixture(os.environ)
+            native_inputs, _ = load_native_fixture(os.environ)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     identity=git_identity(ROOT);source=source_snapshot()
@@ -1037,6 +1057,15 @@ def main():
             errors.append('CONFORMANCE_PRODUCT_CHANGED_FROM_ACCEPTED_BASELINE')
     with tempfile.TemporaryDirectory(prefix='graph-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);build_root=ROOT/'target' if selected_mode=='developer' else temporary/'build';env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],CARGO_HOME=str(ROOT/'.cargo-home'),CARGO_TARGET_DIR=str(build_root),CARGO_INCREMENTAL='1' if selected_mode=='developer' else '0',TMPDIR=str(temporary))
+        native_env = {}
+        if native_inputs:
+            fixture_dir = temporary / 'native-fixture'
+            fixture_dir.mkdir(mode=0o700)
+            for item, name in zip(native_inputs, (WHEEL, 'provenance.json'), strict=True):
+                path = fixture_dir / name
+                with path.open('xb') as stream:
+                    stream.write(item.data)
+                native_env[item.variable] = str(path)
         # Ignored owned scratch retains completed evidence if an outer process
         # kills this recorder. It must not recursively enter the source closure.
         (temporary/'initial-source-manifest.json').write_text(json.dumps(source,indent=2)+'\n')
@@ -1066,8 +1095,7 @@ def main():
                 if 'test_required_window_execution.py' in command:run_env['RUSTFLOW_REQUIRED_WINDOW_EVIDENCE']=str(packet)
                 if 'test_future_calendars.py' in command:run_env['RUSTFLOW_FUTURE_CALENDAR_EVIDENCE']=str(packet)
                 if 'test_prepared_native.py' in command:
-                    run_env.update({WHEEL_ENV: str(native_wheel), PROVENANCE_ENV: str(native_provenance),
-                                    'RUSTFLOW_PREPARED_NATIVE_EVIDENCE': str(packet)})
+                    run_env.update(native_env, RUSTFLOW_PREPARED_NATIVE_EVIDENCE=str(packet))
                 if 'test_environment_store.py' in command:run_env['RUSTFLOW_ENVIRONMENT_EVIDENCE']=str(packet)
                 if 'test_storage_populated_history.py' in command:run_env['RUSTFLOW_POPULATED_STORAGE_EVIDENCE']=str(packet)
                 if 'test_asset_registry.py' in command:run_env['RUSTFLOW_ASSET_EVIDENCE']=str(packet)
@@ -1292,14 +1320,22 @@ def main():
             artifacts.append(dict(prior,name='previous-flow-release'))
             required_artifacts.add('previous-flow-release')
         errors += required_binary_errors(required_artifacts, artifacts)
-        final_identity=git_identity(ROOT);final_source=source_snapshot()
+        final_identity = git_identity(ROOT)
+        try:
+            final_source = source_snapshot()
+        except (OSError, ValueError) as failure:
+            # Explicit inputs can also be in the checkout's source inventory.
+            if not native_inputs:
+                raise
+            final_source = None
+            errors.append('FINAL_SOURCE_SNAPSHOT_FAILED:' + str(failure))
         if not inventory.is_file() or sha(inventory)!=inventory_sha256:errors.append('INVENTORY_INPUT_CHANGED')
         source_drift = None
-        if args.input_scopes:
+        if args.input_scopes and final_source is not None:
             source_drift, drift_errors = graph_input_drift(source, final_source, identity, final_identity,
                                                           qualification=selected_mode=='qualification')
             errors.extend(drift_errors)
-        else:
+        elif not args.input_scopes:
             if final_source!=source or final_identity['revision']!=revision:errors.append('SOURCE_CHANGED')
             if final_identity['index_sha256']!=index:errors.append('INDEX_CHANGED')
         final_status=git('status','--porcelain','--untracked-files=all')
@@ -1324,22 +1360,7 @@ def main():
                       'test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions',
                       'test_present_null_empty_and_all_sibling_outputs_are_reused_together'}
         if args.prepared_native:
-            required={'test_native_extension_runs_from_retained_bytes_without_ambient_package_then_inspects',
-                      'test_clean_offline_install_and_relocated_interpreter_source_ignore_ambient_hooks',
-                      'test_native_initialization_waits_for_permission_and_normal_exit_reclaims_backing',
-                      'test_denied_trust_and_owner_death_before_permission_never_map_native_image',
-                      'test_owner_death_after_native_load_reclaims_backing_without_fabricated_completion',
-                      'test_native_descriptor_exact_and_one_short_are_not_an_extra_allowance',
-                      'test_failed_dynamic_load_reuses_one_sealed_backing_and_refuses_replacement',
-                      'test_manifest_elf_runtime_table_and_v1_compatibility_controls',
-                      'test_required_native_semantics_preserve_matched_readers_and_refuse_crossed_stores',
-                      'test_native_flag_is_explicit_and_existing_hard_source_cap_still_refuses',
-                      'test_native_dependency_yaml_preparation_uses_the_same_native_worker',
-                      'test_retained_second_module_and_hashed_dependency_execute_then_passive_replay',
-                      'test_established_prepared_library_uses_same_native_path',
-                      'test_public_builder_and_fresh_task_use_complete_installed_sdk_and_replay_bound_package',
-                      'test_source_waits_for_both_native_permission_and_compile_grant',
-                      'test_isolated_interpreter_skips_real_startup_hooks'}
+            required = set(PREPARED_NATIVE_REQUIRED_CASES)
         if args.verification_cost:
             required = {'test_identical_interpreter_bytes_under_an_unqualified_prefix_reject',
                         'test_task_context_rejects_stale_owner_and_unreviewed_interpreter',
@@ -1791,6 +1812,7 @@ def main():
             path=out/f'{number:02d}-{stream}.log';path.write_text(row[stream]);ref=dict(path=path.name,sha256=sha(path),size_bytes=path.stat().st_size);raw.append(ref);row[stream]=ref
     (out/'source-manifest.json').write_text(json.dumps(source,indent=2)+'\n');(out/'observations.json').write_text(json.dumps(rows,indent=2)+'\n')
     manifests=[dict(path=name,sha256=sha(out/name),size_bytes=(out/name).stat().st_size) for name in ('source-manifest.json','observations.json')]
+    errors.extend(error for item in native_inputs if (error := item.drift_error()))
     passed=not errors and all(row['exit_code']==0 for row in rows)
     receipt=dict(task_id='LF-T011',scope='DIRTY_SOURCE_NATIVE_GRAPH_PROGRESS',checks_passed=passed,slice_complete=False,whole_Q07_qualified=False,executed_at=datetime.now(timezone.utc).isoformat(),source_revision=revision,source_sha256=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),source_files=len(source),index_sha256=index,toolchain=toolchain,python=sys.version,platform=platform.platform(),raw=raw,binaries=artifacts,authoring_source_bytes=(ROOT/'python/flow_sdk/authoring.py').stat().st_size,sdk_transport='SEALED_BUNDLE_V1',unchanged_control_frame_ceiling=16384,errors=errors,focused=args.focused,limitations=['Implementing-agent self-review only','One exploratory profile; full familiar graph/output/branch/provenance/parity/registry and release remain open'])
     receipt.update(manifests=manifests,provenance=args.provenance,diagnostics=args.diagnostics,cycles=args.cycles,contracts=args.contracts,sequences=args.sequences,optional_outputs=args.optional_outputs,named_outputs=args.named_outputs,sdk_bundle=args.sdk_bundle,output_sets=args.output_sets)
@@ -2027,8 +2049,7 @@ def main():
             'rf-a02-capacity-v2 compares 16 finite public configurations plus fixed-input work and a local parser boundary, not general usable capacity/profile/performance qualification']
     if args.prepared_native:
         receipt.update(prepared_native=True,scope='RF_A06_PREPARED_NATIVE_DEVELOPMENT_CANDIDATE',
-            native_fixture=[dict(path=str(path),sha256=sha(path),size_bytes=path.stat().st_size)
-                            for path in (native_wheel, native_provenance)],
+            native_fixture=[item.receipt_record() for item in native_inputs],
             limitations=['Prepared Linux/x86-64 4KiB-page CPython dependency-module subset; source/member/default ceilings unchanged, explicit candidate source profile recorded by native suite',
                          'Native controller admits metadata/count/digests/descriptors; post-permission Python checks runtime ELF mappings and standard loading, not arbitrary native-code safety',
                          'Local derivative wheel from RECORD-verified third-party bytes is not the upstream ZIP, production dependency pin or distribution clearance',

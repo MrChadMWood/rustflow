@@ -1,11 +1,19 @@
 """Recorder admission controls, not native product qualification."""
 
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import native_extension_fixture as native_fixture
+import record_graph_progress as recorder
 from record_graph_progress import (
     NAMED_OUTPUT_CASES,
     missing_named_cases,
@@ -38,6 +46,158 @@ from record_graph_progress import (
 
 
 class GraphRecorder(unittest.TestCase):
+    def _native_fixture_receipt(self, directory, change):
+        root = directory / "source"
+        wheel = directory / native_fixture.WHEEL
+        provenance = root / "historical-provenance.json"
+        previous = root / "qualification/progress/LF-T011/rf-a02-final-v2/receipt.json"
+        previous.parent.mkdir(parents=True)
+        previous.write_text('{"binaries":[{"name":"flow-release"}]}')
+        prior_inventory = root / "inventory.json"
+        prior_inventory.write_text("{}")
+        authoring = root / "python/flow_sdk/authoring.py"
+        authoring.parent.mkdir(parents=True)
+        authoring.touch()
+        wheel_data = b"synthetic wheel bytes for the recorder control"
+        wheel_digest = hashlib.sha256(wheel_data).hexdigest()
+        provenance_data = json.dumps(
+            dict(
+                classification=native_fixture.CLASSIFICATION,
+                original_record_sha256=native_fixture.RECORD_DIGEST,
+                wheel_sha256=wheel_digest,
+            )
+        ).encode()
+        wheel.write_bytes(wheel_data)
+        provenance.write_bytes(provenance_data)
+        inputs = (
+            (native_fixture.WHEEL_ENV, wheel, wheel_data),
+            (native_fixture.PROVENANCE_ENV, provenance, provenance_data),
+        )
+        out = "qualification/progress/LF-T011/recorder-control"
+        argv = [
+            "record_graph_progress.py",
+            "--prepared-native",
+            "--historical-replay",
+            "--input-scopes",
+            "--out",
+            out,
+            "--inventory",
+            str(prior_inventory),
+        ]
+
+        def command(args, *, env, **_):
+            # Change caller inputs after preflight but before the child consumes them.
+            if "tools/dependencies.py" in args:
+                if change == "changed":
+                    wheel.write_bytes(b"x" * len(wheel_data))
+                elif change == "missing":
+                    provenance.unlink()
+            if "test_prepared_native.py" in args and "-p" in args:
+                for variable, original, data in inputs:
+                    staged = Path(env[variable])
+                    self.assertNotEqual(staged, original)
+                    self.assertTrue(staged.is_relative_to(root / "target"))
+                    self.assertEqual(staged.read_bytes(), data)
+                self.assertEqual(Path(env[native_fixture.WHEEL_ENV]).name, wheel.name)
+                Path(env["RUSTFLOW_PREPARED_NATIVE_EVIDENCE"]).write_text(
+                    json.dumps(
+                        {
+                            "observations": [
+                                {"case": name}
+                                for name in sorted(
+                                    recorder.PREPARED_NATIVE_REQUIRED_CASES
+                                )
+                            ]
+                        }
+                    )
+                )
+            return dict(
+                argv=args,
+                stdout="test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n",
+                stderr="completed command stderr\n",
+                exit_code=0,
+            )
+
+        # Substitute command execution and unrelated historical binaries, not the
+        # recorder's fixture loader, input-scope capture, verdict, or receipt writer.
+        capture = recorder.capture_scopes
+        with (
+            patch.object(recorder, "ROOT", root),
+            patch.object(recorder, "git", return_value=""),
+            patch.object(
+                recorder,
+                "git_identity",
+                return_value=dict(revision="control", index_sha256="control"),
+            ),
+            patch.object(
+                recorder,
+                "capture_scopes",
+                side_effect=lambda path: capture(path, [provenance.name]),
+            ),
+            patch.object(recorder, "required_binary_errors", return_value=[]),
+            patch.object(recorder, "run_command", side_effect=command),
+            patch.object(
+                recorder.subprocess, "check_output", return_value="synthetic toolchain"
+            ),
+            patch.object(native_fixture, "DIGEST", wheel_digest),
+            patch.object(
+                native_fixture,
+                "PROVENANCE_DIGEST",
+                hashlib.sha256(provenance_data).hexdigest(),
+            ),
+            patch.object(sys, "argv", argv),
+            patch.dict(os.environ, {key: str(path) for key, path, _ in inputs}),
+            redirect_stdout(io.StringIO()),
+        ):
+            status = recorder.main()
+
+        packet = root / out
+        receipt = json.loads((packet / "receipt.json").read_text())
+        expected_errors = {
+            "unchanged": [],
+            "changed": [f"EXPLICIT_INPUT_CHANGED:{native_fixture.WHEEL_ENV}"],
+            "missing": [
+                f"FINAL_SOURCE_SNAPSHOT_FAILED:MISSING_INPUT:{provenance.name}",
+                f"EXPLICIT_INPUT_MISSING:{native_fixture.PROVENANCE_ENV}",
+            ],
+        }
+        self.assertEqual(status, int(change != "unchanged"))
+        self.assertEqual(receipt["checks_passed"], change == "unchanged")
+        self.assertEqual(receipt["errors"], expected_errors[change])
+        self.assertEqual(
+            receipt["native_fixture"],
+            [
+                dict(
+                    path=str(path),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    size_bytes=len(data),
+                )
+                for _, path, data in inputs
+            ],
+        )
+        rows = json.loads((packet / "observations.json").read_text())
+        row = next(
+            row
+            for row in rows
+            if "test_prepared_native.py" in row["argv"] and "-p" in row["argv"]
+        )
+        for stream, expected in [
+            ("stdout", "test result: ok."),
+            ("stderr", "completed command stderr"),
+        ]:
+            data = (packet / row[stream]["path"]).read_bytes()
+            self.assertTrue(data.decode().startswith(expected))
+            self.assertEqual(row[stream]["sha256"], hashlib.sha256(data).hexdigest())
+        return packet
+
+    def test_prepared_native_receipt_keeps_validated_inputs_and_completed_logs(self):
+        for change in ("unchanged", "changed", "missing"):
+            with (
+                self.subTest(change=change),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                self._native_fixture_receipt(Path(directory), change)
+
     def test_socket_path_preflight_counts_encoded_bytes_and_trailing_nul(self):
         suffix = '/target/source-cli-xxxxxxxx/credential.sock'
         exact = Path('/' + 'a' * (107 - 1 - len(suffix)))

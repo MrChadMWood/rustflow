@@ -23,7 +23,8 @@ ROOT = prepared.fixture.fixtures.ROOT
 class PreparedNative(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.native_wheel, _, cls.provenance = load_native_fixture(os.environ)
+        (wheel, _), cls.provenance = load_native_fixture(os.environ)
+        cls.native_wheel = wheel.path
         prepared.PreparedProjects.setUpClass.__func__(cls)
         installer = Path(shutil.which("uv"))
         version = subprocess.run(
