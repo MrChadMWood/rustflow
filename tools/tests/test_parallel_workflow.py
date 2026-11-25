@@ -11,7 +11,7 @@ import sys
 import time
 import unittest
 
-import test_source_cli as fixture
+from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from test_environment_store import content_id
 from store_fixtures import database
 
@@ -19,7 +19,7 @@ from store_fixtures import database
 class ParallelWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixture.SourceCli.setUpClass.__func__(cls)
+        build_journey_cli(cls)
         result = subprocess.run(
             [
                 "cargo",
@@ -36,8 +36,8 @@ class ParallelWorkflow(unittest.TestCase):
                 "--example",
                 "python_workflow",
             ],
-            cwd=fixture.ROOT,
-            env=dict(os.environ, CARGO_HOME=str(fixture.ROOT / ".cargo-home")),
+            cwd=ROOT,
+            env=dict(os.environ, CARGO_HOME=str(ROOT / ".cargo-home")),
             capture_output=True,
             text=True,
         )
@@ -46,9 +46,9 @@ class ParallelWorkflow(unittest.TestCase):
         cls.flow = cls.flow.parent.parent / "release/flow"
         cls.admission_driver = cls.flow.parent / 'examples/python_workflow'
 
-    setUp = fixture.SourceCli.setUp
-    argv = fixture.SourceCli.argv
-    call = fixture.SourceCli.call
+    setUp = setup_workspace
+    argv = source_argv
+    call = call_source
 
     def tearDown(self):
         self.observations.append(dict(case=self.id(), scope='BOUNDED_PARALLEL_EXECUTION'))
@@ -58,14 +58,14 @@ class ParallelWorkflow(unittest.TestCase):
         destination = os.environ.get('RUSTFLOW_PARALLEL_EVIDENCE')
         if destination:
             path = Path(destination)
-            if not path.resolve().is_relative_to(fixture.ROOT / 'target'):
+            if not path.resolve().is_relative_to(ROOT / 'target'):
                 raise AssertionError('Evidence path')
             with path.open('x') as stream:
                 json.dump(dict(scope='BOUNDED_PARALLEL_EXECUTION', observations=cls.observations), stream, indent=2)
                 stream.write('\n')
 
     def select_profile(self, workers, cpu, suffix=""):
-        profile = json.loads(fixture.PROFILE.read_bytes())
+        profile = json.loads(PROFILE.read_bytes())
         del profile["profile_id"]
         profile["limits"]["worker_count"] = str(workers)
         profile["limits"]["cpu_units"] = str(cpu)

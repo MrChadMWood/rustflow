@@ -5,22 +5,22 @@ from pathlib import Path
 import unittest
 import subprocess
 import sys
-import test_source_cli as fixtures
+from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 
 class LayeredConfigWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixtures.SourceCli.setUpClass.__func__(cls)
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','trusted_builder','-p','flow-store','--example','execution_policy'],cwd=fixtures.ROOT,
-            env=dict(os.environ,CARGO_HOME=str(fixtures.ROOT/'.cargo-home')),capture_output=True,text=True)
+        build_journey_cli(cls)
+        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','trusted_builder','-p','flow-store','--example','execution_policy'],cwd=ROOT,
+            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
         if built.returncode:raise AssertionError(built.stderr)
-        target=fixtures.ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples'
+        target=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples'
         cls.builder_driver=target/'trusted_builder';cls.policy_driver=target/'execution_policy'
-    setUp=fixtures.SourceCli.setUp
-    argv=fixtures.SourceCli.argv
-    call=fixtures.SourceCli.call
+    setUp=setup_workspace
+    argv=source_argv
+    call=call_source
 
     def request(self):
         layers=[]
@@ -61,10 +61,10 @@ with DAG('configured') as workflow:
 
     def proposal_control(self,mode):
         input_path=self.root/'input.json'
-        description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(fixtures.PROFILE),'command:r128:'+'0'*32,str(input_path)],capture_output=True,text=True,timeout=10)
+        description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(PROFILE),'command:r128:'+'0'*32,str(input_path)],capture_output=True,text=True,timeout=10)
         self.assertEqual(description.returncode,0,description.stderr)
         input_path.write_text(json.dumps(dict(interpreter=sys.executable,source_path=str(self.source),cwd=str(self.root),capture_policy_id=json.loads(description.stdout)['record_id'])))
-        argv=[str(self.builder_driver),mode,str(self.workspace),str(fixtures.PROFILE),str(input_path),'--trust-project']
+        argv=[str(self.builder_driver),mode,str(self.workspace),str(PROFILE),str(input_path),'--trust-project']
         result=subprocess.run(argv,capture_output=True,text=True,timeout=15)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result
@@ -74,7 +74,7 @@ with DAG('configured') as workflow:
         destination=os.environ.get('RUSTFLOW_LAYERED_CONFIG_EVIDENCE')
         if destination:
             path=Path(destination)
-            if not path.resolve().is_relative_to(fixtures.ROOT/'target'):raise AssertionError('Evidence path')
+            if not path.resolve().is_relative_to(ROOT/'target'):raise AssertionError('Evidence path')
             with path.open('x') as stream:json.dump({'scope':'LAYERED_CONFIG_WORKER_CANDIDATE','observations':cls.observations},stream,indent=2);stream.write('\n')
 
     def test_six_layer_effective_configuration_reaches_real_worker_and_native_context(self):

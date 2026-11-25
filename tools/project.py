@@ -65,6 +65,11 @@ def tool_import_paths(root: Path):
 
 
 class OwnedTestLoader(unittest.TestLoader):
+    def getTestCaseNames(self, testCaseClass):
+        # Reusing fixture methods does not opt a subclass into its parent's tests.
+        return [name for name in super().getTestCaseNames(testCaseClass)
+                if name in vars(testCaseClass)]
+
     def loadTestsFromModule(self, module, *, pattern=None):
         # Test modules sometimes import another test class to borrow a fixture.
         # That import is not an instruction to execute its complete suite twice.
@@ -124,14 +129,26 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
     if not compatibility and set(names).intersection(compatibility_names):
         raise ValueError('Historical reader cases require --compatibility')
     scope = 'EXPLICIT_COMPATIBILITY_CASES' if compatibility else 'EXPLICIT_CURRENT_CASES'
-    if list_only:
+    if compatibility and list_only:
         print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
         return 0
     with tool_import_paths(root):
         loader = unittest.TestLoader()
         selected = [loader.loadTestsFromName(name) for name in names]
-        if loader.errors or any(s.countTestCases() != 1 for s in selected):
+        if loader.errors or any([test.id() for test in iter_tests(suite)] != [name]
+                                for name, suite in zip(names, selected)):
             raise ValueError('Selected test lookup failed: ' + '\n'.join(loader.errors))
+        if not compatibility:
+            # Legacy explicit inherited selectors still work, except when they
+            # would bypass the separate compatibility selection.
+            for test in iter_tests(unittest.TestSuite(selected)):
+                method = test.id().rsplit('.', 1)[1]
+                owner = next(cls for cls in type(test).__mro__ if method in vars(cls))
+                if f'{owner.__module__}.{owner.__qualname__}.{method}' in compatibility_names:
+                    raise ValueError('Historical reader cases require --compatibility')
+        if list_only:
+            print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
+            return 0
         print(json.dumps({'scope': scope, 'cases': names}, indent=2), flush=True)
         return run_suite(unittest.TestSuite(selected), scope)
 

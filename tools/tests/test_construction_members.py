@@ -8,22 +8,22 @@ import shutil
 import subprocess
 import unittest
 
-import test_source_cli as existing
+from source_journey import PROFILE, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConstructionMembers(unittest.TestCase):
-    argv = existing.SourceCli.argv
-    call = existing.SourceCli.call
+    argv = source_argv
+    call = call_source
 
     @classmethod
     def setUpClass(cls):
-        existing.SourceCli.setUpClass.__func__(cls)
+        build_journey_cli(cls)
 
     def setUp(self):
-        existing.SourceCli.setUp(self)
+        setup_workspace(self)
 
     def compile_count(self, count):
         self.source.write_text(
@@ -168,7 +168,7 @@ class ConstructionMembers(unittest.TestCase):
             "--workspace",
             str(self.workspace),
             "--profile",
-            str(existing.PROFILE),
+            str(PROFILE),
             "--candidate-profile",
             "--intent",
             "command:r128:" + "a" * 32,

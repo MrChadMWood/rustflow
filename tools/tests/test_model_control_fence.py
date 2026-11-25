@@ -8,8 +8,8 @@ import subprocess
 import unittest
 
 import test_declared_expansion as declared
-import test_source_cli as source_cli
-import test_trusted_builder as builder
+from source_journey import source_argv
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,7 +108,7 @@ class NativeModelFence(declared.DeclaredExpansion):
 
     def construction_fence(self, dependent):
         self.source_for(2,dependent)
-        process, ready = builder.TrustedBuilder.paused(self,'before-construction-commit')
+        process, ready = TrustedBuilderFixture.paused(self,'before-construction-commit')
         self.assertEqual(ready['state'],'CONSTRUCTION_VALIDATED')
         self.case_records.append(dict(route='NATIVE_MODEL_VALIDATED_BEFORE_COMMIT',ready=ready))
         model = self.checked_model()
@@ -139,7 +139,7 @@ class NativeModelFence(declared.DeclaredExpansion):
     def test_public_source_compile_reaches_store_fence_with_portable_model_positive(self):
         self.source_for(2,True)
         before=semantic_image(self.workspace)
-        argv=source_cli.SourceCli.argv(self,operation='compile',intent='command:r128:'+'e'*32)
+        argv=source_argv(self,operation='compile',intent='command:r128:'+'e'*32)
         result=subprocess.run(argv,capture_output=True,text=True,timeout=25)
         self.case_records.append(dict(route='PUBLIC_SOURCE_COMPILE',argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,3,result.stdout+result.stderr)

@@ -12,27 +12,28 @@ import signal
 import time
 import threading
 import unittest
-import test_source_cli as fixtures
+import source_journey as fixtures
+from source_journey import call_source, setup_workspace, source_argv
 import test_runtime_context_worker as contexts
 from store_fixtures import database
 
 
 class SecretWorker(unittest.TestCase):
     setUpClass=classmethod(contexts.RuntimeContextWorker.setUpClass.__func__)
-    call=fixtures.SourceCli.call
+    call=call_source
     compiled_task=contexts.RuntimeContextWorker.compiled_task
     task_context=contexts.RuntimeContextWorker.task_context
     runtime_task_pause=contexts.RuntimeContextWorker.runtime_task_pause
 
     def setUp(self):
-        fixtures.SourceCli.setUp(self)
+        setup_workspace(self)
         self.profile=fixtures.PROFILE
         self.secret='native-secret-'+secrets.token_hex(32)
         self.environment=dict(os.environ,RUSTFLOW_TEST_CREDENTIAL=self.secret)
         self.grants=[('credential','account-a','RUSTFLOW_TEST_CREDENTIAL')]
 
     def argv(self,operation='run',intent=None,trust=True,interpreter=None):
-        args=fixtures.SourceCli.argv(self,operation,intent,trust,interpreter)
+        args=source_argv(self,operation,intent,trust,interpreter)
         if operation=='run':
             for grant in self.grants:args+=['--secret-env',*grant]
             if getattr(self, 'task_logs', False):

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import test_collection_data as collection
 import test_python_file_workflow as files
+import trusted_builder_fixture
 from store_fixtures import database
 
 
@@ -61,7 +62,7 @@ class TerminalHandlers(files.FileWorkflow):
             profile_path.write_text(json.dumps(selected))
             # Both globals are consumed by inherited initialization/construction.
             # Install before workspace init, and restore after all test cleanup.
-            for module in (files.fixtures, files.fixtures.fixtures):
+            for module in (files.fixtures, trusted_builder_fixture):
                 replacement = patch.object(module, "PROFILE", profile_path)
                 replacement.start()
                 self.addCleanup(replacement.stop)

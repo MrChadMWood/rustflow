@@ -12,28 +12,15 @@ import shutil
 import time
 from pathlib import Path
 import unittest
-import test_python_workflow as fixtures
-import test_trusted_builder as selected
+import python_workflow_fixture as fixtures
+from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
-class FileWorkflow(unittest.TestCase):
-    setUpClass=classmethod(fixtures.PythonWorkflow.setUpClass.__func__)
-    setUp=fixtures.PythonWorkflow.setUp
-    builder_source=fixtures.PythonWorkflow.builder_source
-    authoring_source=fixtures.PythonWorkflow.authoring_source
-    argv=fixtures.PythonWorkflow.argv
-    call=fixtures.PythonWorkflow.call
-    run_workflow=fixtures.PythonWorkflow.run_workflow
-    paused=fixtures.PythonWorkflow.paused
-    task_context=selected.TrustedBuilder.task_context
-    runtime_task_pause=selected.TrustedBuilder.runtime_task_pause
-    offline_source=fixtures.PythonWorkflow.offline_source
-    isolate_network=fixtures.PythonWorkflow.isolate_network
-
+class FileWorkflow(PythonWorkflowFixture, unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         destination=os.environ.get('RUSTFLOW_FILE_DATA_EVIDENCE')
@@ -64,7 +51,7 @@ with DAG('file_data') as workflow:
     consume(produce())
 '''
         text=source if source is not None else self.chain_source
-        fixtures.PythonWorkflow.construct(self,source=transform(text) if transform is not None else text)
+        super().construct(source=transform(text) if transform is not None else text)
 
     def blob(self):
         with database(self.workspace/'metadata.sqlite') as connection:

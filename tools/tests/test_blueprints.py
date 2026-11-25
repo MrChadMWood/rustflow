@@ -16,6 +16,7 @@ from flow_sdk.authoring import AuthoringError
 from flow_sdk.blueprint import Registry
 from flow_sdk.prepare import prepare, prepare_yaml
 import test_source_cli as native
+from source_journey import build_journey_cli, call_source, source_argv
 from test_environment_store import content_id
 from store_fixtures import database
 
@@ -130,7 +131,7 @@ class RegistryControls(unittest.TestCase):
 class NativeBlueprints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        native.SourceCli.setUpClass.__func__(cls)
+        build_journey_cli(cls)
         built = subprocess.run(
             [
                 "cargo",
@@ -151,12 +152,12 @@ class NativeBlueprints(unittest.TestCase):
         cls.task_driver = cls.flow.parent / "examples" / "task_context"
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        args = native.SourceCli.argv(self, operation, intent, trust, interpreter)
+        args = source_argv(self, operation, intent, trust, interpreter)
         if operation != "inspect":
             args.append("--prepared-project")
         return args
 
-    call = native.SourceCli.call
+    call = call_source
     tearDownClass = classmethod(native.SourceCli.tearDownClass.__func__)
 
     def test_matched_legacy_reader_and_additive_blueprint_capability(self):
@@ -186,7 +187,7 @@ class NativeBlueprints(unittest.TestCase):
         self.source.write_text(
             "from flow_sdk import DAG, task\n@task\ndef value():\n    return 7\nwith DAG('legacy') as workflow:\n    value()\n"
         )
-        command = native.SourceCli.argv(self)
+        command = source_argv(self)
         command[0] = str(old_flow)
         executed = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)

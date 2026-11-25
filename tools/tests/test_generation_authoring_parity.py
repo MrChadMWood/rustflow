@@ -17,7 +17,7 @@ from flow_sdk.prepare import prepare, prepare_yaml
 import test_declared_expansion as declared
 import test_model_control_fence as fence
 import test_python_file_workflow as files
-import test_source_cli as source_cli
+from source_journey import source_argv
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,7 +118,7 @@ class GenerationAuthoringParity(unittest.TestCase):
         return report
 
     def compile_source(self):
-        argv = source_cli.SourceCli.argv(self, operation="compile") + ["--prepared-project"]
+        argv = source_argv(self, operation="compile") + ["--prepared-project"]
         result = subprocess.run(argv, capture_output=True, text=True, timeout=40)
         (self.root / "compile-result.json").write_text(json.dumps(dict(
             argv=argv, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr,

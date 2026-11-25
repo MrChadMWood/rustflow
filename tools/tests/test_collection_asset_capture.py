@@ -14,7 +14,7 @@ import unittest
 import test_asset_authoring as asset_authoring
 import test_asset_registry as registry
 import test_python_file_workflow as files
-import test_source_cli as source_cli
+from source_journey import source_argv
 from test_declared_expansion import DeclaredExpansion
 from store_fixtures import database
 
@@ -25,6 +25,12 @@ SOURCE_INTENT = "command:r128:" + "b" * 32
 class CollectionAssetCapture(DeclaredExpansion):
     capture = asset_authoring.AssetAuthoring.capture
     asset = registry.AssetRegistry.asset
+
+    def setUp(self):
+        selected = os.environ.get('RUSTFLOW_ASSET_PROFILE')
+        if selected is not None:
+            self.profile_path = Path(selected).resolve(strict=True)
+        super().setUp()
 
     @classmethod
     def setUpClass(cls):
@@ -47,7 +53,7 @@ class CollectionAssetCapture(DeclaredExpansion):
     def source_command(self, operation="run"):
         # Replay keeps the original interpreter argument: changing it would
         # correctly collide with the existing SOURCE intent before replay.
-        argv = source_cli.SourceCli.argv(self, operation=operation)
+        argv = source_argv(self, operation=operation)
         result = subprocess.run(
             argv, capture_output=True, text=True, timeout=30,
             env={"PATH": "/nonexistent", "HOME": str(self.root)}
@@ -204,12 +210,6 @@ class CollectionAssetCapture(DeclaredExpansion):
 
 
 def load_tests(loader, tests, pattern):
-    selected = os.environ.get("RUSTFLOW_ASSET_PROFILE")
-    if selected is not None:
-        import test_trusted_builder
-        profile = Path(selected).resolve(strict=True)
-        files.fixtures.PROFILE = profile
-        test_trusted_builder.PROFILE = profile
     return unittest.TestSuite(CollectionAssetCapture(name) for name in (
         "test_nonempty_source_free_declared_asset_capture",
         "test_empty_source_free_declared_asset_capture",

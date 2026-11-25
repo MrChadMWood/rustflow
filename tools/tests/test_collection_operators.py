@@ -9,6 +9,12 @@ from store_fixtures import database
 
 
 class OperatorJourney(DeclaredExpansion):
+    def setUp(self):
+        selected = os.environ.get('RUSTFLOW_OPERATOR_PROFILE')
+        if selected is not None:
+            self.profile_path = Path(selected).resolve(strict=True)
+        super().setUp()
+
     def test_presence_filter_keeps_present_null_and_drops_only_absent_slots(self):
         def transform(source):
             source = source.replace('DAG, task, TaskContext', 'DAG, task, TaskContext, ABSENT')
@@ -180,15 +186,6 @@ with DAG('operators') as workflow:
 
 
 def load_tests(loader, tests, pattern):
-    # Explicit test-profile configuration, not an efficiency claim or a change
-    # to either retained profile. Original 100k NONPASS evidence stays separate.
-    selected = os.environ.get('RUSTFLOW_OPERATOR_PROFILE')
-    if selected is not None:
-        import test_trusted_builder
-        import test_python_workflow
-        profile = Path(selected).resolve(strict=True)
-        test_trusted_builder.PROFILE = profile
-        test_python_workflow.PROFILE = profile
     return unittest.TestSuite(
         OperatorJourney(name) for name in sorted(OperatorJourney.__dict__)
         if name.startswith('test_')

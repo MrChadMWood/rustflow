@@ -17,6 +17,7 @@ from jsonschema import Draft202012Validator
 
 from store_fixtures import database
 import test_source_cli as source_cli
+from source_journey import setup_workspace, source_argv
 
 ROOT = source_cli.ROOT
 PROFILE = source_cli.PROFILE
@@ -40,7 +41,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         cls.flow = target / "flow"
         cls.driver = target / "examples/source_finalization"
 
-    setUp = source_cli.SourceCli.setUp
+    setUp = setup_workspace
 
     def test_closed_source_children_controller_loss_keeps_parent_recovery_required(self):
         self.check_pending_parent(kill=True)
@@ -316,7 +317,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                 admission = json.loads(row[0])
                                 self.assertEqual(admission['binding']['run_id'],receipt['run_id'])
                                 self.assertEqual(admission['command_id'],receipt['task_commands'][admission['binding']['task_path']])
-                        inspected = subprocess.run(source_cli.SourceCli.argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+                        inspected = subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
                         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
                         self.assertEqual(json.loads(inspected.stdout)['data'],result)
                     passed = True
@@ -459,7 +460,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             reopen.append(([str(self.driver),str(self.workspace),str(PROFILE),str(child_request),'recover-workflow'],'SOURCE_RECOVERY_REQUIRED'))
                             self.source.unlink()
                         else:
-                            reopen.append((source_cli.SourceCli.argv(self, 'run', intent=source_id),'SOURCE_RECOVERY_REQUIRED'))
+                            reopen.append((source_argv(self, 'run', intent=source_id),'SOURCE_RECOVERY_REQUIRED'))
                         for argv, expected_refusal in reopen:
                             refused = subprocess.run(argv, input='', capture_output=True, text=True, timeout=20)
                             observations.append(dict(argv=argv, exit_code=refused.returncode, stdout=refused.stdout, stderr=refused.stderr))
@@ -523,7 +524,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             replay = subprocess.run(recovery_argv, capture_output=True, text=True, timeout=20)
                             self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
                             self.assertEqual(json.loads(replay.stdout)['result'], result)
-                            inspected = subprocess.run(source_cli.SourceCli.argv(self, 'inspect', intent=source_id),
+                            inspected = subprocess.run(source_argv(self, 'inspect', intent=source_id),
                                                        env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
                             self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
                             self.assertEqual(json.loads(inspected.stdout)['data'], result)
@@ -656,7 +657,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
             after=self.catalog_for_successor(connection)
         marker='produce\n' if failed else 'produce\nconsume\n'
         self.assertEqual(self.marker.read_text(),marker)
-        inspected=subprocess.run(source_cli.SourceCli.argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+        inspected=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'],result)
         replay=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
@@ -722,14 +723,14 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     parent['recovery']=None
                 install(values)
                 before=image()
-                for argv in (source_cli.SourceCli.argv(self,'inspect',intent=command['command_id']),
+                for argv in (source_argv(self,'inspect',intent=command['command_id']),
                              [str(self.driver),str(self.workspace),str(PROFILE),str(request),'recover']):
                     refused=subprocess.run(argv,capture_output=True,text=True,timeout=20)
                     self.assertNotEqual(refused.returncode,0)
                     self.assertIn('CORRUPT_STORE',refused.stdout+refused.stderr)
                     self.assertEqual(image(),before)
                 install(copy.deepcopy(originals))
-                restored=subprocess.run(source_cli.SourceCli.argv(self,'inspect',intent=command['command_id']),capture_output=True,text=True,timeout=20)
+                restored=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),capture_output=True,text=True,timeout=20)
                 self.assertEqual(restored.returncode,0,restored.stdout+restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'],result)
 
@@ -817,7 +818,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     terminal['owner_generation'] = original['producer_owner_generation']
                 install(authority, terminal)
                 before = image()
-                inspected = subprocess.run(source_cli.SourceCli.argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
+                inspected = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
                 self.assertNotEqual(inspected.returncode, 0)
                 self.assertIn('CORRUPT_STORE', inspected.stdout + inspected.stderr)
                 self.assertEqual(image(), before)
@@ -826,7 +827,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 self.assertIn('CORRUPT_STORE', replay.stdout + replay.stderr)
                 self.assertEqual(image(), before)
                 install(original, copy.deepcopy(original_terminal))
-                restored = subprocess.run(source_cli.SourceCli.argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
+                restored = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
                 self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'], result)
 
@@ -1006,7 +1007,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     process.stdin.close()
                     process.stdout.close()
             inspected = subprocess.run(
-                source_cli.SourceCli.argv(self, "inspect", intent=source_id),
+                source_argv(self, "inspect", intent=source_id),
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
                 capture_output=True, text=True, timeout=20,
             )
@@ -1061,11 +1062,11 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     value['invocation_budget']['segment_deadline_lower_ms']=str(int(value['invocation_budget']['segment_deadline_lower_ms'])+1)
                 install(value)
                 before=image()
-                inspected=subprocess.run(source_cli.SourceCli.argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
+                inspected=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
                 self.assertNotEqual(inspected.returncode,0)
                 self.assertIn('CORRUPT_STORE',inspected.stdout+inspected.stderr)
                 self.assertEqual(image(),before)
                 install(original)
-                restored=subprocess.run(source_cli.SourceCli.argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
+                restored=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
                 self.assertEqual(restored.returncode,0,restored.stdout+restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'],result)

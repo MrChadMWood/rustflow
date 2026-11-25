@@ -11,6 +11,7 @@ import test_asset_authoring as prepared
 import test_http_version_driver as http
 import test_secret_worker as private
 import test_source_cli as fixture
+from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 ROOT = fixture.ROOT
@@ -18,15 +19,15 @@ MODULE = ROOT / "tests/fixtures/authoring/ordinary_external_operations.py"
 
 
 class OrdinaryExternalOperations(unittest.TestCase):
-    setUpClass = classmethod(fixture.SourceCli.setUpClass.__func__)
-    setUp = fixture.SourceCli.setUp
-    call = fixture.SourceCli.call
+    setUpClass = classmethod(build_journey_cli)
+    setUp = setup_workspace
+    call = call_source
     prepare = prepared.AssetAuthoring.prepare
     assert_not_persisted = private.SecretWorker.assert_not_persisted
     profile = fixture.PROFILE
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        argv = fixture.SourceCli.argv(self, operation, intent, trust, interpreter)
+        argv = source_argv(self, operation, intent, trust, interpreter)
         if operation != "inspect" and getattr(self, "prepared", False):
             argv.append("--prepared-project")
         if operation == "run" and getattr(self, "credentialed", False):

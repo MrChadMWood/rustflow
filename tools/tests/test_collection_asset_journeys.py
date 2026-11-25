@@ -28,6 +28,12 @@ class CollectionAssetJourneys(CollectionData):
     register = registry.AssetRegistry.register
     asset_definition = registry.AssetRegistry.asset_definition
 
+    def setUp(self):
+        selected = os.environ.get('RUSTFLOW_ASSET_PROFILE')
+        if selected is not None:
+            self.profile_path = Path(selected).resolve(strict=True)
+        super().setUp()
+
     @classmethod
     def setUpClass(cls):
         selected = os.environ.get("COLLECTION_PREPARED_BINARIES")
@@ -111,7 +117,6 @@ with DAG('collection_assets') as workflow:
         self.workflow_input.write_text(json.dumps(payload))
         self.enable_keyed_capabilities(family=True, control_join=True,
                                        collection_data=True, asset_collections=capability)
-        self.profile = files.fixtures.PROFILE
         self.next_intent = 51000
         self.scope = dict(name=["production"], account_scope="local", resource_scope="orders")
         schema = json.loads((files.ROOT / "schemas/records.schema.json").read_text())
@@ -320,12 +325,6 @@ with DAG('collection_assets') as workflow:
 
 
 def load_tests(loader, tests, pattern):
-    selected = os.environ.get("RUSTFLOW_ASSET_PROFILE")
-    if selected is not None:
-        import test_trusted_builder
-        profile = Path(selected).resolve(strict=True)
-        files.fixtures.PROFILE = profile
-        test_trusted_builder.PROFILE = profile
     return unittest.TestSuite(CollectionAssetJourneys(name) for name in sorted(
         CollectionAssetJourneys.__dict__) if name.startswith("test_"))
 

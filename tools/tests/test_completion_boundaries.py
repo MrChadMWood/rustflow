@@ -5,12 +5,13 @@ import unittest
 
 from store_fixtures import database
 import test_trusted_builder as builder
+from trusted_builder_fixture import TrustedBuilderFixture
 
 
 class CompletionBoundaries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        builder.TrustedBuilder.setUpClass()
+        TrustedBuilderFixture.setUpClass()
 
     @classmethod
     def tearDownClass(cls):

@@ -13,6 +13,7 @@ import hashlib
 import base64
 import test_runtime_context_worker as context_fixture
 import test_source_cli as source
+from source_journey import call_source, setup_workspace, source_argv
 import test_http_version_driver as http_fixture
 import test_secret_worker as secret_fixture
 from store_fixtures import database
@@ -20,7 +21,7 @@ from store_fixtures import database
 
 class CredentialDriverWorkflow(unittest.TestCase):
     setUpClass=classmethod(context_fixture.RuntimeContextWorker.setUpClass.__func__)
-    call=source.SourceCli.call
+    call=call_source
     task_context=context_fixture.RuntimeContextWorker.task_context
     assert_not_persisted=secret_fixture.SecretWorker.assert_not_persisted
 
@@ -35,7 +36,7 @@ class CredentialDriverWorkflow(unittest.TestCase):
                 stream.write('\n')
 
     def setUp(self):
-        source.SourceCli.setUp(self);http_fixture.HttpVersionDriver.setUp(self)
+        setup_workspace(self);http_fixture.HttpVersionDriver.setUp(self)
         self.profile=source.PROFILE
         self.secret=self.credential
         self.environment=dict(os.environ,RUSTFLOW_TEST_CREDENTIAL=self.credential)
@@ -45,7 +46,7 @@ class CredentialDriverWorkflow(unittest.TestCase):
         self.source.write_text('from pathlib import Path\nwith Path('+repr(str(self.marker))+').open("a") as trace:trace.write("import"+chr(10))\n'+template)
 
     def argv(self,operation='run',intent=None,trust=True,interpreter=None):
-        argv=source.SourceCli.argv(self,operation,intent,trust,interpreter)
+        argv=source_argv(self,operation,intent,trust,interpreter)
         if operation=='run':argv+=['--secret-env','credential','account-a','RUSTFLOW_TEST_CREDENTIAL']
         if operation == 'run' and getattr(self, 'trusted_results', False):
             argv.append('--trusted-python-results')

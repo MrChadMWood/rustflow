@@ -6,21 +6,21 @@ import unittest
 import hashlib
 import select
 from store_fixtures import database
-import test_trusted_builder as existing
+from trusted_builder_fixture import TrustedBuilderFixture
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
 class AuthoringProvenance(unittest.TestCase):
-    builder_source=existing.TrustedBuilder.builder_source
-    argv=existing.TrustedBuilder.argv
-    call=existing.TrustedBuilder.call
-    paused=existing.TrustedBuilder.paused
+    builder_source=TrustedBuilderFixture.builder_source
+    argv=TrustedBuilderFixture.argv
+    call=TrustedBuilderFixture.call
+    paused=TrustedBuilderFixture.paused
 
     @classmethod
-    def setUpClass(cls):existing.TrustedBuilder.setUpClass.__func__(cls)
+    def setUpClass(cls):TrustedBuilderFixture.setUpClass.__func__(cls)
 
-    def setUp(self):existing.TrustedBuilder.setUp(self)
+    def setUp(self):TrustedBuilderFixture.setUp(self)
 
     @classmethod
     def tearDownClass(cls):

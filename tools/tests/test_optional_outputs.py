@@ -5,24 +5,24 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-import test_trusted_builder as existing
+from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
 class OptionalOutputs(unittest.TestCase):
-    builder_source=existing.TrustedBuilder.builder_source
-    authoring_source=existing.TrustedBuilder.authoring_source
+    builder_source=TrustedBuilderFixture.builder_source
+    authoring_source=TrustedBuilderFixture.authoring_source
 
     @classmethod
     def setUpClass(cls):
-        existing.TrustedBuilder.setUpClass.__func__(cls)
+        TrustedBuilderFixture.setUpClass.__func__(cls)
         result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/flow'
 
-    def setUp(self):existing.TrustedBuilder.setUp(self)
+    def setUp(self):TrustedBuilderFixture.setUp(self)
 
     @classmethod
     def tearDownClass(cls):

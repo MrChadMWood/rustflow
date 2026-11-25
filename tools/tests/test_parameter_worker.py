@@ -3,22 +3,22 @@ import json
 import unittest
 import os
 from pathlib import Path
-import test_source_cli as fixtures
+from source_journey import ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
 
 class ParameterWorker(unittest.TestCase):
-    setUpClass=classmethod(fixtures.SourceCli.setUpClass.__func__)
-    setUp=fixtures.SourceCli.setUp
-    argv=fixtures.SourceCli.argv
-    call=fixtures.SourceCli.call
+    setUpClass=classmethod(build_journey_cli)
+    setUp=setup_workspace
+    argv=source_argv
+    call=call_source
 
     @classmethod
     def tearDownClass(cls):
         destination=os.environ.get('RUSTFLOW_PARAMETER_EVIDENCE')
         if destination:
             path=Path(destination)
-            if not path.resolve().is_relative_to(fixtures.ROOT/'target'):raise AssertionError('Evidence path')
+            if not path.resolve().is_relative_to(ROOT/'target'):raise AssertionError('Evidence path')
             with path.open('x') as stream:json.dump({'scope':'NATIVE_PARAMETER_WORKER','observations':cls.observations},stream,indent=2);stream.write('\n')
 
     def parameter_source(self,parameters,expression='value',argument="parameter('threshold')"):

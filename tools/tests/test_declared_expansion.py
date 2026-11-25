@@ -12,7 +12,7 @@ import time
 
 import test_collection_data as collection
 import test_python_file_workflow as files
-import test_source_cli as source_cli
+from source_journey import PROFILE, source_argv
 import test_asset_authoring as asset_authoring
 import test_source_finalization_repeat as source_recovery
 from store_fixtures import database
@@ -202,7 +202,7 @@ with DAG('declared') as workflow:
         self.assertEqual(hashlib.sha256(binary.read_bytes()).hexdigest(), receipt['binaries']['flow'])
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = list(connection.iterdump())
-        argv = source_cli.SourceCli.argv(self, operation='inspect')
+        argv = source_argv(self, operation='inspect')
         argv[0] = str(binary)
         refused = subprocess.run(argv, env={'PATH':'/nonexistent','HOME':str(self.root)},
             capture_output=True, text=True, timeout=20)
@@ -215,13 +215,13 @@ with DAG('declared') as workflow:
 
     def test_public_source_run_activates_declared_map_and_inspects_without_source(self):
         self.construct_declared(source_only=True)
-        result = subprocess.run(source_cli.SourceCli.argv(self), capture_output=True, text=True, timeout=30)
+        result = subprocess.run(source_argv(self), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         envelope = json.loads(result.stdout)
         self.assertEqual(envelope['outcomes']['execution'], 'SUCCEEDED')
         self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\nwork:two\ngather\n')
         self.source.unlink()
-        inspected = subprocess.run(source_cli.SourceCli.argv(self, operation='inspect'), env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
+        inspected = subprocess.run(source_argv(self, operation='inspect'), env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'], envelope['data'])
         self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\nwork:two\ngather\n')
@@ -244,7 +244,7 @@ with DAG('declared') as workflow:
                     overall_deadline_ms='30000', segment_deadline_ms='9000')))
         request = self.root / 'recovery-request.json'
         request.write_text(json.dumps(command))
-        argv = [str(driver), str(self.workspace), str(source_cli.PROFILE), str(request)]
+        argv = [str(driver), str(self.workspace), str(PROFILE), str(request)]
         stderr_path = self.root / 'declared-recovery.stderr'
         with stderr_path.open('w+') as stderr:
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
@@ -252,7 +252,7 @@ with DAG('declared') as workflow:
                 def receive():
                     deadline = time.monotonic() + 20
                     line = bytearray()
-                    maximum = int(json.loads(source_cli.PROFILE.read_text())['limits']['metadata_document_bytes']) + 4096
+                    maximum = int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes']) + 4096
                     while not line.endswith(b'\n'):
                         remaining = deadline - time.monotonic()
                         self.assertGreater(remaining, 0, 'partial recovery frame timeout')
@@ -333,7 +333,7 @@ with DAG('declared') as workflow:
             self.assertEqual(connection.execute("SELECT entity_id FROM facts WHERE kind='KEYED_DISCOVERY_PUBLISHED'").fetchone()[0], roles['templates']['work']['discovery_intent'])
             self.assertEqual(connection.execute("SELECT entity_id FROM facts WHERE kind='WORKFLOW_KEYED_EXPANSION_SEALED'").fetchone()[0], roles['seal_intent'])
         after = image()
-        inspected = subprocess.run(source_cli.SourceCli.argv(self, operation='inspect'),
+        inspected = subprocess.run(source_argv(self, operation='inspect'),
             env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'], result)
@@ -463,7 +463,7 @@ keyed_expansions:
         manifest.unlink()
         for path in modules:
             path.unlink()
-        argv = source_cli.SourceCli.argv(self) + ['--prepared-project']
+        argv = source_argv(self) + ['--prepared-project']
         result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         envelope = json.loads(result.stdout)
@@ -472,7 +472,7 @@ keyed_expansions:
         self.assertEqual(len(tasks['work']['children']), 2)
         self.assertEqual(tasks['gather']['outputs']['result']['result']['payload']['value'], {'tag':'list','items':[{'tag':'text','value':'one'},{'tag':'text','value':'two'}]})
         self.source.unlink()
-        inspected = subprocess.run(source_cli.SourceCli.argv(self, operation='inspect'), env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
+        inspected = subprocess.run(source_argv(self, operation='inspect'), env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'], envelope['data'])
         self.passed = True
