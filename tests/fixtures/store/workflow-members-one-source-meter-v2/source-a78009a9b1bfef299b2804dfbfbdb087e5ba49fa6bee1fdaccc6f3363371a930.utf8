@@ -1,0 +1,6 @@
+from pathlib import Path
+from flow_sdk import asset,AssetKey
+@asset(key=AssetKey("demo",["historic"]))
+def historic():
+    Path('/tmp/opencode/rustflow-fixtures/rs22/source-meter-v2/project/registered-targets/historic-executions').write_text("once")
+    return 41

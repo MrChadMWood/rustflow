@@ -445,6 +445,15 @@ must not overlap each other or write into the protected v2 or v3 trees, includin
 via symlink aliases. Generate alongside the maintained fixture, not over it.
 Top-level copying is specific to this scalar fixture, not a general backup tool.
 
+The current SOURCE declaration and registered-target pin controls instead read
+`tests/fixtures/store/workflow-members-one-source-meter-v2/`, a separate
+registered-target journey image on the original prepared-Python profile. The
+manifest pins the copied inputs. The image retains synthetic absolute paths;
+these Store controls do not need the recorded interpreter or project. V2 uses
+the newer native capability set and is not an older-reader fixture. The original
+SOURCE meter, including both SQLite sidecars, remains in private custody and
+Git history; the other meter families, including terminal v3, are unchanged.
+
 The original v2 terminal campaign established these controls in
 `workflow_terminal_verification_tests.rs`; the v3 controls derive their exact
 budgets and expected report from the selected image rather than pinning v2's
