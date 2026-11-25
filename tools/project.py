@@ -387,34 +387,48 @@ class OwnedTestLoader(unittest.TestLoader):
         return super().loadTestsFromModule(SimpleNamespace(**local), pattern=pattern)
 
 
-def test_ids(suite):
+def iter_tests(suite):
     for test in suite:
         if isinstance(test, unittest.TestSuite):
-            yield from test_ids(test)
+            yield from iter_tests(test)
         else:
-            yield test.id()
+            yield test
 
 
 def run_discovered_tools(root: Path, list_only: bool) -> int:
     with tool_import_paths(root):
-        loader = OwnedTestLoader()
-        suite = loader.discover(str(root / 'tools/tests'))
-        if loader.errors:
-            raise ValueError('Developer suite discovery failed:\n' + '\n'.join(loader.errors))
-        ids = list(test_ids(suite))
+        discovered = []
+        for directory in ('tools/tests', 'tests/fake_service'):
+            loader = OwnedTestLoader()
+            suite = loader.discover(str(root / directory))
+            if loader.errors:
+                raise ValueError('Developer suite discovery failed:\n' + '\n'.join(loader.errors))
+            discovered.extend(iter_tests(suite))
+        ids = [test.id() for test in discovered]
         if len(ids) != len(set(ids)):
             raise ValueError('Developer suite discovery returned duplicate test IDs')
-        scope = 'DEVELOPER_AND_NATIVE_BOUNDARY_TESTS'
+        compatibility = set(compatibility_cases(root))
+        if not compatibility <= set(ids):
+            raise ValueError('Compatibility selection no longer joins the discovered test methods')
+        selected = [test for test in discovered if test.id() not in compatibility]
+        scope = 'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS'
         if list_only:
-            print(json.dumps({'scope': scope, 'cases': ids, 'product_qualification': 'NOT_RUN'}, indent=2))
+            print(json.dumps({'scope': scope, 'cases': [test.id() for test in selected],
+                              'separate_compatibility_cases': sorted(compatibility),
+                              'product_qualification': 'NOT_RUN'}, indent=2))
             return 0
-        return run_suite(suite, scope)
+        print(json.dumps({'scope': scope, 'selected_count': len(selected),
+                          'separate_compatibility_cases': sorted(compatibility)}, indent=2), flush=True)
+        return run_suite(unittest.TestSuite(selected), scope)
+
+
+def compatibility_cases(root: Path) -> list[str]:
+    return (root / 'tests/fixtures/compatibility/cases.txt').read_text(encoding='utf-8').splitlines()
 
 
 def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool, list_only: bool) -> int:
     """Accept exact method names; never expand into implicit historical or duplicate cases."""
-    manifest = root / 'tests/fixtures/compatibility/cases.txt'
-    compatibility_names = manifest.read_text(encoding='utf-8').splitlines()
+    compatibility_names = compatibility_cases(root)
     names = compatibility_names if compatibility else (names or [])
     if (not names or len(names) != len(set(names)) or
             any(not re.fullmatch(r'test_\w+\.\w+\.test_\w+', name) for name in names)):
