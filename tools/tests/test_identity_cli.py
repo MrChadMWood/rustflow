@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Independent, frozen E0 implementation, not the SDK or a wrapper around Rust.
 _spec = importlib.util.spec_from_file_location(
-    'identity_reference', ROOT / 'docs/baseline/validation/reference_codec.py')
+    'identity_reference', Path(__file__).with_name('identity_reference.py'))
 assert hashlib.sha256(Path(_spec.origin).read_bytes()).hexdigest() == (
     'c8fc09f1e0cafbe24a11dddf7629d2c45c0ea2c527520e3c3b24e567c61e8351')
 reference = importlib.util.module_from_spec(_spec)
@@ -23,8 +23,18 @@ _spec.loader.exec_module(reference)
 class NativeIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if selected := os.environ.get('FLOW_BINARY'):
+            cls.binary = Path(selected).resolve(strict=True)
+            with cls.binary.open('rb') as stream:
+                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if actual != os.environ.get('FLOW_BINARY_SHA256'):
+                raise AssertionError('Explicit FLOW_BINARY must match FLOW_BINARY_SHA256')
+            return
+        environment = dict(os.environ)
+        if (ROOT / '.cargo-home').is_dir():
+            environment.setdefault('CARGO_HOME', str(ROOT / '.cargo-home'))
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli'],
-                                cwd=ROOT, env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')),
+                                cwd=ROOT, env=environment,
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError('Native inspector must build: ' + result.stderr)
@@ -53,7 +63,7 @@ class NativeIdentity(unittest.TestCase):
         return result
 
     def test_independent_golden_bytes(self):
-        vectors = json.loads((ROOT / 'docs/baseline/examples/identity-vectors.json').read_text())['vectors']
+        vectors = json.loads((ROOT / 'contracts/identity-vectors.json').read_text())['vectors']
         for vector in vectors:
             with self.subTest(vector=vector['name']):
                 self.assertEqual(reference.canonical(vector['input']).hex(), vector['canonical_utf8_hex'])
