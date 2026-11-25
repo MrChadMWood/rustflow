@@ -1,7 +1,18 @@
-# Current implementation status
+# Candidate support
 
-Read [todo.md](todo.md). It is the sole live status/next-action ledger and is explicitly agent-write-authorized.
+RustFlow is under development. A passing local journey is not a supported
+cross-platform release or approval for a default operational profile.
 
-For the current task contract, use `python3 -B tools/project.py task TASK_ID --tests`, replacing `TASK_ID` with the ID in that ledger. Start with [AGENTS.md](AGENTS.md) for instructions.
+| Route | Current scope |
+| --- | --- |
+| Native source build | Locked Rust workspace and declared native build dependencies. |
+| Native help, version, and passive inspection | Works without a Python or uv process on the prepared Linux candidate. |
+| Ordinary Python workflow | Explicit candidate profile, admitted interpreter, and explicit trust for the project. See the [quickstart](docs/runbooks/local-candidate-quickstart.md). |
+| Prepared Python dependencies | Explicit locally prepared closure. See [prepared Python projects](docs/formats/prepared-python-project-v1-candidate.md). Execution does not install dependencies. |
+| Local JSON checks and publication | Native checks and separately requested acceptance; see [the candidate guide](docs/runbooks/native-publication-candidate.md). It does not qualify external providers, shared authority, or all profiles. |
+| Installed SDK, broader platform qualification, general release | Not claimed by these candidate instructions. |
 
-`docs/baseline/STATUS_FINAL.md` records the frozen review's status, not subsequent implementation progress. This pointer avoids a second mutable status record that could become stale.
+Broader original obligations remain part of the [effective work and acceptance
+contracts](contracts/work-items-and-acceptance.md). Advanced runtime writer
+activation is not authorized by passive inspection or a candidate test. None of
+these routes grants distribution clearance for a packaged artifact.
