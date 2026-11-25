@@ -247,7 +247,7 @@ fn current_native_v1_and_v2_reports_share_binding_inventory_and_quota() {
     let scratch = Scratch::new("task-log-current");
     let path = scratch.path().join("workspace");
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/source-authorization-controls-v1");
+        .join("../../tests/fixtures/store/source-authorization-controls-v2");
     let manifest = copy_store_fixture(&input, &path);
     let run = &manifest["scenarios"]["run"];
     let source = run["source_command_id"].as_str().unwrap();

@@ -10,7 +10,7 @@ fn fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     )
     .unwrap();
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/source-authorization-controls-v1");
+        .join("../../tests/fixtures/store/source-authorization-controls-v2");
     let scratch = Scratch::new("authorization");
     let path = scratch.path().join("workspace");
     let manifest = copy_store_fixture(&input, &path);
