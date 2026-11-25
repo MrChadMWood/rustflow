@@ -400,6 +400,35 @@ fn selected_command_validation_rejects_duplicate_identifiers() {
     );
 }
 
+#[test]
+fn selected_command_errors_follow_count_then_selected_path_order() {
+    let parent = "command:r128:11111111111111111111111111111111";
+    let selected = BTreeSet::from(["a", "b"]);
+    let p = flow_model::profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    for (candidate, expected) in [
+        (object!({"a":"bad"}), "INVALID_WORKFLOW_SCOPE"),
+        (object!({"a":"bad","extra":null}), "INVALID_INTENT"),
+        (object!({"b":"bad","extra":null}), "INVALID_WORKFLOW_SCOPE"),
+        (object!({"a":parent,"b":"bad"}), "INVALID_WORKFLOW_SCOPE"),
+        (object!({"a":null,"b":"bad"}), "INVALID_WORKFLOW_SCOPE"),
+    ] {
+        let encoded = canonical(&candidate, &p).unwrap();
+        let raw = json::FieldRead::canonical(&encoded, p.limits).unwrap();
+        assert_eq!(
+            validate_selected_commands(candidate.as_object().unwrap(), &selected, parent),
+            Err(Error(expected))
+        );
+        assert_eq!(
+            validate_selected_commands_read(raw, &selected, parent),
+            Err(Error(expected))
+        );
+    }
+}
+
 // These controls use fresh private copies of a real generation-writer history.
 // The runner supplies the original profile unchanged; no positive SQL fixture
 // or production capability initializer is manufactured here.

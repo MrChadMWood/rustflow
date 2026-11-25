@@ -1239,18 +1239,13 @@ fn validate_selected_commands(
     if commands.len() != tasks.len() {
         return Err(Error("INVALID_WORKFLOW_SCOPE"));
     }
-    let mut ids = BTreeSet::new();
-    for path in tasks {
-        let id = commands
-            .get(*path)
+    validate_selected_ids(tasks, parent, |path| {
+        commands
+            .get(path)
             .and_then(Value::as_str)
-            .ok_or(Error("INVALID_WORKFLOW_SCOPE"))?;
-        valid_intent(id)?;
-        if id == parent || !ids.insert(id) {
-            return Err(Error("INVALID_WORKFLOW_SCOPE"));
-        }
-    }
-    Ok(())
+            .map(std::borrow::Cow::Borrowed)
+            .ok_or(Error("INVALID_WORKFLOW_SCOPE"))
+    })
 }
 
 fn validate_selected_commands_read(
@@ -1275,12 +1270,24 @@ fn validate_selected_commands_read(
         }
         Ok(())
     })?;
+    validate_selected_ids(tasks, parent, |path| {
+        selected
+            .get(path)
+            .ok_or(Error("INVALID_WORKFLOW_SCOPE"))?
+            .text(Error("INVALID_WORKFLOW_SCOPE"))
+    })
+}
+
+// Representation-specific count and indexing gates run first. Both paths
+// then reject in selected-path order, regardless of the command map's keys.
+fn validate_selected_ids<'a>(
+    tasks: &BTreeSet<&str>,
+    parent: &str,
+    mut id_for: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>, Error>,
+) -> Result<(), Error> {
     let mut ids = BTreeSet::new();
     for path in tasks {
-        let id = selected
-            .get(*path)
-            .ok_or(Error("INVALID_WORKFLOW_SCOPE"))?
-            .text(Error("INVALID_WORKFLOW_SCOPE"))?;
+        let id = id_for(path)?;
         valid_intent(&id)?;
         if id == parent || !ids.insert(id) {
             return Err(Error("INVALID_WORKFLOW_SCOPE"));
@@ -2294,6 +2301,19 @@ fn completion_for_commit(
     } else {
         task_views(c, p, &value)?
     };
+    let (completed, tasks_bytes) = present_terminal_tasks(c, p, &value, views)?;
+    completion_from_quiescent_tasks(c, p, value, sequence, completed, tasks_bytes)
+}
+
+// Ordinary completion and verified historical reads present the same receipts.
+// Logical reuse has no new physical attempt to hydrate. Recovery has its own
+// independently joined receipts and deliberately does not enter this path.
+fn present_terminal_tasks(
+    c: &Connection,
+    p: &OperationalProfile,
+    value: &WorkflowInitialView,
+    views: BTreeMap<String, read_operation::ReadValue>,
+) -> Result<(serde_json::Map<String, Value>, usize), Error> {
     let tasks_bytes = terminal_tasks_bytes(c, p, &views)?;
     let mut completed = serde_json::Map::new();
     for (path, receipt) in views {
@@ -2306,7 +2326,7 @@ fn completion_for_commit(
         };
         completed.insert(path, owned);
     }
-    completion_from_quiescent_tasks(c, p, value, sequence, completed, tasks_bytes)
+    Ok((completed, tasks_bytes))
 }
 
 /// The one-shot recovery writer has already authenticated and joined every
@@ -2868,18 +2888,7 @@ fn outcome_from_initial(
         return Ok(None);
     };
     let p = profile_owner.as_deref().unwrap_or(p);
-    let tasks_bytes = terminal_tasks_bytes(c, p, &views)?;
-    let mut completed = serde_json::Map::new();
-    for (path, receipt) in views {
-        let owned = if receipt["kind"] == expansion_families::KIND {
-            expansion_families::into_terminal_output(c, receipt)?
-        } else if value["reuse"]["action"] == "REUSE" {
-            receipt.into_owned(c)?
-        } else {
-            task_completions::into_terminal_output(c, receipt)?
-        };
-        completed.insert(path, owned);
-    }
+    let (completed, tasks_bytes) = present_terminal_tasks(c, p, &value, views)?;
     assemble_completion(c, p, value, completed, tasks_bytes, header, Some(shared)).map(Some)
 }
 
@@ -3122,7 +3131,15 @@ pub(super) fn verified_terminal_sequence(
     )
     .map_err(db_error)
 }
-impl Store<'_> {
+impl<'p> Store<'p> {
+    fn workflow_preparation(&self) -> WorkflowPreparation<'_, 'p> {
+        WorkflowPreparation {
+            root: &self.root,
+            connection: &self.connection,
+            profile: self.profile,
+        }
+    }
+
     /// Preflight before separately authorized fresh blueprint validation. This
     /// does not accept historical validator PASS as current execution authority.
     pub fn review_saved_plan_before_validation(
@@ -3139,21 +3156,15 @@ impl Store<'_> {
             if command["arguments"]["saved_plan"] != "EXPLICIT_APPLY_V1" {
                 return Err(Error("INVALID_WORKFLOW_REQUEST"));
             }
-            let prepared = IntentionPreparation {
-                root: &self.root,
-                connection: &self.connection,
-                profile: self.profile,
-                stamp: self.stamp.clone(),
-                birth: None,
-                saving_plan: true,
-            }
-            .prepare(command, run, commands)?;
+            let prepared =
+                self.workflow_preparation()
+                    .prepare_plan(&self.stamp, command, run, commands)?;
             let cut = publication::cut(&self.connection)?;
             saved_plans::match_prepared(
                 &self.connection,
                 self.profile,
                 command,
-                &prepared.body["records"]["plan"],
+                &prepared.records["plan"],
                 cut,
             )?;
             retention::validate_saved_plan_roots(
@@ -3161,7 +3172,7 @@ impl Store<'_> {
                 &self.connection,
                 self.profile,
                 cut,
-                &prepared.body["records"]["plan"],
+                &prepared.records["plan"],
             )
         })();
         operation.finish(&self.connection, result)
@@ -3199,26 +3210,20 @@ impl Store<'_> {
                 }
                 return Ok(saved);
             }
-            let prepared = IntentionPreparation {
-                root: &self.root,
-                connection: &self.connection,
-                profile: self.profile,
-                stamp: self.stamp.clone(),
-                birth: None,
-                saving_plan: true,
-            }
-            .prepare(command, run, commands)?;
+            let prepared =
+                self.workflow_preparation()
+                    .prepare_plan(&self.stamp, command, run, commands)?;
             retention::validate_saved_plan_roots(
                 &operation,
                 &self.connection,
                 self.profile,
                 publication::cut(&self.connection)?,
-                &prepared.body["records"]["plan"],
+                &prepared.records["plan"],
             )?;
             self.commit_saved_workflow_plan(
                 save_intent,
                 command,
-                &prepared.body["records"],
+                &prepared.records,
                 &prepared.before,
             )
         })();
@@ -3362,22 +3367,19 @@ impl Store<'_> {
         operation: &read_operation::Operation,
     ) -> Result<Value, Error> {
         self.artifact_owner()?;
-        let prepared = IntentionPreparation {
-            root: &self.root,
-            connection: &self.connection,
-            profile: self.profile,
-            stamp: self.stamp.clone(),
-            birth: None,
-            saving_plan: false,
-        }
-        .prepare(command, run, commands)?;
+        let prepared = self.workflow_preparation().prepare_intention(
+            IntentionOrigin::Current(&self.stamp),
+            command,
+            run,
+            commands,
+        )?;
         if command["arguments"].get("saved_plan").is_some() {
             retention::validate_saved_plan_roots(
                 operation,
                 &self.connection,
                 self.profile,
                 publication::cut(&self.connection)?,
-                &prepared.body["records"]["plan"],
+                prepared.plan(),
             )?;
         }
         admit_write(&self.root, &self.connection, self.profile)?;
@@ -3385,7 +3387,7 @@ impl Store<'_> {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        if stamp(&tx)? != self.stamp || state(&tx)? != prepared.before {
+        if stamp(&tx)? != self.stamp || &state(&tx)? != prepared.before() {
             return Err(Error("STALE_OWNER"));
         }
         let id = command["command_id"]
@@ -3417,15 +3419,22 @@ impl Store<'_> {
     }
 }
 
-/// Shared metadata preparation, never a Store or execution authority. Recovered
-/// birth will supply a separately validated parent scope at this same boundary.
-struct IntentionPreparation<'c, 'p> {
+/// Shared metadata preparation; the call site chooses which lifecycle is being
+/// prepared. Saving a plan cannot be paired with recovered SOURCE authority.
+struct WorkflowPreparation<'c, 'p> {
     root: &'c Root,
     connection: &'c Connection,
     profile: &'p OperationalProfile,
-    stamp: OwnerStamp,
-    birth: Option<&'c source_commands::SourceBirthAuthority>,
-    saving_plan: bool,
+}
+
+enum IntentionOrigin<'a> {
+    Current(&'a OwnerStamp),
+    SourceBirth(&'a source_commands::SourceBirthAuthority),
+}
+
+enum PreparationPurpose<'a> {
+    SavePlan(&'a OwnerStamp),
+    Intend(IntentionOrigin<'a>),
 }
 
 pub(super) struct IntentionIdentity<'a> {
@@ -3441,18 +3450,28 @@ pub(super) fn prepare_source_intention<'p>(
     identity: IntentionIdentity<'_>,
     birth: &source_commands::SourceBirthAuthority,
 ) -> Result<PreparedIntention<'p>, Error> {
-    IntentionPreparation {
+    WorkflowPreparation {
         root,
         connection,
         profile,
-        stamp: birth.publisher().clone(),
-        birth: Some(birth),
-        saving_plan: false,
     }
-    .prepare(identity.command, identity.run, identity.commands)
+    .prepare_intention(
+        IntentionOrigin::SourceBirth(birth),
+        identity.command,
+        identity.run,
+        identity.commands,
+    )
 }
 
-pub(super) struct PreparedIntention<'a> {
+struct PreparedPlan {
+    records: Value,
+    before: Value,
+}
+
+// Plan-only callers never receive the workflow-intention write interface.
+pub(super) struct PreparedIntention<'p>(PreparedWorkflow<'p>);
+
+struct PreparedWorkflow<'a> {
     profile: &'a OperationalProfile,
     stamp: OwnerStamp,
     before: Value,
@@ -3466,13 +3485,50 @@ pub(super) struct PreparedIntention<'a> {
     batch_bytes: usize,
 }
 
-impl<'a> IntentionPreparation<'_, 'a> {
-    fn prepare(
+impl<'a> WorkflowPreparation<'_, 'a> {
+    fn prepare_plan(
         &self,
+        stamp: &OwnerStamp,
+        command: &Value,
+        run: &str,
+        commands: &Value,
+    ) -> Result<PreparedPlan, Error> {
+        // Keep the same full preflight and budget gates as before; then retain
+        // only the plan data needed for saved-plan validation and commit.
+        let mut prepared =
+            self.prepare(PreparationPurpose::SavePlan(stamp), command, run, commands)?;
+        Ok(PreparedPlan {
+            records: prepared.body["records"].take(),
+            before: prepared.before,
+        })
+    }
+
+    fn prepare_intention(
+        &self,
+        origin: IntentionOrigin<'_>,
         command: &Value,
         run: &str,
         commands: &Value,
     ) -> Result<PreparedIntention<'a>, Error> {
+        self.prepare(PreparationPurpose::Intend(origin), command, run, commands)
+            .map(PreparedIntention)
+    }
+
+    fn prepare(
+        &self,
+        purpose: PreparationPurpose<'_>,
+        command: &Value,
+        run: &str,
+        commands: &Value,
+    ) -> Result<PreparedWorkflow<'a>, Error> {
+        let (stamp, birth) = match purpose {
+            PreparationPurpose::SavePlan(stamp)
+            | PreparationPurpose::Intend(IntentionOrigin::Current(stamp)) => (stamp, None),
+            PreparationPurpose::Intend(IntentionOrigin::SourceBirth(birth)) => {
+                (birth.publisher(), Some(birth))
+            }
+        };
+        let saving_plan = matches!(purpose, PreparationPurpose::SavePlan(_));
         workflow::validate_request(command, self.profile)?;
         let id = command["command_id"]
             .as_str()
@@ -3484,7 +3540,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         file_outputs::ensure_free(self.connection, self.profile)?;
         launch::reject_unfinished(self.connection, self.profile)?;
         let state_before = state(self.connection)?;
-        if let Some(birth) = self.birth {
+        if let Some(birth) = birth {
             let cut = state_before["last_sequence"]
                 .as_str()
                 .and_then(|n| n.parse::<i64>().ok())
@@ -3494,23 +3550,19 @@ impl<'a> IntentionPreparation<'_, 'a> {
             }
         }
         if command["workspace"] != state_before["workspace_id"]
-            || command["expected_incarnation"] != self.stamp.incarnation
+            || command["expected_incarnation"] != stamp.incarnation
             || command["profile_id"] != self.profile.profile_id
         {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
         }
-        if let Some(birth) = self.birth {
-            birth.authorize(self.profile, command, &self.stamp)?;
+        if let Some(birth) = birth {
+            birth.authorize(self.profile, command, stamp)?;
         }
         source_commands::verify_workflow_parent(
             self.connection,
             self.profile,
             command,
-            if self.birth.is_some() {
-                None
-            } else {
-                Some(&self.stamp)
-            },
+            birth.is_none().then_some(stamp),
         )?;
         let cid = command["arguments"]["construction_id"]
             .as_str()
@@ -3524,18 +3576,13 @@ impl<'a> IntentionPreparation<'_, 'a> {
             return Err(Error("CONSTRUCTION_NOT_COMMITTED"));
         }
         let constructed = construction;
-        if !self.saving_plan && command["arguments"].get("saved_plan").is_some() {
-            blueprints::require_current_at(
-                self.connection,
-                &constructed,
-                &self.stamp,
-                self.profile,
-            )?;
+        if !saving_plan && command["arguments"].get("saved_plan").is_some() {
+            blueprints::require_current_at(self.connection, &constructed, stamp, self.profile)?;
         }
         let partition = partition_domains::resolve(
             self.connection,
             self.profile,
-            &self.stamp,
+            stamp,
             publication::cut(self.connection)?,
             command,
         )?;
@@ -3556,7 +3603,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         let assignments = partition_domains::task_assignments_with_partition(
             self.connection,
             self.profile,
-            &self.stamp,
+            stamp,
             partition_cut,
             command,
             &constructed["definition"],
@@ -3565,7 +3612,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         let monthly_windows = partition_domains::time_window::monthly_pins(
             self.connection,
             self.profile,
-            &self.stamp,
+            stamp,
             partition_cut,
             &constructed["definition"],
         )?;
@@ -3615,7 +3662,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?,
             run,
-            &self.stamp.generation.to_string(),
+            &stamp.generation.to_string(),
             self.profile,
             &mut |amount| {
                 let result = read_operation::step(self.connection, amount);
@@ -3636,7 +3683,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
                 Ok(workflow::UnitResolution::execute())
             },
         )?;
-        if !self.saving_plan {
+        if !saving_plan {
             saved_plans::match_prepared(
                 self.connection,
                 self.profile,
@@ -3645,12 +3692,11 @@ impl<'a> IntentionPreparation<'_, 'a> {
                 publication::cut(self.connection)?,
             )?;
         }
-        if origin.is_some() || self.saving_plan || command["arguments"].get("saved_plan").is_some()
-        {
+        if origin.is_some() || saving_plan || command["arguments"].get("saved_plan").is_some() {
             let source = context_records::read(
                 self.connection,
                 self.profile,
-                &self.stamp,
+                stamp,
                 publication::cut(self.connection)?,
                 constructed["bindings"]["source_id"]
                     .as_str()
@@ -3677,7 +3723,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         }
         let digest = identity::blob_digest(&canonical(command, self.profile)?);
         constructions::check_namespace(self.connection, id, &digest)?;
-        let next = if let Some(birth) = self.birth {
+        let next = if let Some(birth) = birth {
             birth.sequence()?
         } else {
             state_before["last_sequence"]
@@ -3697,7 +3743,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         )?;
         let inherited = source_invocations::inherited(self.connection, self.profile, command)?;
         let invocation_budget = if let Some((budget, _)) = &inherited {
-            if self.birth.is_none() {
+            if birth.is_none() {
                 invocation_budgets::InvocationDeadline::from_initial_budget(self.profile, budget)?
                     .check()?;
             }
@@ -3736,7 +3782,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
             next
         };
         let mut body = object!({"command":command,"request_digest":digest,"records":bundle,"task_commands":commands,"baseline":state_before["head_acceptance"],
-            "profile_id":self.profile.profile_id,"incarnation":self.stamp.incarnation,"owner_generation":self.stamp.generation.to_string(),"committed_sequence":next.to_string()});
+            "profile_id":self.profile.profile_id,"incarnation":stamp.incarnation,"owner_generation":stamp.generation.to_string(),"committed_sequence":next.to_string()});
         body["construction"] = constructed.into_owned(self.connection)?;
         if let Some(pins) = monthly_windows {
             body["monthly_windows"] = pins;
@@ -3760,7 +3806,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         if let Some(reuse) = reuse {
             body["reuse"] = reuse;
         }
-        if let Some(birth) = self.birth {
+        if let Some(birth) = birth {
             body["source_intention_recovery"] = birth.reference().clone();
         }
         // Admit the full logical return before modifying the local persistence
@@ -3773,7 +3819,7 @@ impl<'a> IntentionPreparation<'_, 'a> {
         body["construction"] = compact;
         let bytes = write_canonical(&body, self.profile)?;
         let mut workspace = state_before.clone();
-        workspace["generation"] = self.stamp.generation.to_string().into();
+        workspace["generation"] = stamp.generation.to_string().into();
         workspace["last_sequence"] = last.to_string().into();
         workspace["record_count"] = workspace["record_count"]
             .as_str()
@@ -3837,9 +3883,9 @@ impl<'a> IntentionPreparation<'_, 'a> {
         {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        Ok(PreparedIntention {
+        Ok(PreparedWorkflow {
             profile: self.profile,
-            stamp: self.stamp.clone(),
+            stamp: stamp.clone(),
             before: state_before,
             body,
             logical_construction,
@@ -3854,14 +3900,21 @@ impl<'a> IntentionPreparation<'_, 'a> {
 }
 
 impl PreparedIntention<'_> {
+    fn plan(&self) -> &Value {
+        &self.0.body["records"]["plan"]
+    }
+    fn before(&self) -> &Value {
+        &self.0.before
+    }
     pub(super) fn batch_bytes(&self) -> usize {
-        self.batch_bytes
+        self.0.batch_bytes
     }
     pub(super) fn events(&self) -> usize {
-        if self.lifecycle.is_some() { 2 } else { 1 }
+        if self.0.lifecycle.is_some() { 2 } else { 1 }
     }
     pub(super) fn write(&self, tx: &Connection) -> Result<(), Error> {
-        let body = &self.body;
+        let prepared = &self.0;
+        let body = &prepared.body;
         let id = body["command"]["command_id"]
             .as_str()
             .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?;
@@ -3869,10 +3922,10 @@ impl PreparedIntention<'_> {
             .as_str()
             .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?;
         let commands = &body["task_commands"];
-        let lifecycle = &self.lifecycle;
-        let next = self.next;
-        let last = self.last;
-        let workspace = &self.workspace;
+        let lifecycle = &prepared.lifecycle;
+        let next = prepared.next;
+        let last = prepared.last;
+        let workspace = &prepared.workspace;
         for (field, domain) in [
             ("expiry_policy", "policy"),
             ("plan", "plan"),
@@ -3891,7 +3944,7 @@ impl PreparedIntention<'_> {
                 domain,
                 &record["payload"],
                 next,
-                self.profile,
+                prepared.profile,
             )? {
                 return Err(Error("IDENTITY_COLLISION"));
             }
@@ -3899,11 +3952,11 @@ impl PreparedIntention<'_> {
         fact(
             tx,
             next,
-            &self.stamp,
+            &prepared.stamp,
             id,
             "WORKFLOW_INTENDED",
             body,
-            self.profile,
+            prepared.profile,
         )?;
         receipt(
             tx,
@@ -3912,10 +3965,10 @@ impl PreparedIntention<'_> {
                 operation: "run_workflow",
                 request_digest: digest,
             },
-            &self.stamp.incarnation,
+            &prepared.stamp.incarnation,
             next,
             body,
-            self.profile,
+            prepared.profile,
         )?;
         tx.execute(
             "INSERT INTO workflows VALUES(?1,?2,NULL)",
@@ -3932,27 +3985,27 @@ impl PreparedIntention<'_> {
             )
             .map_err(db_error)?;
         }
-        self.declared.write(
+        prepared.declared.write(
             tx,
-            self.profile,
+            prepared.profile,
             body,
             next,
-            &self.logical_construction["definition"],
+            &prepared.logical_construction["definition"],
         )?;
         if let Some(lifecycle) = &lifecycle {
-            cleanup::write(tx, self.profile, &self.stamp, lifecycle)?;
+            cleanup::write(tx, prepared.profile, &prepared.stamp, lifecycle)?;
         }
         tx.execute("UPDATE workspace_header SET last_sequence=?1,record_count=record_count+3 WHERE singleton=1",[last]).map_err(db_error)?;
-        projection(tx, id, next, body, self.profile)?;
-        projection(tx, "workspace", last, workspace, self.profile)?;
+        projection(tx, id, next, body, prepared.profile)?;
+        projection(tx, "workspace", last, workspace, prepared.profile)?;
         Ok(())
     }
 
     fn into_result(mut self) -> Value {
         // All proportional ownership and validation preceded commit. Replacing
         // this existing map member cannot turn success into a late read error.
-        self.body["construction"] = self.logical_construction;
-        self.body
+        self.0.body["construction"] = self.0.logical_construction;
+        self.0.body
     }
 }
 
