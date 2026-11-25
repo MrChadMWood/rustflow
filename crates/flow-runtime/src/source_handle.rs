@@ -73,8 +73,17 @@ pub(crate) fn detach_description(inputs: &mut Value) -> Result<(), Error> {
         .ok_or(Error("INVALID_SOURCE_ENCODING"))?;
     if flow_model::prepared_project::is_prepared(source) {
         if inputs.get("driver_authorization").is_none() {
-            let archive = project_archive(source)?;
-            inputs["prepared_archive"] = byte_description(&archive)?;
+            let manifest = project_manifest(source)?;
+            // The full parse has authenticated archive_digest against the decoded
+            // archive and checked that archive_hex has two ASCII digits per byte.
+            let size = manifest["archive_hex"]
+                .as_str()
+                .ok_or(Error("INVALID_PREPARED_PROJECT"))?
+                .len()
+                / 2;
+            check_byte_description_size(size)?;
+            inputs["prepared_archive"] =
+                json!({"sha256": manifest["archive_digest"], "size_bytes": size});
         }
         let source = inputs["source_utf8"]
             .as_str()
@@ -89,14 +98,19 @@ pub(crate) fn detach_description(inputs: &mut Value) -> Result<(), Error> {
 }
 
 pub(crate) fn byte_description(bytes: &[u8]) -> Result<Value, Error> {
-    if bytes.is_empty() || bytes.len() > flow_model::prepared_project::MAX_BYTES {
-        return Err(Error("RESOURCE_LIMIT"));
-    }
+    check_byte_description_size(bytes.len())?;
     Ok(json!({"sha256":identity::blob_digest(bytes),"size_bytes":bytes.len()}))
 }
 
-fn project_archive(source: &str) -> Result<Vec<u8>, Error> {
-    let manifest = flow_model::prepared_project::parse(
+fn check_byte_description_size(size: usize) -> Result<(), Error> {
+    if size == 0 || size > flow_model::prepared_project::MAX_BYTES {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    Ok(())
+}
+
+fn project_manifest(source: &str) -> Result<Value, Error> {
+    flow_model::prepared_project::parse(
         source,
         flow_model::Limits {
             bytes: flow_model::prepared_project::MAX_BYTES,
@@ -105,8 +119,7 @@ fn project_archive(source: &str) -> Result<Vec<u8>, Error> {
             integer_digits: 32,
         },
     )?
-    .ok_or(Error("INVALID_PREPARED_PROJECT"))?;
-    flow_model::prepared_project::archive_bytes(&manifest)
+    .ok_or(Error("INVALID_PREPARED_PROJECT"))
 }
 
 pub(crate) fn archive_handle(inputs: &mut Value) -> Result<Option<File>, Error> {
@@ -119,10 +132,82 @@ pub(crate) fn archive_handle(inputs: &mut Value) -> Result<Option<File>, Error> 
     if !flow_model::prepared_project::is_prepared(source) {
         return Ok(None);
     }
-    let archive = project_archive(source)?;
+    let archive = flow_model::prepared_project::archive_bytes(&project_manifest(source)?)?;
     inputs["prepared_archive"] = byte_description(&archive)?;
     Ok(Some(crate::sdk_bundle::seal_bytes(
         &archive,
         &identity::blob_digest(&archive),
     )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_model::prepared_project;
+
+    const SOURCE: &str = include_str!(
+        "../../../tests/fixtures/store/native-cycle-diagnostic-v1/source-9e847d48e5df3b7c0369fd7d3d9edcf0825d6ae5455f3005607e5e324df2a039.utf8"
+    );
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recheck_matches_sealed_delivery_descriptors() {
+        use std::io::Read;
+
+        let mut delivery = json!({"source_utf8": SOURCE});
+        let mut recheck = delivery.clone();
+        let mut archive = Vec::new();
+        archive_handle(&mut delivery)
+            .unwrap()
+            .unwrap()
+            .read_to_end(&mut archive)
+            .unwrap();
+        assert_eq!(
+            delivery["prepared_archive"],
+            json!({"sha256": identity::blob_digest(&archive), "size_bytes": archive.len()})
+        );
+        detach(&mut delivery).unwrap().unwrap();
+        detach_description(&mut recheck).unwrap();
+        assert_eq!(recheck, delivery);
+        assert!(recheck.get("source_utf8").is_none());
+    }
+
+    #[test]
+    fn recheck_preserves_archive_and_empty_error_precedence() {
+        let (manifest, body) = SOURCE
+            .strip_prefix(prepared_project::PREFIX)
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        let fixture: Value = serde_json::from_str(manifest).unwrap();
+        let mut empty = fixture;
+        empty["archive_hex"] = json!("");
+
+        let mut invalid_hex = empty.clone();
+        invalid_hex["archive_hex"] = json!("gg");
+        // The archive check precedes later manifest checks, but the empty
+        // descriptor check comes only after all manifest checks succeed.
+        invalid_hex["distributions"] = Value::Null;
+        let mut bad_digest = empty.clone();
+        bad_digest["distributions"] = Value::Null;
+        empty["archive_digest"] = json!(identity::blob_digest(b""));
+        let mut invalid_manifest = empty.clone();
+        invalid_manifest["distributions"] = Value::Null;
+
+        for (manifest, error) in [
+            (invalid_hex, Error("INVALID_PREPARED_PROJECT")),
+            (bad_digest, Error("PREPARED_ARCHIVE_MISMATCH")),
+            (invalid_manifest, Error("INVALID_PREPARED_PROJECT")),
+            (empty, Error("RESOURCE_LIMIT")),
+        ] {
+            let mut inputs = json!({"source_utf8": format!(
+                "{}{manifest}\n{body}", prepared_project::PREFIX
+            )});
+            let before = inputs.clone();
+            assert_eq!(archive_handle(&mut inputs).err(), Some(error));
+            assert_eq!(inputs, before);
+            assert_eq!(detach_description(&mut inputs), Err(error));
+            assert_eq!(inputs, before);
+        }
+    }
 }
