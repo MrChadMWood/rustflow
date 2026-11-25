@@ -433,7 +433,6 @@ def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
     report = {
         'scope': 'STATIC_CONTRACT_LOOKUP_ONLY',
         'contract_source': WORK_ITEMS,
-        'live_status_source': 'todo.md',
         'contract': task,
         'applicable_authority': {key: authority[key] for key in task['applicable_authority']},
         'scoped_gates': [gates[key] for key in task['blocked_by']],
@@ -469,9 +468,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1],
                         help='project root; defaults to the directory containing this tools folder')
     commands = parser.add_subparsers(dest='command', required=True)
-    verify = commands.add_parser('verify', help='check frozen baseline, retained sources and live ledger')
+    verify = commands.add_parser('verify', help='check the historical baseline and retained sources')
     verify.add_argument('--delivery', action='store_true', help='also enforce the unchanged full delivery file set')
-    commands.add_parser('check-progress', help='read-only structural checks on the writable todo.md')
+    progress = commands.add_parser('check-progress', help='validate an explicitly selected workspace state')
+    progress.add_argument('--state', type=Path, required=True)
     commands.add_parser('baseline', help='verify frozen baseline and sources independently of live task state')
     task = commands.add_parser('task', help='show the effective baseline or adopted-change contract for one task')
     task.add_argument('task_id')
@@ -503,10 +503,12 @@ def main(argv: list[str] | None = None) -> int:
             report = task_contract_report(root, args.task_id, args.tests)
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return 0
-        tasks = read_tasks(root)
-        errors = [] if args.command == 'baseline' else check_progress(root, tasks)
-        report = {'scope': 'DEVELOPER_WORKSPACE_STRUCTURE_ONLY', 'errors': errors,
-                  'product_qualification': 'NOT_RUN', 'effective_task_count': len(tasks)}
+        if args.command == 'check-progress':
+            from workspace_state import main as check_state
+            return check_state(['--state', str(args.state), 'check'])
+        errors = []
+        report = {'scope': 'HISTORICAL_BASELINE_STRUCTURE_ONLY', 'errors': errors,
+                  'product_qualification': 'NOT_RUN'}
         if args.command in {'verify', 'baseline'}:
             errors.extend(baseline_errors(root))
             if args.command == 'verify' and args.delivery:
