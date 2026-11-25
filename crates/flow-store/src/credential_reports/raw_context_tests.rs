@@ -135,7 +135,7 @@ fn raw_credential_task_comparisons_keep_original_short_circuit_errors() {
         let bytes = canonical(&value, &p).unwrap();
         let raw = raw_context::ContextRead::read(&bytes, p.limits).unwrap();
         assert_eq!(
-            derive_from_task(&p, &ContextInput::Canonical(raw), &construction, &task),
+            derive_from_task(&p, &ContextInput::Canonical(&raw), &construction, &task),
             expected
         );
         assert_eq!(

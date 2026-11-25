@@ -38,7 +38,7 @@ impl CommandInput<'_> {
 
 enum ContextInput<'a> {
     Value(&'a Value),
-    Canonical(raw_context::ContextRead<'a>),
+    Canonical(&'a raw_context::ContextRead<'a>),
 }
 
 impl ContextInput<'_> {
@@ -163,7 +163,7 @@ pub(super) fn derive_with_raw_construction(
         connection,
         profile,
         CommandInput::Canonical(command),
-        ContextInput::Canonical(context),
+        ContextInput::Canonical(&context),
         construction,
     )
 }
