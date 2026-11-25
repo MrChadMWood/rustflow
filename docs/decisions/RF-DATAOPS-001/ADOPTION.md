@@ -21,7 +21,7 @@ Preserve finite invocations, immutable managed results, affirmative acceptance e
 
 ## 2. What remains authoritative
 
-The frozen `docs/baseline/` package and its seals remain byte-for-byte unchanged. Its TRS, architecture and TDD still govern except for the explicit scope/design amendments here and in the adopted report. Existing operator directions in `Decisions.md` and `docs/decisions/operator-directions-2026-10-17.md` remain in force. In particular, do not substitute another license for the recorded AGPL2 label or pretend its unresolved exact-text/clearance work is complete.
+The frozen `docs/baseline/` package and its seals remain byte-for-byte unchanged. Its TRS, architecture and TDD still govern except for the explicit scope/design amendments here and in the adopted report. Preserve existing operator decisions except where explicitly superseded. The 2026-11-24 owner decision selected `AGPL-3.0-or-later` for original canonical code, superseding the historical `AGPL2` label in the earlier directions. See [NOTICE.md](../../../NOTICE.md). Distribution clearance remains separate under LF-T045.
 
 Authority for this change is: current operator instructions; this explicit amendment and its engineering contracts; unchanged higher baseline requirements; effective implementation contracts; research rationale. The original report's assertions about a preimplementation archive and its proposed file locations are historical. `CURRENT_STATE_REVIEW.md` and inspected live source supersede those assertions for implementation placement and progress. Examples labeled proposed APIs are not compatibility obligations to non-existent released APIs.
 

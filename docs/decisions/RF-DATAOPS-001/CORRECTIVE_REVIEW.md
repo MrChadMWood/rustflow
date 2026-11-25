@@ -2,8 +2,10 @@
 
 Authority: operator's Principal Architect Corrective Review and Engineering
 Directive, 2026-10-19; RF-DATAOPS-001 E01–E09; TRS SECURITY-1/STORE-1/ID-1/LIM-1;
-TDD D01, D03–D09, D11–D15, D17–D24. This document records live findings, not
-another release queue. Root `todo.md` remains the sole status authority.
+TDD D01, D03–D09, D11–D15, D17–D24. This records findings at the inspected
+cut, not a live release queue. At that cut, root `todo.md` held status; use
+the [maintained workflow](../../development/WORKFLOW.md#start-or-recover)
+for current routing.
 
 ## Inspected state and qualification boundary
 

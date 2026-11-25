@@ -50,10 +50,10 @@ provenance are separate. No silent header reinterpretation, resealing, invented
 migration or second lexer. Standalone record lf/1 differs from workspace lf/2;
 no global string replacement. A different transition needs rationale/evidence.
 
-The later recorded owner license label is **AGPL2**; see
-`../operator-directions-2026-10-17.md`. Exact text/version and redistribution
-clearance remain LF-T045 work. No license text or distribution permission is
-selected by this decision.
+At adoption the recorded owner label was **AGPL2**. The 2026-11-24 owner
+decision superseded that label with `AGPL-3.0-or-later` for original canonical
+code; see [NOTICE.md](../../../NOTICE.md). Distribution clearance remains
+separate under LF-T045.
 
 The effective registry links the kit's complete 76-row requirement/workload/task
 disposition. Retain RF-DA-14's canonical, efficient incremental publication
@@ -77,7 +77,7 @@ obligations; an early local milestone does not silently close those exits.
 | SF-08 | Consequential seams consume validated domain types where practicable; serialize at wire/store boundaries. | LF-T013/014; stable wire goldens, explicit absence/null; incremental, no rewrite. |
 | SF-09 | Local assets, exact-version checks and inspection do not require a vendor catalogue. | LF-DX006/007/011/022/026; mixed journey, failed/wrong-version negatives. |
 | SF-10 | Reuse, partitions, repair and concurrency share the engine and measured public paths. | LF-DX008/010/027, LF-T007/014; differential outcomes and measured limits. |
-| SF-11 | All RF-A01–32 and R2-N01–03 retain dispositions and existing owners. | LF-DX002; coordinator state, effective joins and source-bound closure. |
+| SF-11 | All RF-A01–32 and R2-N01–03 retain dispositions and existing owners. | LF-DX002; preserved 2026-10-27 recovery-findings disposition table and source-bound closure. This is historical evidence, not live state. |
 | SF-12 | Entry exposes premise and relevant scope before changes and after restart/compaction. | Root AGENTS and explicitly read scopes; brief premise-aware readback/review. |
 
 ## Change selection and review

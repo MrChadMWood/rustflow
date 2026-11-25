@@ -1,5 +1,11 @@
 # Full-release DataOps integration implementation plan
 
+This is the original adoption plan. Its execution and lookup instructions
+below describe that cut, not current work selection. Use the [maintained
+development workflow](../../development/WORKFLOW.md#start-or-recover) and
+maintained contracts for current work. The engineering constraints remain
+applicable unless explicitly superseded.
+
 **Goal:** Introduce and implement the accepted full DataOps scope without discarding the existing native engine or in-flight LF-T011 work.  
 **Architecture:** Extend one native semantic engine and one authoritative store. Resolve SDK/output/schema/credential seams before layering asset, policy, publication and provider capabilities.  
 **Tech stack:** Existing Rust workspace, thin Python SDK/workers, SQLite local state, passive native frontends; optional qualified provider packages and PostgreSQL portable metadata. Do not change pinned toolchains or dependencies by guesswork.  
