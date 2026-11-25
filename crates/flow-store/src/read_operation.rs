@@ -38,31 +38,21 @@ use operation::{
 };
 
 struct Cache {
-    values: BTreeMap<String, CachedProof>,
+    values: BTreeMap<String, CachedRead>,
     bytes: usize,
     serial: usize,
 }
 
-/// Shared immutable read data, never an authorization capability. A caller that
-/// actually needs an owned tree must explicitly admit that proportional copy.
+#[path = "read_operation/data.rs"]
+mod data;
+use data::{CachedRead, ReadData, Sidecar};
+
+/// Shared immutable read data, optionally accompanied by a generation
+/// dependency checked against its own origin. The data is not authority.
 #[derive(Clone, Debug)]
 pub(super) struct ReadValue {
-    value: Arc<Value>,
-    bytes: Option<usize>,
-    partition_space: Option<Arc<flow_model::partition::PinnedSpace>>,
-    time_axis: Option<Arc<flow_model::partition::time::ValidatedTimeAxis>>,
-    calendar: Option<Arc<flow_model::calendar::PinnedCalendar>>,
-    invocation_pin: Option<Arc<flow_model::partition::time::InvocationTimePin>>,
-    asset_payload: Option<Arc<flow_model::asset::AssetPayload>>,
-    task_assignments: Option<Arc<flow_model::workflow::partitions::TaskPartitionAssignments>>,
-    workflow: Option<Arc<WorkflowMembers>>,
+    data: ReadData,
     generation_readiness: Option<Arc<GenerationDependency>>,
-    logical_shape: Option<LogicalShape>,
-    source_command_bytes: Option<usize>,
-    family_encoding: Option<Arc<expansion_families::FamilyEncoding>>,
-    allocation_encoding: Option<Arc<expansion_children::AllocationEncoding>>,
-    allocation_slot_encoding: Option<Arc<expansion_children::AllocationSlotEncoding>>,
-    extra_retained_bytes: usize,
 }
 
 /// Plain immutable DATA only, not a candidate or producer authority. Native
@@ -79,22 +69,14 @@ impl CompactPlainReadData {
         // decision here. Never silently flatten annotated or unbounded data.
         match read {
             ReadValue {
-                value,
-                bytes: Some(bytes),
-                partition_space: None,
-                time_axis: None,
-                calendar: None,
-                invocation_pin: None,
-                asset_payload: None,
-                task_assignments: None,
-                workflow: None,
+                data:
+                    ReadData {
+                        value,
+                        bytes: Some(bytes),
+                        sidecar: Sidecar::Plain,
+                        extra_retained_bytes: 0,
+                    },
                 generation_readiness: None,
-                logical_shape: None,
-                source_command_bytes: None,
-                family_encoding: None,
-                allocation_encoding: None,
-                allocation_slot_encoding: None,
-                extra_retained_bytes: 0,
             } => Ok(Self { value, bytes }),
             _ => Err(Error("CORRUPT_STORE")),
         }
@@ -107,24 +89,7 @@ impl CompactPlainReadData {
     /// Rebuild only the owned API shell, sharing the exact original tree and
     /// bound. The caller admits the full ReadValue handoff before calling this.
     pub(super) fn shared_read_value(&self) -> ReadValue {
-        ReadValue {
-            value: Arc::clone(&self.value),
-            bytes: Some(self.bytes),
-            partition_space: None,
-            time_axis: None,
-            calendar: None,
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
-            extra_retained_bytes: 0,
-        }
+        ReadValue::with_shared_size_bound(Arc::clone(&self.value), self.bytes)
     }
 }
 #[derive(Debug)]
@@ -193,17 +158,17 @@ impl LogicalShape {
 impl std::ops::Deref for ReadValue {
     type Target = Value;
     fn deref(&self) -> &Value {
-        &self.value
+        &self.data.value
     }
 }
 impl PartialEq for ReadValue {
     fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
+        self.data.value == other.data.value
     }
 }
 impl PartialEq<Value> for ReadValue {
     fn eq(&self, other: &Value) -> bool {
-        self.value.as_ref() == other
+        self.data.value.as_ref() == other
     }
 }
 impl ReadValue {
@@ -217,24 +182,33 @@ impl ReadValue {
     /// Preserve the loader's already allocated immutable owner and size bound.
     /// No new sidecar, metadata field or retained tree is introduced.
     pub(super) fn with_shared_size_bound(value: Arc<Value>, bytes: usize) -> Self {
-        Self {
+        Self::from_data(ReadData {
             value,
             bytes: Some(bytes),
-            partition_space: None,
-            time_axis: None,
-            calendar: None,
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
+            sidecar: Sidecar::Plain,
             extra_retained_bytes: 0,
+        })
+    }
+
+    fn from_data(data: ReadData) -> Self {
+        Self {
+            data,
+            generation_readiness: None,
         }
+    }
+
+    fn with_sidecar(
+        value: Value,
+        bytes: Option<usize>,
+        sidecar: Sidecar,
+        extra_retained_bytes: usize,
+    ) -> Self {
+        Self::from_data(ReadData {
+            value: Arc::new(value),
+            bytes,
+            sidecar,
+            extra_retained_bytes,
+        })
     }
 
     /// Consume the native family body together with its privately minted encoding.
@@ -244,19 +218,19 @@ impl ReadValue {
         encoding: expansion_families::FamilyEncoding,
     ) -> Result<Self, Error> {
         let retained = encoding.retained_bytes()?;
-        let mut result = Self::with_size_bound(value, bytes);
-        result.extra_retained_bytes = result
-            .extra_retained_bytes
-            .checked_add(retained)
-            .ok_or(Error("RESOURCE_LIMIT"))?;
-        result.family_encoding = Some(Arc::new(encoding));
-        Ok(result)
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::FamilyEncoding(Arc::new(encoding)),
+            retained,
+        ))
     }
 
     pub(super) fn family_encoding(&self) -> Result<&expansion_families::FamilyEncoding, Error> {
-        self.family_encoding
-            .as_deref()
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::FamilyEncoding(encoding) => Ok(encoding),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     /// Consume the native allocation body and its privately minted encoding.
@@ -267,21 +241,24 @@ impl ReadValue {
         encoding: Arc<expansion_children::AllocationEncoding>,
     ) -> Result<Self, Error> {
         let retained = encoding.retained_bytes()?;
-        let mut result = Self::with_size_bound(value, bytes);
-        result.extra_retained_bytes = result
-            .extra_retained_bytes
-            .checked_add(retained)
-            .ok_or(Error("RESOURCE_LIMIT"))?;
-        result.allocation_encoding = Some(encoding);
-        Ok(result)
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::Allocation {
+                encoding,
+                slot: None,
+            },
+            retained,
+        ))
     }
 
     pub(super) fn allocation_encoding(
         &self,
     ) -> Result<&expansion_children::AllocationEncoding, Error> {
-        self.allocation_encoding
-            .as_deref()
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::Allocation { encoding, .. } => Ok(encoding),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     /// Pair one fully validated space with its immutable wire tree. Callers must
@@ -292,34 +269,22 @@ impl ReadValue {
         limits: flow_model::Limits,
     ) -> Result<Self, Error> {
         let space = flow_model::partition::PinnedSpace::from_record(&value, limits)?;
-        Ok(Self {
-            value: Arc::new(value),
-            bytes: Some(bytes),
-            partition_space: Some(Arc::new(space)),
-            time_axis: None,
-            calendar: None,
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::PartitionSpace(Arc::new(space)),
             // The typed space's serialized fields are a subset of this record.
             // Count both retained representations, even if several contextual
             // proofs share the same immutable allocations.
-            extra_retained_bytes: bytes,
-        })
+            bytes,
+        ))
     }
 
     pub(super) fn partition_space(&self) -> Result<Arc<flow_model::partition::PinnedSpace>, Error> {
-        self.partition_space
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::PartitionSpace(space) => Ok(Arc::clone(space)),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     pub(super) fn with_time_axis(
@@ -328,33 +293,21 @@ impl ReadValue {
         limits: flow_model::Limits,
     ) -> Result<Self, Error> {
         let axis = flow_model::partition::time::ValidatedTimeAxis::from_record(&value, limits)?;
-        Ok(Self {
-            value: Arc::new(value),
-            bytes: Some(bytes),
-            partition_space: None,
-            time_axis: Some(Arc::new(axis)),
-            calendar: None,
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
-            extra_retained_bytes: bytes,
-        })
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::TimeAxis(Arc::new(axis)),
+            bytes,
+        ))
     }
 
     pub(super) fn time_axis(
         &self,
     ) -> Result<Arc<flow_model::partition::time::ValidatedTimeAxis>, Error> {
-        self.time_axis
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::TimeAxis(axis) => Ok(Arc::clone(axis)),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     /// Retain the compiled immutable calendar beside its derived TIME metadata.
@@ -373,31 +326,22 @@ impl ReadValue {
         calendar: Arc<flow_model::calendar::PinnedCalendar>,
     ) -> Result<Self, Error> {
         let retained = calendar.retained_bytes()?;
-        Ok(Self {
-            value: Arc::new(value),
-            bytes: None,
-            partition_space: None,
-            time_axis: None,
-            calendar: Some(calendar),
-            invocation_pin: None,
-            asset_payload: None,
-            task_assignments: None,
-            workflow: None,
-            generation_readiness: None,
-            logical_shape: None,
-            source_command_bytes: None,
-            family_encoding: None,
-            allocation_encoding: None,
-            allocation_slot_encoding: None,
-            extra_retained_bytes: retained,
-        })
+        Ok(Self::with_sidecar(
+            value,
+            None,
+            Sidecar::Calendar {
+                calendar,
+                pin: None,
+            },
+            retained,
+        ))
     }
 
     pub(super) fn calendar(&self) -> Result<Arc<flow_model::calendar::PinnedCalendar>, Error> {
-        self.calendar
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::Calendar { calendar, .. } => Ok(Arc::clone(calendar)),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     /// Retain the typed payload already required by content validation. The
@@ -413,17 +357,19 @@ impl ReadValue {
             .and_then(|n| n.checked_add(std::mem::size_of::<flow_model::asset::AssetPayload>()))
             .ok_or(Error("RESOURCE_LIMIT"))?;
         let parsed = flow_model::asset::parse_record(&value, limits)?;
-        let mut result = Self::with_size_bound(value, bytes);
-        result.asset_payload = Some(Arc::new(parsed));
-        result.extra_retained_bytes = retained;
-        Ok(result)
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::AssetPayload(Arc::new(parsed)),
+            retained,
+        ))
     }
 
     pub(super) fn asset_payload(&self) -> Result<Arc<flow_model::asset::AssetPayload>, Error> {
-        self.asset_payload
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::AssetPayload(payload) => Ok(Arc::clone(payload)),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     pub(super) fn with_task_assignments(
@@ -438,31 +384,49 @@ impl ReadValue {
                 >())
             })
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        let mut value = Self::with_size_bound(Value::Null, 4);
-        value.task_assignments = Some(Arc::new(assignments));
-        value.extra_retained_bytes = retained;
-        Ok(value)
+        Ok(Self::with_sidecar(
+            Value::Null,
+            Some(4),
+            Sidecar::TaskAssignments(Arc::new(assignments)),
+            retained,
+        ))
     }
 
     pub(super) fn task_assignments(
         &self,
     ) -> Result<Arc<flow_model::workflow::partitions::TaskPartitionAssignments>, Error> {
-        self.task_assignments
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        match &self.data.sidecar {
+            Sidecar::TaskAssignments(assignments) => Ok(Arc::clone(assignments)),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     pub(super) fn with_invocation_pin(
         mut self,
         pin: flow_model::partition::time::InvocationTimePin,
     ) -> Result<Self, Error> {
-        self.extra_retained_bytes = self
+        let Sidecar::Calendar {
+            pin: cell @ None, ..
+        } = &mut self.data.sidecar
+        else {
+            return Err(Error("CORRUPT_STORE"));
+        };
+        self.data.extra_retained_bytes = self
+            .data
             .extra_retained_bytes
             .checked_add(pin.retained_bytes()?)
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        self.invocation_pin = Some(Arc::new(pin));
+        *cell = Some(Arc::new(pin));
         Ok(self)
+    }
+
+    fn invocation_pin(
+        &self,
+    ) -> Result<&Arc<flow_model::partition::time::InvocationTimePin>, Error> {
+        match &self.data.sidecar {
+            Sidecar::Calendar { pin: Some(pin), .. } => Ok(pin),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
 
     pub(super) fn shared_invocation_pin(
@@ -470,10 +434,7 @@ impl ReadValue {
         c: &Connection,
     ) -> Result<Arc<flow_model::partition::time::InvocationTimePin>, Error> {
         step(c, 1)?;
-        self.invocation_pin
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error("CORRUPT_STORE"))
+        Ok(Arc::clone(self.invocation_pin()?))
     }
 
     pub(super) fn invocation_pin_fields(
@@ -481,20 +442,16 @@ impl ReadValue {
         c: &Connection,
     ) -> Result<flow_model::partition::time::InvocationTimePinFields<'_>, Error> {
         step(c, 1)?;
-        Ok(self
-            .invocation_pin
-            .as_ref()
-            .ok_or(Error("CORRUPT_STORE"))?
-            .fields())
+        Ok(self.invocation_pin()?.fields())
     }
     /// Reserve an owned projection from this authenticated tree before copying
     /// its strings/values. The established envelope bound is conservative for
     /// projections of its payload and needs no temporary serialization.
     pub(super) fn reserve_owned(&self, c: &Connection) -> Result<(), Error> {
         if let Some(state) = active(c) {
-            let bytes = match self.bytes {
+            let bytes = match self.data.bytes {
                 Some(bytes) => bytes,
-                None => cache_size(&state, &self.value)?,
+                None => cache_size(&state, &self.data.value)?,
             };
             state.step(bytes)?;
             native_owned_memory(c, bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
@@ -502,7 +459,7 @@ impl ReadValue {
         Ok(())
     }
     pub(super) fn encoded_bytes(&self) -> Result<usize, Error> {
-        self.bytes.ok_or(Error("CORRUPT_STORE"))
+        self.data.bytes.ok_or(Error("CORRUPT_STORE"))
     }
     /// The memo's retention metric mixes encoded wire sizes and already expanded
     /// sidecar reservations. Expand only the former. In particular a generation
@@ -511,20 +468,21 @@ impl ReadValue {
     fn owned_memory_bound(&self, bytes: usize) -> Result<usize, Error> {
         let mut bound = bytes
             .checked_mul(128)
-            .and_then(|n| n.checked_add(self.extra_retained_bytes))
+            .and_then(|n| n.checked_add(self.data.extra_retained_bytes))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        for present in [self.partition_space.is_some(), self.time_axis.is_some()] {
-            if present {
-                bound = bound
-                    .checked_add(bytes.checked_mul(127).ok_or(Error("RESOURCE_LIMIT"))?)
-                    .ok_or(Error("RESOURCE_LIMIT"))?;
-            }
+        if matches!(
+            self.data.sidecar,
+            Sidecar::PartitionSpace(_) | Sidecar::TimeAxis(_)
+        ) {
+            bound = bound
+                .checked_add(bytes.checked_mul(127).ok_or(Error("RESOURCE_LIMIT"))?)
+                .ok_or(Error("RESOURCE_LIMIT"))?;
         }
-        if let Some(members) = &self.workflow {
+        if let Some(members) = self.workflow_members() {
             let construction = &members.construction;
             let wire = construction.encoded_bytes()?;
             let memo_bytes = wire
-                .checked_add(construction.extra_retained_bytes)
+                .checked_add(construction.data.extra_retained_bytes)
                 .ok_or(Error("RESOURCE_LIMIT"))?;
             bound = bound
                 .checked_sub(memo_bytes)
@@ -537,41 +495,55 @@ impl ReadValue {
         mut self,
         encoding: Arc<expansion_children::AllocationSlotEncoding>,
     ) -> Result<Self, Error> {
-        self.extra_retained_bytes = self
+        let Sidecar::Allocation {
+            slot: cell @ None, ..
+        } = &mut self.data.sidecar
+        else {
+            return Err(Error("CORRUPT_STORE"));
+        };
+        self.data.extra_retained_bytes = self
+            .data
             .extra_retained_bytes
             .checked_add(encoding.retained_bytes()?)
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        self.allocation_slot_encoding = Some(encoding);
+        *cell = Some(encoding);
         Ok(self)
     }
     pub(super) fn allocation_slot_encoding(
         &self,
     ) -> Option<&expansion_children::AllocationSlotEncoding> {
-        self.allocation_slot_encoding.as_deref()
+        match &self.data.sidecar {
+            Sidecar::Allocation { slot, .. } => slot.as_deref(),
+            _ => None,
+        }
     }
     /// SOURCE initial loader supplies the exact canonical command length from
     /// its request-digest verification, bound to this immutable raw allocation.
     pub(super) fn with_source_command_size(mut self, bytes: usize) -> Result<Self, Error> {
-        if self.source_command_bytes.is_some()
+        if !matches!(self.data.sidecar, Sidecar::Plain)
             || self["command"].as_object().is_none()
             || bytes > self.encoded_bytes()?
             || bytes < 2
         {
             return Err(Error("CORRUPT_STORE"));
         }
-        self.extra_retained_bytes = self
+        self.data.extra_retained_bytes = self
+            .data
             .extra_retained_bytes
             .checked_add(std::mem::size_of::<usize>())
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        self.source_command_bytes = Some(bytes);
+        self.data.sidecar = Sidecar::SourceCommandBytes(bytes);
         Ok(self)
     }
     pub(super) fn source_command_bytes(&self) -> Result<usize, Error> {
-        self.source_command_bytes.ok_or(Error("CORRUPT_STORE"))
+        match self.data.sidecar {
+            Sidecar::SourceCommandBytes(bytes) => Ok(bytes),
+            _ => Err(Error("CORRUPT_STORE")),
+        }
     }
     #[cfg(test)]
     pub(super) fn raw_owners_for_test(&self) -> usize {
-        Arc::strong_count(&self.value)
+        Arc::strong_count(&self.data.value)
     }
     /// Extract only the retained proofs of an already verified construction.
     /// No generic raw-member escape: workflow physical views are ineligible.
@@ -580,7 +552,7 @@ impl ReadValue {
         c: &Connection,
         p: &OperationalProfile,
     ) -> Result<Value, Error> {
-        if self.workflow.is_some()
+        if self.workflow_members().is_some()
             || self["state"] != "COMMITTED"
             || self
                 .get("configuration_resolutions")
@@ -607,7 +579,7 @@ impl ReadValue {
         let key = format!("construction:{id}");
         self.release_cached(c, &key)?;
         step(c, 1)?;
-        match Arc::try_unwrap(self.value) {
+        match Arc::try_unwrap(self.data.value) {
             Ok(mut raw) => raw
                 .as_object_mut()
                 .and_then(|fields| fields.remove("configuration_resolutions"))
@@ -624,7 +596,7 @@ impl ReadValue {
         let bytes = self.source_command_bytes()?;
         self.release_cached(c, name)?;
         step(c, 1)?;
-        match Arc::try_unwrap(self.value) {
+        match Arc::try_unwrap(self.data.value) {
             Ok(mut raw) => raw
                 .as_object_mut()
                 .and_then(|fields| fields.remove("command"))
@@ -637,29 +609,35 @@ impl ReadValue {
         }
     }
     pub(super) fn with_logical_shape(value: Value, bytes: usize, shape: LogicalShape) -> Self {
-        let mut result = Self::with_size_bound(value, bytes);
-        result.logical_shape = Some(shape);
-        result.extra_retained_bytes = std::mem::size_of::<LogicalShape>();
-        result
+        Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::LogicalShape(shape),
+            std::mem::size_of::<LogicalShape>(),
+        )
     }
     /// Construction inspection already counted the exact body parsed into this
-    /// owner. Populate the existing inline Option, without a new allocation or
-    /// retained representation. ReadValue and CachedProof already contain its
-    /// full storage even for None; their layouts/retention bounds do not grow.
+    /// owner. Set its inline shape without allocating another representation.
     pub(super) fn with_shared_logical_shape(
         value: Arc<Value>,
         bytes: usize,
         shape: LogicalShape,
     ) -> Self {
-        let mut result = Self::with_shared_size_bound(value, bytes);
-        result.logical_shape = Some(shape);
-        result
+        Self::from_data(ReadData {
+            value,
+            bytes: Some(bytes),
+            sidecar: Sidecar::LogicalShape(shape),
+            extra_retained_bytes: 0,
+        })
     }
     pub(super) fn optional_logical_shape(&self) -> Option<LogicalShape> {
-        self.logical_shape
+        match self.data.sidecar {
+            Sidecar::LogicalShape(shape) => Some(shape),
+            _ => None,
+        }
     }
     pub(super) fn logical_shape(&self) -> Result<LogicalShape, Error> {
-        self.logical_shape.ok_or(Error("CORRUPT_STORE"))
+        self.optional_logical_shape().ok_or(Error("CORRUPT_STORE"))
     }
     /// Only the workflow loader may attach its separately verified immutable
     /// member. Account its whole retained representation even when shared.
@@ -671,35 +649,52 @@ impl ReadValue {
         terminal_shared_bytes: [usize; 3],
     ) -> Result<Self, Error> {
         let retained = Self::workflow_member_bytes(&construction)?;
-        let mut result = Self::with_size_bound(value, bytes);
-        result.workflow = Some(Arc::new(WorkflowMembers {
-            construction,
-            logical_bytes,
-            terminal_shared_bytes,
-        }));
-        result.extra_retained_bytes = retained;
-        Ok(result)
+        Ok(Self::with_sidecar(
+            value,
+            Some(bytes),
+            Sidecar::Workflow(Arc::new(WorkflowMembers {
+                construction,
+                logical_bytes,
+                terminal_shared_bytes,
+            })),
+            retained,
+        ))
     }
 
     /// Pure attachment arithmetic shared with the deferred initial loader. That
     /// loader must retain this gate at the old view-construction point, not move
     /// an overflow/unbounded-data refusal behind later native dependency work.
     pub(super) fn workflow_member_bytes(construction: &ReadValue) -> Result<usize, Error> {
+        // Keep the borrowed construction shell for callers, but never nest a
+        // scoped generation dependency (or another view) in memo data.
+        if construction.generation_readiness.is_some()
+            || !matches!(
+                construction.data.sidecar,
+                Sidecar::Plain | Sidecar::LogicalShape(_)
+            )
+        {
+            return Err(Error("CORRUPT_STORE"));
+        }
         construction
             .encoded_bytes()?
-            .checked_add(construction.extra_retained_bytes)
+            .checked_add(construction.data.extra_retained_bytes)
             .and_then(|n| n.checked_add(std::mem::size_of::<WorkflowMembers>()))
             .ok_or(Error("RESOURCE_LIMIT"))
     }
+    fn workflow_members(&self) -> Option<&WorkflowMembers> {
+        match &self.data.sidecar {
+            Sidecar::Workflow(members) => Some(members),
+            _ => None,
+        }
+    }
     pub(super) fn workflow_construction(&self) -> &Value {
         &self
-            .workflow
-            .as_ref()
+            .workflow_members()
             .expect("validated workflow view")
             .construction
     }
     pub(super) fn shared_value(&self) -> Arc<Value> {
-        Arc::clone(&self.value)
+        Arc::clone(&self.data.value)
     }
     pub(super) fn with_generation_readiness(
         mut self,
@@ -725,7 +720,8 @@ impl ReadValue {
             }
             step(c, std::mem::size_of::<GenerationDependency>())?;
             origin.check(c)?;
-            self.extra_retained_bytes = self
+            self.data.extra_retained_bytes = self
+                .data
                 .extra_retained_bytes
                 .checked_add(retained)
                 .ok_or(Error("RESOURCE_LIMIT"))?;
@@ -780,20 +776,18 @@ impl ReadValue {
     }
     pub(super) fn workflow_construction_proof(&self) -> Result<ReadValue, Error> {
         Ok(self
-            .workflow
-            .as_ref()
+            .workflow_members()
             .ok_or(Error("CORRUPT_STORE"))?
             .construction
             .clone())
     }
     /// Optional immutable access; absent attachments are a static handoff miss.
     pub(super) fn workflow_construction_ref(&self) -> Option<&ReadValue> {
-        self.workflow.as_ref().map(|members| &members.construction)
+        self.workflow_members().map(|members| &members.construction)
     }
     pub(super) fn workflow_terminal_shared_bytes(&self) -> Result<[usize; 3], Error> {
         Ok(self
-            .workflow
-            .as_ref()
+            .workflow_members()
             .ok_or(Error("CORRUPT_STORE"))?
             .terminal_shared_bytes)
     }
@@ -819,7 +813,7 @@ impl ReadValue {
         self.workflow_terminal_shared_bytes()?;
         self.release_cached(c, name)?;
         step(c, 1)?;
-        match Arc::try_unwrap(self.value) {
+        match Arc::try_unwrap(self.data.value) {
             Ok(mut raw) => {
                 let fields = raw.as_object_mut().ok_or(Error("CORRUPT_STORE"))?;
                 let command = fields.remove("command").ok_or(Error("CORRUPT_STORE"))?;
@@ -832,7 +826,10 @@ impl ReadValue {
                 Ok([command, run, plan])
             }
             Err(value) => {
-                let shared = Self { value, ..self };
+                let shared = Self {
+                    data: ReadData { value, ..self.data },
+                    ..self
+                };
                 shared.reserve_workflow_terminal_shared(c)?;
                 Ok([
                     shared["command"].clone(),
@@ -843,7 +840,7 @@ impl ReadValue {
         }
     }
     pub(super) fn owned_workflow(&self, c: &Connection) -> Result<Value, Error> {
-        let members = self.workflow.as_ref().ok_or(Error("CORRUPT_STORE"))?;
+        let members = self.workflow_members().ok_or(Error("CORRUPT_STORE"))?;
         step(c, members.logical_bytes)?;
         native_owned_memory(
             c,
@@ -853,11 +850,11 @@ impl ReadValue {
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;
         let mut result = serde_json::Map::new();
-        for (name, value) in self.value.as_object().ok_or(Error("CORRUPT_STORE"))? {
+        for (name, value) in self.data.value.as_object().ok_or(Error("CORRUPT_STORE"))? {
             result.insert(
                 name.clone(),
                 if name == "construction" {
-                    members.construction.value.as_ref().clone()
+                    members.construction.data.value.as_ref().clone()
                 } else {
                     value.clone()
                 },
@@ -869,16 +866,19 @@ impl ReadValue {
     pub(super) fn into_owned(self, c: &Connection) -> Result<Value, Error> {
         // A workflow proof's raw tree contains physical references, not its
         // public logical value. Never let a generic ownership path expose it.
-        if self.workflow.is_some() {
+        if self.workflow_members().is_some() {
             return self.owned_workflow(c);
         }
         step(c, 1)?;
-        match Arc::try_unwrap(self.value) {
+        match Arc::try_unwrap(self.data.value) {
             Ok(value) => Ok(value),
             Err(value) => {
-                let shared = Self { value, ..self };
+                let shared = Self {
+                    data: ReadData { value, ..self.data },
+                    ..self
+                };
                 shared.reserve_owned(c)?;
-                Ok(shared.value.as_ref().clone())
+                Ok(shared.data.value.as_ref().clone())
             }
         }
     }
@@ -902,11 +902,11 @@ impl ReadValue {
                 .ok_or(Error("RESOURCE_LIMIT"))?;
             state.step(work)?;
             if let Some(proof) = cache.values.get(name)
-                && Arc::ptr_eq(&proof.value, &self.value)
+                && Arc::ptr_eq(&proof.data.value, &self.data.value)
                 // Dropping the cache helps only if it leaves this consumer as
                 // sole owner. Otherwise we must copy anyway, so retain the
                 // immutable proof instead of discarding useful authentication.
-                && Arc::strong_count(&self.value) == 2
+                && Arc::strong_count(&self.data.value) == 2
             {
                 let bytes = cache
                     .bytes
@@ -919,24 +919,6 @@ impl ReadValue {
         }
         Ok(())
     }
-}
-struct CachedProof {
-    value: Arc<Value>,
-    bytes: usize,
-    partition_space: Option<Arc<flow_model::partition::PinnedSpace>>,
-    time_axis: Option<Arc<flow_model::partition::time::ValidatedTimeAxis>>,
-    calendar: Option<Arc<flow_model::calendar::PinnedCalendar>>,
-    invocation_pin: Option<Arc<flow_model::partition::time::InvocationTimePin>>,
-    asset_payload: Option<Arc<flow_model::asset::AssetPayload>>,
-    task_assignments: Option<Arc<flow_model::workflow::partitions::TaskPartitionAssignments>>,
-    workflow: Option<Arc<WorkflowMembers>>,
-    logical_shape: Option<LogicalShape>,
-    source_command_bytes: Option<usize>,
-    family_encoding: Option<Arc<expansion_families::FamilyEncoding>>,
-    allocation_encoding: Option<Arc<expansion_children::AllocationEncoding>>,
-    extra_retained_bytes: usize,
-    retained_bytes: usize,
-    used: usize,
 }
 struct State {
     allowance: Allowance,
@@ -2300,11 +2282,8 @@ pub(super) fn observation_memo_sized(
         connection,
         name,
         || {
-            Ok(load()?.map(|(value, bytes)| {
-                let mut proof = ReadValue::with_size_bound(value, bytes.unwrap_or(0));
-                proof.bytes = bytes;
-                proof
-            }))
+            Ok(load()?
+                .map(|(value, bytes)| ReadValue::with_sidecar(value, bytes, Sidecar::Plain, 0)))
         },
         true,
     )
@@ -2319,26 +2298,7 @@ fn memo_shared_inner(
     memo_prepared_inner(
         connection,
         name,
-        || {
-            Ok(load()?.map(|value| ReadValue {
-                value: Arc::new(value),
-                bytes: None,
-                partition_space: None,
-                time_axis: None,
-                calendar: None,
-                invocation_pin: None,
-                asset_payload: None,
-                task_assignments: None,
-                workflow: None,
-                generation_readiness: None,
-                logical_shape: None,
-                source_command_bytes: None,
-                family_encoding: None,
-                allocation_encoding: None,
-                allocation_slot_encoding: None,
-                extra_retained_bytes: 0,
-            }))
-        },
+        || Ok(load()?.map(|value| ReadValue::with_sidecar(value, None, Sidecar::Plain, 0))),
         observation,
     )
 }
@@ -2438,26 +2398,7 @@ fn memo_prepared_inner(
         let serial = cache.serial;
         if let Some(proof) = cache.values.get_mut(name) {
             proof.used = serial;
-            return Ok(Some(ReadValue {
-                value: Arc::clone(&proof.value),
-                bytes: Some(proof.bytes),
-                partition_space: proof.partition_space.as_ref().map(Arc::clone),
-                time_axis: proof.time_axis.as_ref().map(Arc::clone),
-                calendar: proof.calendar.as_ref().map(Arc::clone),
-                invocation_pin: proof.invocation_pin.as_ref().map(Arc::clone),
-                asset_payload: proof.asset_payload.as_ref().map(Arc::clone),
-                task_assignments: proof.task_assignments.as_ref().map(Arc::clone),
-                workflow: proof.workflow.as_ref().map(Arc::clone),
-                // Generation dependencies bind cohort mode before returning;
-                // that mode never admits this ordinary memo reconstruction.
-                generation_readiness: None,
-                logical_shape: proof.logical_shape,
-                source_command_bytes: proof.source_command_bytes,
-                family_encoding: proof.family_encoding.as_ref().map(Arc::clone),
-                allocation_encoding: proof.allocation_encoding.as_ref().map(Arc::clone),
-                allocation_slot_encoding: None,
-                extra_retained_bytes: proof.extra_retained_bytes,
-            }));
+            return Ok(Some(ReadValue::from_data(proof.data.clone())));
         }
     }
     let native_load = if observation {
@@ -2481,18 +2422,24 @@ fn memo_prepared_inner(
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
             || value["state"] == "REGISTERED";
-        if !pending && (observation || !state.cohort_bound.load(Ordering::Relaxed)) {
+        // Generation dependencies bind cohort mode before returning; never
+        // place their origin or a data-only substitute in the ordinary memo.
+        if !pending
+            && value.generation_readiness.is_none()
+            && (observation || !state.cohort_bound.load(Ordering::Relaxed))
+        {
             // Cache admission is an optional optimization. Its finite retention
             // cap does not reinterpret query_bytes as an internal byte quota.
             let size = value
+                .data
                 .bytes
                 .map(Ok)
                 .unwrap_or_else(|| cache_size(&state, value));
             measured = Some(size.clone());
             if let Ok(bytes) = size {
-                value.bytes = Some(bytes);
+                value.data.bytes = Some(bytes);
                 let retained_bytes = bytes
-                    .checked_add(value.extra_retained_bytes)
+                    .checked_add(value.data.extra_retained_bytes)
                     .ok_or(Error("RESOURCE_LIMIT"))?;
                 let mut cache = state.cache.lock().map_err(|_| Error("CORRUPT_STORE"))?;
                 if state.cache_rows != 0
@@ -2525,21 +2472,8 @@ fn memo_prepared_inner(
                     cache.bytes += retained_bytes;
                     cache.values.insert(
                         name.to_owned(),
-                        CachedProof {
-                            value: Arc::clone(&value.value),
-                            bytes,
-                            partition_space: value.partition_space.as_ref().map(Arc::clone),
-                            time_axis: value.time_axis.as_ref().map(Arc::clone),
-                            calendar: value.calendar.as_ref().map(Arc::clone),
-                            invocation_pin: value.invocation_pin.as_ref().map(Arc::clone),
-                            asset_payload: value.asset_payload.as_ref().map(Arc::clone),
-                            task_assignments: value.task_assignments.as_ref().map(Arc::clone),
-                            workflow: value.workflow.as_ref().map(Arc::clone),
-                            logical_shape: value.logical_shape,
-                            source_command_bytes: value.source_command_bytes,
-                            family_encoding: value.family_encoding.as_ref().map(Arc::clone),
-                            allocation_encoding: value.allocation_encoding.as_ref().map(Arc::clone),
-                            extra_retained_bytes: value.extra_retained_bytes,
+                        CachedRead {
+                            data: value.data.for_memo(),
                             retained_bytes,
                             used: serial,
                         },
@@ -2558,6 +2492,7 @@ fn memo_prepared_inner(
             // excluded ordinary keyed-history retention even with ample capacity.
             let size = measured.unwrap_or_else(|| {
                 value
+                    .data
                     .bytes
                     .map(Ok)
                     .unwrap_or_else(|| cache_size(&state, value))
@@ -2674,6 +2609,24 @@ mod tests {
     }
 
     #[test]
+    fn read_cells_fit_the_compact_inline_layout() {
+        use std::mem::size_of;
+
+        let word = size_of::<usize>();
+        // The latter two are the actual collection-input Vec cell and the
+        // BTreeMap memo value, not stand-ins for those production allocations.
+        assert!(size_of::<ReadValue>() <= 8 * word);
+        assert!(size_of::<Option<ReadValue>>() <= 8 * word);
+        assert!(size_of::<CachedRead>() <= 9 * word);
+        eprintln!(
+            "ReadValue={} Option<ReadValue>={} CachedRead={}",
+            size_of::<ReadValue>(),
+            size_of::<Option<ReadValue>>(),
+            size_of::<CachedRead>()
+        );
+    }
+
+    #[test]
     fn plain_read_data_preserves_arc_bound_and_rejects_annotations() {
         eprintln!(
             "ReadValue={} CompactPlainReadData={} OptionCompactPlainReadData={}",
@@ -2685,14 +2638,14 @@ mod tests {
         for value in [Value::Null, object!({"nested":[null,{"value":"data"}]})] {
             let bytes = serde_json::to_vec(&value).unwrap().len();
             let read = ReadValue::with_size_bound(value, bytes);
-            let original = Arc::clone(&read.value);
+            let original = read.shared_value();
             let compact = CompactPlainReadData::from_read_value(read).unwrap();
             assert_eq!(Arc::strong_count(&original), 2);
             assert!(std::ptr::eq(compact.value(), original.as_ref()));
             let restored = compact.shared_read_value();
-            assert!(Arc::ptr_eq(&original, &restored.value));
-            assert_eq!(restored.bytes, Some(bytes));
-            assert_eq!(restored.extra_retained_bytes, 0);
+            assert!(Arc::ptr_eq(&original, &restored.data.value));
+            assert_eq!(restored.encoded_bytes(), Ok(bytes));
+            assert_eq!(restored.data.extra_retained_bytes, 0);
             // The reconstructed shell itself is still exactly plain.
             let again = CompactPlainReadData::from_read_value(restored).unwrap();
             assert!(std::ptr::eq(again.value(), compact.value()));
@@ -2700,10 +2653,12 @@ mod tests {
         for mode in ["unbounded", "shape", "source-bytes", "extra", "typed"] {
             let mut read = ReadValue::with_size_bound(Value::Bool(true), 4);
             match mode {
-                "unbounded" => read.bytes = None,
-                "shape" => read.logical_shape = Some(LogicalShape { nodes: 1, depth: 0 }),
-                "source-bytes" => read.source_command_bytes = Some(4),
-                "extra" => read.extra_retained_bytes = 1,
+                "unbounded" => read.data.bytes = None,
+                "shape" => {
+                    read.data.sidecar = Sidecar::LogicalShape(LogicalShape { nodes: 1, depth: 0 })
+                }
+                "source-bytes" => read.data.sidecar = Sidecar::SourceCommandBytes(4),
+                "extra" => read.data.extra_retained_bytes = 1,
                 "typed" => {
                     let raw = object!({"task":{"space_revision_id":format!("partition_space:sha256:{}", "a".repeat(64)),"member_index":0}});
                     let p = profile(100000);
@@ -2713,7 +2668,8 @@ mod tests {
                         &mut |_| Ok(()),
                     )
                     .unwrap();
-                    read.task_assignments = Some(Arc::new(wire.parse(&mut |_| Ok(())).unwrap()));
+                    read.data.sidecar =
+                        Sidecar::TaskAssignments(Arc::new(wire.parse(&mut |_| Ok(())).unwrap()));
                 }
                 _ => unreachable!(),
             }
@@ -2955,7 +2911,7 @@ mod tests {
                         let new = new.unwrap().unwrap();
                         assert_eq!(*new, value);
                         if let Some(reader) = &reader {
-                            assert!(Arc::ptr_eq(&new.value, &reader.value));
+                            assert!(Arc::ptr_eq(&new.data.value, &reader.data.value));
                         }
                         op.finish(&c, Ok(())).unwrap();
                     }
@@ -3505,7 +3461,10 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(&owner, &warm.shared_value()));
         assert_eq!(warm.optional_logical_shape(), Some(shape));
-        assert_eq!(cold.extra_retained_bytes, plain.extra_retained_bytes);
+        assert_eq!(
+            cold.data.extra_retained_bytes,
+            plain.data.extra_retained_bytes
+        );
         assert_eq!(active(&c).unwrap().cache.lock().unwrap().bytes, bytes);
         memo_prepared(&c, "neighbor", || {
             Ok(Some(ReadValue::with_size_bound(Value::Null, 4)))
@@ -4331,8 +4290,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(
-            cold.invocation_pin.as_ref().unwrap(),
-            warm.invocation_pin.as_ref().unwrap()
+            &cold.calendar().unwrap(),
+            &warm.calendar().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            cold.invocation_pin().unwrap(),
+            warm.invocation_pin().unwrap()
         ));
         assert_eq!(
             active(&c).unwrap().cache.lock().unwrap().bytes,
@@ -4341,7 +4304,7 @@ mod tests {
         let before = remaining_work(&c);
         let shared = warm.shared_invocation_pin(&c).unwrap();
         assert_eq!(*shared, expected_pin);
-        assert!(Arc::ptr_eq(&shared, cold.invocation_pin.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(&shared, cold.invocation_pin().unwrap()));
         assert_eq!(before - remaining_work(&c), 1);
         let before = remaining_work(&c);
         assert_eq!(
@@ -4370,7 +4333,7 @@ mod tests {
             let shared = memo_shared(&c, "large", || panic!("must use completed proof"))
                 .unwrap()
                 .unwrap();
-            assert!(Arc::ptr_eq(&shared.value, &original.value));
+            assert!(Arc::ptr_eq(&shared.data.value, &original.data.value));
         }
         assert_eq!(before - remaining_work(&c), 100);
         assert_eq!(original.into_owned(&c), Err(Error("RESOURCE_LIMIT")));
@@ -4379,7 +4342,7 @@ mod tests {
         let value = memo_shared(&c, "fresh", || Ok(Some(object!({"data":"small"}))))
             .unwrap()
             .unwrap();
-        let encoded = value.bytes.unwrap();
+        let encoded = value.encoded_bytes().unwrap();
         let before = remaining_work(&c);
         assert_eq!(value.into_owned(&c).unwrap(), object!({"data":"small"}));
         assert_eq!(before - remaining_work(&c), encoded + 1);
@@ -4396,7 +4359,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(value["valid"], true);
-        assert!(value.bytes.is_none());
+        assert!(value.encoded_bytes().is_err());
         operation.finish(&c, Ok(())).unwrap();
 
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
@@ -4421,7 +4384,7 @@ mod tests {
         })
         .unwrap()
         .unwrap();
-        assert!(outside.bytes.is_none());
+        assert!(outside.encoded_bytes().is_err());
         let retained = outside.clone();
         let p = profile(2000);
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
@@ -4431,7 +4394,7 @@ mod tests {
         let pending = memo_shared(&c, "pending", || Ok(Some(object!({"state":"INTENDED"}))))
             .unwrap()
             .unwrap();
-        assert!(pending.bytes.is_none());
+        assert!(pending.encoded_bytes().is_err());
         assert_eq!(
             pending.into_owned(&c).unwrap(),
             object!({"state":"INTENDED"})
@@ -4767,7 +4730,7 @@ mod tests {
             let reloaded = read(0, cut, &owner).unwrap();
             let reload_work = initial - remaining_work(&store.connection) - loading_work;
             assert_eq!(reloaded, records[0]);
-            assert!(!Arc::ptr_eq(&original.value, &reloaded.value));
+            assert!(!Arc::ptr_eq(&original.data.value, &reloaded.data.value));
             assert_eq!(
                 read(0, first_cut - 1, &owner),
                 Err(Error("CONTEXT_NOT_AT_CUT"))
