@@ -1137,7 +1137,7 @@ struct Mutation<'a> {
 }
 
 enum CheckedPolicyActivation<H> {
-    Replay(PublicationReceipt),
+    Replay(Value),
     Fresh {
         record: Value,
         digest: String,
@@ -1567,9 +1567,9 @@ impl Store<'_> {
         // Do not write a policy record on replay or on a preflight refusal.
         let checked = self
             .check_policy_activation(expected, intent, parent, declaration, drop)
-            .and_then(|checked| match checked {
-                CheckedPolicyActivation::Replay(prior) => encoded(&prior).map(Some),
-                CheckedPolicyActivation::Fresh { .. } => Ok(None),
+            .map(|checked| match checked {
+                CheckedPolicyActivation::Replay(prior) => Some(prior),
+                CheckedPolicyActivation::Fresh { .. } => None,
             });
         if let Some(prior) = operation.finish(&self.connection, checked)? {
             return Ok(prior);
@@ -1603,7 +1603,10 @@ impl Store<'_> {
         let record = declaration.record(self.profile.limits)?;
         let digest = request("activate_publication_policy", parent, &record, self.profile)?;
         if let Some(receipt) = replay(&self.connection, self.profile, intent, &digest)? {
-            return Ok(CheckedPolicyActivation::Replay(receipt));
+            // As on return to the caller, release request data before encoding
+            // the reply whose size replay already checked.
+            drop((digest, record));
+            return encoded(&receipt).map(CheckedPolicyActivation::Replay);
         }
         let current = head(&self.connection, self.profile, cut(&self.connection)?)?;
         if current.event != parent {
@@ -1643,7 +1646,7 @@ impl Store<'_> {
             declaration,
             std::convert::identity,
         )? {
-            CheckedPolicyActivation::Replay(prior) => return encoded(&prior),
+            CheckedPolicyActivation::Replay(prior) => return Ok(prior),
             CheckedPolicyActivation::Fresh {
                 record,
                 digest,
