@@ -22,12 +22,20 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--fixture-out", type=Path,
+                        help="fresh absolute fixture directory for side-by-side generation")
     args = parser.parse_args()
     out = args.out.resolve()
     if not out.is_relative_to(ROOT / "target"):
         parser.error("retained execution evidence belongs under target/")
     fixture = ROOT / "tests/fixtures/store/workflow-members-one-reuse-meter-v2"
-    if fixture.exists():
+    if args.fixture_out is not None:
+        if not args.fixture_out.is_absolute() or not args.fixture_out.parent.is_dir():
+            parser.error("--fixture-out requires an absolute path with an existing parent")
+        fixture = args.fixture_out
+        if fixture.resolve() == out:
+            parser.error("--fixture-out and --out must be distinct")
+    if fixture.exists() or fixture.is_symlink():
         parser.error("fixture already exists; do not replace historical evidence")
     out.mkdir(parents=True, exist_ok=False)
     WorkflowReuse.setUpClass()
