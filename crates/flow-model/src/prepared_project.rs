@@ -190,8 +190,8 @@ pub fn parse(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
     if manifest["schema_version"] != if native { 2 } else { 1 } {
         return Err(Error("UNSUPPORTED_PREPARED_PROJECT"));
     }
-    let archive = archive_bytes(&manifest)?;
-    if manifest["archive_digest"] != identity::blob_digest(&archive) {
+    let archive_digest = hex_blob_digest(archive_hex(&manifest)?)?;
+    if manifest["archive_digest"] != archive_digest {
         return Err(Error("PREPARED_ARCHIVE_MISMATCH"));
     }
     let mut resources = BTreeSet::new();
@@ -219,12 +219,12 @@ pub fn parse(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
         {
             return Err(Error("INVALID_PREPARED_RESOURCE"));
         }
-        let bytes = decode_hex(
+        let digest = hex_blob_digest(
             resource["hex"]
                 .as_str()
                 .ok_or(Error("INVALID_PREPARED_PROJECT"))?,
         )?;
-        if resource["digest"] != identity::blob_digest(&bytes) {
+        if resource["digest"] != digest {
             return Err(Error("PREPARED_RESOURCE_MISMATCH"));
         }
     }
@@ -378,31 +378,49 @@ pub fn parse(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
     Ok(Some(manifest))
 }
 
-fn decode_hex(text: &str) -> Result<Vec<u8>, Error> {
+fn hex_bytes(text: &str) -> Result<impl Iterator<Item = Result<u8, Error>> + '_, Error> {
     if text.len() > MAX_BYTES * 2 || !text.len().is_multiple_of(2) {
         return Err(Error("INVALID_PREPARED_PROJECT"));
     }
-    text.as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let digit = |byte: u8| match byte {
-                b'0'..=b'9' => Ok(byte - b'0'),
-                b'a'..=b'f' => Ok(byte - b'a' + 10),
-                _ => Err(Error("INVALID_PREPARED_PROJECT")),
-            };
-            Ok((digit(pair[0])? << 4) | digit(pair[1])?)
-        })
-        .collect()
+    Ok(text.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(Error("INVALID_PREPARED_PROJECT")),
+        };
+        Ok((digit(pair[0])? << 4) | digit(pair[1])?)
+    }))
+}
+
+fn hex_blob_digest(text: &str) -> Result<String, Error> {
+    let mut hasher = identity::BlobHasher::default();
+    let mut buffer = [0u8; 4096];
+    let mut used = 0;
+    for byte in hex_bytes(text)? {
+        buffer[used] = byte?;
+        used += 1;
+        if used == buffer.len() {
+            hasher.update(&buffer)?;
+            used = 0;
+        }
+    }
+    // Only return a digest for comparison after all hex has been validated.
+    hasher.update(&buffer[..used])?;
+    Ok(hasher.finish().0)
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, Error> {
+    hex_bytes(text)?.collect()
+}
+
+fn archive_hex(manifest: &Value) -> Result<&str, Error> {
+    manifest["archive_hex"]
+        .as_str()
+        .ok_or(Error("INVALID_PREPARED_PROJECT"))
 }
 
 pub fn archive_bytes(manifest: &Value) -> Result<Vec<u8>, Error> {
-    decode_hex(
-        manifest["archive_hex"]
-            .as_str()
-            .ok_or(Error("INVALID_PREPARED_PROJECT"))?,
-    )
+    decode_hex(archive_hex(manifest)?)
 }
 
 pub fn python_module(name: &str) -> bool {
