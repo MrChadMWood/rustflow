@@ -153,28 +153,6 @@ pub(super) fn write(
     projection(c, &slot_key(scope.cleanup_command_id()), sequence, body, p)
 }
 
-// The fact is authority; both indexed projections must agree with it. Initial
-// workflow validation calls this without recursively loading the workflow.
-pub(super) fn verify_initial(
-    c: &Connection,
-    p: &OperationalProfile,
-    initial: &WorkflowInitialView,
-) -> Result<(), Error> {
-    verify_initial_parts(
-        c,
-        p,
-        &initial["command"],
-        &initial["construction"]["definition"],
-        &initial["task_commands"],
-        &initial["records"]["run"]["record_id"],
-        InitialOrigin {
-            sequence: json::FieldRead::Value(&initial["committed_sequence"]),
-            incarnation: json::FieldRead::Value(&initial["incarnation"]),
-            generation: json::FieldRead::Value(&initial["owner_generation"]),
-        },
-    )
-}
-
 pub(super) struct InitialOrigin<'a> {
     pub(super) sequence: json::FieldRead<'a>,
     pub(super) incarnation: json::FieldRead<'a>,
@@ -184,6 +162,7 @@ pub(super) struct InitialOrigin<'a> {
 /// Candidate metadata stays borrowed until the original native requirement has
 /// succeeded. Command, Definition and selected commands are already validated by
 /// the caller; this verifier still rederives and reads independent scope authority.
+/// The fact is authority; both indexed projections must agree with it.
 pub(super) fn verify_initial_parts(
     c: &Connection,
     p: &OperationalProfile,

@@ -980,18 +980,6 @@ pub(super) fn load_raw_with_pure_inputs(
         .map(|loaded| loaded.map(|(admission, _, _)| admission))
 }
 
-/// Direct full-kernel read, like load_with_identity. Digest is unchanged raw
-/// admission identity, not authority inferred from the returned representation.
-pub(super) fn load_raw_with_identity(
-    c: &Connection,
-    p: &OperationalProfile,
-    id: &str,
-) -> Result<Option<(RawAdmissionData, String)>, Error> {
-    valid_intent(id)?;
-    load_complete_with(c, p, id, None, None, None, None, &mut None, finish_raw)
-        .map(|loaded| loaded.map(|(admission, _, digest)| (admission, digest)))
-}
-
 fn finish_owned(
     bytes: Vec<u8>,
     source_limits: flow_model::Limits,
