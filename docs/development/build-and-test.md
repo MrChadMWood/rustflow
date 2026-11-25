@@ -55,7 +55,13 @@ The passive binding, YAML frontend, batch, frontend corpus, local-reference,
 and identity tests honor explicit Cargo paths. Unless a test explicitly
 requires a separately identified executable, they build the current checkout's
 CLI with locked offline inputs and use the executable reported by Cargo.
-Request files go in system scratch, not a checkout-local `target`.
+Their request files go in system scratch, not a checkout-local `target`.
+The ordinary SOURCE, asset authoring/reuse, and publication journey harnesses
+also select the current executable from Cargo's reports. Asset authoring and
+reuse select the release build; the SOURCE and publication harnesses select
+debug, including the publication API example. For these journeys, set
+`FLOW_NATIVE_TEST_FIXTURE_ROOT` to an existing scratch directory if the checkout
+has no local `target` directory.
 The frontend corpus test verifies its immutable manifest against the five
 exact oracle sources retained under `tests/fixtures/yaml/oracles`. The v1
 manifest's historical locators are provenance, not required paths.

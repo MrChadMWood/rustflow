@@ -11,33 +11,15 @@ from test_environment_store import content_id
 
 import test_source_cli as fixture
 import test_native_checks as check_fixture
+from current_cli import build_current_cli
 from store_fixtures import database
 
 
 class AssetAuthoring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixture.SourceCli.setUpClass.__func__(cls)
-        result = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-cli",
-                "--bin",
-                "flow",
-            ],
-            cwd=fixture.ROOT,
-            env=dict(os.environ, CARGO_HOME=str(fixture.ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            raise AssertionError(result.stderr)
-        cls.flow = cls.flow.parent.parent / "release/flow"
+        cls.observations = []
+        cls.flow = build_current_cli(fixture.ROOT, release=True)
 
     def tearDown(self):
         self.observations.append(dict(case=self.id(), scope="SHARED_ASSET_AUTHORING"))

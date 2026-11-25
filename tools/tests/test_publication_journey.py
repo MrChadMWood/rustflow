@@ -14,6 +14,7 @@ import unittest
 
 import test_source_cli as fixture
 from test_environment_store import content_id
+from current_cli import build_current_example
 from store_fixtures import database
 
 
@@ -21,25 +22,7 @@ class PublicationJourney(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fixture.SourceCli.setUpClass.__func__(cls)
-        build = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "publication_api",
-            ],
-            cwd=fixture.ROOT,
-            env=dict(os.environ, CARGO_HOME=str(fixture.ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if build.returncode:
-            raise AssertionError(build.stderr)
-        cls.api = cls.flow.parent / "examples/publication_api"
+        cls.api = build_current_example(fixture.ROOT, "flow-store", "publication_api")
 
     call = fixture.SourceCli.call
 

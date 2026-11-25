@@ -10,6 +10,7 @@ import shutil
 import select
 import time
 import hashlib
+from current_cli import build_current_cli
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -20,10 +21,7 @@ class SourceCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if built.returncode:raise AssertionError(built.stderr)
-        cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.flow=build_current_cli(ROOT)
 
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='source-cli-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target'));self.addCleanup(temp.cleanup)
