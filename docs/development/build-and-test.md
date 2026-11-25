@@ -58,6 +58,43 @@ the exact inputs and digests; the command without `--list` requires those
 inputs. They are not bundled, and a supported acquisition route is not yet
 established. Never substitute a current reader or count listing as verification.
 
+### Fixture-dependent native controls
+
+Use `python3 -B tools/project.py test-native --list` to list the supported
+`flow-store` selectors and their exact `--input NAME=PATH` requirements. For
+example, with the original workspace and matching profile provisioned:
+
+```sh
+python3 -B tools/project.py test-native --offline --release \
+  --case workspace::independent_native2_controls::dependency_current_exact_native_selection \
+  --input INDEPENDENT_NATIVE2_FIXTURE=/absolute/path/to/native-workspace \
+  --input INDEPENDENT_NATIVE2_PROFILE=/absolute/path/to/matching-profile.json
+```
+
+Repeat `--case` to run cases that can use the same supplied artifacts. Inputs
+are explicit; similarly named environment variables are not a fallback. The
+command builds the selected checkout's locked Cargo test harness and, for the
+running-cut cases, its `flow` CLI. It prints their paths and SHA-256 digests.
+Use an isolated `CARGO_TARGET_DIR` for parallel builds. Both ordinary and
+opt-in libtest cases are run by exact name. A filtered-out or ignored result
+is not a pass; each selector must execute and pass exactly once.
+
+| Cases | Supply |
+| --- | --- |
+| Independent native2 | A genuine native-writer history containing the child allocation at sequence 33, its content files, and its unchanged profile. The other-root case needs an independently initialized second workspace. |
+| Independent launch admission | A genuine native launch history with admission at sequence 35 and a launch transition at sequence 36, before gate release; pass its unchanged profile. Supply a distinct other workspace for the origin control. |
+| Launch handoff, finish, worker and derivation | Supply a matching native launch history and its unchanged profile. Choose the fixture for the case: the file lookup needs declared file output, mapped completion needs a completed mapped task, and derivation needs the expected admitted construction. A completed history is not a substitute for a pre-release admission. |
+| Archive running cut | Pass a prepared, supported executable Python interpreter as `FLOW_ARCHIVE_TEST_PYTHON`. The tests start their own workflows and use the checked-in 100k and 200k profiles respectively. `--release` selects the optimized build without changing either profile; a 200k pass does not close a 100k refusal. |
+| Archive inventory closure | Pass a pristine native workspace containing a completed ordinary workflow under `builder-linux-dx008.json`, not an LFAR file or a workspace left by a corruption control. |
+
+Supply trusted, frozen workspace directories with `format.json`,
+`metadata.sqlite`, and all associated native files. Do not copy from a live
+writer or synthesize a positive with SQL. The runner copies each workspace and
+profile separately for every case, preserving file modes, and removes the
+disposable copy afterward. Workspace symlinks and special files are rejected.
+The runner does not acquire fixtures, validate their provenance, or qualify a
+release. If a required artifact is unavailable, report that case as unverified.
+
 ## Find the contract for a change
 
 ```sh

@@ -256,6 +256,13 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
     selection.add_argument('--compatibility', action='store_true', help='select the separate compatibility manifest')
     tools.add_argument('--list', action='store_true', help='list test IDs without executing tests')
+    native = commands.add_parser('test-native', help='run exact fixture-dependent flow-store controls')
+    native.add_argument('--case', action='append', help='exact Rust test selector; repeat for shared inputs')
+    native.add_argument('--list', action='store_true', help='list selectors and required inputs without building')
+    native.add_argument('--input', action='append', default=[], metavar='NAME=PATH',
+                        help='explicit fixture artifact or Python interpreter; repeat as needed')
+    native.add_argument('--release', action='store_true', help='use optimized Cargo builds')
+    native.add_argument('--offline', action='store_true', help='use only prepared Cargo dependencies')
     commands.add_parser('doctor', help='report local paths and tool availability; no installs or qualification claims')
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -273,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.case or args.compatibility:
                 return run_selected_tools(root, args.case, args.compatibility, args.list)
             return run_discovered_tools(root, args.list)
+        if args.command == 'test-native':
+            from native_test_cases import run_native_cases
+            return run_native_cases(root, args)
         if args.command == 'task':
             report = task_contract_report(root, args.task_id, args.tests)
             print(json.dumps(report, indent=2, ensure_ascii=False))
