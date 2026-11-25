@@ -122,9 +122,11 @@ impl CandidateSlot {
             return Err(Error("CANDIDATE_DIGEST_MISMATCH"));
         }
         tick()?;
-        let value = json::parse(&raw, self.limits)?;
+        let value = json::parse_with_key_inclusive_capacity(&raw, self.limits)?;
         drop(raw);
+        // A capacity refusal is still a payload quota, not a strict parse error.
         tick()?;
+        let value = value.ok_or(Error("RESOURCE_LIMIT"))?;
         validate_payload(&value, self.limits)?;
         tick()?;
         Ok(value)
@@ -132,17 +134,8 @@ impl CandidateSlot {
 }
 
 fn validate_payload(value: &Value, limits: Limits) -> Result<(), Error> {
-    fn visit(
-        value: &Value,
-        depth: usize,
-        nodes: &mut usize,
-        strings: &mut usize,
-        limits: Limits,
-    ) -> Result<(), Error> {
-        *nodes = nodes.checked_sub(1).ok_or(Error("RESOURCE_LIMIT"))?;
-        if depth > limits.depth {
-            return Err(Error("RESOURCE_LIMIT"));
-        }
+    // The strict decode already established depth and key-inclusive capacity.
+    fn visit(value: &Value, strings: &mut usize, limits: Limits) -> Result<(), Error> {
         match value {
             Value::String(text) => {
                 *strings = strings
@@ -156,28 +149,23 @@ fn validate_payload(value: &Value, limits: Limits) -> Result<(), Error> {
             }
             Value::Array(items) => {
                 for item in items {
-                    visit(item, depth + 1, nodes, strings, limits)?;
+                    visit(item, strings, limits)?;
                 }
             }
             Value::Object(items) => {
                 for (key, item) in items {
-                    *nodes = nodes.checked_sub(1).ok_or(Error("RESOURCE_LIMIT"))?;
                     *strings = strings
                         .checked_sub(key.len())
                         .ok_or(Error("RESOURCE_LIMIT"))?;
-                    if depth + 1 > limits.depth {
-                        return Err(Error("RESOURCE_LIMIT"));
-                    }
-                    visit(item, depth + 1, nodes, strings, limits)?;
+                    visit(item, strings, limits)?;
                 }
             }
             _ => (),
         }
         Ok(())
     }
-    let mut nodes = limits.nodes;
     let mut strings = limits.bytes;
-    visit(value, 0, &mut nodes, &mut strings, limits)?;
+    visit(value, &mut strings, limits)?;
     exact_fields(
         value
             .as_object()

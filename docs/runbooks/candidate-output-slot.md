@@ -42,9 +42,13 @@ Write, seal and actual-send failures cannot become qualified authoring refusals.
 Native validates exact response fields and subjects before reading its own known
 slot. It verifies all required seals **before** the metadata/size snapshot, then
 regular type, exact final size, CLOEXEC, bounded positional reads and SHA256.
-Restricted JSON rejects duplicate/trailing/invalid structural values. A local
-walk independently enforces the advertised key-inclusive node count, root depth0,
-cumulative UTF-8 string bytes and structural-integer representation length.
+Restricted JSON rejects duplicate keys, trailing input, and invalid values.
+The decoder enforces depth from root depth zero and stops retaining payload
+values when the key-inclusive node limit is exceeded. It keeps exact keys for
+duplicate checks in open objects and finishes strict decoding. The existing
+post-parse deadline check still precedes the deferred capacity refusal.
+For retained values, local validation checks cumulative UTF-8 string bytes,
+structural-integer representation length, and payload shape.
 Native retains its exact structural2^53−1 range; tagged data integers are strings.
 The decoded complete candidate rejoins unchanged native normalization, precise
 map validation, observed successful exit and construction commit.
