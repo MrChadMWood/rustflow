@@ -11,6 +11,8 @@ import sys
 import unittest
 
 import test_asset_authoring as authoring
+from current_cli import build_current_example
+from source_journey import ROOT
 from store_fixtures import database
 
 
@@ -18,28 +20,7 @@ class WorkflowSelection(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         authoring.AssetAuthoring.setUpClass.__func__(cls)
-        built = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "partition_admission_api",
-            ],
-            cwd=authoring.fixture.ROOT,
-            env=dict(
-                os.environ, CARGO_HOME=str(authoring.fixture.ROOT / ".cargo-home")
-            ),
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode:
-            raise AssertionError(built.stderr)
-        cls.direct = cls.flow.parent / "examples/partition_admission_api"
+        cls.direct = build_current_example(ROOT, "flow-store", "partition_admission_api", release=True)
 
     setUp = authoring.AssetAuthoring.setUp
     call = authoring.AssetAuthoring.call

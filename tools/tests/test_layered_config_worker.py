@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 import subprocess
 import sys
+from current_cli import build_current_example
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
@@ -13,11 +14,8 @@ class LayeredConfigWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_journey_cli(cls)
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','trusted_builder','-p','flow-store','--example','execution_policy'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if built.returncode:raise AssertionError(built.stderr)
-        target=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples'
-        cls.builder_driver=target/'trusted_builder';cls.policy_driver=target/'execution_policy'
+        cls.builder_driver = build_current_example(ROOT, 'flow-runtime', 'trusted_builder')
+        cls.policy_driver = build_current_example(ROOT, 'flow-store', 'execution_policy')
     setUp=setup_workspace
     argv=source_argv
     call=call_source

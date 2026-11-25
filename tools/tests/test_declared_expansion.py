@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import select
 import signal
 import shutil
@@ -12,6 +13,7 @@ import time
 
 import test_collection_data as collection
 import test_python_file_workflow as files
+from current_cli import build_current_example
 from source_journey import PROFILE, source_argv
 import test_asset_authoring as asset_authoring
 import test_source_finalization_repeat as source_recovery
@@ -231,7 +233,10 @@ with DAG('declared') as workflow:
         self.construct_declared(source_only=True)
         source_recovery.SourceFinalizationRepeat.enable_source_recovery(self, invocation=True, successor=True)
         self.enable_declared(mapped_recovery=True)
-        driver = self.flow.parent / 'examples' / 'source_finalization'
+        prepared = os.environ.get('COLLECTION_PREPARED_BINARIES')
+        # The explicitly provisioned collection fixture still has no build fallback.
+        driver = (Path(prepared) / 'examples/source_finalization' if prepared is not None else
+                  build_current_example(files.ROOT, 'flow-runtime', 'source_finalization'))
         with database(self.workspace / 'metadata.sqlite') as connection:
             workspace, incarnation, profile = connection.execute(
                 'SELECT workspace_id,incarnation,profile_id FROM workspace_header').fetchone()

@@ -9,6 +9,8 @@ from pathlib import Path
 import unittest
 
 import test_asset_authoring as authoring
+from current_cli import build_current_example
+from source_journey import ROOT
 from store_fixtures import database
 
 
@@ -16,53 +18,9 @@ class PartitionExecution(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         authoring.AssetAuthoring.setUpClass.__func__(cls)
-        built = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "partition_admission_api",
-            ],
-            cwd=authoring.fixture.ROOT,
-            env=dict(
-                os.environ, CARGO_HOME=str(authoring.fixture.ROOT / ".cargo-home")
-            ),
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode:
-            raise AssertionError(built.stderr)
-        cls.direct = cls.flow.parent / "examples/partition_admission_api"
-        built = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-runtime",
-                "--example",
-                "python_workflow",
-                "--example",
-                "task_context",
-            ],
-            cwd=authoring.fixture.ROOT,
-            env=dict(
-                os.environ, CARGO_HOME=str(authoring.fixture.ROOT / ".cargo-home")
-            ),
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode:
-            raise AssertionError(built.stderr)
-        cls.workflow_driver = cls.flow.parent / "examples/python_workflow"
-        cls.task_driver = cls.flow.parent / "examples/task_context"
+        cls.direct = build_current_example(ROOT, "flow-store", "partition_admission_api", release=True)
+        cls.workflow_driver = build_current_example(ROOT, "flow-runtime", "python_workflow", release=True)
+        cls.task_driver = build_current_example(ROOT, "flow-runtime", "task_context", release=True)
 
     setUp = authoring.AssetAuthoring.setUp
     call = authoring.AssetAuthoring.call

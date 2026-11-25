@@ -13,6 +13,7 @@ import unittest
 import test_asset_authoring as authoring
 import test_time_axes as axes
 import test_partition_execution as partition_fixture
+from current_cli import build_current_example
 from reader_fixtures import reader_workspace
 from store_fixtures import database
 
@@ -23,26 +24,7 @@ class TimeInvocation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         authoring.AssetAuthoring.setUpClass.__func__(cls)
-        built = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "partition_admission_api",
-            ],
-            cwd=ROOT,
-            env=dict(os.environ, CARGO_HOME=str(ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode:
-            raise AssertionError(built.stderr)
-        cls.direct = cls.flow.parent / "examples/partition_admission_api"
+        cls.direct = build_current_example(ROOT, "flow-store", "partition_admission_api", release=True)
 
     def setUp(self):
         if (

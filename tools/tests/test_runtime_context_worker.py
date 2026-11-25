@@ -4,7 +4,7 @@ import os
 import signal
 from pathlib import Path
 import unittest
-import subprocess
+from current_cli import build_current_example
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
@@ -14,10 +14,7 @@ class RuntimeContextWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_journey_cli(cls)
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','task_context'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if built.returncode:raise AssertionError(built.stderr)
-        cls.task_driver=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/task_context'
+        cls.task_driver = build_current_example(ROOT, 'flow-runtime', 'task_context')
 
     def setUp(self):
         setup_workspace(self);self.profile=PROFILE
