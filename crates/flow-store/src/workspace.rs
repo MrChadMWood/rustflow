@@ -291,6 +291,18 @@ fn valid_event(domain: &str, value: &Value) -> bool {
         .is_some_and(|text| identity::is_event_id(domain, text))
 }
 
+// Match the decimal wire spelling, not merely a numerically equivalent value.
+fn exact_sequence(value: Option<&Value>, sequence: i64) -> bool {
+    let Some(text) = value
+        .and_then(Value::as_str)
+        .filter(|text| text.len() <= 20)
+    else {
+        return false;
+    };
+    (text == "0" || (!text.starts_with('0') && !text.starts_with('+') && !text.starts_with("-0")))
+        && text.parse::<i64>() == Ok(sequence)
+}
+
 fn admit(profile: &OperationalProfile) -> Result<(), Error> {
     if profile.selected_store != "SQLITE_WAL" {
         return Err(Error("UNSUPPORTED_STORE_BRANCH"));

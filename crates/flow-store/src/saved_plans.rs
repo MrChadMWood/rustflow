@@ -163,7 +163,7 @@ pub(super) fn read(
         || body["plan"]["payload"]["incarnation"] != body["command"]["expected_incarnation"]
         || body["incarnation"] != body["command"]["expected_incarnation"]
         || body["profile_id"] != p.profile_id
-        || body["committed_sequence"] != sequence.to_string()
+        || !exact_sequence(body.get("committed_sequence"), sequence)
     {
         return Err(Error("CORRUPT_STORE"));
     }

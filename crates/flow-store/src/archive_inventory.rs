@@ -94,16 +94,6 @@ fn sequence_at(c: &Connection, kind: &str, id: &str, cut: i64) -> Result<Option<
         params![kind, id, cut], |row| row.get(0)).optional().map_err(db_error)
 }
 
-fn matches_sequence(field: &Value, expected: i64) -> bool {
-    let Some(text) = field.as_str().filter(|text| text.len() <= 20) else {
-        return false;
-    };
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    !text.starts_with('+')
-        && (text == "0" || !digits.starts_with('0'))
-        && text.parse::<i64>() == Ok(expected)
-}
-
 /// Explicit closed subset: static, non-reused ordinary tasks; no partitions,
 /// branch/join/control extensions, dynamic membership, publication or effects.
 fn ordinary(initial: &workflows::WorkflowInitialView) -> Result<(), Error> {
@@ -207,7 +197,7 @@ impl<'p> Snapshot<'p> {
             return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
         }
         let initial = workflows::initial(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
-        if !matches_sequence(&initial["committed_sequence"], birth) {
+        if !exact_sequence(initial.get("committed_sequence"), birth) {
             return Err(Error("CORRUPT_STORE"));
         }
         ordinary(&initial)?;
@@ -264,7 +254,7 @@ impl<'p> Snapshot<'p> {
         let terminal = if let Some(sequence) = terminal_sequence {
             let terminal =
                 workflows::outcome_at_root(c, p, &self._root, id)?.ok_or(Error("CORRUPT_STORE"))?;
-            if !matches_sequence(&terminal["committed_sequence"], sequence) {
+            if !exact_sequence(terminal.get("committed_sequence"), sequence) {
                 return Err(Error("CORRUPT_STORE"));
             }
             retain(&terminal)?;

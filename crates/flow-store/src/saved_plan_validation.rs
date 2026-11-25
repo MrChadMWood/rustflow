@@ -184,9 +184,9 @@ fn validate_at(
     if saved["command"]["arguments"]["construction_id"] != construction
         || body["construction_id"] != construction
         || body["profile_id"] != p.profile_id
-        || body["committed_sequence"] != sequence.to_string()
+        || !exact_sequence(body.get("committed_sequence"), sequence)
         || body["incarnation"] != owner.incarnation
-        || body["owner_generation"] != owner.generation.to_string()
+        || !exact_sequence(body.get("owner_generation"), owner.generation)
     {
         return Err(Error("CORRUPT_STORE"));
     }

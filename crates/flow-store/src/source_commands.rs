@@ -1218,16 +1218,6 @@ fn terminal_fields<'a>(
     ]
 }
 
-fn exact_sequence(value: Option<&Value>, sequence: i64) -> bool {
-    let Some(text) = value.and_then(Value::as_str) else {
-        return false;
-    };
-    // Preserve exact to_string equality without allocating an expected string.
-    // Parsing alone would incorrectly accept +1, 01 and -0.
-    (text == "0" || (!text.starts_with('0') && !text.starts_with('+') && !text.starts_with("-0")))
-        && text.parse::<i64>() == Ok(sequence)
-}
-
 fn sequence_string_length(sequence: i64) -> usize {
     let magnitude = sequence.unsigned_abs();
     let digits = if magnitude == 0 {

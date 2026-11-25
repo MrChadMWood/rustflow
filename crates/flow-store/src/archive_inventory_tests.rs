@@ -3,15 +3,20 @@ use super::*;
 #[test]
 fn sequence_match_preserves_exact_decimal_string_semantics() {
     for sequence in [i64::MIN, -1, 0, 1, 42, i64::MAX] {
-        assert!(matches_sequence(&object!(sequence.to_string()), sequence));
-        assert!(!matches_sequence(&object!(sequence), sequence));
+        assert!(exact_sequence(
+            Some(&object!(sequence.to_string())),
+            sequence
+        ));
+        assert!(!exact_sequence(Some(&object!(sequence)), sequence));
     }
     for spelling in ["", "00", "-0", "+0", " 0", "0 ", "０"] {
-        assert!(!matches_sequence(&object!(spelling), 0), "{spelling:?}");
+        assert!(!exact_sequence(Some(&object!(spelling)), 0), "{spelling:?}");
     }
     for spelling in ["01", "+1", "18446744073709551616", "000000000000000000001"] {
-        assert!(!matches_sequence(&object!(spelling), 1), "{spelling:?}");
+        assert!(!exact_sequence(Some(&object!(spelling)), 1), "{spelling:?}");
     }
+    assert!(!exact_sequence(None, 0));
+    assert!(!exact_sequence(Some(&Value::Null), 0));
 }
 use crate::test_scratch::Scratch;
 use std::{
