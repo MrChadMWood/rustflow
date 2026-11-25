@@ -1444,7 +1444,7 @@ mod completion_leaf_read_tests {
         } else {
             (None, None)
         };
-        let profile_owner = if with_loan {
+        let _profile_owner = if with_loan {
             assert!(
                 loan.is_some(),
                 "the complete second-workflow source prefix must pass after forging the foreign admission"
@@ -1457,7 +1457,6 @@ mod completion_leaf_read_tests {
         } else {
             None
         };
-        let profile = profile_owner.as_deref().unwrap_or(profile);
         let foreign = if with_loan {
             read_operation::cohort_context(&c)
                 .unwrap()
@@ -1656,15 +1655,17 @@ mod completion_leaf_read_tests {
     #[test]
     #[ignore = "fresh private native-history-1; original completed43 full reader in BEGIN IMMEDIATE"]
     fn completed_owner_witness_transaction_positive() {
-        completed_owner_transaction_witness("positive");
+        assert_eq!(completed_owner_transaction_witness("positive").0, Ok(true));
     }
 
     #[test]
     #[ignore = "fresh native-history-1; genuine supplied native hint in held transaction"]
     fn construction_owner_supplied_hint_positive() {
-        let (_, hits) = runtime_admissions::construction_owner_control::run(false, || {
-            completed_owner_transaction_witness("hint-positive");
-        });
+        let ((result, _), hits) =
+            runtime_admissions::construction_owner_control::run(false, || {
+                completed_owner_transaction_witness("hint-positive")
+            });
+        assert_eq!(result, Ok(true));
         assert!(hits > 0);
         eprintln!("CONSTRUCTION_OWNER aligned hits={hits}");
     }
@@ -1672,9 +1673,10 @@ mod completion_leaf_read_tests {
     #[test]
     #[ignore = "fresh native-history-1; real fresh-owner comparison reference, no synthetic charge"]
     fn construction_owner_supplied_hint_reference() {
-        let (_, hits) = runtime_admissions::construction_owner_control::run(true, || {
-            completed_owner_transaction_witness("hint-reference");
+        let ((result, _), hits) = runtime_admissions::construction_owner_control::run(true, || {
+            completed_owner_transaction_witness("hint-reference")
         });
+        assert!(matches!(result, Ok(true) | Err(Error("RESOURCE_LIMIT"))));
         assert_eq!(hits, 0);
     }
 
@@ -1735,9 +1737,10 @@ mod completion_leaf_read_tests {
     #[test]
     #[ignore = "fresh native-history-1; actual owned allocation reference, no simulated charges"]
     fn completed_owner_borrowed_allocation_owned_reference() {
-        let (_, hits) = borrowed_allocation_control::run(true, || {
-            completed_owner_transaction_witness("positive");
+        let ((result, _), hits) = borrowed_allocation_control::run(true, || {
+            completed_owner_transaction_witness("positive")
         });
+        assert_eq!(result, Ok(true));
         assert_eq!(hits, 0);
         eprintln!("BORROWED_ALLOCATION owned=true hits={hits}");
     }
@@ -1745,9 +1748,10 @@ mod completion_leaf_read_tests {
     #[test]
     #[ignore = "fresh native-history-1; borrowed mapped task, both complete native suffixes retained"]
     fn completed_owner_borrowed_allocation_native_positive() {
-        let (_, hits) = borrowed_allocation_control::run(false, || {
-            completed_owner_transaction_witness("positive");
+        let ((result, _), hits) = borrowed_allocation_control::run(false, || {
+            completed_owner_transaction_witness("positive")
         });
+        assert_eq!(result, Ok(true));
         assert!(hits > 0);
         eprintln!("BORROWED_ALLOCATION owned=false hits={hits}");
     }
@@ -1755,25 +1759,37 @@ mod completion_leaf_read_tests {
     #[test]
     #[ignore = "fresh private native-history-1; coherent admission Definition forgery reaches qualified FULL authority"]
     fn completed_owner_witness_bootstrap_definition_authority() {
-        completed_owner_transaction_witness("definition");
+        assert_eq!(
+            completed_owner_transaction_witness("definition").0,
+            Err(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH"))
+        );
     }
 
     #[test]
     #[ignore = "fresh private native-history-1; coherent admission output forgery with unchanged Result bytes"]
     fn completed_owner_witness_bootstrap_output_authority() {
-        completed_owner_transaction_witness("outputs");
+        assert_eq!(
+            completed_owner_transaction_witness("outputs").0,
+            Err(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH"))
+        );
     }
 
     #[test]
     #[ignore = "fresh native-history-1; loan HIT before qualified inner43 FULL Definition forgery"]
     fn completed_owner_loan_bootstrap_definition_authority() {
-        completed_owner_transaction_witness("loan-definition");
+        assert_eq!(
+            completed_owner_transaction_witness("loan-definition").0,
+            Err(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH"))
+        );
     }
 
     #[test]
     #[ignore = "fresh native-history-1; loan HIT before qualified inner43 FULL output contract forgery"]
     fn completed_owner_loan_bootstrap_output_authority() {
-        completed_owner_transaction_witness("loan-outputs");
+        assert_eq!(
+            completed_owner_transaction_witness("loan-outputs").0,
+            Err(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH"))
+        );
     }
 
     #[test]
