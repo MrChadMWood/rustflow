@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 
 MANIFEST = (
@@ -32,8 +33,14 @@ def _verified_copy(case, role):
         case.fail(diagnostic)
     source = Path(selected)
     case.assertTrue(source.is_absolute() and source.is_file(), diagnostic)
-    content = source.read_bytes()
-    case.assertEqual(len(content), fixture["size_bytes"], diagnostic)
+    expected = fixture["size_bytes"]
+    with source.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        case.assertTrue(stat.S_ISREG(info.st_mode), diagnostic)
+        case.assertEqual(info.st_size, expected, diagnostic)
+        # Bound the read even if a supplied file grows after the size check.
+        content = stream.read(expected + 1)
+    case.assertEqual(len(content), expected, diagnostic)
     case.assertEqual(hashlib.sha256(content).hexdigest(), fixture["sha256"], diagnostic)
     executable = case.root / ("compat-" + role)
     executable.write_bytes(content)

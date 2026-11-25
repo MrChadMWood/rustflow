@@ -28,7 +28,8 @@ export CARGO_TARGET_DIR="$PWD/.cache/rs-readers" CARGO_BUILD_JOBS=2
 PYTHONPATH=tools/tests python -B -m unittest -v $(cat tests/fixtures/compatibility/cases.txt)
 ```
 
-The harness verifies bytes before execution, copies each input into the test's
+The harness checks the opened file's exact size, bounds the read, and verifies
+the digest before execution. It copies each verified input into the test's
 own output directory and probes CLI `--version`. It initializes a fresh real
 store and checks a SHA-256 over the complete `record_contracts` object in its
 `lf/2` header (UTF-8 JSON, sorted keys, no whitespace). Version text alone
