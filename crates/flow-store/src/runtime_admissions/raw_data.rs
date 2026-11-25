@@ -56,7 +56,7 @@ impl RawAdmissionData {
     /// A prior native read's decoded data. If a consumer formerly parsed this
     /// binding under CURRENT profile limits, it must still revalidate there.
     #[cfg(test)]
-    fn binding(&self) -> &Binding {
+    pub(super) fn binding(&self) -> &Binding {
         &self.inner._decoded_binding
     }
 
