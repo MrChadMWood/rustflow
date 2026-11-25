@@ -1161,7 +1161,7 @@ impl TaskExecutionPermit<'_, '_> {
         }
         // Captured source has its own finite byte budget and retained digest.
         // Large prepared closures travel by sealed handle, not control JSON.
-        let metadata_len = identity::canonical(&result, self.store.profile.limits)?.len();
+        let metadata_len = identity::canonical_size(&result, self.store.profile.limits)?;
         read_operation::step(
             &self.store.connection,
             metadata_len + source_len.div_ceil(4096),

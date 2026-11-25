@@ -957,7 +957,7 @@ impl BuilderSession {
         let mut metadata_left = profile.query_bytes;
         for capture in &map_captures {
             metadata_left = metadata_left
-                .checked_sub(identity::canonical(capture.record(), profile.limits)?.len())
+                .checked_sub(identity::canonical_size(capture.record(), profile.limits)?)
                 .ok_or(Error("RESOURCE_LIMIT"))?;
         }
         source::validate_precise_map_refs(
