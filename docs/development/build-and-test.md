@@ -168,6 +168,14 @@ until independent identities for those exact inputs are recovered.
 
 ### Fixture-dependent native controls
 
+The Store builder cycle diagnostic and Runtime source-handle unit tests use
+the checked-in `tests/fixtures/store/native-cycle-diagnostic-v2` fixture. Its
+recorded paths are synthetic provenance, not runtime dependencies; replay
+does not require the generating interpreter or source tree. Use a supported
+local filesystem for writable test scratch; tmpfs can fail before the
+asserted Store error. Historical v1 replay requires its recorded cut and exact
+private inputs, not the v2 fixture.
+
 Use `python3 -B tools/project.py test-native --list` to list the supported
 `flow-store` selectors and their exact `--input NAME=PATH` requirements. For
 example, with the original workspace and matching profile provisioned:

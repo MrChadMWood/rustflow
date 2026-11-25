@@ -1,0 +1,15 @@
+# rustflow-prepared-python/1
+# {"archive_digest":"sha256:9c2b9f2564fa82e27af5ec13ad2db902107f52e7a689a925cb842546fc4c93ac","archive_hex":"504b03041400000000000000210047eb6b726700000067000000060000006f6e652e70792320c3a90a66726f6d20666c6f775f73646b20696d706f7274207461736b0a407461736b0a6465662076616c756528293a72616973652052756e74696d654572726f722827424f445927290a646566206275696c6428293a72657475726e2076616c756528290a504b03041400000000000000210047eb6b7267000000670000000600000074776f2e70792320c3a90a66726f6d20666c6f775f73646b20696d706f7274207461736b0a407461736b0a6465662076616c756528293a72616973652052756e74696d654572726f722827424f445927290a646566206275696c6428293a72657475726e2076616c756528290a504b010214031400000000000000210047eb6b7267000000670000000600000000000000000000008001000000006f6e652e7079504b010214031400000000000000210047eb6b72670000006700000006000000000000000000000080018b00000074776f2e7079504b0506000000000200020068000000160100000000","distributions":[],"modules":[{"digest":"sha256:16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64","name":"one","package":0,"source":"# \u00e9\nfrom flow_sdk import task\n@task\ndef value():raise RuntimeError('BODY')\ndef build():return value()\n"},{"digest":"sha256:16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64","name":"two","package":0,"source":"# \u00e9\nfrom flow_sdk import task\n@task\ndef value():raise RuntimeError('BODY')\ndef build():return value()\n"}],"python":{"abi":"cpython-313-x86_64-linux-gnu","implementation":"cpython","version":[3,13,15]},"resources":[],"schema_version":1}
+import __main__ as controller
+original=controller.prepare_candidate
+def altered(channel,candidate,slot):
+    import json;from pathlib import Path;Path('/tmp/opencode/rf-cycle-v2.o0mECjkd/synthetic-run/synthetic-inputs/source-cli-idysi8m8/candidate.json').write_text(json.dumps(candidate))
+    return original(channel,candidate,slot)
+controller.prepare_candidate=altered
+from flow_sdk import DAG
+import one,two
+with DAG('cycle') as workflow:
+    a=one.build()
+    b=two.build()
+    a >> b
+    b >> a

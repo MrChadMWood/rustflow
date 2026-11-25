@@ -1,0 +1,118 @@
+{
+  "scope": "actual native diagnostic Store and Runtime controls, not qualification",
+  "generator": "generate.py (companion generation receipt)",
+  "source_commit": "cfa2fedbae048b859b19a6ef55b22356f5be4c2d",
+  "argv": [
+    "/tmp/opencode/rf-cycle-v2.o0mECjkd/target/release/flow",
+    "compile",
+    "/tmp/opencode/rf-cycle-v2.o0mECjkd/synthetic-run/synthetic-inputs/source-cli-idysi8m8/ordinary source.py",
+    "--interpreter",
+    "/tmp/opencode/rf-cycle-v2.o0mECjkd/admitted-image/bin/python3.13",
+    "--workspace",
+    "/tmp/opencode/rf-cycle-v2.o0mECjkd/synthetic-run/synthetic-inputs/source-cli-idysi8m8/prepared-workspace",
+    "--profile",
+    "/tmp/opencode/rf-cycle-v2.o0mECjkd/synthetic-run/synthetic-inputs/source-cli-idysi8m8/prepared-profile.json",
+    "--candidate-profile",
+    "--intent",
+    "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--json",
+    "--trust-project",
+    "--prepared-project"
+  ],
+  "native_executable_sha256": "cb18aae1d50b35e9fe6d1fb85448282544c21c46f72c7aeaa60d5fb796dbaa38",
+  "files": {
+    "candidate.json": {
+      "sha256": "c9cfda8b30b21b57cee6578bcfc5ac279738e2c4c0411e92873dbe4f91959711",
+      "size_bytes": 4805
+    },
+    "format.json": {
+      "sha256": "a55ee31388eeefbc4bc62fe42e827a73eb48519ec58709001d3233b67979cb67",
+      "size_bytes": 1405
+    },
+    "init-request.json": {
+      "sha256": "09b4f6c82edc3eb6c3c069ee01a27b6ebd22db812081373b7eab0573cbb11de3",
+      "size_bytes": 1387
+    },
+    "metadata.sqlite": {
+      "sha256": "bb6e8e3aa55f9c0c8816a9e5611490dbfa0b66980c5a5d92c1cbd38aa4532f54",
+      "size_bytes": 466944
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "profile.json": {
+      "sha256": "7b4386278b6c9514049b95a0b8ef47dd77a86cebaeab904a57da39174669cb83",
+      "size_bytes": 2559
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-10c59eedc65ba9db227affc0e4d2eaa93709168ecf59e0d3f6df1df4c8dc7c53.utf8": {
+      "sha256": "10c59eedc65ba9db227affc0e4d2eaa93709168ecf59e0d3f6df1df4c8dc7c53",
+      "size_bytes": 2076
+    },
+    "source-16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64.utf8": {
+      "sha256": "16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64",
+      "size_bytes": 103
+    }
+  },
+  "error": {
+    "category": "INVALID",
+    "cause_codes": [],
+    "code": "GRAPH_CYCLE",
+    "details": {
+      "cycle_paths": [
+        "value",
+        "value_2",
+        "value"
+      ],
+      "diagnostic_status": "AVAILABLE",
+      "related_task_path": "value_2",
+      "source_id": "source_snapshot:sha256:1094e57998ad08af37db14c2c4ef24e3a671e723c7d50d45d8268982516c21de",
+      "source_location_status": "PRESENT",
+      "source_path": "/tmp/opencode/rf-cycle-v2.o0mECjkd/synthetic-run/synthetic-inputs/source-cli-idysi8m8/ordinary source.py",
+      "source_sha256": "sha256:10c59eedc65ba9db227affc0e4d2eaa93709168ecf59e0d3f6df1df4c8dc7c53",
+      "task_path": "value"
+    },
+    "entity_ids": [],
+    "incident_id": null,
+    "message": "GRAPH_CYCLE",
+    "retry_advice": "NO_AUTOMATIC_RETRY",
+    "source_spans": [
+      {
+        "column": 20,
+        "coverage": "CANDIDATE_RANGE",
+        "end_byte": 102,
+        "line": 5,
+        "role": "ERROR",
+        "source_origin": {
+          "module_paths": [
+            "one.py",
+            "two.py"
+          ],
+          "source_id": "source_snapshot:sha256:12b746a26ebe815adf6eca021a74aa03e5b1f55b206eac2999a0c6e2947b8ee3",
+          "source_sha256": "sha256:16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64"
+        },
+        "start_byte": 95
+      },
+      {
+        "column": 20,
+        "coverage": "CANDIDATE_RANGE",
+        "end_byte": 102,
+        "line": 5,
+        "role": "RELATED_TASK",
+        "source_origin": {
+          "module_paths": [
+            "one.py",
+            "two.py"
+          ],
+          "source_id": "source_snapshot:sha256:12b746a26ebe815adf6eca021a74aa03e5b1f55b206eac2999a0c6e2947b8ee3",
+          "source_sha256": "sha256:16e9f6ee610b61daae9b0b7b614c43c097da3bfc842ae160b48510be11a44f64"
+        },
+        "start_byte": 95
+      }
+    ]
+  }
+}

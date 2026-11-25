@@ -6,7 +6,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 fn fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/native-cycle-diagnostic-v1");
+        .join("../../tests/fixtures/store/native-cycle-diagnostic-v2");
     let p =
         flow_model::profile::parse(&fs::read(input.join("profile.json")).unwrap(), true).unwrap();
     let manifest: Value =
