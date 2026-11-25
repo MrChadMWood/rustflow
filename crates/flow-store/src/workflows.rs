@@ -2337,7 +2337,12 @@ fn present_terminal_tasks(
         let owned = if receipt["kind"] == expansion_families::KIND {
             expansion_families::into_terminal_output(c, receipt)?
         } else if value["reuse"]["action"] == "REUSE" {
-            receipt.into_owned(c)?
+            #[cfg(test)]
+            terminal_verification_tests::before_reused_transfer(c, &receipt);
+            let owned = receipt.into_owned(c)?;
+            #[cfg(test)]
+            terminal_verification_tests::after_reused_transfer(c, &owned);
+            owned
         } else {
             task_completions::into_terminal_output(c, receipt)?
         };
@@ -2895,10 +2900,14 @@ fn outcome_from_initial(
             json::FieldRead::Canonical(slice) => json::parse(slice.bytes(), source_limits),
             json::FieldRead::Value(value) => Ok(value.clone()),
         };
-        let shared = [own(shared[0])?, own(shared[1])?, own(shared[2])?];
+        let hydrated = [own(shared[0])?, own(shared[1])?, own(shared[2])?];
+        #[cfg(test)]
+        terminal_verification_tests::observe_reused_hydration(
+            &value, stored, &views, shared, &hydrated,
+        );
         // Raw/index scratch ends at the callback; guards/profile must survive
         // the original byte gate, receipt transfers and completion assembly.
-        Ok((cohort, dependency, profile_owner, views, header, shared))
+        Ok((cohort, dependency, profile_owner, views, header, hydrated))
     })?;
     let Some((_cohort, _dependency, profile_owner, views, header, shared)) = verified else {
         workflow_recovery::require_no_orphan(c, p, &value)?;

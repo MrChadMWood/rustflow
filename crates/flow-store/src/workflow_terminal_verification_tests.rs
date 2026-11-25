@@ -41,6 +41,93 @@ fn query(reader: &Snapshot<'_>, id: &str, native: bool) -> Result<(), Error> {
     }
 }
 
+#[derive(Default)]
+struct ReusedTransfer {
+    hydrated_fields: [usize; 3],
+    hydrated_task: Option<usize>,
+    before: Option<usize>,
+    moved: Option<usize>,
+}
+
+thread_local! {
+    static REUSED_TRANSFER: std::cell::RefCell<Option<ReusedTransfer>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn observe_reused_hydration(
+    value: &WorkflowInitialView,
+    stored: json::FieldRead<'_>,
+    views: &BTreeMap<String, read_operation::ReadValue>,
+    shared: [json::FieldRead<'_>; 3],
+    hydrated: &[Value; 3],
+) {
+    if value["reuse"]["action"] != "REUSE" {
+        return;
+    }
+    REUSED_TRANSFER.with_borrow_mut(|probe| {
+        if let Some(probe) = probe {
+            let json::FieldRead::Canonical(raw) = stored else {
+                panic!("expected live raw terminal fact");
+            };
+            let backing = raw.bytes().as_ptr_range();
+            let proof = [
+                &value["command"],
+                &value["records"]["run"],
+                &value["records"]["plan"],
+            ];
+            assert!(value.proof.raw_owners_for_test() > 1);
+            for (i, name) in ["command_id", "record_id", "record_id"]
+                .into_iter()
+                .enumerate()
+            {
+                let json::FieldRead::Canonical(slice) = shared[i] else {
+                    panic!("expected borrowed field backed by the facts row");
+                };
+                assert!(backing.contains(&slice.bytes().as_ptr()));
+                assert!(shared[i].equals_value(&hydrated[i]).unwrap());
+                assert_eq!(*proof[i], hydrated[i]);
+                let parsed = hydrated[i][name].as_str().unwrap().as_ptr();
+                assert!(!backing.contains(&parsed));
+                assert_ne!(parsed, proof[i][name].as_str().unwrap().as_ptr());
+                probe.hydrated_fields[i] = parsed as usize;
+            }
+            let receipt = views.first_key_value().expect("reused tasks").1;
+            assert_eq!(receipt["resolution"], "REUSED");
+            probe.hydrated_task = Some(reused_task_address(receipt));
+        }
+    });
+}
+
+fn reused_task_address(receipt: &Value) -> usize {
+    receipt["resolution_command_id"].as_str().unwrap().as_ptr() as usize
+}
+
+pub(super) fn before_reused_transfer(c: &Connection, receipt: &read_operation::ReadValue) {
+    REUSED_TRANSFER.with_borrow_mut(|probe| {
+        if let Some(probe) = probe
+            && probe.before.is_none()
+        {
+            assert_eq!(probe.hydrated_task, Some(reused_task_address(receipt)));
+            assert_eq!(
+                receipt.raw_owners_for_test(),
+                1,
+                "reused tasks are not memoized"
+            );
+            probe.before = Some(read_operation::remaining_work(c));
+        }
+    });
+}
+
+pub(super) fn after_reused_transfer(c: &Connection, owned: &Value) {
+    REUSED_TRANSFER.with_borrow_mut(|probe| {
+        if let Some(probe) = probe
+            && probe.moved.is_none()
+        {
+            assert_eq!(probe.hydrated_task, Some(reused_task_address(owned)));
+            probe.moved = Some(read_operation::remaining_work(c));
+        }
+    });
+}
+
 // Independent pre-read traversal oracle. Pure shape/work DATA, not native
 // Definition, construction or workflow acceptance.
 fn original_logical_bounds(
@@ -1536,6 +1623,79 @@ fn reused_terminal_fact_admission_shares_inherited_memory_before_fetch() {
         assert_eq!(state(c).unwrap(), before);
         assert_eq!(c.total_changes(), 0);
     }
+}
+
+#[test]
+fn reused_terminal_hydration_and_owned_transfer_share_inherited_work() {
+    let (_scratch, p, path, manifest) = fixture();
+    let id = manifest["workflow_id"].as_str().unwrap();
+    let (task, expected_task) = manifest["expected"]["tasks"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    let mut prefix = None;
+    for transfer_allowance in [None, Some(0), Some(1), Some(2)] {
+        let reader = Snapshot::open(&path, &p).unwrap();
+        let c = &reader.connection;
+        let before = state(c).unwrap();
+        let operation =
+            read_operation::Operation::begin_at_root(c, &p, &reader._root, Instant::now()).unwrap();
+        let held = initial(c, &p, id).unwrap().unwrap();
+        let origin = workflow_reuse::origin_proof(
+            c,
+            &p,
+            held["reuse"]["origin_workflow_id"].as_str().unwrap(),
+            reader.cut,
+        )
+        .unwrap();
+        let start = read_operation::remaining_work(c);
+        if let Some(allowance) = transfer_allowance {
+            // Spend the original allowance before entry; don't intervene at the
+            // observed debit or renew work in the nested reader.
+            read_operation::step(c, start - (prefix.unwrap() + allowance)).unwrap();
+        }
+        REUSED_TRANSFER.replace(Some(ReusedTransfer::default()));
+        let result = reader.workflow_outcome(id);
+        let probe = REUSED_TRANSFER.take().unwrap();
+        let at_transfer = probe
+            .before
+            .expect("verified hydration reached task ownership debit");
+        if let Some(allowance) = transfer_allowance {
+            assert_eq!(at_transfer, allowance);
+            assert_eq!(probe.moved, allowance.checked_sub(1));
+            // Exact/above admit the ownership move, but not the whole reply.
+            assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
+            assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
+        } else {
+            prefix = Some(start - at_transfer);
+            assert_eq!(probe.moved, Some(at_transfer - 1));
+            let response = operation.finish(c, result).unwrap().unwrap();
+            assert_eq!(response, manifest["expected"]);
+            assert_eq!(
+                probe.hydrated_fields,
+                [
+                    &response["command"]["command_id"],
+                    &response["run"]["record_id"],
+                    &response["plan"]["record_id"],
+                ]
+                .map(|field| field.as_str().unwrap().as_ptr() as usize)
+            );
+            assert_eq!(
+                probe.hydrated_task,
+                Some(reused_task_address(&response["tasks"][task]))
+            );
+        }
+        assert_eq!(held["command"]["command_id"], id);
+        assert_eq!(origin["tasks"][task]["outputs"], expected_task["outputs"]);
+        assert_eq!(state(c).unwrap(), before);
+        assert_eq!(c.total_changes(), 0);
+    }
+    eprintln!(
+        "reused_terminal_transfer_prefix_work={} debit=1 exact_and_above_move=true below_move=false",
+        prefix.unwrap()
+    );
 }
 
 #[test]
