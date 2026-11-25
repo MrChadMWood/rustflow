@@ -21,6 +21,7 @@ class WorkspaceStateTests(unittest.TestCase):
         self.state = {
             "schema_version": 1,
             "plan": "plan.json",
+            "inherited_contracts": ["work-items.json"],
             "updated": "2026-11-24T23:00:00-08:00",
             "selected": {"task_id": "LF-DX010", "increment": "Verify passive inspection."},
             "next_action": "Review the explicit reader's refusal without writing to the store.",
@@ -76,6 +77,12 @@ class WorkspaceStateTests(unittest.TestCase):
         del self.state["tasks"]["LF-DX010"]["contract_ref"]
         self.write_state()
         with self.assertRaisesRegex(ValueError, "missing contract_ref"):
+            validate(self.path)
+
+    def test_missing_inherited_task_rejected(self):
+        del self.state["tasks"]["LF-DX010"]
+        self.write_state()
+        with self.assertRaisesRegex(ValueError, "missing task IDs: LF-DX010"):
             validate(self.path)
 
 

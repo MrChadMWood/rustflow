@@ -67,12 +67,16 @@ def validate(path):
         raise ValueError("updated must contain a time zone")
     workspace = path.parent.parent
     plan = state["plan"]
-    ids_by_file = {plan: definition_ids(workspace, plan)}
+    catalogs = [plan, *state.get("inherited_contracts", [])]
+    if len(catalogs) != len(set(catalogs)):
+        raise ValueError("duplicate contract catalog")
+    ids_by_file = {catalog: definition_ids(workspace, catalog) for catalog in catalogs}
     tasks = state["tasks"]
     if not isinstance(tasks, dict):
         raise ValueError("tasks must be keyed by task ID")
-    if not ids_by_file[plan] <= tasks.keys():
-        raise ValueError("missing tasks from selected plan")
+    missing = set().union(*ids_by_file.values()) - tasks.keys()
+    if missing:
+        raise ValueError(f"missing task IDs: {', '.join(sorted(missing))}")
     for task_id, record in tasks.items():
         status = record["status"]
         if status not in STATUS:
