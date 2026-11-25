@@ -8,15 +8,29 @@ import subprocess
 import unittest
 
 import test_store_cli as stores
-from historical_inputs import provisioned_path
+from current_cli import build_current_cli
+from historical_inputs import packet_member, pinned_packet_json, provisioned_path
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
 MATRIX=ROOT/'docs/formats/candidate-store-transitions-v1.json'
+# Receipt bytes from the reviewed 6de1434f cut. A receipt authenticates
+# its recorded executable; the supplied packet cannot choose both hashes.
+RECEIPT_PINS = {
+    'named-multi-file-slots': '7deb36b7fbb3956cefd1927a7987f4ae26f1d4f7ab49ebb0b06152daf13bb2b4',
+    'optional-scalar': '112be2d97476cbdc31d5452a8cc6c9f3ba52dde37a1ed53c174ea385207de3e4',
+    'named-scalar': 'bc98c9182a7c62d094abd647d427974e5ed1e82e756938476dc9a54f0e117efe',
+    'sdk-bundle-single-port': '3362db2646c48e0d4737e36d7db9eeea4ad44fb759ac23ac09424af3cc0024e9',
+    'shared-slots-single-file': '5093de64359f7cfa5c3bf056e9b70478ec910497212766db1d0ea889a6ba30ea',
+}
 
 
 class CandidateStoreTransitions(unittest.TestCase):
-    setUpClass=classmethod(stores.NativeStore.setUpClass.__func__)
+    @classmethod
+    def setUpClass(cls):
+        cls.observations = []
+        cls.binary = build_current_cli(ROOT)
+
     setUp=stores.NativeStore.setUp
     argv=stores.NativeStore.argv
     observe=stores.NativeStore.observe
@@ -70,7 +84,12 @@ class CandidateStoreTransitions(unittest.TestCase):
         packet_root = provisioned_path('RUSTFLOW_CANDIDATE_TRANSITION_PACKETS', directory=True)
         matrix=json.loads(MATRIX.read_text())
         self.assertEqual(hashlib.sha256((ROOT/'crates/flow-store/src/schema.sql').read_bytes()).hexdigest(),matrix['current_ddl_source_sha256'])
-        for candidate in matrix['retained_candidates']:
+        candidates = matrix['retained_candidates']
+        self.assertCountEqual([candidate['name'] for candidate in candidates], RECEIPT_PINS.keys())
+        receipts = {candidate['name']: pinned_packet_json(
+            packet_root, candidate['reader_receipt'], RECEIPT_PINS[candidate['name']],
+        ) for candidate in candidates}
+        for candidate in candidates:
             with self.subTest(candidate=candidate['name']):
                 self.workspace=Path(self.temp.name)/candidate['name']
                 sql=(ROOT/candidate['sql_source']).read_text()
@@ -78,17 +97,18 @@ class CandidateStoreTransitions(unittest.TestCase):
                     sql=sql.replace('CHECK(length(CAST(output_name AS BLOB)) BETWEEN 1 AND 1024)',"CHECK(output_name='result')")
                 else:self.assertEqual(candidate['sql_reconstruction'],'EXACT')
                 self.assertEqual(hashlib.sha256(sql.encode()).hexdigest(),candidate['schema_sha256'])
-                receipt=json.loads((packet_root/candidate['reader_receipt']).read_text())
+                receipt=receipts[candidate['name']]
                 self.assertTrue(receipt['checks_passed'])
                 artifact=next(item for item in receipt['binaries'] if item['name']=='flow')
-                archived=packet_root/artifact['path']
+                archived=packet_member(packet_root, artifact['path'])
                 # Archives intentionally remain non-executable and immutable;
                 # run a verified private copy in this disposable fixture.
                 reader=Path(self.temp.name)/('reader-'+candidate['name'])
-                shutil.copyfile(archived,reader);reader.chmod(0o700)
+                shutil.copyfile(archived,reader)
                 self.assertEqual(reader.stat().st_size,artifact['size_bytes'])
                 with reader.open('rb') as stream:
                     self.assertEqual(hashlib.file_digest(stream,'sha256').hexdigest(),artifact['sha256'])
+                reader.chmod(0o700)
                 initialized,initial=self.invoke(reader,'init')
                 self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
                 with database(self.workspace/'metadata.sqlite') as connection:

@@ -11,7 +11,9 @@ import unittest
 import test_asset_registry as registry
 import test_python_file_workflow as files
 from test_collection_data import CollectionData
-from historical_inputs import historical_executable, provisioned_path
+from historical_inputs import historical_executable, independent_pin, packet_member, pinned_packet_json, provisioned_path
+
+ASSET_PREJOIN_BINDING_SHA256 = None  # Exact reviewed binding not recovered.
 from store_fixtures import database
 
 
@@ -271,18 +273,21 @@ with DAG('collection_assets') as workflow:
         self.collection_test_passed = True
 
     def test_actual_prejoin_reader_refuses_new_capability_without_mutation(self):
+        digest = independent_pin('asset prejoin binding', ASSET_PREJOIN_BINDING_SHA256)
         predecessor = provisioned_path("RUSTFLOW_DX009_ASSET_PREJOIN_READER", directory=True)
-        binding = json.loads((predecessor / "binding.json").read_text())
+        binding = pinned_packet_json(predecessor, "binding.json", digest)
         self.assertTrue(binding["source_files_match_current_main"],
                         "Predecessor capture is not the matched reviewed operator cut")
+        readers = {}
         for name in ("flow", "python_workflow"):
-            binary = historical_executable(predecessor / name, binding["binaries"][name]["sha256"])
+            binary = historical_executable(packet_member(predecessor, name), binding["binaries"][name]["sha256"])
             self.assertEqual(binary.stat().st_size, binding["binaries"][name]["size_bytes"], name)
+            readers[name] = binary
         self.construct_asset()
         before = self.image()
         format_before = (self.workspace / "format.json").read_bytes()
         refused = subprocess.run([
-            str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
+            str(readers["flow"]), "inspect", "--workspace", str(self.workspace),
             "--profile", str(self.profile), "--candidate-profile", "--json",
         ], env={"PATH": "/nonexistent", "HOME": str(self.root)},
             capture_output=True, text=True, timeout=20)

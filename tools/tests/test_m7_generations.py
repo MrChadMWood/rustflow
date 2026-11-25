@@ -9,10 +9,11 @@ import sys
 import unittest
 
 import test_declared_expansion as declared
-from historical_inputs import historical_executable, provisioned_path
+from historical_inputs import historical_executable, independent_pin, provisioned_path
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
+PRE_GENERATION_READER_SHA256 = None
 GEN = 'workflow-declared-expansion-generations'
 
 SOURCE = '''from pathlib import Path
@@ -119,9 +120,9 @@ class GenerationWorkers(declared.DeclaredExpansion):
 
     def test_matched_predecessor_workspace_inspection_refuses_required_gen(self):
         setting = 'RUSTFLOW_DX009_PRE_GENERATION_READER'
+        # No exact reader identity has been recovered independently.
+        digest = independent_pin('pre-generation reader', PRE_GENERATION_READER_SHA256)
         predecessor = provisioned_path(setting)
-        digest = os.environ.get(setting + '_SHA256')
-        self.assertTrue(digest, f'Set {setting}_SHA256 to the digest of the retained predecessor')
         predecessor = historical_executable(predecessor, digest)
         def inspect(executable):
             return subprocess.run([str(executable), 'inspect', '--workspace', str(self.workspace),

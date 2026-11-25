@@ -144,6 +144,14 @@ and its matching inputs. These recipes and old receipts are not a default
 developer suite, and their E1/E2 or exit meanings do not transfer to current
 focused runs.
 
+For the candidate-store transition matrix, set
+`RUSTFLOW_CANDIDATE_TRANSITION_PACKETS` to an absolute directory containing
+the five pinned receipts and their referenced reader files at the recorded
+relative paths. The test verifies the receipt digests independently of the
+packet, then verifies each reader copy before execution. The pre-generation
+and asset prejoin controls remain listed but refuse before launching a reader
+until independent identities for those exact inputs are recovered.
+
 ### Fixture-dependent native controls
 
 Use `python3 -B tools/project.py test-native --list` to list the supported
