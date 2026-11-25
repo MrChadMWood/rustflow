@@ -796,22 +796,21 @@ impl NativeSealContent {
     }
 }
 
+type SealRecordParts<Size> = (
+    read_operation::ReadValue,
+    i64,
+    Option<WorkflowInitialView>,
+    Option<std::sync::Arc<WorkflowExpansionContract>>,
+    Size,
+);
+
 fn seal_record_parts(
     c: &Connection,
     p: &OperationalProfile,
     id: &str,
     initial: Option<&WorkflowInitialView>,
     alternate: Option<&WorkflowInitialView>,
-) -> Result<
-    (
-        read_operation::ReadValue,
-        i64,
-        Option<WorkflowInitialView>,
-        Option<std::sync::Arc<WorkflowExpansionContract>>,
-        usize,
-    ),
-    Error,
-> {
+) -> Result<SealRecordParts<usize>, Error> {
     flow_model::asset::content_ref(id, "expansion").map_err(|_| Error("CORRUPT_STORE"))?;
     let (length,birth,digest_length):(i64,i64,i64) = c.query_row("SELECT length(canonical_body),created_sequence,length(CAST(body_digest AS BLOB)) FROM records WHERE record_id=?1 AND domain='expansion' AND format_major=1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db_error)?;
     if length < 0 || length as u64 > p.limits.bytes as u64 || digest_length != 71 || birth <= 0 {

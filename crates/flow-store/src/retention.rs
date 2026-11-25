@@ -369,6 +369,9 @@ pub(super) fn backup_native_protected(
     protected_inner(operation, c, p, cut, digest, false)
 }
 
+type RetainedBlobVisitor<'a> = dyn FnMut(&str) -> Result<(), Error> + 'a;
+type RetentionSource<'a> = dyn FnMut(&mut RetainedBlobVisitor<'_>) -> Result<(), Error> + 'a;
+
 fn protected_inner(
     operation: &read_operation::Operation,
     c: &Connection,
@@ -380,9 +383,7 @@ fn protected_inner(
     let mut roots = ResultRoots::new(operation, c, p);
     let mut reasons = Vec::new();
     let mut selected =
-        |reason: &'static str,
-         action: &mut dyn FnMut(&mut dyn FnMut(&str) -> Result<(), Error>) -> Result<(), Error>|
-         -> Result<(), Error> {
+        |reason: &'static str, action: &mut RetentionSource<'_>| -> Result<(), Error> {
             let mut found = false;
             action(&mut |blob| {
                 if blob == digest {

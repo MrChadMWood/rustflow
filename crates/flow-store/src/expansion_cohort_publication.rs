@@ -2190,16 +2190,7 @@ fn audit_seal_record(
     bindings: &[BindingMetadata],
     id: &str,
     alternate: Option<&WorkflowInitialView>,
-) -> Result<
-    (
-        read_operation::ReadValue,
-        i64,
-        Option<WorkflowInitialView>,
-        Option<std::sync::Arc<WorkflowExpansionContract>>,
-        Option<usize>,
-    ),
-    Error,
-> {
+) -> Result<SealRecordParts<Option<usize>>, Error> {
     for binding in bindings {
         read_operation::step(c, id.len().checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?)?;
         if binding.record["record_id"] == id {

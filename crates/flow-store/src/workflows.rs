@@ -2941,6 +2941,12 @@ pub(super) fn require_pending(
     Err(Error("WORKFLOW_SCOPE_MISMATCH"))
 }
 
+type VerifiedCompletedTasks<'raw> = (
+    BTreeMap<String, read_operation::ReadValue>,
+    Value,
+    [json::FieldRead<'raw>; 3],
+);
+
 /// Full native terminal proof for either lane, without constructing an expanded
 /// inspection response. Every task, reference, reservation and completion meaning
 /// is still checked; command/run/plan are compared to their authenticated views.
@@ -2950,14 +2956,7 @@ fn verify_completed_tasks<'raw>(
     value: &WorkflowInitialView,
     seq: i64,
     stored: json::FieldRead<'raw>,
-) -> Result<
-    (
-        BTreeMap<String, read_operation::ReadValue>,
-        Value,
-        [json::FieldRead<'raw>; 3],
-    ),
-    Error,
-> {
+) -> Result<VerifiedCompletedTasks<'raw>, Error> {
     let _dependency = expansion_publication::enter_initial_dependency(c, p, value)?;
     let profile_owner = read_operation::cohort_context(c)?
         .map(|context| context.profile_owner(c))
