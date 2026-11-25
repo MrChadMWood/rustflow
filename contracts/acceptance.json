@@ -5597,7 +5597,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "EXPECTED_REFUSAL",
         "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_space_reservation_rejects_before_database_creation --case test_store_cli.NativeStore.test_existing_directory_permissions_and_symlinks_reject",
-        "inputs": "Use umask 022 for this selection so the requested mode-0755 negative fixture retains its unsafe permissions. Do not inherit the backup harness's owner-only umask.",
+        "inputs": "The unsafe workspace fixture sets mode 0755 explicitly; this selection does not require a particular umask.",
         "covers": "Space reservation refuses before database creation and permissions/symlinks refuse, not a mount/filesystem matrix."
       }
     },
@@ -10272,7 +10272,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "EXPECTED_REFUSAL",
         "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation",
-        "covers": "Late duplicate refuses before child allocation only. The nonempty asset-collection positive returns RESOURCE_LIMIT at the supplied profile and is not a current positive witness; full map/filter/zip/product/reduce coverage remains required."
+        "covers": "Late duplicate refuses before child allocation only. The nonempty asset-collection positive remains unestablished: the exploratory batch stopped at ARTIFACT_DEADLINE, and a separate run reached the known output-impact RESOURCE_LIMIT. Full map/filter/zip/product/reduce coverage remains required."
       }
     },
     {
