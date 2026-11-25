@@ -11,6 +11,12 @@ indexed turn. The continuation, operation budget, and final recheck stay separat
 
 Keep prevalidation, prepared mutation, commit and cleanup distinguishable without fragmenting a transaction into an opaque helper network. Failed/missing/wrong-version checks must not change accepted heads. Passive inspection performs no provider access or execution.
 
+Policy activation preflights before registering the immutable policy record.
+After registration, a fresh operation repeats owner, replay, parent and policy
+reference checks. Registration alone does not activate the policy. The admitted
+publication transaction writes records, fact, intent, acceptance, head and
+workspace projection together; a late projection failure rolls them back.
+
 For workflow terminal reads, `read_operation::Operation` owns the SQL handler,
 inherited deadline and failure latch. Immutable initial and task views are
 not publication authority: the terminal path rechecks the current fact,

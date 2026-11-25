@@ -897,39 +897,70 @@ class PublicationJourney(unittest.TestCase):
             ),
         )["data"]
         intent = "command:r128:" + "9" * 32
-        held, _ = self.direct(
-            "before-accept", prepared["candidate_id"], intent, paused=True
-        )
-        before = self.application_state(full=True)
-        # Inject after catalogue admission. The extra uniqueness constraint is
-        # reached at accepted-event insertion, after records/fact/intent writes.
-        with database(self.workspace / "metadata.sqlite") as connection:
-            connection.execute(
-                "CREATE UNIQUE INDEX publication_abort ON accepted_events(reason) WHERE reason='PUBLISH'"
-            )
-        output, error = held.communicate(input="release\n", timeout=20)
-        self.assertNotEqual(held.returncode, 0, output + error)
-        self.assertEqual(json.loads(output)["error"]["code"], "STORAGE_IO")
-        self.observations.append(
-            dict(
-                case=self.id(),
-                event="ACCEPTED_EVENT_UNIQUE_CONSTRAINT_ROLLBACK",
-                exit_code=held.returncode,
-                stdout=output,
-                stderr=error,
-            )
-        )
-        self.assertEqual(before, self.application_state(full=True))
-        with database(self.workspace / "metadata.sqlite") as connection:
-            self.assertEqual(
-                connection.execute(
-                    "SELECT count(*) FROM intents WHERE intent_id=?", (intent,)
-                ).fetchone()[0],
-                0,
-            )
-            connection.execute("DROP INDEX publication_abort")
+        for event, install, remove in (
+            (
+                "ACCEPTED_EVENT_UNIQUE_CONSTRAINT_ROLLBACK",
+                "CREATE UNIQUE INDEX publication_abort ON accepted_events(reason) WHERE reason='PUBLISH'",
+                "DROP INDEX publication_abort",
+            ),
+            (
+                "FINAL_WORKSPACE_PROJECTION_ROLLBACK",
+                # Store disables triggers. Make the already-persisted row and
+                # the attempted projection share one unique key. Closing the
+                # old row's interval cannot trip this index; insertion can.
+                "CREATE UNIQUE INDEX publication_abort ON read_projection_versions(entity_key) "
+                "WHERE projection_name='metadata' AND projection_version='1' "
+                "AND entity_key='workspace' AND valid_from IN ({anchor}, {next_cut})",
+                "DROP INDEX publication_abort",
+            ),
+        ):
+            with self.subTest(event=event):
+                held, _ = self.direct(
+                    "before-accept", prepared["candidate_id"], intent, paused=True
+                )
+                before = self.application_state(full=True)
+                # Inject after catalogue admission, not on initial store open.
+                with database(self.workspace / "metadata.sqlite") as connection:
+                    cut = connection.execute(
+                        "SELECT last_sequence FROM workspace_header WHERE singleton=1"
+                    ).fetchone()[0]
+                    anchor = connection.execute(
+                        "SELECT valid_from FROM read_projection_versions "
+                        "WHERE projection_name='metadata' AND projection_version='1' "
+                        "AND entity_key='workspace' AND valid_to IS NULL"
+                    ).fetchone()[0]
+                    self.assertLessEqual(anchor, cut)
+                    connection.execute(install.format(anchor=anchor, next_cut=cut + 1))
+                try:
+                    output, error = held.communicate(input="release\n", timeout=20)
+                    self.assertNotEqual(held.returncode, 0, output + error)
+                    self.assertEqual(json.loads(output)["error"]["code"], "STORAGE_IO")
+                    self.observations.append(
+                        dict(
+                            case=self.id(),
+                            event=event,
+                            exit_code=held.returncode,
+                            stdout=output,
+                            stderr=error,
+                        )
+                    )
+                    self.assertEqual(before, self.application_state(full=True))
+                    with database(self.workspace / "metadata.sqlite") as connection:
+                        self.assertEqual(
+                            connection.execute(
+                                "SELECT count(*) FROM intents WHERE intent_id=?", (intent,)
+                            ).fetchone()[0],
+                            0,
+                        )
+                finally:
+                    with database(self.workspace / "metadata.sqlite") as connection:
+                        connection.execute(remove)
         recovered = self.direct("accept", prepared["candidate_id"], intent)
         self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        self.assertEqual(
+            self.native("asset", "published")["data"]["head_acceptance"],
+            json.loads(recovered.stdout)["data"]["event_id"],
+        )
 
     def test_public_decimal_counter_transition_deduplication_and_replay(self):
         materialized, _, _, accepted, _ = self.bootstrap()
