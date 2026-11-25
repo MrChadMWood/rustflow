@@ -155,6 +155,7 @@ impl Allowance {
         Error("RESOURCE_LIMIT")
     }
 
+    #[cfg(test)]
     fn work_available(&self, units: usize) -> bool {
         self.failure().is_none() && self.remaining.load(Ordering::Relaxed) >= units
     }
@@ -446,6 +447,7 @@ pub(in crate::workspace) fn resource_limit(connection: &Connection) -> Error {
 /// Choose an optional implementation only when its complete fallback fits. This
 /// grants no credit or authority and never refuses: an absent/short operation
 /// must take the original path, which retains its ordinary errors and debits.
+#[cfg(test)]
 pub(in crate::workspace) fn work_available(connection: &Connection, units: usize) -> bool {
     active(connection).is_some_and(|state| state.allowance.work_available(units))
 }

@@ -117,8 +117,8 @@ pub(super) use cohorts::checked_allocation_static;
 pub(super) use cohorts::contextual_allocation;
 pub(super) use cohorts::contextual_construction;
 pub(super) use cohorts::contextual_initial;
+pub(super) use cohorts::contextual_membership;
 pub(super) use cohorts::enter_initial_dependency;
-pub(super) use cohorts::enter_initial_dependency_with_alternate;
 pub(super) use cohorts::enter_workflow as enter_cohort_workflow;
 pub(super) use cohorts::generation_closure;
 pub(super) use cohorts::historical_completion_bootstrap;
@@ -134,7 +134,6 @@ pub(super) use cohorts::with_inventory_profile_comparison;
 pub(super) use cohorts::{
     PureCompletionLoan, enter_initial_dependency_capture, enter_initial_dependency_with_pure,
 };
-pub(super) use cohorts::{contextual_membership, with_memberships};
 
 pub(super) fn verify_cohort_role(
     c: &Connection,

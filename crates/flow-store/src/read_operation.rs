@@ -23,13 +23,13 @@ use operation::{Allowance, active, key};
 pub(super) use operation::{
     Operation, PureInvocationGuard, check_observation_budget, commit_handoff,
     current_invocation_guard, native_owned_memory, native_phase, observation_budget,
-    resource_limit, scratch_meter, step, work_available,
+    resource_limit, scratch_meter, step,
 };
 #[cfg(test)]
 pub(super) use operation::{
     expire_after_native_phase, latch_artifact_deadline_for_test, observation_composition_usage,
     observation_memory_remaining, remaining_work, scratch_remaining_probe,
-    take_observation_cohort_join,
+    take_observation_cohort_join, work_available,
 };
 #[cfg(test)]
 use operation::{

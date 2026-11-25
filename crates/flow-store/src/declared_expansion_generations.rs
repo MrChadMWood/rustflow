@@ -913,7 +913,7 @@ mod tests {
                 );
                 let cost = before - read_operation::remaining_work(&c);
                 let passes = if owned { 4 } else { 3 };
-                assert!(cost >= bytes.len() * passes + key.len() * 2 + 1);
+                assert!(cost > bytes.len() * passes + key.len() * 2);
                 op.finish(&c, Ok(())).unwrap();
                 for short in [0, 1] {
                     let op = read_operation::Operation::begin(&c, &p, std::time::Instant::now())

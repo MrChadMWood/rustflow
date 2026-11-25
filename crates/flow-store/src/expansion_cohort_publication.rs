@@ -1231,7 +1231,8 @@ pub(in crate::workspace) fn contextual_membership(
     Ok(None)
 }
 
-pub(in crate::workspace) fn with_memberships<T>(
+#[cfg(test)]
+fn with_memberships<T>(
     c: &Connection,
     p: &OperationalProfile,
     initial: &WorkflowInitialView,
