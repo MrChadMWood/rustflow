@@ -1130,14 +1130,40 @@ fn sorted_refs(values: &[String], domain: &str) -> Result<(), Error> {
 }
 
 struct Mutation<'a> {
-    operation: &'static str,
-    fact_kind: &'static str,
     request: &'a str,
     receipt: PublicationReceipt,
     records: Vec<Value>,
-    candidate: Option<PublicationCandidate>,
-    acceptance: Option<Acceptance>,
+    transition: PublicationTransition,
 }
+
+/// Policy activation creates and accepts its own candidate in one transaction;
+/// ordinary publication first proposes, then explicitly accepts an existing one.
+enum PublicationTransition {
+    Propose(PublicationCandidate),
+    Accept(Acceptance),
+    ActivatePolicy(PublicationCandidate, Acceptance),
+}
+
+impl PublicationTransition {
+    fn journal_labels(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Propose(_) => ("prepare_publication", "PUBLICATION_PREPARED"),
+            Self::Accept(_) => ("accept_publication", "NATIVE_ASSETS_ACCEPTED"),
+            Self::ActivatePolicy(..) => {
+                ("activate_publication_policy", "PUBLICATION_POLICY_ACTIVATED")
+            }
+        }
+    }
+
+    fn into_writes(self) -> (Option<PublicationCandidate>, Option<Acceptance>) {
+        match self {
+            Self::Propose(candidate) => (Some(candidate), None),
+            Self::Accept(acceptance) => (None, Some(acceptance)),
+            Self::ActivatePolicy(candidate, acceptance) => (Some(candidate), Some(acceptance)),
+        }
+    }
+}
+
 fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<PublicationReceipt, Error> {
     // Phase 1: prepared logical mutation, owner/write admission (possibly a WAL
     // checkpoint), then transactional parent/fence checks. No accepted-head write.
@@ -1156,11 +1182,13 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
     }
     let next = cut(&tx)?.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
     mutation.receipt.committed_sequence = next.to_string();
-    if let Some(acceptance) = &mut mutation.acceptance {
+    let (operation, fact_kind) = mutation.transition.journal_labels();
+    let (candidate_write, mut acceptance_write) = mutation.transition.into_writes();
+    if let Some(acceptance) = &mut acceptance_write {
         acceptance.committed_sequence = next.to_string();
     }
     let mut records = mutation.records;
-    if let Some(body) = &mutation.acceptance {
+    if let Some(body) = &acceptance_write {
         records.push(object!({"schema_version":1,"record_type":"acceptance","record_id":mutation.receipt.event_id,"payload":encoded(body)?}));
     }
     // Phase 2: finalize reply, deduplicated insertions, counters and aggregate
@@ -1192,7 +1220,7 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
             }
         }
     }
-    let accepted = i64::from(mutation.acceptance.is_some());
+    let accepted = i64::from(acceptance_write.is_some());
     let count = next_state["record_count"]
         .as_str()
         .and_then(|text| text.parse::<i64>().ok())
@@ -1286,7 +1314,7 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
         next,
         &store.stamp,
         entity,
-        mutation.fact_kind,
+        fact_kind,
         &fact_body,
         store.profile,
     )?;
@@ -1294,7 +1322,7 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
         &tx,
         Intent {
             id: &mutation.receipt.intent_id,
-            operation: mutation.operation,
+            operation,
             request_digest: mutation.request,
         },
         &store.stamp.incarnation,
@@ -1302,10 +1330,10 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
         &reply,
         store.profile,
     )?;
-    if let Some(candidate) = mutation.candidate {
+    if let Some(candidate) = candidate_write {
         tx.execute("INSERT INTO candidates(candidate_id,base_acceptance,result_set_digest,policy_id,publication_root_id) VALUES(?1,?2,NULL,?3,?4)",params![mutation.receipt.candidate_id,candidate.parent_event(),candidate.policy_id(),candidate.root_id()]).map_err(db_error)?;
     }
-    if let Some(body) = mutation.acceptance {
+    if let Some(body) = acceptance_write {
         tx.execute(
             "INSERT INTO accepted_events VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
@@ -1587,13 +1615,10 @@ impl Store<'_> {
         commit(
             self,
             Mutation {
-                operation: "activate_publication_policy",
-                fact_kind: "PUBLICATION_POLICY_ACTIVATED",
                 request: &digest,
                 receipt,
                 records: vec![root, candidate_record],
-                candidate: Some(candidate),
-                acceptance: Some(acceptance),
+                transition: PublicationTransition::ActivatePolicy(candidate, acceptance),
             },
         )
         .and_then(|value| encoded(&value))
@@ -1803,13 +1828,10 @@ impl Store<'_> {
         commit(
             self,
             Mutation {
-                operation: "prepare_publication",
-                fact_kind: "PUBLICATION_PREPARED",
                 request: &digest,
                 receipt,
                 records,
-                candidate: Some(candidate),
-                acceptance: None,
+                transition: PublicationTransition::Propose(candidate),
             },
         )
         .and_then(|receipt| encoded(&receipt))
@@ -2044,13 +2066,10 @@ impl Store<'_> {
         commit(
             self,
             Mutation {
-                operation: "accept_publication",
-                fact_kind: "NATIVE_ASSETS_ACCEPTED",
                 request: &digest,
                 receipt,
                 records: vec![],
-                candidate: None,
-                acceptance: Some(acceptance),
+                transition: PublicationTransition::Accept(acceptance),
             },
         )
         .and_then(|value| encoded(&value))
@@ -2684,13 +2703,10 @@ mod boundary_tests {
             "PUBLISH",
         );
         Mutation {
-            operation: "accept_publication",
-            fact_kind: "NATIVE_ASSETS_ACCEPTED",
             request: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
             receipt,
             records: vec![root.clone(), root],
-            candidate: None,
-            acceptance: Some(acceptance),
+            transition: PublicationTransition::Accept(acceptance),
         }
     }
 
