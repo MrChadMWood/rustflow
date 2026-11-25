@@ -495,7 +495,14 @@ fn stage_count_contract_launch_registration_order_is_owned_semantics() {
                     }
                 }
                 assert_eq!(
-                    verify_stage(&store.connection, &p, admission, "file", &result, i64::MAX),
+                    verify_stage_candidate_view(
+                        &store.connection,
+                        &p,
+                        JsonRead::Value(admission),
+                        "file",
+                        FieldRead::Value(&result),
+                        i64::MAX
+                    ),
                     expected
                 );
             }

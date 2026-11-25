@@ -406,23 +406,6 @@ fn verify_inline_read(
     })
 }
 
-pub(super) fn write(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    owner: &OwnerStamp,
-    admission: &Value,
-    slot: &Slot<'_>,
-    sequence: i64,
-    authority: Option<&task_publication::Authority>,
-    hint: Option<&workflows::WorkflowInitialView>,
-    alternate: Option<&workflows::WorkflowInitialView>,
-) -> Result<(Value, bool), Error> {
-    write_with_pure(
-        connection, profile, owner, admission, slot, sequence, authority, hint, alternate,
-        &mut None,
-    )
-}
-
 pub(super) fn write_with_pure(
     connection: &Connection,
     profile: &OperationalProfile,
@@ -513,50 +496,6 @@ pub(super) fn write_with_pure(
         )
         .map_err(db_error)?;
     Ok((view(result, output), added))
-}
-
-pub(super) fn read(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    admission: &Value,
-    slot: &Slot<'_>,
-    completion: i64,
-    authority: Option<&task_publication::Authority>,
-) -> Result<Value, Error> {
-    read_view(
-        connection,
-        profile,
-        JsonRead::Value(admission),
-        slot,
-        completion,
-        authority,
-    )
-}
-
-/// Borrowed admission DATA; caller still supplies its complete native proof.
-/// The same slot/foreign-producer/file kernels serve both representations.
-pub(super) fn read_view(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    admission: JsonRead<'_>,
-    slot: &Slot<'_>,
-    completion: i64,
-    authority: Option<&task_publication::Authority>,
-) -> Result<Value, Error> {
-    read_candidate_view(
-        connection,
-        profile,
-        admission,
-        &ReadSlot {
-            name: slot.name,
-            codec: slot.codec,
-            result: slot
-                .result
-                .map(|value| ReadResult::Value(FieldRead::Value(value))),
-        },
-        completion,
-        authority,
-    )
 }
 
 // Compare the full expected object without constructing a candidate Result.

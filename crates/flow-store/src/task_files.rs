@@ -165,42 +165,6 @@ pub(super) fn verify_result_candidate(
     Ok(native)
 }
 
-pub(super) fn verify_stage(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    admission: &Value,
-    name: &str,
-    result: &Value,
-    completion: i64,
-) -> Result<(), Error> {
-    verify_stage_view(
-        connection,
-        profile,
-        JsonRead::Value(admission),
-        name,
-        result,
-        completion,
-    )
-}
-
-pub(super) fn verify_stage_view(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    admission: JsonRead<'_>,
-    name: &str,
-    result: &Value,
-    completion: i64,
-) -> Result<(), Error> {
-    verify_stage_candidate_view(
-        connection,
-        profile,
-        admission,
-        name,
-        FieldRead::Value(result),
-        completion,
-    )
-}
-
 pub(super) fn verify_stage_candidate_view(
     connection: &Connection,
     profile: &OperationalProfile,
