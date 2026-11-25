@@ -27,7 +27,9 @@ class CandidateSlotCodec(unittest.TestCase):
             + body
         )
         result = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", program],
+            # Isolated mode ignores PYTHONDONTWRITEBYTECODE. Keep a relocated
+            # interpreter's pinned standard-library tree unchanged.
+            [sys.executable, "-I", "-B", "-S", "-c", program],
             capture_output=True,
             text=True,
             timeout=10,
