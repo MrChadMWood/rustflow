@@ -30,6 +30,61 @@ status owner.
   runner is asserted. Task implementation locators are entry points for
   inspection only, not a coverage or qualification claim.
 
+## Current case bindings
+
+Each case has one `current_binding`, independent of its original activation,
+blockers and evidence requirements. This is a map of what to run, not a record
+of what passed. A case may name only part of its original oracle.
+
+| `status` | Meaning |
+| --- | --- |
+| `FOCUSED_CHECK_ONLY` | Run the exact `command` from the checkout root. `scope` and `covers` delimit what it exercises; omitted criteria still need evidence. |
+| `NO_CURRENT_BINDING` | No maintained check is bound here. This is a gap, not a waiver or a claim that all related product code is absent. |
+| `CONDITIONAL_NO_BINDING` | The original selection/shipping gate still controls applicability; no test is bound here. |
+| `UNSUPPORTED_IN_CURRENT_CANDIDATE` | The named optional capability is not enabled or shipped by the current candidate. Its original conditional requirement remains. |
+
+`CURRENT_JOURNEY` exercises a bounded workflow; `CURRENT_COMPONENT_CHECK`
+exercises an individual invariant or boundary; `EXPECTED_REFUSAL` checks
+that the product refuses the named input at the intended gate. For a refusal,
+it is the **test** that should pass, not the rejected product operation.
+`STRUCTURAL_ONLY` checks static data or tooling predicates; it does not run a
+product qualification. `EXACT_COMPATIBILITY` exercises the maintained
+[predecessor-reader selection](../tests/fixtures/compatibility/README.md), not
+every released format. No scope denotes integrated or full qualification.
+
+For example, `VT-AUT-015` binds the finite local Python scalar chain and
+source-free inspection; `VT-YAM-004` binds focused parser budget checks;
+`VT-OPS-007` binds future-header refusal. Under `VT-OPS-008`, the reader
+manifest is the exact test selection. `--compatibility --list` only lists it
+and does not run anything. Missing pinned reader bytes fail without a current
+binary substitute.
+
+Run current commands with the prepared test interpreter and dependencies
+(including `jsonschema`, and `.venv-dev` for fixtures that invoke it by path).
+Use `PYTHONPATH="$PWD/python"` for the checked-out SDK when running tests
+that import it in the harness. Use the pinned Rust toolchain and make the
+locked Cargo inputs available offline in `.cargo-home` (some fixtures set
+`CARGO_HOME` there). Create `target/` for fixture staging and use an absolute,
+private `CARGO_TARGET_DIR` for build output. Individual checks can require
+their supplied candidate profile, helper binaries or prepared-environment
+inputs.
+A missing prerequisite, unresolved method, empty selection or skipped test
+is not a passing run. `test-tools` reports `product_qualification: NOT_RUN`
+even on a successful focused selection. There is no approved default release
+profile or distribution matrix implied by these commands.
+
+Check the map without building or importing the product test modules:
+
+```sh
+python3 -B tools/project.py test-tools \
+  --case test_acceptance_bindings.AcceptanceBindings.test_one_binding_per_case_and_original_task_join \
+  --case test_acceptance_bindings.AcceptanceBindings.test_binding_status_scope_inputs_and_exact_selectors
+```
+
+This verifies structure and declared test names, not whether each selected
+method runs on the current host or covers the full case. A change to a test
+or fixture still requires reviewing the corresponding `covers` statements.
+
 Maintain these as static contracts, not as regenerated status snapshots. Review
 changes against actual applicable authority and the named oracles. Leave
 historical source and evidence byte-for-byte intact; never rewrite results or

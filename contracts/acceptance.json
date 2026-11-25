@@ -34,7 +34,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-GOV-002",
@@ -61,7 +62,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-GOV-003",
@@ -86,7 +88,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_maintained_contracts.MaintainedContractData.test_migration_inventory_and_joins",
+        "covers": "Static inventory and legacy-to-maintained joins, not release evidence joins."
+      }
     },
     {
       "acceptance_id": "VT-GOV-004",
@@ -111,7 +119,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_unknown_version_and_field_are_not_silently_ignored",
+        "covers": "Unrecognized YAML version and field are refused by native validation; not an operator or trigger matrix."
+      }
     },
     {
       "acceptance_id": "VT-GOV-005",
@@ -138,7 +152,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-GOV-006",
@@ -169,7 +184,8 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-GOV-007",
@@ -194,7 +210,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-001",
@@ -222,7 +239,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-002",
@@ -247,7 +265,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-003",
@@ -272,7 +291,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-004",
@@ -297,7 +317,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-005",
@@ -322,7 +343,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-006",
@@ -347,7 +369,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-007",
@@ -372,7 +395,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-008",
@@ -397,7 +421,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-009",
@@ -422,7 +447,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-LIF-010",
@@ -451,7 +477,8 @@
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-001",
@@ -478,7 +505,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-002",
@@ -505,7 +533,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-003",
@@ -532,7 +561,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_control_sequences.ControlSequences.test_public_release_diamond_runs_workers_then_replays_without_source_or_python",
+        "covers": "Native control diamond executes and survives source-free replay."
+      }
     },
     {
       "acceptance_id": "VT-AUT-004",
@@ -559,7 +594,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-005",
@@ -586,7 +622,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-006",
@@ -613,7 +650,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-007",
@@ -640,7 +678,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-008",
@@ -668,7 +707,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_optional_outputs.OptionalOutputs.test_absence_null_and_zero_byte_file_remain_three_different_states --case test_optional_outputs.OptionalOutputs.test_required_output_cannot_use_absence_marker_as_a_successful_result",
+        "covers": "Distinguishes absent, null and zero-byte file; required output cannot use the absence marker."
+      }
     },
     {
       "acceptance_id": "VT-AUT-009",
@@ -696,7 +741,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_prepared_environment_closure_change_invalidates_reuse",
+        "covers": "Prepared environment closure change invalidates reuse; not all interpreter or editable-module variants."
+      }
     },
     {
       "acceptance_id": "VT-AUT-010",
@@ -723,7 +774,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_trusted_builder.TrustedBuilder.test_explicit_trust_is_required_before_any_source_import",
+        "covers": "Missing explicit trust refuses before source import or launch records."
+      }
     },
     {
       "acceptance_id": "VT-AUT-011",
@@ -748,7 +805,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_same_bound_context_declaration_order_and_yaml_have_full_identity_equality --case test_authoring_provenance.AuthoringProvenance.test_comments_change_source_map_without_changing_semantic_definition",
+        "covers": "Matched context and declaration-order parity plus distinct source maps under reformatting."
+      }
     },
     {
       "acceptance_id": "VT-AUT-012",
@@ -775,7 +838,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_asset_authoring.AssetAuthoring.test_yaml_missing_port_cycle_callable_and_unretained_module_reach_native_gates",
+        "covers": "Prepared YAML invalid callable, cycle and port cases reach native gates; not general type safety."
+      }
     },
     {
       "acceptance_id": "VT-AUT-013",
@@ -803,7 +872,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-AUT-014",
@@ -828,7 +898,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_native_branches.NativeBranches.test_one_selection_shared_join_and_cold_inspection --case test_native_branches.NativeBranches.test_multiple_selections_run_both_and_join --case test_native_branches.NativeBranches.test_explicit_zero_skips_exclusive_descendants",
+        "covers": "Native one, multiple and zero selections exercise shared join and exclusive skips."
+      }
     },
     {
       "acceptance_id": "VT-AUT-015",
@@ -856,7 +932,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_one_native_invocation_commits_two_tasks_in_one_run_and_plan",
+        "covers": "Actual Python scalar chain shares one native run/plan and inspects without source or a usable interpreter."
+      }
     },
     {
       "acceptance_id": "VT-YAM-001",
@@ -881,7 +963,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_plan_parity.FrontendPlanParity.test_joined_task_asset_python_yaml_plans_checks_failures_and_inspection_agree",
+        "covers": "Matched Python/YAML task+asset plans, checks, failures and inspection on candidate fixtures."
+      }
     },
     {
       "acceptance_id": "VT-YAM-002",
@@ -906,7 +994,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_duplicate_key_is_rejected_at_yaml_gate --case test_frontend_cli.FrontendCli.test_unknown_version_and_field_are_not_silently_ignored",
+        "covers": "Public native CLI diagnoses duplicate keys, unknown version and unknown fields."
+      }
     },
     {
       "acceptance_id": "VT-YAM-003",
@@ -931,7 +1025,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_alias_and_anchor_cannot_expand --case test_frontend_cli.FrontendCli.test_object_construction_tag_cannot_execute --case test_frontend_cli.FrontendCli.test_merge_keys_are_refused --case test_frontend_cli.FrontendCli.test_schema_remote_refs_unknown_assertions_and_cycles_refuse",
+        "covers": "Native YAML gate refuses aliases, object tags, merge keys and remote schema references; not a network-isolation qualification."
+      }
     },
     {
       "acceptance_id": "VT-YAM-004",
@@ -956,7 +1056,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_exact_source_byte_limit_is_accepted_and_one_more_refused --case test_frontend_cli.FrontendCli.test_each_admitted_parser_tree_schema_and_response_limit_is_enforced --case test_frontend_cli.FrontendCli.test_actual_helper_sets_hard_limits_before_reading_body_and_exits_on_eof",
+        "covers": "Source-byte exact fit/one-over, parser/tree/schema/response caps and hard-limit observation; no platform-scale claim."
+      }
     },
     {
       "acceptance_id": "VT-YAM-005",
@@ -983,7 +1089,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_binding_cli.BindingCli.test_static_bindings_preserve_literals_and_defer_runtime_references",
+        "covers": "Static binding preserves literals and defers runtime references."
+      }
     },
     {
       "acceptance_id": "VT-YAM-006",
@@ -1008,7 +1120,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-YAM-007",
@@ -1035,7 +1148,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.NativeBlueprints.test_nested_yaml_error_retains_original_field_and_instantiation_spans",
+        "covers": "Nested YAML component error retains both original and instantiation spans."
+      }
     },
     {
       "acceptance_id": "VT-YAM-008",
@@ -1060,7 +1179,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_captured_reformat_counterexample_retains_full_ids",
+        "covers": "Retained reformat counterexample preserves full identities, not cache outcomes in every frontend."
+      }
     },
     {
       "acceptance_id": "VT-YAM-009",
@@ -1087,7 +1212,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_required_custom_validator_remains_not_run",
+        "covers": "Required unexecuted validator is NOT_RUN in public static validation."
+      }
     },
     {
       "acceptance_id": "VT-YAM-010",
@@ -1112,7 +1243,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-YAM-011",
@@ -1137,7 +1269,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-YAM-012",
@@ -1164,7 +1297,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.NativeBlueprints.test_mixed_ordinary_task_and_component_share_native_graph --case test_blueprints.NativeBlueprints.test_four_forms_share_task_graph_but_preserve_distinct_capture_locks",
+        "covers": "Mixed ordinary task and component share a native graph; matched forms keep distinct capture locks."
+      }
     },
     {
       "acceptance_id": "VT-YAM-013",
@@ -1191,7 +1330,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_required_custom_validator_remains_not_run --case test_blueprints.NativeBlueprints.test_native_missing_unexecuted_failed_and_stale_validation_proposals",
+        "covers": "Static NOT_RUN and native refusal of missing, unexecuted, failed and stale validation evidence; not the entire apply matrix."
+      }
     },
     {
       "acceptance_id": "VT-BPT-001",
@@ -1218,7 +1363,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprint_boundaries.BlueprintBoundaries.test_public_registry_schema_closes_nested_manifests_and_port_contracts --case test_blueprints.RegistryControls.test_static_inspection_never_imports_and_never_claims_validation",
+        "covers": "Closed public registry schema and passive inspection controls; no installation qualification."
+      }
     },
     {
       "acceptance_id": "VT-BPT-002",
@@ -1245,7 +1396,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.NativeBlueprints.test_four_forms_share_task_graph_but_preserve_distinct_capture_locks",
+        "covers": "Four construction forms share the task graph while capture locks remain distinct."
+      }
     },
     {
       "acceptance_id": "VT-BPT-003",
@@ -1272,7 +1429,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.NativeBlueprints.test_changed_module_bytes_under_same_version_reject_lock",
+        "covers": "Native compile refuses changed module bytes under the same version lock."
+      }
     },
     {
       "acceptance_id": "VT-BPT-004",
@@ -1299,7 +1462,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.RegistryControls.test_registration_collision_is_atomic_in_both_orders",
+        "covers": "Registration conflict is atomic in both input orders."
+      }
     },
     {
       "acceptance_id": "VT-BPT-005",
@@ -1326,7 +1495,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprint_boundaries.BlueprintBoundaries.test_recursive_component_rejection_preserves_existing_graph --case test_blueprint_boundaries.BlueprintBoundaries.test_nested_instances_share_input_work_and_install_once",
+        "covers": "Recursive component rejection preserves the graph; nested instances share bounds and install once."
+      }
     },
     {
       "acceptance_id": "VT-BPT-006",
@@ -1353,7 +1528,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-BPT-007",
@@ -1380,7 +1556,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-BPT-008",
@@ -1405,7 +1582,11 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "UNSUPPORTED_IN_CURRENT_CANDIDATE",
+        "reason": "No shipped legacy Blueprint importer is bound on this cut; the case remains conditional if one ships."
+      }
     },
     {
       "acceptance_id": "VT-PLN-001",
@@ -1430,7 +1611,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_selection.WorkflowSelection.test_prepared_yaml_selection_uses_the_same_native_plan_and_execution_subset",
+        "covers": "Selected output and ancestry agree for matched prepared YAML/native execution subset; not every entry point."
+      }
     },
     {
       "acceptance_id": "VT-PLN-002",
@@ -1455,7 +1642,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-003",
@@ -1480,7 +1668,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-004",
@@ -1507,7 +1696,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-005",
@@ -1534,7 +1724,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_stale_parent_weaker_candidate_policy_and_missing_native_source_proof_refuse --case test_publication_journey.PublicationJourney.test_direct_rust_stale_owner_collision_and_commit_ack_recovery",
+        "covers": "Native stale publication parent refusal and lost-ACK handling, not saved-plan apply after every intervening change."
+      }
     },
     {
       "acceptance_id": "VT-PLN-006",
@@ -1559,7 +1755,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_code_effect_resource_selection_and_request_permission_invalidate_or_decline --case test_workflow_reuse.WorkflowReuse.test_prepared_environment_closure_change_invalidates_reuse",
+        "covers": "Native code/effect/resource/selection/request changes and prepared environment changes invalidate or decline reuse."
+      }
     },
     {
       "acceptance_id": "VT-PLN-007",
@@ -1584,7 +1786,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_opaque_mixed_context_and_absent_outputs_execute_instead_of_reusing",
+        "covers": "Opaque tasks rerun in local native workflows instead of being counted as hits."
+      }
     },
     {
       "acceptance_id": "VT-PLN-008",
@@ -1609,7 +1817,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-009",
@@ -1634,7 +1843,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_corrupt_most_recent_origin_declines_without_older_fallback_and_recovers",
+        "covers": "Corrupt newest origin declines without older fallback and recovers; does not cover all cached artifact types."
+      }
     },
     {
       "acceptance_id": "VT-PLN-010",
@@ -1661,7 +1876,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-011",
@@ -1688,7 +1904,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation",
+        "covers": "Late duplicate prevents allocation in a declared family; not a full cardinality/effect matrix."
+      }
     },
     {
       "acceptance_id": "VT-PLN-012",
@@ -1713,7 +1935,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PLN-013",
@@ -1738,7 +1961,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_public_yaml_validation_is_native_passive_and_creates_no_workspace",
+        "covers": "Public native static YAML validation is passive and creates no workspace; not a full plan-mode network trace."
+      }
     },
     {
       "acceptance_id": "VT-PLN-014",
@@ -1763,7 +1992,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_corrupt_committed_producer_cannot_release_workflow_consumer",
+        "covers": "Corrupt committed producer cannot release its dependent consumer; not a repair-campaign oracle."
+      }
     },
     {
       "acceptance_id": "VT-PLN-015",
@@ -1788,7 +2023,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_source_capture.SourceCapture.test_changing_original_after_buffer_capture_does_not_change_consumed_bytes",
+        "covers": "Local source bytes remain pinned after capture despite a changed original; no remote version qualification."
+      }
     },
     {
       "acceptance_id": "VT-PLN-016",
@@ -1815,7 +2056,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-001",
@@ -1840,7 +2082,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-002",
@@ -1865,7 +2108,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-003",
@@ -1890,7 +2134,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation --case test_identity_cli.NativeIdentity.test_identifiers_normalize_before_uniqueness",
+        "covers": "Native final duplicate refuses before child allocation; separately covers normalized identifier uniqueness."
+      }
     },
     {
       "acceptance_id": "VT-IDN-004",
@@ -1915,7 +2165,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_source_gone_successor_preserves_declared_roles_and_runs_original_family",
+        "covers": "Explicit successor preserves sealed metadata after source removal and runs original family; not general repair."
+      }
     },
     {
       "acceptance_id": "VT-IDN-005",
@@ -1940,7 +2196,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-006",
@@ -1967,7 +2224,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-007",
@@ -1992,7 +2250,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_asset_authoring.AssetAuthoring.test_producer_rename_preserves_logical_key_but_not_code_or_execution_provenance",
+        "covers": "Producer rename preserves the logical asset key, not code/execution provenance."
+      }
     },
     {
       "acceptance_id": "VT-IDN-008",
@@ -2017,7 +2281,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_identity_cli.NativeIdentity.test_independent_golden_bytes --case test_identity_cli.NativeIdentity.test_typed_python_yaml_rust_exact_bytes_and_hashes --case test_identity_cli.NativeIdentity.test_malformed_and_coerced_values_reject",
+        "covers": "Independent golden bytes and cross-language typed vectors plus malformed/coercion refusals."
+      }
     },
     {
       "acceptance_id": "VT-IDN-009",
@@ -2044,7 +2314,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-010",
@@ -2071,7 +2342,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-IDN-011",
@@ -2099,7 +2371,8 @@
       "applicable_authority": [
         "CANONICAL-PUBLICATION",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-001",
@@ -2124,7 +2397,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_blob.ManagedBlob.test_unequal_existing_object_is_never_overwritten",
+        "covers": "Managed install never overwrites an unequal existing object; not a general artifact interface qualification."
+      }
     },
     {
       "acceptance_id": "VT-ART-002",
@@ -2149,7 +2428,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_blob.ManagedBlob.test_native_one_mib_install_reopens_without_python_and_is_not_a_result_reference",
+        "covers": "One MiB native blob install and reopen only; test explicitly does not establish result publication or the 5 GiB/cost requirements."
+      }
     },
     {
       "acceptance_id": "VT-ART-003",
@@ -2177,7 +2462,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-004",
@@ -2202,7 +2488,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-005",
@@ -2227,7 +2514,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_output.ManagedOutput.test_durable_blob_before_metadata_commit_never_creates_a_result_reference --case test_file_output_sets.FileOutputSets.test_post_install_wal_denial_retains_distinct_orphans_and_runtime_reservation",
+        "covers": "File installation before metadata commit and post-install WAL denial leave no falsely committed output reference."
+      }
     },
     {
       "acceptance_id": "VT-ART-006",
@@ -2254,7 +2547,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-007",
@@ -2281,7 +2575,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-008",
@@ -2308,7 +2603,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-009",
@@ -2335,7 +2631,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-010",
@@ -2360,7 +2657,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_output.ManagedOutput.test_corrupt_blob_blocks_passive_read_without_rewriting_old_receipt",
+        "covers": "Changed blob blocks passive read without rewriting committed receipt."
+      }
     },
     {
       "acceptance_id": "VT-ART-011",
@@ -2388,7 +2691,13 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_blob.ManagedBlob.test_producer_stage_path_replacement_cannot_install_a_different_inode --case test_managed_blob.ManagedBlob.test_path_symlink_replacement_after_exit_cannot_read_or_install_outside_bytes",
+        "covers": "Replaced stage inode and symlink refuse without installing a different/outside file; not an archive or filesystem matrix."
+      }
     },
     {
       "acceptance_id": "VT-ART-012",
@@ -2415,7 +2724,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ART-013",
@@ -2442,7 +2752,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-001",
@@ -2467,7 +2778,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-002",
@@ -2492,7 +2804,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_time_windows.TimeWindows.test_sparse_fold_gap_trailing_slots_and_source_free_preview --case test_monthly_calendars.MonthlyCalendars.test_prepared_python_and_yaml_native_monthly_execution_cold_replay",
+        "covers": "Finite native fold/gap bounds and prepared monthly Python/YAML execution; not all TIME-1 golden vectors."
+      }
     },
     {
       "acceptance_id": "VT-PRT-003",
@@ -2517,7 +2835,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-004",
@@ -2542,7 +2861,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_partition_completeness.PartitionCompleteness.test_new_membership_invalidates_old_accepted_completeness_without_rewriting_history",
+        "covers": "New membership invalidates old accepted completeness without rewriting history; not a complete repair scheduler."
+      }
     },
     {
       "acceptance_id": "VT-PRT-005",
@@ -2567,7 +2892,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-006",
@@ -2592,7 +2918,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-007",
@@ -2617,7 +2944,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-008",
@@ -2642,7 +2970,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_predecessor_execution.PredecessorExecution.test_explicit_seed_and_finite_mapped_chain_persist_coordinates_without_source",
+        "covers": "Finite mapped predecessor chain with an explicit seed retains exact coordinates and source-free evidence."
+      }
     },
     {
       "acceptance_id": "VT-PRT-009",
@@ -2667,7 +3001,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-010",
@@ -2692,7 +3027,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-011",
@@ -2717,7 +3053,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PRT-012",
@@ -2744,7 +3081,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-001",
@@ -2769,7 +3107,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_asset_authoring.AssetAuthoring.test_python_yaml_grouped_multi_asset_execution_contracts_and_exact_inputs_agree",
+        "covers": "Python/YAML grouped multi-asset workflows agree on native execution contracts and exact inputs; not a whole dependency audit."
+      }
     },
     {
       "acceptance_id": "VT-RUN-002",
@@ -2794,7 +3138,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-003",
@@ -2819,7 +3164,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_terminal_handlers.TerminalHandlers.test_one_success_root_refuses_at_native_compiler --case test_terminal_handlers.TerminalHandlers.test_one_success_failed_required_data_remains_an_independent_barrier",
+        "covers": "Real early one_success reports before a live sibling exits; invalid root refuses and missing required data remains blocked."
+      }
     },
     {
       "acceptance_id": "VT-RUN-004",
@@ -2844,7 +3195,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-005",
@@ -2871,7 +3223,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-006",
@@ -2896,7 +3249,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-007",
@@ -2924,7 +3278,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_one_native_invocation_commits_two_tasks_in_one_run_and_plan",
+        "covers": "Successive tasks in native chain have distinct process receipts, not a dedicated global contamination matrix."
+      }
     },
     {
       "acceptance_id": "VT-RUN-008",
@@ -2949,7 +3309,11 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "UNSUPPORTED_IN_CURRENT_CANDIDATE",
+        "reason": "Current candidate profiles do not enable reusable workers; fresh-worker behavior does not satisfy this case."
+      }
     },
     {
       "acceptance_id": "VT-RUN-009",
@@ -2974,7 +3338,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_parallel_workflow.ParallelWorkflow.test_direct_native_admission_accepts_exact_capacity_and_refuses_each_overcommit_axis --case test_parallel_workflow.ParallelWorkflow.test_cpu_reservation_prevents_overlap_even_with_two_worker_slots --case test_parallel_workflow.ParallelWorkflow.test_memory_and_log_reservations_each_prevent_overcommit",
+        "covers": "Exact direct admission and refusal on each overcommit axis; native CPU, memory and log reservations prevent overlap."
+      }
     },
     {
       "acceptance_id": "VT-RUN-010",
@@ -2999,7 +3369,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_explicit_abort_reports_actual_gate_death_launcher_reap_and_log_eof --case test_parallel_workflow.ParallelWorkflow.test_peer_unresolved_log_eof_overrides_original_eof_error_and_keeps_reservations",
+        "covers": "Explicit native abort observes gate death, reap and log EOF; missing log EOF remains unresolved and retains reservations."
+      }
     },
     {
       "acceptance_id": "VT-RUN-011",
@@ -3026,7 +3402,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_success_waits_for_namespace_descendant_death --case test_gate.NativeGate.test_deadline_stops_live_tree_and_retains_replacement_barrier",
+        "covers": "Candidate success waits for namespace descendant death; timeout retains the replacement barrier."
+      }
     },
     {
       "acceptance_id": "VT-RUN-012",
@@ -3051,7 +3433,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_deadline_stops_live_tree_and_retains_replacement_barrier --case test_gate.NativeGate.test_native_python_deadline_is_not_reset_after_accept",
+        "covers": "Native deadline stops a live tree and Python accept does not reset the deadline; not general process-profile qualification."
+      }
     },
     {
       "acceptance_id": "VT-RUN-013",
@@ -3076,7 +3464,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_owner_death_before_terminal_commit_retains_barrier",
+        "covers": "Owner death before terminal commit retains a replacement barrier; does not establish PID reuse or remote ACK behavior."
+      }
     },
     {
       "acceptance_id": "VT-RUN-014",
@@ -3101,7 +3495,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_owner_loss_after_producer_keeps_result_and_never_reexecutes",
+        "covers": "Committed producer survives owner loss and does not automatically rerun; not every precommit cut."
+      }
     },
     {
       "acceptance_id": "VT-RUN-015",
@@ -3128,7 +3528,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-016",
@@ -3155,7 +3556,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-017",
@@ -3182,7 +3584,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-018",
@@ -3207,7 +3610,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-019",
@@ -3234,7 +3638,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_parallel_workflow.ParallelWorkflow.test_reported_failure_blocks_descendant_without_cancelling_independent_work",
+        "covers": "Reported failure blocks a descendant without canceling independent work; not the candidate publication half."
+      }
     },
     {
       "acceptance_id": "VT-RUN-020",
@@ -3261,7 +3671,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-021",
@@ -3288,7 +3699,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_file_output_sets.FileOutputSets.test_multi_file_wal_denial_accepts_no_prefix_or_completion --case test_managed_output.ManagedOutput.test_exclusive_stage_create_enospc_never_releases_producer",
+        "covers": "Managed multi-file WAL denial refuses any completion prefix; stage creation ENOSPC never releases producer."
+      }
     },
     {
       "acceptance_id": "VT-RUN-022",
@@ -3313,7 +3730,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_native_branches.NativeBranches.test_selected_failure_is_not_hidden_by_successful_handler --case test_python_workflow.PythonWorkflow.test_canceled_producer_finishes_failed_without_fabricating_completion",
+        "covers": "A successful handler cannot mask a failed selected path and a canceled producer cannot invent completion."
+      }
     },
     {
       "acceptance_id": "VT-RUN-023",
@@ -3340,7 +3763,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_no_body_before_committed_permission_then_literal_argv",
+        "covers": "Durable launch permission precedes execution and the command receives literal argv."
+      }
     },
     {
       "acceptance_id": "VT-RUN-024",
@@ -3367,7 +3796,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RUN-025",
@@ -3392,7 +3822,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PUB-001",
@@ -3419,7 +3850,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_routine_code_update_checks_rejection_acceptance_and_source_free_replay",
+        "covers": "Native routine code update distinguishes candidate/check rejection and acceptance with source-free replay."
+      }
     },
     {
       "acceptance_id": "VT-PUB-002",
@@ -3446,7 +3883,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_exact_output_schema.ExactOutputSchema.test_prepared_exact_schema_publication_retains_fail_and_rejects_stale_evidence",
+        "covers": "Native checks bind exact named versions; stale exact-schema evidence is refused in publication."
+      }
     },
     {
       "acceptance_id": "VT-PUB-003",
@@ -3474,7 +3917,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_publication_transaction_fault_rolls_back_records_head_and_receipt",
+        "covers": "Injected native publication transaction fault rolls back records, head and receipt; not all prepublication crash cuts."
+      }
     },
     {
       "acceptance_id": "VT-PUB-004",
@@ -3501,7 +3950,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_bounded_pages_are_source_free_head_pinned_and_passive",
+        "covers": "Bounded publication pages remain head-pinned and passive; not all snapshot/storage modes."
+      }
     },
     {
       "acceptance_id": "VT-PUB-006",
@@ -3528,7 +3983,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PUB-007",
@@ -3555,7 +4011,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PUB-008",
@@ -3582,7 +4039,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_native_checks.NativeChecks.test_check_existing_data_independently_records_pass_fail_and_replays_same_clock --case test_native_checks.NativeChecks.test_cross_subjects_and_revised_contract_are_exact_and_missing_subjects_refuse",
+        "covers": "Existing data can be checked independently with replayed clock and revised contract; no proof for every threshold/producer mode."
+      }
     },
     {
       "acceptance_id": "VT-PUB-009",
@@ -3609,7 +4072,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PUB-010",
@@ -3636,7 +4100,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PUB-011",
@@ -3663,7 +4128,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_direct_rust_stale_owner_collision_and_commit_ack_recovery",
+        "covers": "Direct native stale-owner, intent collision and commit-ACK recovery control."
+      }
     },
     {
       "acceptance_id": "VT-RPR-001",
@@ -3690,7 +4161,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_one_native_invocation_commits_two_tasks_in_one_run_and_plan",
+        "covers": "Construct and execute a chain, then inspect native receipts with unusable PATH, interpreter and source; not all inspectors."
+      }
     },
     {
       "acceptance_id": "VT-RPR-002",
@@ -3715,7 +4192,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_source_finalization_repeat.SourceFinalizationRepeat.test_source_successor_executes_original_plan_without_rebuilding_and_finalizes_parent",
+        "covers": "Explicit source successor executes original plan without rebuilding; not blanket resumability."
+      }
     },
     {
       "acceptance_id": "VT-RPR-003",
@@ -3740,7 +4223,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RPR-004",
@@ -3765,7 +4249,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_prepared_projects.PreparedProjects.test_missing_dependency_cannot_fall_back_to_original_project",
+        "covers": "Missing prepared dependency refuses rather than falling back to the original project."
+      }
     },
     {
       "acceptance_id": "VT-RPR-005",
@@ -3790,7 +4280,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RPR-006",
@@ -3815,7 +4306,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RPR-007",
@@ -3840,7 +4332,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-RPR-008",
@@ -3867,7 +4360,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-INT-001",
@@ -3892,7 +4386,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_history_cli.NativeHistory.test_machine_results_validate_against_published_schema --case test_command_result_contract.CommandResultContract.test_failed_run_correction_source_free_inspection_and_replay_keep_domain_data",
+        "covers": "Public command result schemas and failed-run/correction/replay data boundaries, not every error class."
+      }
     },
     {
       "acceptance_id": "VT-INT-002",
@@ -3919,7 +4419,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-INT-003",
@@ -3946,7 +4447,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-INT-004",
@@ -3973,7 +4475,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_protocol_looking_output_cannot_forge_success",
+        "covers": "Native gate retains protocol-looking output as logs without admitting completion from it."
+      }
     },
     {
       "acceptance_id": "VT-INT-005",
@@ -3998,7 +4506,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-INT-006",
@@ -4026,7 +4535,14 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_prepared_projects.PreparedProjects.test_direct_resolved_wheels_match_uv_and_run_from_retained_bytes",
+        "covers": "Direct resolved-wheel preparation and local native execution from retained bytes, compared with uv; not all prepared environments.",
+        "inputs": "The test constructs the wheel fixtures; its comparison arm needs the candidate interpreter and pinned uv executable."
+      }
     },
     {
       "acceptance_id": "VT-INT-007",
@@ -4053,7 +4569,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-LICENSE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-INT-008",
@@ -4080,7 +4597,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_future_workspace_header_is_rejected_without_writes --case test_storage_populated_history.PopulatedStorage.test_unsupported_semantic_version_refuses_populated_store_without_mutation",
+        "covers": "Native reader refuses an unknown major and a distinct unsupported required semantic contract without mutation."
+      }
     },
     {
       "acceptance_id": "VT-INT-009",
@@ -4107,7 +4630,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_history_cli.NativeHistory.test_capabilities_limit_execution_claim_to_unapproved_builtin_candidate --case test_frontend_cli.FrontendCli.test_profile_requires_explicit_candidate_selection",
+        "covers": "Capability response limits claims to the unapproved built-in candidate and validation requires explicit profile selection."
+      }
     },
     {
       "acceptance_id": "VT-INT-010",
@@ -4132,7 +4661,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_identity_cli.NativeIdentity.test_independent_golden_bytes",
+        "covers": "Independent golden identity bytes; not an independent complete archive reader."
+      }
     },
     {
       "acceptance_id": "VT-INT-011",
@@ -4159,7 +4694,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-001",
@@ -4187,7 +4723,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-002",
@@ -4215,7 +4752,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-003",
@@ -4240,7 +4778,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-004",
@@ -4267,7 +4806,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_ordinary_external_operations.OrdinaryExternalOperations.test_ordinary_readonly_sql_aggregate_failure_correction_replay_and_no_reexecution",
+        "covers": "Ordinary credentialed local SQL produces native data while checking privacy in its correction/replay fixture, not an export matrix."
+      }
     },
     {
       "acceptance_id": "VT-SEC-005",
@@ -4294,7 +4839,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_secret_worker.SecretWorker.test_secret_task_stdout_stderr_and_split_literals_are_redacted",
+        "covers": "Native logs redact literal secrets split across stdout/stderr writes; not a claim about transformed secrets."
+      }
     },
     {
       "acceptance_id": "VT-SEC-006",
@@ -4321,7 +4872,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_secret_worker.SecretWorker.test_missing_grant_refuses_before_task_admission_or_secret_use --case test_secret_worker.SecretWorker.test_same_reference_with_wrong_scope_does_not_authorize_secret",
+        "covers": "Missing and mismatched grants refuse credential use and admission."
+      }
     },
     {
       "acceptance_id": "VT-SEC-007",
@@ -4348,7 +4905,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-008",
@@ -4373,7 +4931,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-009",
@@ -4398,7 +4957,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-010",
@@ -4423,7 +4983,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-011",
@@ -4450,7 +5011,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-012",
@@ -4479,7 +5041,8 @@
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-013",
@@ -4507,7 +5070,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-014",
@@ -4534,7 +5098,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-LICENSE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-015",
@@ -4559,7 +5124,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_actual_unreviewed_linked_sqlite_rejects_before_workspace_creation",
+        "covers": "An unreviewed linked SQLite build is refused before workspace creation; no selection or clearance inferred."
+      }
     },
     {
       "acceptance_id": "VT-SEC-016",
@@ -4587,7 +5158,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-017",
@@ -4615,7 +5187,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-018",
@@ -4643,7 +5216,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-SEC-019",
@@ -4668,7 +5242,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-001",
@@ -4695,7 +5270,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-002",
@@ -4722,7 +5298,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-003",
@@ -4749,7 +5326,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_task_failure_diagnostics.TaskFailureDiagnostics.test_contract_failure_and_protocol_eof_are_not_user_exceptions",
+        "covers": "Native task diagnostics distinguish user failure from contract/protocol errors; not a full timeout/storage/effect matrix."
+      }
     },
     {
       "acceptance_id": "VT-OBS-004",
@@ -4774,7 +5357,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-005",
@@ -4799,7 +5383,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-006",
@@ -4824,7 +5409,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OBS-007",
@@ -4849,7 +5435,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_bounded_pages_are_source_free_head_pinned_and_passive --case test_publication_journey.PublicationJourney.test_long_history_public_path_costs_and_current_limit_refusal",
+        "covers": "Public publication pages are bounded and passive; long-history case checks current limits, not UI rendering or a scale claim."
+      }
     },
     {
       "acceptance_id": "VT-OBS-008",
@@ -4877,7 +5469,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OPS-001",
@@ -4905,7 +5498,11 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "NO_CURRENT_BINDING",
+        "reason": "No approved target matrix or clean install qualification for both artifacts is bound."
+      }
     },
     {
       "acceptance_id": "VT-OPS-002",
@@ -4933,7 +5530,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OPS-003",
@@ -4961,7 +5559,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OPS-004",
@@ -4986,7 +5585,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_space_reservation_rejects_before_database_creation --case test_store_cli.NativeStore.test_existing_directory_permissions_and_symlinks_reject",
+        "covers": "Space reservation refuses before database creation and permissions/symlinks refuse, not a mount/filesystem matrix."
+      }
     },
     {
       "acceptance_id": "VT-OPS-005",
@@ -5013,7 +5618,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_exact_output_schema.ExactOutputSchema.test_backup_restores_schema_evidence_inactive",
+        "covers": "Exact-schema evidence survives native backup and inactive restore; not the complete concurrent snapshot drill."
+      }
     },
     {
       "acceptance_id": "VT-OPS-006",
@@ -5040,7 +5651,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_storage_populated_history.PopulatedStorage.test_unsupported_semantic_version_refuses_populated_store_without_mutation",
+        "covers": "Unknown required semantics on populated stores are refused without writing; does not implement an upgrade/failure campaign."
+      }
     },
     {
       "acceptance_id": "VT-OPS-007",
@@ -5067,7 +5684,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_future_workspace_header_is_rejected_without_writes",
+        "covers": "Future header refused without writes; command does not establish the full release target/reader qualification."
+      }
     },
     {
       "acceptance_id": "VT-OPS-008",
@@ -5094,7 +5717,15 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXACT_COMPATIBILITY",
+        "command": "python3 -B tools/project.py test-tools --compatibility",
+        "covers": "Manifest-pinned matched and crossed-reader boundaries only, not all released supported versions. Includes reader input controls; requires exact retained local reader bytes.",
+        "inputs": "tests/fixtures/compatibility/README.md",
+        "selection": "tests/fixtures/compatibility/cases.txt"
+      }
     },
     {
       "acceptance_id": "VT-OPS-009",
@@ -5119,7 +5750,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-OPS-010",
@@ -5146,7 +5778,11 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "NO_CURRENT_BINDING",
+        "reason": "No approved QUAL-1 distribution matrix is bound; candidate admission is not target approval."
+      }
     },
     {
       "acceptance_id": "VT-OPS-011",
@@ -5173,7 +5809,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_exact_output_schema.ExactOutputSchema.test_backup_restores_schema_evidence_inactive",
+        "covers": "Native backup restores schema evidence inactive; no running/deferred/uncertain continuation claim."
+      }
     },
     {
       "acceptance_id": "VT-OPS-012",
@@ -5200,7 +5842,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_profile_requires_explicit_candidate_selection",
+        "covers": "Public YAML validator requires explicit candidate-profile selection; not approval of the Linux candidate matrix."
+      }
     },
     {
       "acceptance_id": "VT-PER-001",
@@ -5227,7 +5875,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-008",
@@ -5254,7 +5903,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-009",
@@ -5281,7 +5931,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-010",
@@ -5306,7 +5957,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-012",
@@ -5333,7 +5985,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-013",
@@ -5360,7 +6013,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-014",
@@ -5387,7 +6041,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-PER-015",
@@ -5412,7 +6067,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_batch.FrontendBatch.test_parser_work_and_response_budgets_are_shared --case test_frontend_batch.FrontendBatch.test_logical_retained_bytes_exact_then_over_without_refund --case test_output_sets.OutputSets.test_aggregate_transaction_events_refuse_without_partial_outputs_or_release",
+        "covers": "Aggregate YAML parser work/response/retained-byte budgets and output transaction event cap fail closed; not the full LIM-1 matrix."
+      }
     },
     {
       "acceptance_id": "VT-ENG-001",
@@ -5437,7 +6098,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-002",
@@ -5462,7 +6124,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-003",
@@ -5491,7 +6154,8 @@
         "OPERATOR-LICENSE",
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-004",
@@ -5518,7 +6182,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-LICENSE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-005",
@@ -5543,7 +6208,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-006",
@@ -5572,7 +6238,8 @@
         "OPERATOR-LICENSE",
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-007",
@@ -5597,7 +6264,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-008",
@@ -5622,7 +6290,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-009",
@@ -5647,7 +6316,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-ENG-010",
@@ -5675,7 +6345,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-001",
@@ -5700,7 +6371,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-002",
@@ -5725,7 +6397,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_same_bound_context_declaration_order_and_yaml_have_full_identity_equality --case test_frontend_identity.FrontendIdentity.test_nonequivalent_inputs_effects_code_environment_outputs_and_checks_change_full_id",
+        "covers": "Matched frontend identities and changed effects/code/input controls; not a full all-profile corpus."
+      }
     },
     {
       "acceptance_id": "VT-VER-003",
@@ -5750,7 +6428,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-004",
@@ -5775,7 +6454,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_output.ManagedOutput.test_process_death_after_successful_noreplace_install_has_no_output_reference --case test_managed_output.ManagedOutput.test_process_death_after_successful_directory_sync_has_no_output_reference",
+        "covers": "Physical death after blob install/sync cannot create output references; not a complete crash matrix."
+      }
     },
     {
       "acceptance_id": "VT-VER-005",
@@ -5802,7 +6487,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-006",
@@ -5830,7 +6516,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-007",
@@ -5855,7 +6542,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-008",
@@ -5880,7 +6568,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-009",
@@ -5911,7 +6600,8 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-010",
@@ -5942,7 +6632,11 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "NO_CURRENT_BINDING",
+        "reason": "No full release evidence join is bound; lookup cannot satisfy the independent release gate."
+      }
     },
     {
       "acceptance_id": "VT-VER-011",
@@ -5967,7 +6661,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "VT-VER-012",
@@ -5995,7 +6690,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q01",
@@ -6024,7 +6720,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_owner_death_before_permission_never_runs_body --case test_gate.NativeGate.test_owner_death_after_release_stops_entire_live_tree",
+        "covers": "Native pre-permission owner loss never runs the body and post-release live-tree stop is observed; not a complete competing-invocation qualification."
+      }
     },
     {
       "acceptance_id": "Q02",
@@ -6053,7 +6755,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q03",
@@ -6081,7 +6784,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q04",
@@ -6108,7 +6812,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q05",
@@ -6137,7 +6842,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q06",
@@ -6164,7 +6870,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_native_branches.NativeBranches.test_one_selection_shared_join_and_cold_inspection --case test_native_branches.NativeBranches.test_required_data_from_skipped_path_blocks_join",
+        "covers": "Native early one_success, branch-to-join and required data from skipped path controls; not the whole truth table."
+      }
     },
     {
       "acceptance_id": "Q07",
@@ -6194,7 +6906,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_blueprints.NativeBlueprints.test_four_forms_share_task_graph_but_preserve_distinct_capture_locks",
+        "covers": "Four authoring forms share task graph with distinct capture locks; not all profile and branch combinations."
+      }
     },
     {
       "acceptance_id": "Q08",
@@ -6223,7 +6941,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_duplicate_key_is_rejected_at_yaml_gate --case test_frontend_cli.FrontendCli.test_multiple_documents_are_refused --case test_frontend_cli.FrontendCli.test_schema_remote_refs_unknown_assertions_and_cycles_refuse",
+        "covers": "Native duplicate-key, multiple-document and remote schema ref refusals; not full malformed/valid corpus."
+      }
     },
     {
       "acceptance_id": "Q09",
@@ -6254,7 +6978,13 @@
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_batch.FrontendBatch.test_individually_legal_inputs_cannot_reset_invocation_schema_work --case test_frontend_batch.FrontendBatch.test_huge_outer_length_refuses_before_withheld_body_or_eof",
+        "covers": "Individually legal YAML inputs share one schema-work budget, and outer declared length is checked before withheld body."
+      }
     },
     {
       "acceptance_id": "Q10",
@@ -6284,7 +7014,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q11",
@@ -6311,7 +7042,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q12",
@@ -6341,7 +7073,8 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q13",
@@ -6368,7 +7101,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_selection.WorkflowSelection.test_output_target_pins_ancestors_sibling_footprint_and_source_free_replay --case test_python_workflow.PythonWorkflow.test_corrupt_committed_producer_cannot_release_workflow_consumer",
+        "covers": "Output target pins ancestors and sibling footprint on source-free replay; corruption cannot release a dependent consumer. Not all saved-plan variants."
+      }
     },
     {
       "acceptance_id": "Q14",
@@ -6395,7 +7134,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q15",
@@ -6425,7 +7165,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q16",
@@ -6452,7 +7193,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_late_family_duplicate_cannot_leave_a_sealed_or_executable_prefix --case test_declared_expansion.DeclaredExpansion.test_observed_empty_seals_without_workers_and_delivers_empty_collection",
+        "covers": "Late duplicate aborts batch without an executable prefix, and observed empty family is explicit; no million-key claim."
+      }
     },
     {
       "acceptance_id": "Q17",
@@ -6479,7 +7226,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q18",
@@ -6506,7 +7254,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q19",
@@ -6533,7 +7282,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_required_window_execution.RequiredWindowExecution.test_actual_python_yaml_sdk_windows_and_source_free_materializations --case test_required_window_execution.RequiredWindowExecution.test_missing_window_member_refuses_before_workers_and_fresh_correction_replays",
+        "covers": "Candidate prepared Python/YAML and SDK window execution and passive readback; missing member refuses before workers."
+      }
     },
     {
       "acceptance_id": "Q20",
@@ -6562,7 +7317,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q21",
@@ -6592,7 +7348,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q22",
@@ -6622,7 +7379,13 @@
       "applicable_authority": [
         "RF-SDK-FIRST-002",
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_multisubject_write_skew_membership_removal_and_release_groups --case test_publication_journey.PublicationJourney.test_direct_rust_stale_owner_collision_and_commit_ack_recovery",
+        "covers": "Local release groups and multisubject write-skew controls plus commit ACK recovery; not all concurrency/profile combinations."
+      }
     },
     {
       "acceptance_id": "Q23",
@@ -6651,7 +7414,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q24",
@@ -6680,7 +7444,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q25",
@@ -6709,7 +7474,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q26",
@@ -6738,7 +7504,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q27",
@@ -6768,7 +7535,13 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_storage_format_layers.StorageFormatLayers.test_constraint_substitution_rejects_even_with_correct_claimed_physical_digest --case test_storage_format_layers.StorageFormatLayers.test_unsupported_required_semantics_is_not_reported_as_physical_schema_failure",
+        "covers": "Physical/catalog constraint mismatch and distinct semantic contract mismatch are refused; not the full selected-engine corpus."
+      }
     },
     {
       "acceptance_id": "Q28",
@@ -6797,7 +7570,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q29",
@@ -6824,7 +7598,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q30",
@@ -6857,7 +7632,8 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q31",
@@ -6892,7 +7668,8 @@
         "BOUNDED-SDK-PACKAGE",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q32",
@@ -6921,7 +7698,15 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXACT_COMPATIBILITY",
+        "command": "python3 -B tools/project.py test-tools --compatibility",
+        "covers": "Manifest-pinned exact readers verify matched and crossed native stores, not a blanket support matrix or upgrade campaign.",
+        "inputs": "tests/fixtures/compatibility/README.md",
+        "selection": "tests/fixtures/compatibility/cases.txt"
+      }
     },
     {
       "acceptance_id": "Q33",
@@ -6950,7 +7735,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q34",
@@ -6983,7 +7769,8 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "Q35",
@@ -7010,7 +7797,11 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "UNSUPPORTED_IN_CURRENT_CANDIDATE",
+        "reason": "Current candidate profiles do not enable reusable workers; fresh-worker behavior does not satisfy this case."
+      }
     },
     {
       "acceptance_id": "Q36",
@@ -7037,7 +7828,11 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "UNSUPPORTED_IN_CURRENT_CANDIDATE",
+        "reason": "No shipped legacy Blueprint importer is bound on this cut; the case remains conditional if one ships."
+      }
     },
     {
       "acceptance_id": "AT-X01",
@@ -7062,7 +7857,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_identity_cli.NativeIdentity.test_typed_python_yaml_rust_exact_bytes_and_hashes --case test_identity_cli.NativeIdentity.test_identifiers_normalize_before_uniqueness",
+        "covers": "Typed Python/YAML/Rust exact bytes and normalized identifier uniqueness; not all selected fixtures."
+      }
     },
     {
       "acceptance_id": "AT-X02",
@@ -7087,7 +7888,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_no_body_before_committed_permission_then_literal_argv --case test_gate.NativeGate.test_owner_death_before_terminal_commit_retains_barrier",
+        "covers": "No body before durable permission and no replacement after unresolved owner loss before terminal commit."
+      }
     },
     {
       "acceptance_id": "AT-X03",
@@ -7114,7 +7921,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_managed_output.ManagedOutput.test_durable_blob_before_metadata_commit_never_creates_a_result_reference --case test_file_output_sets.FileOutputSets.test_multi_file_wal_denial_accepts_no_prefix_or_completion",
+        "covers": "Durable blob install alone cannot create a result reference; WAL denial does not commit a multi-file prefix."
+      }
     },
     {
       "acceptance_id": "AT-X04",
@@ -7139,7 +7952,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X05",
@@ -7166,7 +7980,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X06",
@@ -7193,7 +8008,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X07",
@@ -7218,7 +8034,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X08",
@@ -7245,7 +8062,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X09",
@@ -7272,7 +8090,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X10",
@@ -7297,7 +8116,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_late_family_duplicate_cannot_leave_a_sealed_or_executable_prefix --case test_output_sets.OutputSets.test_aggregate_transaction_bytes_refuse_without_partial_outputs_or_release",
+        "covers": "A late family duplicate prevents retaining an executable prefix and aggregate transaction bytes refuse partial output."
+      }
     },
     {
       "acceptance_id": "AT-X11",
@@ -7324,7 +8149,13 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_native_branches.NativeBranches.test_required_data_from_skipped_path_blocks_join --case test_terminal_handlers.TerminalHandlers.test_one_success_failed_required_data_remains_an_independent_barrier",
+        "covers": "Unselected required data blocks the branch join; early one_success does not supply failed required data."
+      }
     },
     {
       "acceptance_id": "AT-X12",
@@ -7349,7 +8180,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X13",
@@ -7376,7 +8208,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X14",
@@ -7404,7 +8237,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X15",
@@ -7429,7 +8263,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X16",
@@ -7460,7 +8295,8 @@
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X17",
@@ -7488,7 +8324,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-X18",
@@ -7515,7 +8352,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-F01",
@@ -7540,7 +8378,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-F02",
@@ -7569,7 +8408,13 @@
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_gate.NativeGate.test_owner_death_before_permission_never_runs_body --case test_gate.NativeGate.test_isolated_interpreter_skips_real_startup_hooks",
+        "covers": "Pre-grant owner death never runs the body and isolated interpreter does not run ambient startup hooks; not platform qualification."
+      }
     },
     {
       "acceptance_id": "AT-F03",
@@ -7596,7 +8441,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-F04",
@@ -7621,7 +8467,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-F05",
@@ -7648,7 +8495,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "AT-F06",
@@ -7675,7 +8523,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-01",
@@ -7702,7 +8551,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-02",
@@ -7727,7 +8577,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-03",
@@ -7752,7 +8603,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions",
+        "covers": "Current reuse and changed-input control compare with full recomputation without synthesizing completions; not performance qualification."
+      }
     },
     {
       "acceptance_id": "PB-04",
@@ -7777,7 +8634,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_prepared_environment_closure_change_invalidates_reuse",
+        "covers": "Prepared environment change invalidates reuse; doesn't qualify the entire sealed/uv identity closure."
+      }
     },
     {
       "acceptance_id": "PB-05",
@@ -7802,7 +8665,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-06",
@@ -7827,7 +8691,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_parallel_workflow.ParallelWorkflow.test_direct_native_admission_accepts_exact_capacity_and_refuses_each_overcommit_axis --case test_parallel_workflow.ParallelWorkflow.test_out_of_order_completion_refills_only_durably_released_capacity",
+        "covers": "Exact native admission, aggregate refusal and replenishment after observed release, not worst-case or fairness qualification."
+      }
     },
     {
       "acceptance_id": "PB-07",
@@ -7854,7 +8724,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-08",
@@ -7881,7 +8752,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-09",
@@ -7908,7 +8780,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-10",
@@ -7935,7 +8808,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-11",
@@ -7962,7 +8836,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-12",
@@ -7989,7 +8864,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-13",
@@ -8014,7 +8890,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-14",
@@ -8039,7 +8916,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-15",
@@ -8066,7 +8944,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-16",
@@ -8091,7 +8970,13 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_batch.FrontendBatch.test_huge_item_count_refuses_without_any_item_header_or_body --case test_frontend_batch.FrontendBatch.test_individually_legal_inputs_cannot_reset_invocation_schema_work",
+        "covers": "YAML oversized item count refuses before headers/bodies and aggregate work is not refilled per item; not all selected resource branches."
+      }
     },
     {
       "acceptance_id": "PB-17",
@@ -8118,7 +9003,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-18",
@@ -8145,7 +9031,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-19",
@@ -8172,7 +9059,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-20",
@@ -8199,7 +9087,11 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "CONDITIONAL_NO_BINDING",
+        "reason": "The B06 portable branch is not selected; inactive local restore is not portable continuation."
+      }
     },
     {
       "acceptance_id": "PB-21",
@@ -8227,7 +9119,8 @@
       "applicable_authority": [
         "OPERATOR-B01-B02",
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-22",
@@ -8254,7 +9147,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-23",
@@ -8281,7 +9175,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-24",
@@ -8308,7 +9203,8 @@
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "PB-25",
@@ -8333,7 +9229,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "PB-26",
@@ -8358,7 +9255,8 @@
       },
       "contract_disposition": "CONDITIONAL",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "CONDITIONAL_NO_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-001",
@@ -8380,7 +9278,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-002",
@@ -8403,7 +9302,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_maintained_contracts.MaintainedContractData.test_migration_inventory_and_joins --case test_maintained_contracts.TaskLookup.test_unresolved_join_rejected",
+        "covers": "Maintained contract joins and unknown case refusal; not source qualification or task closure."
+      }
     },
     {
       "acceptance_id": "DX-AT-003",
@@ -8429,7 +9334,13 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "BOUNDED-SDK-PACKAGE"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_sdk_bundle.SdkBundle.test_multi_module_over_old_ceiling_loads_only_after_complete_verification --case test_sdk_bundle.SdkBundle.test_wrong_version_identity_order_duplicate_length_and_content_refuse_before_code",
+        "covers": "Verified multi-module bundle over old ceiling and version/identity/ordering/content refusal before code; not all installed/injected parity controls."
+      }
     },
     {
       "acceptance_id": "DX-AT-004",
@@ -8454,7 +9365,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_file_output_sets.FileOutputSets.test_mixed_named_files_equal_content_empty_absence_and_scalar_bind_exact_ports --case test_output_sets.OutputSets.test_missing_optional_report_is_failure_not_partial_acceptance_or_implicit_absence --case test_storage_populated_history.PopulatedStorage.test_unsupported_semantic_version_refuses_populated_store_without_mutation",
+        "covers": "Public mixed named output fixture binds exact ports; unreported slot fails and unsupported semantics on populated store refuse without writing."
+      }
     },
     {
       "acceptance_id": "DX-AT-005",
@@ -8478,7 +9395,13 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_ordinary_external_operations.OrdinaryExternalOperations.test_ordinary_readonly_sql_aggregate_failure_correction_replay_and_no_reexecution --case test_secret_worker.SecretWorker.test_secret_task_stdout_stderr_and_split_literals_are_redacted",
+        "covers": "Ordinary credentialed local SQL failure/correction/replay and literal log redaction; not general malicious exfiltration defense."
+      }
     },
     {
       "acceptance_id": "DX-AT-006",
@@ -8500,7 +9423,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_asset_authoring.AssetAuthoring.test_producer_rename_preserves_logical_key_but_not_code_or_execution_provenance --case test_asset_registry.AssetRegistry.test_external_location_and_virtual_view_remain_declarations_not_snapshots",
+        "covers": "Rename preserves asset key without preserving execution provenance; external and view declarations do not imply immutable snapshots."
+      }
     },
     {
       "acceptance_id": "DX-AT-007",
@@ -8523,7 +9452,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_frontend_plan_parity.FrontendPlanParity.test_joined_task_asset_python_yaml_plans_checks_failures_and_inspection_agree --case test_workflow_selection.WorkflowSelection.test_selected_asset_capture_keeps_closed_task_effects_and_all_sibling_assets",
+        "covers": "Native Python/YAML task+asset plan and execution parity, including selected asset execution retaining sibling assets and closed task effects."
+      }
     },
     {
       "acceptance_id": "DX-AT-008",
@@ -8543,7 +9478,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_partition_membership.PartitionMembership.test_retirement_new_sparse_revision_preserves_old_pinned_execution_and_replay --case test_time_windows.TimeWindows.test_sparse_fold_gap_trailing_slots_and_source_free_preview",
+        "covers": "Pinned membership survives retirement and new revision; trailing sparse windows resolve DST bounds without inventing members."
+      }
     },
     {
       "acceptance_id": "DX-AT-009",
@@ -8565,7 +9506,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation --case test_declared_expansion.DeclaredExpansion.test_failed_production_does_not_become_an_empty_family",
+        "covers": "Duplicate final key refuses before child allocation; failed production does not become an empty family. No cleanup restart claim."
+      }
     },
     {
       "acceptance_id": "DX-AT-010",
@@ -8587,7 +9534,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions --case test_workflow_reuse.WorkflowReuse.test_corrupt_most_recent_origin_declines_without_older_fallback_and_recovers",
+        "covers": "Focused native reuse versus independent full recomputation and corrupt-newest-origin refusal without older fallback."
+      }
     },
     {
       "acceptance_id": "DX-AT-011",
@@ -8608,7 +9561,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_native_checks.NativeChecks.test_cross_subjects_and_revised_contract_are_exact_and_missing_subjects_refuse --case test_native_checks.NativeChecks.test_unsupported_real_managed_file_records_error_without_false_pass",
+        "covers": "Existing exact cross-subject checks bind revised contracts and refuse missing subjects; unsupported managed file reports ERROR rather than PASS."
+      }
     },
     {
       "acceptance_id": "DX-AT-012",
@@ -8631,7 +9590,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-013",
@@ -8654,7 +9614,13 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "CANONICAL-PUBLICATION"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_multisubject_write_skew_membership_removal_and_release_groups --case test_publication_journey.PublicationJourney.test_direct_rust_stale_owner_collision_and_commit_ack_recovery",
+        "covers": "Native local multi-subject release constraints and direct publication ACK recovery, not provider publication qualification."
+      }
     },
     {
       "acceptance_id": "DX-AT-014",
@@ -8675,7 +9641,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-015",
@@ -8695,7 +9662,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-016",
@@ -8716,7 +9684,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_parallel_workflow.ParallelWorkflow.test_direct_native_admission_accepts_exact_capacity_and_refuses_each_overcommit_axis --case test_parallel_workflow.ParallelWorkflow.test_out_of_order_completion_refills_only_durably_released_capacity",
+        "covers": "Local exact capacity and durable release observations; not restart fairness, remote rate or reservations qualification."
+      }
     },
     {
       "acceptance_id": "DX-AT-017",
@@ -8740,7 +9714,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-018",
@@ -8762,7 +9737,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-019",
@@ -8785,7 +9761,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-020",
@@ -8807,7 +9784,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-021",
@@ -8829,7 +9807,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "PRODUCER-OWNED-OBSERVATION"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-022",
@@ -8849,7 +9828,13 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_exact_lookup_is_source_free_pinned_passive_and_explicitly_absent --case test_publication_journey.PublicationJourney.test_bounded_pages_are_source_free_head_pinned_and_passive",
+        "covers": "Source-free native publication lookup and bounded pages are pinned and passive; not browser or all catalog surfaces."
+      }
     },
     {
       "acceptance_id": "DX-AT-023",
@@ -8869,7 +9854,8 @@
       },
       "contract_disposition": "RETAINED",
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
-      "applicable_authority": []
+      "applicable_authority": [],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-024",
@@ -8891,7 +9877,11 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "NO_CURRENT_BINDING",
+        "reason": "No selected portable shared transactional authority test is bound; a local backup does not supply the fencing drill."
+      }
     },
     {
       "acceptance_id": "DX-AT-025",
@@ -8915,7 +9905,13 @@
       "applicable_authority": [
         "CANONICAL-PUBLICATION",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_exact_output_schema.ExactOutputSchema.test_backup_restores_schema_evidence_inactive --case test_storage_populated_history.PopulatedStorage.test_unsupported_semantic_version_refuses_populated_store_without_mutation",
+        "covers": "Exact-schema evidence restores inactive and unsupported populated semantics refuse before writing; no retention/erasure closure."
+      }
     },
     {
       "acceptance_id": "DX-AT-026",
@@ -8939,7 +9935,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "RF-SDK-FIRST-002"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-027",
@@ -8962,7 +9959,8 @@
       "execution_mapping": "CASE_ROUTE_UNVERIFIED",
       "applicable_authority": [
         "OPERATOR-B01-B02"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-AT-028",
@@ -8987,7 +9985,11 @@
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL"
-      ]
+      ],
+      "current_binding": {
+        "status": "NO_CURRENT_BINDING",
+        "reason": "No complete integrated workload, provider, platform and release qualification is bound."
+      }
     },
     {
       "acceptance_id": "DX-W01",
@@ -9012,7 +10014,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_python_workflow.PythonWorkflow.test_one_native_invocation_commits_two_tasks_in_one_run_and_plan",
+        "covers": "Actual ordinary task-only chain and source-free inspection; not every task-only workload."
+      }
     },
     {
       "acceptance_id": "DX-W02",
@@ -9037,7 +10045,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_asset_authoring.AssetAuthoring.test_asset_only_chain_runs_and_captures_exact_native_versions_without_source --case test_frontend_plan_parity.FrontendPlanParity.test_joined_task_asset_python_yaml_plans_checks_failures_and_inspection_agree",
+        "covers": "Asset-only chain executes and captures exact native versions, with matched Python/YAML task+asset plan parity separately."
+      }
     },
     {
       "acceptance_id": "DX-W03",
@@ -9061,7 +10075,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_workflow_selection.WorkflowSelection.test_output_target_pins_ancestors_sibling_footprint_and_source_free_replay --case test_asset_authoring.AssetAuthoring.test_multi_asset_producer_retains_all_ports_and_full_execution_footprint",
+        "covers": "Selected target retains sibling footprint and multi-asset producer keeps all output ports."
+      }
     },
     {
       "acceptance_id": "DX-W04",
@@ -9085,7 +10105,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W05",
@@ -9110,7 +10131,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W06",
@@ -9134,7 +10156,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_virtual_resolution.VirtualResolution.test_composed_alias_resolution_pins_old_binding_refusal_correction_and_use --case test_virtual_resolution.VirtualResolution.test_alias_to_external_and_view_remains_unexecuted_declaration",
+        "covers": "Composed aliases pin old binding and allow correction; external/view targets remain unexecuted declarations."
+      }
     },
     {
       "acceptance_id": "DX-W07",
@@ -9159,7 +10187,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_partition_membership.PartitionMembership.test_retirement_new_sparse_revision_preserves_old_pinned_execution_and_replay",
+        "covers": "Sparse membership revision retires members without rebinding history; not a full day/tenant/region workload."
+      }
     },
     {
       "acceptance_id": "DX-W08",
@@ -9183,7 +10217,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_required_window_execution.RequiredWindowExecution.test_actual_python_yaml_sdk_windows_and_source_free_materializations --case test_predecessor_execution.PredecessorExecution.test_observed_cumulative_impact_keeps_equal_result_histories_separate_without_source",
+        "covers": "Native trailing windows and cumulative impact retain exact consumed coordinates. No historical campaign completion claim."
+      }
     },
     {
       "acceptance_id": "DX-W09",
@@ -9207,7 +10247,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_collection_asset_journeys.CollectionAssetJourneys.test_nonempty_asset_collects_ordered_named_inputs_then_fixed_data --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation",
+        "covers": "Native nonempty collection retains ordered named inputs and late duplicate cannot allocate children; not full map/filter/zip/product/reduce coverage."
+      }
     },
     {
       "acceptance_id": "DX-W10",
@@ -9231,7 +10277,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_terminal_handlers.TerminalHandlers.test_failed_producer_runs_both_handlers_without_changing_failed_workflow",
+        "covers": "Real early join and handler completion cannot mask failed production; no cleanup-survives-restart claim."
+      }
     },
     {
       "acceptance_id": "DX-W11",
@@ -9256,7 +10308,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W12",
@@ -9280,7 +10333,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W13",
@@ -9304,7 +10358,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W14",
@@ -9329,7 +10384,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_COMPONENT_CHECK",
+        "command": "python3 -B tools/project.py test-tools --case test_native_checks.NativeChecks.test_cross_subjects_and_revised_contract_are_exact_and_missing_subjects_refuse --case test_exact_output_schema.ExactOutputSchema.test_prepared_exact_schema_publication_retains_fail_and_rejects_stale_evidence",
+        "covers": "Exact cross-subject checks, refusal of missing subjects, and stale evidence cannot authorize exact-schema publication."
+      }
     },
     {
       "acceptance_id": "DX-W15",
@@ -9354,7 +10415,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W16",
@@ -9378,7 +10440,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W17",
@@ -9402,7 +10465,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W18",
@@ -9427,7 +10491,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_publication_journey.PublicationJourney.test_routine_code_update_checks_rejection_acceptance_and_source_free_replay",
+        "covers": "Routine local code update, rejection and acceptance, then source-free replay; not provider coverage."
+      }
     },
     {
       "acceptance_id": "DX-W19",
@@ -9452,7 +10522,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_native_checks.NativeChecks.test_check_existing_data_independently_records_pass_fail_and_replays_same_clock --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions",
+        "covers": "Independent checks can read retained data, and focused native reuse compares changed-input outcomes with recomputation; no code promotion qualification."
+      }
     },
     {
       "acceptance_id": "DX-W20",
@@ -9477,7 +10553,13 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "CURRENT_JOURNEY",
+        "command": "python3 -B tools/project.py test-tools --case test_task_failure_diagnostics.TaskFailureDiagnostics.test_user_exception_coordinates_survive_correction_replay_and_continued_use",
+        "covers": "Public user-exception coordinates, correction, source-free replay and continued use; not every incident class."
+      }
     },
     {
       "acceptance_id": "DX-W21",
@@ -9501,7 +10583,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W22",
@@ -9525,7 +10608,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W23",
@@ -9550,7 +10634,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     },
     {
       "acceptance_id": "DX-W24",
@@ -9575,7 +10660,8 @@
       ],
       "evidence_contract_ids": [
         "DATAOPS-SECTION-16"
-      ]
+      ],
+      "current_binding": {"status": "NO_CURRENT_BINDING"}
     }
   ],
   "requirement_clauses": [
