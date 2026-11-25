@@ -2959,9 +2959,20 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
             old.materialization_impact(id, None).unwrap()["consumers"],
             object!([])
         );
+        // Check native-output parity and its quotas before starting the pinned
+        // reader's lifetime. Both readers must see the exact same native cut.
+        let (parity_cut, inverse) = {
+            let parity = Snapshot::open(&path, &p).unwrap();
+            let inverse = parity.materialization_impact(up_id, None).unwrap();
+            native_output_impact_controls(&parity, &event("command", 10), &inverse);
+            (parity.cut, inverse)
+        };
         let current = Snapshot::open(&path, &p).unwrap();
-        let inverse = current.materialization_impact(up_id, None).unwrap();
-        native_output_impact_controls(&current, &event("command", 10), &inverse);
+        assert_eq!(current.cut, parity_cut);
+        assert_eq!(
+            current.materialization_impact(up_id, None).unwrap(),
+            inverse
+        );
         let edges = inverse["consumers"].as_array().unwrap();
         assert_eq!(edges.len(), 2);
         assert_eq!(edges[0]["input_name"], "x");
