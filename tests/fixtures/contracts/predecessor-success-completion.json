@@ -1,0 +1,75 @@
+{
+  "completion_digest": "sha256:42777ef53b037ba8916e21a492d9ae2833766bf60ff65699b1869486c09f8ab4",
+  "completion_proposal": {
+    "attempt_id": "attempt:r128:3664644c3d4d7d4bcc4e05de6b673442",
+    "channel_id": "channel:r128:a7d33a22233146ea5896663b8c42b4d4",
+    "incarnation": "incarnation:r128:fdc01400064ab638434e32b39e131a05",
+    "major": 1,
+    "message_id": "message:sha256:afacb9cdb2e6dd7fdd60b00a7a0f448a586ac3ae74569431990f4358ae3e2ac3",
+    "minor": 0,
+    "owner_generation": "3",
+    "payload": {
+      "entries": {
+        "diagnostic_id": {
+          "tag": "null"
+        },
+        "effect_intent_ids": {
+          "items": [],
+          "tag": "list"
+        },
+        "outcome": {
+          "tag": "text",
+          "value": "SUCCEEDED"
+        },
+        "output_slots": {
+          "items": [
+            {
+              "entries": {
+                "codec": {
+                  "tag": "text",
+                  "value": "json"
+                },
+                "codec_version": {
+                  "tag": "text",
+                  "value": "1"
+                },
+                "output_name": {
+                  "tag": "text",
+                  "value": "result"
+                },
+                "presence": {
+                  "tag": "text",
+                  "value": "PRESENT"
+                },
+                "schema_id": {
+                  "tag": "null"
+                },
+                "value": {
+                  "entries": {
+                    "space": {
+                      "tag": "text",
+                      "value": "partition_space:sha256:3e60c910be895a3c95ba4c2ba2153ae1e542421693fd5d7f8caf6c62e34f111f"
+                    },
+                    "tenant": {
+                      "tag": "text",
+                      "value": "b"
+                    }
+                  },
+                  "tag": "map"
+                }
+              },
+              "tag": "map"
+            }
+          ],
+          "tag": "list"
+        }
+      },
+      "tag": "map"
+    },
+    "run_id": "run:r128:742cfb6a4be5a6d8b54768b259448ff5",
+    "segment_id": "segment:r128:4b4597431c99ee7107f33b6bcc6cacd0",
+    "sequence": "1",
+    "task_path": "final",
+    "type": "COMPLETION_PROPOSED"
+  }
+}

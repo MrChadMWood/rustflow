@@ -408,7 +408,7 @@ fn borrowed_object_encoding_matches_owned_bytes_limits_and_rejects_duplicate_nam
 #[test]
 fn full_result_hash_excludes_own_id_and_includes_codec() {
     let record: Value = serde_json::from_str(include_str!(
-        "../../../docs/baseline/examples/result-record.valid.json"
+        "../../../tests/fixtures/contracts/result-record.valid.json"
     ))
     .unwrap();
     assert_eq!(

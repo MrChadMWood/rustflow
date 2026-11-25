@@ -82,31 +82,15 @@ fn unknown_exception_text_bad_coordinates_and_success_metadata_are_rejected_with
 
 #[test]
 fn absent_failure_keeps_an_actual_predecessor_completion_digest() {
-    fn find(value: &Value) -> Option<Value> {
-        match value {
-            Value::Object(object) => {
-                if object.get("completion_proposal").is_some_and(|proposal| {
-                    proposal["payload"]["entries"]["outcome"]["value"] == "SUCCEEDED"
-                }) && object.contains_key("completion_digest")
-                {
-                    return Some(value.clone());
-                }
-                object.values().find_map(find)
-            }
-            Value::Array(values) => values.iter().find_map(find),
-            Value::String(text) if text.starts_with('{') => serde_json::from_str::<Value>(text)
-                .ok()
-                .as_ref()
-                .and_then(find),
-            _ => None,
-        }
-    }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../qualification/progress/LF-T011/sdk-external-client-development-v1/observations.json",
-    );
-    let observations: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let retained = find(&observations).expect("actual predecessor success completion");
+    let retained: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/contracts/predecessor-success-completion.json"
+    ))
+    .unwrap();
     let proposal = &retained["completion_proposal"];
+    assert_eq!(
+        proposal["payload"]["entries"]["outcome"]["value"],
+        "SUCCEEDED"
+    );
     assert!(
         TaskFailureDiagnostic::parse(&proposal["payload"]["entries"])
             .unwrap()
