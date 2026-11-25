@@ -134,10 +134,11 @@ pub fn execute_with_completed_task_retention<'p>(
         command,
         executable,
         grants,
-        diagnostics,
-        retained,
-        &[],
-        None,
+        SourceExecutionOptions {
+            diagnostics,
+            retained,
+            ..Default::default()
+        },
     )
 }
 
@@ -159,7 +160,15 @@ pub fn execute_with_effects<'p>(
         return Err(Error("INVALID_COMMAND_INTENT"));
     }
     execute_with_enrollments(
-        store, profile, command, executable, grants, None, None, effects, None,
+        store,
+        profile,
+        command,
+        executable,
+        grants,
+        SourceExecutionOptions {
+            effects,
+            ..Default::default()
+        },
     )
 }
 
@@ -180,11 +189,19 @@ pub(crate) fn execute_retained_validation<'p>(
         command,
         executable,
         grants,
-        None,
-        None,
-        &[],
-        Some(captured),
+        SourceExecutionOptions {
+            retained_source: Some(captured),
+            ..Default::default()
+        },
     )
+}
+
+#[derive(Default)]
+struct SourceExecutionOptions<'a> {
+    diagnostics: Option<&'a mut TaskLogCapture>,
+    retained: Option<&'a mut CompletedTaskLogCapture>,
+    effects: &'a [(String, flow_model::effects::EffectRequest)],
+    retained_source: Option<CapturedSource>,
 }
 
 fn execute_with_enrollments<'p>(
@@ -193,11 +210,14 @@ fn execute_with_enrollments<'p>(
     command: &Value,
     executable: &Path,
     grants: crate::secrets::EnvironmentGrants,
-    mut diagnostics: Option<&mut TaskLogCapture>,
-    mut retained: Option<&mut CompletedTaskLogCapture>,
-    effects: &[(String, flow_model::effects::EffectRequest)],
-    retained_source: Option<CapturedSource>,
+    options: SourceExecutionOptions<'_>,
 ) -> Result<Value, Error> {
+    let SourceExecutionOptions {
+        mut diagnostics,
+        mut retained,
+        effects,
+        retained_source,
+    } = options;
     if flow_model::result_reporting::ResultReporting::parse(
         command["arguments"].get("result_reporting"),
     )? != grants.result_reporting()
