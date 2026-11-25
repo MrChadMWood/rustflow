@@ -15,8 +15,11 @@ class PerformanceProtocol(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
+        environment = dict(os.environ)
+        if (ROOT/'.cargo-home').is_dir():
+            environment.setdefault('CARGO_HOME', str(ROOT/'.cargo-home'))
         result=subprocess.run(['cargo','build','--locked','--offline','-p','xtask'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=environment,capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/xtask'
         identity=subprocess.run([str(cls.binary),'performance','analysis-identity'],capture_output=True,text=True,timeout=15)
@@ -57,7 +60,7 @@ class PerformanceProtocol(unittest.TestCase):
                 stream.write('\n')
 
     def setUp(self):
-        self.temporary=tempfile.TemporaryDirectory(prefix='performance-governance-',dir=ROOT/'target')
+        self.temporary=tempfile.TemporaryDirectory(prefix='performance-governance-')
         self.addCleanup(self.temporary.cleanup); self.root=Path(self.temporary.name)
         self.decision=json.loads((ROOT/'docs/decisions/B01.json').read_text())
         self.protocol=json.loads((ROOT/self.decision['protocol']['path']).read_text())
@@ -419,7 +422,7 @@ class PerformanceProtocol(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('independent_handoff_reference',ROOT/'tools/prepare_handoff_fixture.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         self.assertEqual(self.handoff_manifest['definition'],module.manifest()['definition'])
-        recorded=json.loads((ROOT/'qualification/progress/LF-T044/handoff-reference-files/actual-handoff-reference-pair.json').read_text())
+        recorded=json.loads((ROOT/self.handoff_manifest['reference_pair_source']).read_text())
         for expected,case in zip(self.handoff_manifest['reference_payloads'],recorded['cases'],strict=True):
             self.assertEqual(expected['size_bytes'],case['size_bytes'])
             for role in ('generation','verification','independent_digest'):self.assertEqual(expected['sha256'],case[role]['sha256'])
