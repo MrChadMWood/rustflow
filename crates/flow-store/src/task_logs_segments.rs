@@ -177,13 +177,15 @@ impl Store<'_> {
             let _ = read_one(
                 &dir,
                 prior,
-                self.profile,
-                &state["workspace_id"],
-                &state["incarnation"],
-                source,
-                &start,
-                cut,
-                &self.connection,
+                SegmentReadContext {
+                    p: self.profile,
+                    workspace: &state["workspace_id"],
+                    incarnation: &state["incarnation"],
+                    source,
+                    start: &start,
+                    cut,
+                    c: &self.connection,
+                },
             )?;
             return Ok("TASK_LOGS_EXISTING_REPORT_PRESERVED");
         }
@@ -204,17 +206,31 @@ impl Store<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SegmentReadContext<'a> {
+    p: &'a OperationalProfile,
+    workspace: &'a Value,
+    incarnation: &'a Value,
+    source: &'a str,
+    start: &'a Value,
+    cut: i64,
+    c: &'a Connection,
+}
+
 fn read_one(
     dir: &Root,
     expected: &Receipt,
-    p: &OperationalProfile,
-    workspace: &Value,
-    incarnation: &Value,
-    source: &str,
-    start: &Value,
-    cut: i64,
-    c: &Connection,
+    context: SegmentReadContext<'_>,
 ) -> Result<(Value, Vec<Value>), Error> {
+    let SegmentReadContext {
+        p,
+        workspace,
+        incarnation,
+        source,
+        start,
+        cut,
+        c,
+    } = context;
     if versioned_receipt(dir, expected.name.clone(), 2)? != *expected {
         return Err(Error("TASK_LOGS_CHANGED_SINCE_SNAPSHOT"));
     }
@@ -318,18 +334,17 @@ pub(super) fn read(
         .diagnostic_directory_version(2, false)?
         .ok_or(Error("CORRUPT_TASK_LOGS"))?;
     let mut reports = Vec::with_capacity(selected.len());
+    let context = SegmentReadContext {
+        p: snapshot.profile,
+        workspace: &snapshot.header["workspace_id"],
+        incarnation: &snapshot.header["incarnation"],
+        source,
+        start,
+        cut: snapshot.cut,
+        c: &snapshot.connection,
+    };
     for receipt in selected {
-        reports.push(read_one(
-            &dir,
-            receipt,
-            snapshot.profile,
-            &snapshot.header["workspace_id"],
-            &snapshot.header["incarnation"],
-            source,
-            start,
-            snapshot.cut,
-            &snapshot.connection,
-        )?);
+        reports.push(read_one(&dir, receipt, context)?);
     }
     reports.sort_by_key(|(header, _)| header["completion_sequence"].as_i64().unwrap_or(0));
     let mut associations = Vec::with_capacity(reports.len());
