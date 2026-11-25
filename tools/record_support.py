@@ -18,6 +18,12 @@ def git_identity(root):
                 index_sha256=hashlib.sha256(git_bytes(root, 'ls-files', '--stage', '-z')).hexdigest())
 
 
+def clean_git_tree(root):
+    flags = git_bytes(root, 'ls-files', '-v', '-z').split(b'\0')
+    return (not any(entry.startswith(b'S ') or entry[:1].islower() for entry in flags)
+            and not git_bytes(root, 'status', '--porcelain', '-z', '--untracked-files=all'))
+
+
 def source_changed(root, identity, snapshot, before):
     return git_identity(root) != identity or snapshot() != before
 

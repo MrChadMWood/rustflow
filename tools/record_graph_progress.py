@@ -17,7 +17,7 @@ from project import local_path
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 from input_scopes import capture as capture_scopes
-from record_support import git_identity, run_command
+from record_support import clean_git_tree, git_identity, run_command
 
 NAMED_OUTPUT_CASES = frozenset({
     'test_named_scalar_port_binds_and_commits_selected_name_end_to_end',
@@ -556,6 +556,8 @@ def main():
     if out.exists() or not out.is_relative_to(ROOT/'qualification/progress/LF-T011'):raise SystemExit('Select new LF-T011 progress path')
     initial_status=git('status','--porcelain','--untracked-files=all')
     selected_mode=run_mode(args.run_mode,args.focused,initial_status)
+    if selected_mode == 'qualification' and not clean_git_tree(ROOT):
+        parser.error('QUALIFICATION_REQUIRES_CLEAN_GIT_SOURCE')
     if args.historical_replay and selected_mode == 'qualification':
         parser.error('Historical qualification must use the recorded source cut and exact prerequisites')
     args.focused=selected_mode=='developer'
@@ -1238,9 +1240,8 @@ def main():
             if final_source!=source or final_identity['revision']!=revision:errors.append('SOURCE_CHANGED')
             if final_identity['index_sha256']!=index:errors.append('INDEX_CHANGED')
         final_status=git('status','--porcelain','--untracked-files=all')
-        if selected_mode=='qualification':
-            try:run_mode(selected_mode,False,final_status)
-            except ValueError:errors.append('SOURCE_NOT_CLEAN_AT_EXIT')
+        if selected_mode=='qualification' and not clean_git_tree(ROOT):
+            errors.append('SOURCE_NOT_CLEAN_AT_EXIT')
         toolchain=subprocess.check_output(['rustc','--version','--verbose'],env=env,text=True)
         cases={item.get('case',item.get('test','')).rsplit('.',1)[-1] for row in rows for key in ('group_observations','sdk_transport_observations') for item in row.get(key,{}).get('observations',[])}
         required={'test_groups_reuse_short_names_as_distinct_visible_native_tasks_without_bodies','test_cross_group_control_edge_does_not_create_an_input_value','test_grouped_tasks_run_in_native_workers_then_replay_without_source_or_python','test_grouped_file_data_retains_native_managed_contract_and_full_paths'}

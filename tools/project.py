@@ -316,20 +316,15 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
 
 
 def committed_source_binding(root, argv):
-    from record_support import git_bytes, git_identity
-
-    def clean():
-        flags = git_bytes(root, 'ls-files', '-v', '-z').split(b'\0')
-        return (not any(entry.startswith(b'S ') or entry[:1].islower() for entry in flags)
-                and not git_bytes(root, 'status', '--porcelain', '-z', '--untracked-files=all'))
+    from record_support import clean_git_tree, git_identity
 
     identity = git_identity(root)
-    if not clean():
+    if not clean_git_tree(root):
         raise ValueError('--bind-source requires a clean committed checkout')
 
     def result():
         return dict(source=identity, project_root=str(root), argv=argv, python=sys.version,
-                    source_stable=clean() and git_identity(root) == identity,
+                    source_stable=clean_git_tree(root) and git_identity(root) == identity,
                     source_scope='COMMITTED_REPOSITORY_ONLY')
 
     return result
