@@ -116,8 +116,10 @@ pub(super) fn derive_with_readiness<'a>(
     derive_with_readiness_and_identity(
         p,
         inputs,
-        owner,
-        profile_owner,
+        ReadinessOwners {
+            construction: owner,
+            profile: profile_owner,
+        },
         selected,
         prepared,
         None,
@@ -125,16 +127,24 @@ pub(super) fn derive_with_readiness<'a>(
     )
 }
 
+pub(super) struct ReadinessOwners {
+    pub construction: Arc<Value>,
+    pub profile: Arc<OperationalProfile>,
+}
+
 pub(super) fn derive_with_readiness_and_identity<'a>(
     p: &'a OperationalProfile,
     inputs: Inputs<'a>,
-    owner: std::sync::Arc<Value>,
-    profile_owner: std::sync::Arc<OperationalProfile>,
+    owners: ReadinessOwners,
     selected: &[&'a str],
     prepared: Option<&'a Arc<GenerationReadiness>>,
     identity: Option<&flow_model::keyed_expansions::ConstructionDefinitionIdentity>,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(Option<DerivedRoles<'a>>, Arc<GenerationReadiness>), Error> {
+    let ReadinessOwners {
+        construction: owner,
+        profile: profile_owner,
+    } = owners;
     let mut prepared = match prepared {
         Some(prepared)
             if std::ptr::eq(p, &*profile_owner)

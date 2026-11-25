@@ -459,8 +459,10 @@ pub(super) fn verify_initial_parts_with_identity(
             let (derived, admitted) = generations::derive_with_readiness_and_identity(
                 &profile_owner,
                 inputs,
-                construction.shared_value(),
-                std::sync::Arc::clone(&profile_owner),
+                generations::ReadinessOwners {
+                    construction: construction.shared_value(),
+                    profile: std::sync::Arc::clone(&profile_owner),
+                },
                 &selected,
                 prepared,
                 identity,
