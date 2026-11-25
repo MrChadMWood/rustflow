@@ -51,10 +51,25 @@ pub(crate) fn seal(source: &str) -> Result<File, Error> {
     crate::sdk_bundle::seal_bytes(source.as_bytes(), &identity::blob_digest(source.as_bytes()))
 }
 
-pub(crate) fn detach(inputs: &mut Value) -> Result<Option<File>, Error> {
-    let source = inputs["source_utf8"]
-        .as_str()
-        .ok_or(Error("INVALID_SOURCE_ENCODING"))?;
+/// Prepare the archive first, but return files in wire order (source, archive).
+/// The builder can lend prepared text without writing it into the grant.
+pub(crate) fn prepare_handles(
+    inputs: &mut Value,
+    borrowed_source: Option<&str>,
+) -> Result<[Option<File>; 2], Error> {
+    let archive = archive_handle(inputs, borrowed_source)?;
+    let source = detach(inputs, borrowed_source)?;
+    Ok([source, archive])
+}
+
+fn source_text<'a>(inputs: &'a Value, borrowed_source: Option<&'a str>) -> Result<&'a str, Error> {
+    borrowed_source
+        .or_else(|| inputs["source_utf8"].as_str())
+        .ok_or(Error("INVALID_SOURCE_ENCODING"))
+}
+
+fn detach(inputs: &mut Value, borrowed_source: Option<&str>) -> Result<Option<File>, Error> {
+    let source = source_text(inputs, borrowed_source)?;
     if !flow_model::prepared_project::is_prepared(source) {
         return Ok(None);
     }
@@ -122,13 +137,14 @@ fn project_manifest(source: &str) -> Result<Value, Error> {
     .ok_or(Error("INVALID_PREPARED_PROJECT"))
 }
 
-pub(crate) fn archive_handle(inputs: &mut Value) -> Result<Option<File>, Error> {
+fn archive_handle(
+    inputs: &mut Value,
+    borrowed_source: Option<&str>,
+) -> Result<Option<File>, Error> {
     if inputs.get("driver_authorization").is_some() {
         return Ok(None);
     }
-    let source = inputs["source_utf8"]
-        .as_str()
-        .ok_or(Error("INVALID_SOURCE_ENCODING"))?;
+    let source = source_text(inputs, borrowed_source)?;
     if !flow_model::prepared_project::is_prepared(source) {
         return Ok(None);
     }
@@ -156,20 +172,37 @@ mod tests {
 
         let mut delivery = json!({"source_utf8": SOURCE});
         let mut recheck = delivery.clone();
-        let mut archive = Vec::new();
-        archive_handle(&mut delivery)
-            .unwrap()
-            .unwrap()
-            .read_to_end(&mut archive)
-            .unwrap();
+        let [source, archive] = prepare_handles(&mut delivery, None).unwrap();
+        let read = |file: Option<File>| {
+            let mut bytes = Vec::new();
+            file.unwrap().read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(read(source), SOURCE.as_bytes());
+        let archive = read(archive);
         assert_eq!(
             delivery["prepared_archive"],
             json!({"sha256": identity::blob_digest(&archive), "size_bytes": archive.len()})
         );
-        detach(&mut delivery).unwrap().unwrap();
         detach_description(&mut recheck).unwrap();
         assert_eq!(recheck, delivery);
         assert!(recheck.get("source_utf8").is_none());
+
+        let mut borrowed = json!({});
+        let [borrowed_source, borrowed_archive] =
+            prepare_handles(&mut borrowed, Some(SOURCE)).unwrap();
+        assert_eq!(borrowed, delivery);
+        assert_eq!(read(borrowed_source), SOURCE.as_bytes());
+        assert_eq!(read(borrowed_archive), archive);
+    }
+
+    #[test]
+    fn ordinary_source_stays_inline() {
+        let mut inputs = json!({"source_utf8": "# ordinary π\n"});
+        let before = inputs.clone();
+        let [source, archive] = prepare_handles(&mut inputs, None).unwrap();
+        assert!(source.is_none() && archive.is_none());
+        assert_eq!(inputs, before);
     }
 
     #[test]
@@ -204,10 +237,16 @@ mod tests {
                 "{}{manifest}\n{body}", prepared_project::PREFIX
             )});
             let before = inputs.clone();
-            assert_eq!(archive_handle(&mut inputs).err(), Some(error));
+            assert_eq!(prepare_handles(&mut inputs, None).err(), Some(error));
             assert_eq!(inputs, before);
             assert_eq!(detach_description(&mut inputs), Err(error));
             assert_eq!(inputs, before);
+            let mut borrowed = json!({});
+            assert_eq!(
+                prepare_handles(&mut borrowed, before["source_utf8"].as_str()).err(),
+                Some(error)
+            );
+            assert_eq!(borrowed, json!({}));
         }
     }
 }

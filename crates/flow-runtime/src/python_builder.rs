@@ -547,22 +547,15 @@ impl BuilderSession {
         if env["payload"]["closure_status"] != "OPAQUE_NONCACHEABLE" {
             return Err(Error("UNSUPPORTED_ENVIRONMENT_CLOSURE"));
         }
-        if env["payload"]["dependency_files"]
-            != dependencies_for_source(
-                profile,
-                std::str::from_utf8(capture.bytes())
-                    .map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
-            )?
-        {
+        let source =
+            std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
+        if env["payload"]["dependency_files"] != dependencies_for_source(profile, source)? {
             return Err(Error("BUILDER_BINDING_MISMATCH"));
         }
         let resources = object!({"workers":"1","cpu_units":"1","memory_bytes":profile.limit("memory_reservation_bytes")?.to_string(),
             "staging_bytes":"0","log_bytes":profile.limit("log_memory_bytes")?.to_string(),"external":{}});
-        let outgoing = if flow_model::prepared_project::is_prepared_bytes(capture.bytes()) {
-            3
-        } else {
-            1
-        };
+        let prepared = flow_model::prepared_project::is_prepared(source);
+        let outgoing = if prepared { 3 } else { 1 };
         let native_count = env["payload"]["dependency_files"]
             .as_array()
             .ok_or(Error("INVALID_RECORD"))?
@@ -578,13 +571,14 @@ impl BuilderSession {
             "candidate_slot":candidate_slot.as_ref().map(|slot|slot.description()),
             "authoring_budget":{"schema_version":1,"graph_nodes":profile.limit("graph_nodes")?.to_string(),"graph_edges":profile.limit("graph_edges")?.to_string()},
             "blueprint_budget":{"depth":profile.limit("blueprint_depth")?.to_string(),"work":profile.limit("blueprint_work")?.to_string()},
-            "source_digest":capture.record()["payload"]["original_digest"],"source_utf8":std::str::from_utf8(capture.bytes()).map_err(|_|Error("INVALID_SOURCE_ENCODING"))?,
+            "source_digest":capture.record()["payload"]["original_digest"],
             "environment_id":env["record_id"],"context":{"module_name":MODULE,"source_id":capture.record()["record_id"],
                 "environment_id":env["record_id"],"interpreter_identity":env["payload"]["interpreter_identity"],"policy_id":policy_id,"resources":resources}});
+        if !prepared {
+            grant["source_utf8"] = Value::from(source);
+        }
         let package = crate::sdk_bundle::SdkPackage::shipped(profile)?
             .with_python_paths(self.gate.python_location()?["paths"].clone());
-        let source =
-            std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
         let semantic_descriptor = flow_model::prepared_identity::derive(
             source,
             &env["payload"]["interpreter_identity"],
@@ -595,7 +589,7 @@ impl BuilderSession {
         }
         crate::source_handle::admit_payloads(
             source,
-            if flow_model::prepared_project::is_prepared(source) {
+            if prepared {
                 3 + usize::from(candidate_slot.is_some())
             } else {
                 1 + usize::from(candidate_slot.is_some())
@@ -626,9 +620,7 @@ impl BuilderSession {
         }
         self.tick()?;
         drop(file);
-        let archive_file = crate::source_handle::archive_handle(&mut grant)?;
-        let source_file = crate::source_handle::detach(&mut grant)?;
-        let files = [source_file, archive_file];
+        let files = crate::source_handle::prepare_handles(&mut grant, prepared.then_some(source))?;
         let frame = prepare_grant(
             &grant,
             self.budget,
