@@ -6,7 +6,7 @@ use crate::{
 use flow_model::{Error, Limits, identity};
 use serde_json::{Value, json};
 
-pub const ARTIFACT: &str = "benchmarks/fixtures/startup-v13.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/startup-v14.json";
 pub fn manifest() -> Value {
     let files: &[(&str, &[u8])] = &[
         (

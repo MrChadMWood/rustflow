@@ -34,10 +34,24 @@ stay retained.
 Reference eligibility counts and declared hash-work fractions cannot qualify
 native reuse execution or substitute for the actual same-engine speedup trials.
 
-Create-only protocol preparation is performed by `tools/prepare_performance_protocol.py`.
-An explicitly selected higher revision may advance only the unapproved draft
-pointer after retaining the prior decision by digest. It cannot replace an
-approved/unknown decision or overwrite a protocol revision.
+Create-only protocol preparation uses the current native fixture and analysis
+manifests, including startup v14. It reads the existing `docs/decisions/B01.json`
+and its byte-bound protocol for continuity, not archived authority documents.
+Supply the exact previously excluded pilot bytes at source-relative paths;
+relocation is allowed, but missing, duplicate or stale bytes refuse. For example:
+
+```sh
+python3 -B tools/prepare_performance_protocol.py --write --revision 22 \
+    --binary /path/to/current/xtask \
+    --pilot path/to/excluded-first.json --pilot path/to/excluded-second.json
+```
+
+After native draft preflight, preparation writes `performance-v22.json` and
+`performance-v22.draft-decision.json` next to the existing revisions. It does
+not change the active registration or rewrite old inputs. The reference machine,
+target profile, baseline and seed are unresolved. If creation is interrupted
+between the two files, inspect the incomplete pair and select a new revision;
+the preparer never overwrites a revision.
 Approval must come from the real operator/reviewer through a separately selected
 record; an implementing agent cannot synthesize it from a passing fixture suite.
 
