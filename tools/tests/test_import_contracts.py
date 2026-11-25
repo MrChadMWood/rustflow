@@ -1,7 +1,8 @@
-"""Only adopted product-schema deltas may be reimported; baseline is frozen."""
+"""Only adopted product-schema deltas may be regenerated from maintained inputs."""
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -14,18 +15,20 @@ spec=importlib.util.spec_from_file_location('contract_import_tool',ROOT/'tools/i
 tool=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
+SEEDS = ROOT / 'schemas/import-inputs'
+
 
 class ContractImport(unittest.TestCase):
-    def setUp(self):self.raw=(ROOT/'docs/baseline/schemas/records.schema.json').read_bytes()
+    def setUp(self):self.raw=(SEEDS/'records.schema.json').read_bytes()
 
     def test_partition_permission_adds_only_its_explicit_optional_value_map(self):
-        source=(ROOT/'docs/baseline'/tool.COPIES['schemas/message-payload-contracts.json']).read_bytes()
+        source=(SEEDS/'message-payload-contracts.json').read_bytes()
         successor=json.loads(tool.adapted_messages(source, task_failure=False))
         self.assertEqual(successor['messages']['EXECUTE_PERMISSION'].pop('optional_field_types'),{'partition_key':'map'})
         self.assertEqual(successor,json.loads(source))
 
     def test_failure_diagnostic_adds_only_optional_completion_metadata(self):
-        source=(ROOT/'docs/baseline'/tool.COPIES['schemas/message-payload-contracts.json']).read_bytes()
+        source=(SEEDS/'message-payload-contracts.json').read_bytes()
         current=json.loads(tool.adapted_messages(source))
         self.assertEqual(current['messages']['COMPLETION_PROPOSED'].pop('optional_field_types'), {'failure':'map'})
         self.assertEqual(current,json.loads(tool.adapted_messages(source,task_failure=False)))
@@ -88,11 +91,18 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['asset-graph'], 3)
 
     def test_workflow_selection_extends_only_the_explicit_producer_capability_enum(self):
-        current=(ROOT/'qualification/progress/LF-DX008/membership-v1/pre-membership-asset-records.schema.json').read_bytes()
+        # Undo only the two later additive shapes, preserving historical formatting.
+        current=(ROOT/'schemas/asset-records.schema.json').read_bytes()
+        current=re.sub(rb',\n        "axis_definitions": [^\n]+', b'', current)
+        current=re.sub(rb'    "AxisDefinition": .*?\n    \]},\n', b'', current, flags=re.S)
+        current=re.sub(rb'        "consumed_collections": [^\n]+\n', b'', current)
+        current=re.sub(rb'    "CollectionConsumption": .*?(?=    "ExternalDataRef":)', b'', current, flags=re.S)
+        # 80c3b67e:qualification/progress/LF-DX008/membership-v1/pre-membership-asset-records.schema.json
+        self.assertEqual(hashlib.sha256(current).hexdigest(), '78eb179c349c7261fa449899dec717d986bfe11644b6951f87a917fb19d235f8')
         prior=current.replace(b'{"enum": ["WHOLE_DEFINITION", "TASK_ANCESTOR_CLOSED"]}', b'{"const": "WHOLE_DEFINITION"}')
         self.assertNotEqual(prior,current)
-        manifest=json.loads((ROOT/'qualification/progress/LF-T011/observed-impact-development-v2/source-manifest.json').read_bytes())
-        self.assertEqual(hashlib.sha256(prior).hexdigest(),manifest['product']['files']['schemas/asset-records.schema.json']['sha256'])
+        # 80c3b67e:qualification/progress/LF-T011/observed-impact-development-v2/source-manifest.json
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), '847c6dcdc425ac7340ff74cfd73258f07502514254870c47a20cfee088f6ccaf')
         required=json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']
         self.assertEqual(required['workflow-selection'],1)
 
@@ -107,7 +117,7 @@ class ContractImport(unittest.TestCase):
         successor=json.loads(tool.adapted_records(self.raw,publication_policy=False,native_check_v2=False,publication_journal=False))
         self.assertEqual(successor['oneOf'].pop()['$id'],'urn:rustflow:publication-map:1')
         self.assertEqual(successor,prior)
-        domains=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        domains=(SEEDS/'record-domains.json').read_bytes()
         older=json.loads(tool.adapted_domains(domains,False,partition_relations=False))
         current=json.loads(tool.adapted_domains(domains,publication_journal=False,partition_relations=False))
         self.assertEqual(current['content_domains'],older['content_domains']+tool.PUBLICATION_DOMAINS)
@@ -155,7 +165,7 @@ class ContractImport(unittest.TestCase):
         Draft202012Validator.check_schema(successor)
         added = successor['oneOf'].pop()
         self.assertEqual(added.pop('$defs'), {'Value': json.loads(
-            (ROOT / 'docs/baseline/schemas/value.schema.json').read_bytes())})
+            (ROOT / 'schemas/value.schema.json').read_bytes())})
         self.assertEqual(added, json.loads((ROOT / 'schemas/native-check-contract-v3.schema.json').read_bytes()))
         self.assertEqual(successor, json.loads(prior))
         self.assertTrue(tool.approved_record_target(self.raw, prior))
@@ -196,9 +206,9 @@ class ContractImport(unittest.TestCase):
 
     def test_mapped_binding_adds_only_optional_relation_and_preserves_accepted_schema(self):
         prior = tool.adapted_records(self.raw, mapped_inputs=False)
-        manifest = json.loads((ROOT / 'qualification/progress/LF-T011/time-windows-development-v3/source-manifest.json').read_bytes())
+        # 80c3b67e:qualification/progress/LF-T011/time-windows-development-v3/source-manifest.json
         self.assertEqual(hashlib.sha256(prior).hexdigest(),
-                         manifest['product']['files']['schemas/records.schema.json']['sha256'])
+                         '467f252bc06c0c52c74404a94bb9cbfb97e1080d060417f4fd7ba88086649354')
         current = json.loads(tool.adapted_records(self.raw, required_windows=False))
         output = next(binding for binding in current['$defs']['Binding']['oneOf']
                       if binding.get('properties', {}).get('kind', {}).get('const') == 'output')
@@ -212,8 +222,8 @@ class ContractImport(unittest.TestCase):
 
     def test_required_window_groups_are_optional_and_preserve_accepted_mapped_schema(self):
         prior = tool.adapted_records(self.raw, required_windows=False)
-        manifest = json.loads((ROOT / 'qualification/progress/LF-T011/mapped-inputs-development-v2/source-manifest.json').read_bytes())
-        self.assertEqual(hashlib.sha256(prior).hexdigest(), manifest['product']['files']['schemas/records.schema.json']['sha256'])
+        # 80c3b67e:qualification/progress/LF-T011/mapped-inputs-development-v2/source-manifest.json
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), 'db7bc011a60767878cd1127beb6f0fba328daca327e4d7af72f4640031739bab')
         current = json.loads(tool.adapted_records(self.raw))
         task = current['$defs']['TaskDef']
         self.assertNotIn('input_windows', task['required'])
@@ -243,8 +253,8 @@ class ContractImport(unittest.TestCase):
             'type':'array','minItems':1,'items':{'type':'string'}})
         self.assertEqual(group['properties']['grain'], {'enum':['HOUR','DAY']})
         self.assertEqual(current, json.loads(prior))
-        historical = json.loads((ROOT/'qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json').read_bytes())
-        self.assertEqual(hashlib.sha256(prior).hexdigest(), historical['product']['files']['schemas/records.schema.json']['sha256'])
+        # 80c3b67e:qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), '92be7f9c8a39ec7e7ac9c123e6c8fa597477a8419538880149bb93ff25f32aef')
         self.assertEqual(preview, tool.adapted_records(self.raw, partition_predecessors=True))
         self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['partition-predecessors'], 1)
 
@@ -301,7 +311,7 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(current,prior)
         self.assertEqual(addition['properties']['record_type'],{'const':'partition_mapping'})
         self.assertFalse(addition['properties']['payload']['additionalProperties'])
-        domains=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        domains=(SEEDS/'record-domains.json').read_bytes()
         old_domains=json.loads(tool.adapted_domains(domains,partition_relations=False))
         new_domains=json.loads(tool.adapted_domains(domains,partition_time=False))
         self.assertEqual(new_domains['content_domains'],old_domains['content_domains']+['partition_mapping'])
@@ -317,7 +327,7 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(current,prior)
         self.assertEqual(addition['properties']['record_type'],{'const':'partition_time_axis'})
         self.assertFalse(addition['properties']['payload']['additionalProperties'])
-        raw=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        raw=(SEEDS/'record-domains.json').read_bytes()
         old=json.loads(tool.adapted_domains(raw,partition_time=False))
         new=json.loads(tool.adapted_domains(raw,partition_membership=False))
         self.assertEqual(new['content_domains'],old['content_domains']+['partition_time_axis'])
@@ -337,7 +347,7 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(definitions['PartitionSpace']['required'],['axes','members'])
         self.assertEqual(len(axis_definition['oneOf']),2)
         self.assertEqual(current,prior)
-        raw=(ROOT/'docs/baseline/schemas/record-domains.json').read_bytes()
+        raw=(SEEDS/'record-domains.json').read_bytes()
         old=json.loads(tool.adapted_domains(raw,partition_membership=False))
         new=json.loads(tool.adapted_domains(raw))
         self.assertEqual(new['content_domains'],old['content_domains']+['partition_membership'])
@@ -350,9 +360,8 @@ class ImportInstallation(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for directory in ('schemas', 'contracts', 'docs/baseline', 'profiles/candidates'):
+        for directory in ('schemas', 'contracts', 'profiles/candidates'):
             shutil.copytree(ROOT / directory, self.root / directory)
-        shutil.copy2(ROOT / 'PROJECT_SOURCE.json', self.root / 'PROJECT_SOURCE.json')
         for decision in ('docs/decisions/RF-SDK-FIRST-002/TASK_FAILURE_DIAGNOSTICS.md',
                          'docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md',
                          'docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md',
@@ -382,6 +391,21 @@ class ImportInstallation(unittest.TestCase):
         data['description'] = 'Approved component successor in disposable fixture'
         path.write_text(json.dumps(data) + '\n')
 
+    def test_exact_installation_and_cold_bootstrap_without_archive(self):
+        self.assertFalse((self.root / 'docs/baseline').exists())
+        before = self.snapshot()
+        with patch.object(tool.os, 'replace', side_effect=AssertionError('unexpected write')):
+            tool.main()
+        self.assertEqual(before, self.snapshot())
+        for destination, source in tool.COPIES.items():
+            if destination != source:
+                (self.root / destination).unlink()
+        (self.root / 'contracts/provenance.json').unlink()
+        (self.root / 'profiles/candidates/native-read.json').unlink()
+        tool.main()
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.root / 'contracts/import-pending.json').exists())
+
     def test_prior_generated_output_survives_component_change_and_repeat_is_noop(self):
         before = self.snapshot()
         self.change_component()
@@ -409,11 +433,11 @@ class ImportInstallation(unittest.TestCase):
         self.assertEqual(after, self.snapshot())
 
     def test_single_unknown_output_edit_refuses_complete_set_without_marker(self):
-        path = self.root / 'contracts/identity-vectors.json'
+        path = self.root / 'schemas/record-domains.json'
         path.write_bytes(path.read_bytes() + b'\n')
         self.change_component()
         before = self.snapshot()
-        with self.assertRaisesRegex(SystemExit, 'Import provenance mismatch: contracts/identity-vectors.json'):
+        with self.assertRaisesRegex(SystemExit, 'Import provenance mismatch: schemas/record-domains.json'):
             tool.main()
         self.assertEqual(before, self.snapshot())
         self.assertFalse((self.root / 'contracts/import-pending.json').exists())
@@ -430,34 +454,48 @@ class ImportInstallation(unittest.TestCase):
         self.assertEqual(after, self.snapshot())
 
     def test_late_unknown_target_refuses_without_installing_any_output(self):
-        # Earlier targets are recognized baseline predecessors that would change.
-        for destination in ('schemas/records.schema.json', 'schemas/record-domains.json'):
-            original = tool.COPIES[destination]
-            shutil.copy2(self.root / 'docs/baseline' / original, self.root / destination)
+        # The earlier records target is a recognized predecessor that would change.
+        destination = 'schemas/records.schema.json'
+        shutil.copy2(self.root / tool.COPIES[destination], self.root / destination)
         (self.root / 'contracts/provenance.json').unlink()
-        (self.root / 'contracts/identity-vectors.json').write_text('{"unknown": true}\n')
+        (self.root / 'schemas/record-domains.json').write_text('{"unknown": true}\n')
         before = {path: (self.root / path).read_bytes() for path in tool.COPIES}
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, 'Refusing to overwrite an adapted contract: schemas/record-domains.json'):
             tool.main()
         self.assertEqual(before, {path: (self.root / path).read_bytes() for path in tool.COPIES})
         self.assertFalse((self.root / 'contracts/provenance.json').exists())
 
     def test_interrupted_install_does_not_accept_a_recognized_but_unrecorded_target(self):
         self.change_component()
-        raw = (self.root / 'docs/baseline/schemas/records.schema.json').read_bytes()
+        raw = (self.root / tool.COPIES['schemas/records.schema.json']).read_bytes()
         (self.root / 'schemas/records.schema.json').write_bytes(tool.adapted_records(raw))
         before = self.snapshot()
         with self.assertRaisesRegex(SystemExit, 'provenance'):
             tool.main()
         self.assertEqual(before, self.snapshot())
 
-    def test_frozen_input_change_refuses_without_mutation(self):
-        path = self.root / 'docs/baseline/schemas/value.schema.json'
-        path.write_bytes(path.read_bytes() + b'\n')
+    def test_sealed_input_change_refuses_without_mutation(self):
+        for relative in ('schemas/value.schema.json', tool.COPIES['schemas/records.schema.json'],
+                         tool.PROFILE_SEED):
+            with self.subTest(input=relative):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.write_bytes(original + b'\n')
+                before = self.snapshot()
+                with self.assertRaisesRegex(SystemExit, 'Sealed import input mismatch: ' + relative):
+                    tool.main()
+                self.assertEqual(before, self.snapshot())
+                self.assertFalse((self.root / 'contracts/import-pending.json').exists())
+                path.write_bytes(original)
+
+    def test_missing_sealed_seed_refuses_without_mutation(self):
+        relative = tool.COPIES['schemas/records.schema.json']
+        (self.root / relative).unlink()
         before = self.snapshot()
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, 'Cannot read maintained import input: ' + relative):
             tool.main()
         self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.root / 'contracts/import-pending.json').exists())
 
     def test_actual_install_interruption_is_detected_with_and_without_prior_provenance(self):
         for bootstrap in (False, True):
@@ -465,7 +503,7 @@ class ImportInstallation(unittest.TestCase):
                 saved = self.snapshot()
                 if bootstrap:
                     (self.root / 'contracts/provenance.json').unlink()
-                    shutil.copy2(self.root / 'docs/baseline/schemas/records.schema.json',
+                    shutil.copy2(self.root / tool.COPIES['schemas/records.schema.json'],
                                  self.root / 'schemas/records.schema.json')
                 self.change_component()
                 replace = tool.os.replace

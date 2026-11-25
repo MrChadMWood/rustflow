@@ -6,23 +6,22 @@ import json
 from pathlib import Path
 import unittest
 from jsonschema import Draft202012Validator
+from test_model_control_importer import RECIPE, RECORD_DIGESTS, SEED, UNCHANGED_DIGESTS
 
 ROOT=Path(__file__).resolve().parents[2]
-V1=Path('/tmp/opencode/dx009-dependent-generations-implementation-v1')
-V2=Path('/tmp/opencode/dx009-dependent-generations-model-v2')
 spec=importlib.util.spec_from_file_location('cohort_import',ROOT/'tools/import_contracts.py')
 tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
-RECIPE=dict(partition_predecessors=True,asset_records_version=2,workflow_expansions=True,all_done_min_one_success=True,one_failed=True,one_done=True)
+V2 = {'workflow_expansion_generations': True}
+COHORT = {**V2, 'cohort_contracts': True}
 
 
 class CohortImport(unittest.TestCase):
-    def setUp(self):self.raw=(ROOT/'docs/baseline/schemas/records.schema.json').read_bytes()
+    def setUp(self):self.raw=SEED.read_bytes()
 
     def test_old_intermediate_current_exact_recipes_recognize_only_exact_targets(self):
-        for opts,path in [({},V1),({'workflow_expansion_generations':True},V2),
-                          ({'workflow_expansion_generations':True,'cohort_contracts':True},ROOT)]:
+        for opts,digest in zip(({}, V2, COHORT), RECORD_DIGESTS, strict=True):
             raw=tool.adapted_records(self.raw,**RECIPE,**opts)
-            self.assertEqual(raw,(path/'schemas/records.schema.json').read_bytes())
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
             self.assertTrue(tool.approved_record_target(self.raw,raw))
             bad=json.loads(raw);bad['unapproved_native_authority']=True
             self.assertFalse(tool.approved_record_target(self.raw,json.dumps(bad).encode()))
@@ -30,8 +29,8 @@ class CohortImport(unittest.TestCase):
             tool.adapted_records(self.raw,**RECIPE,cohort_contracts=True)
 
     def test_whole_schema_delta_is_exact_two_workspace_defs_and_two_alternatives(self):
-        current=json.loads((ROOT/'schemas/records.schema.json').read_bytes())
-        parent=json.loads((V2/'schemas/records.schema.json').read_bytes())
+        current=json.loads(tool.adapted_records(self.raw, **RECIPE, **COHORT))
+        parent=json.loads(tool.adapted_records(self.raw, **RECIPE, **V2))
         for name in ['WorkflowExpansionPayloadV1','WorkflowExpansionPayloadV2']:
             added=current['$defs'].pop(name);self.assertFalse(added['additionalProperties'])
             self.assertEqual(set(added['required']),set(added['properties']))
@@ -46,12 +45,12 @@ class CohortImport(unittest.TestCase):
         provenance=json.loads((ROOT/'contracts/provenance.json').read_bytes())
         for name in tool.COPIES:
             self.assertEqual(hashlib.sha256((ROOT/name).read_bytes()).hexdigest(),provenance[name]['sha256'])
-            if name!='schemas/records.schema.json':self.assertEqual((ROOT/name).read_bytes(),(V2/name).read_bytes())
+            if name!='schemas/records.schema.json':self.assertEqual(provenance[name]['sha256'], UNCHANGED_DIGESTS[name])
         for name in ['docs/formats/declared-expansion-generations-model-v2.md','docs/formats/expansion-cohort-contract-model-v3.md']:
             self.assertEqual(provenance['schemas/records.schema.json']['adaptation_inputs'][name],hashlib.sha256((ROOT/name).read_bytes()).hexdigest())
         domains=json.loads((ROOT/'schemas/record-domains.json').read_bytes())
         self.assertEqual(len(domains['content_domains']),45);self.assertIn('discovery',domains['content_domains'])
-        old=json.loads((V2/'schemas/records.schema.json').read_bytes())
+        old=json.loads(tool.adapted_records(self.raw, **RECIPE, **V2))
         new=json.loads((ROOT/'schemas/records.schema.json').read_bytes())
         for key in ['Binding','KeyedExpansions','TaskDef']:
             self.assertEqual(new['$defs'][key],old['$defs'][key])
@@ -70,7 +69,7 @@ class CohortImport(unittest.TestCase):
             payload=dict(task_path='task',kind='KEYED',construction_id='command:r128:'+'2'*32,observation_ids=[],cardinality='0',
                          rows_blob='sha256:'+'3'*64,order_digest='sha256:'+'4'*64,key_set_digest='sha256:'+'5'*64,validated=True))
         validator.validate(standalone)
-        parent=json.loads((V2/'schemas/records.schema.json').read_bytes())
+        parent=json.loads(tool.adapted_records(self.raw, **RECIPE, **V2))
         original=next(x for x in parent['oneOf'] if x['properties']['record_type']['const']=='expansion')['properties']['payload']
         new=next(x for x in current['oneOf'] if x['properties']['record_type']['const']=='expansion')['properties']['payload']['oneOf'][0]
         self.assertEqual(new,original)

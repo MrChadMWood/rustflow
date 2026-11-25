@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import source-bound contracts and adopted schema adaptations; preserve baseline bytes."""
+"""Regenerate source-bound contracts from maintained inputs; preserve archive lineage."""
 import hashlib
 import json
 import os
@@ -8,15 +8,45 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+IMPORT_INPUTS = 'schemas/import-inputs/'
+PROFILE_SEED = IMPORT_INPUTS + 'operational-profile.fixture.json'
+VALUE_SCHEMA = 'schemas/value.schema.json'
 COPIES = {
-    'schemas/message-payload-contracts.json': 'schemas/message-payload-contracts.json',
+    'schemas/message-payload-contracts.json': IMPORT_INPUTS + 'message-payload-contracts.json',
     'schemas/worker-envelope.schema.json': 'schemas/worker-envelope.schema.json',
-    'schemas/records.schema.json': 'schemas/records.schema.json',
-    'schemas/value.schema.json': 'schemas/value.schema.json',
-    'schemas/record-domains.json': 'schemas/record-domains.json',
+    'schemas/records.schema.json': IMPORT_INPUTS + 'records.schema.json',
+    VALUE_SCHEMA: VALUE_SCHEMA,
+    'schemas/record-domains.json': IMPORT_INPUTS + 'record-domains.json',
     'schemas/operational-profile.schema.json': 'schemas/operational-profile.schema.json',
-    'contracts/identity-vectors.json': 'examples/identity-vectors.json',
+    'contracts/identity-vectors.json': 'contracts/identity-vectors.json',
 }
+# Exact input members of the original LF-1 seal (85f2cb3b… in PROJECT_SOURCE.json).
+# History labels are provenance, never paths to open in the current importer.
+SOURCE_SEAL = {
+    'schemas/message-payload-contracts.json': ('schemas/message-payload-contracts.json', '333460260d0afc97ff0e771d7f3a2cb846e9e4e669d2621efa23567443de09aa'),
+    'schemas/worker-envelope.schema.json': ('schemas/worker-envelope.schema.json', '9adb91675fadf32041eda8d3d7c433d416d08f7548d72355d1b90f2f1c61b8ad'),
+    'schemas/records.schema.json': ('schemas/records.schema.json', 'cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022'),
+    VALUE_SCHEMA: (VALUE_SCHEMA, 'fd503759ccc649c2fb513cd5f63ef41926e18d09fc4329184239e1e92dc2302b'),
+    'schemas/record-domains.json': ('schemas/record-domains.json', '3e4d43d825e5896333666d5946e03782800b9c07ed3015b4745e4c65f6b1ff02'),
+    'schemas/operational-profile.schema.json': ('schemas/operational-profile.schema.json', '1ad5e42b875c33302064acee7eefaf632a324b2950f547c24d62eed1cb0ebf95'),
+    'contracts/identity-vectors.json': ('examples/identity-vectors.json', '2b6412f8e83f50b77eee59dc59ff182364c8036cf485e583fe74b8b5247df570'),
+    PROFILE_SEED: ('examples/operational-profile.fixture.json', 'af5f87ee034b32a8f189c58d82492a8daa260503b0451a644e1af22cc765f0b6'),
+}
+
+
+def historical_source(key):
+    return 'docs/baseline/' + SOURCE_SEAL[key][0]
+
+
+def read_sealed_input(key):
+    path = COPIES.get(key, key)
+    try:
+        raw = (ROOT / path).read_bytes()
+    except OSError as exc:
+        raise SystemExit('Cannot read maintained import input: ' + path) from exc
+    if hashlib.sha256(raw).hexdigest() != SOURCE_SEAL[key][1]:
+        raise SystemExit('Sealed import input mismatch: ' + path)
+    return raw
 
 ASSET_DOMAINS = ['asset_key', 'asset_definition', 'producer_binding', 'asset_binding',
                  'materialization', 'external_data_ref', 'virtual_definition', 'partition_space']
@@ -272,7 +302,7 @@ def adapted_records(raw, task_only_units=True, provider_operations=True, assets=
                 return [local_value_refs(value) for value in item]
             return item
         asset_schema = local_value_refs(asset_schema)
-        asset_schema.setdefault('$defs', {})['Value'] = json.loads((ROOT / 'docs/baseline/schemas/value.schema.json').read_bytes())
+        asset_schema.setdefault('$defs', {})['Value'] = json.loads(read_sealed_input(VALUE_SCHEMA), object_pairs_hook=unique_pairs)
         schema['oneOf'].append(asset_schema)
     return (json.dumps(schema, indent=2) + '\n').encode()
 
@@ -349,35 +379,24 @@ def main():
     if pending_path.exists():
         raise SystemExit('Interrupted import: restore a matched output/provenance set, '
                          'then remove contracts/import-pending.json before retrying')
+    inputs = {key: read_sealed_input(key) for key in SOURCE_SEAL}
+
     # Provenance records the last installed outputs, independently of mutable
     # component inputs. Never reconstruct that history from today's components.
-    manifest = (ROOT / 'docs/baseline/MANIFEST.sha256').read_bytes()
-    source_metadata = json.loads((ROOT / 'PROJECT_SOURCE.json').read_bytes(), object_pairs_hook=unique_pairs)
-    if hashlib.sha256(manifest).hexdigest() != source_metadata['baseline_manifest_sha256']:
-        raise SystemExit('Frozen baseline manifest mismatch')
-    sealed = dict((path, digest) for digest, path in
-                  (line.split('  ', 1) for line in manifest.decode().splitlines()))
-    baseline_inputs = {*COPIES.values(), 'schemas/value.schema.json',
-                       'examples/operational-profile.fixture.json'}
-    for path in baseline_inputs:
-        raw = (ROOT / 'docs/baseline' / path).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != sealed.get(path):
-            raise SystemExit('Frozen baseline input mismatch: ' + path)
-
     provenance_path = ROOT / 'contracts/provenance.json'
     prior = None
     if provenance_path.exists():
         prior = json.loads(provenance_path.read_bytes(), object_pairs_hook=unique_pairs)
         if not isinstance(prior, dict) or set(prior) != set(COPIES):
             raise SystemExit('Incomplete import provenance; restore a matched output set')
-        for destination, original in COPIES.items():
+        for destination in COPIES:
             entry = prior[destination]
             target = ROOT / destination
             if (not isinstance(entry, dict)
-                    or entry.get('source') != 'docs/baseline/' + original
+                    or entry.get('source') != historical_source(destination)
                     or not target.is_file()
                     or hashlib.sha256(target.read_bytes()).hexdigest() != entry.get('sha256')
-                    or ('source_sha256' in entry and entry['source_sha256'] != sealed[original])):
+                    or ('source_sha256' in entry and entry['source_sha256'] != SOURCE_SEAL[destination][1])):
                 raise SystemExit('Import provenance mismatch: ' + destination
                                  + '; restore a matched output set before regeneration')
             # Even a recorded digest cannot authorize duplicate-key JSON.
@@ -385,10 +404,9 @@ def main():
 
     provenance = {}
     prepared = {}
-    for destination, original in COPIES.items():
-        source = ROOT / 'docs/baseline' / original
+    for destination in COPIES:
         target = ROOT / destination
-        raw = source.read_bytes()
+        raw = inputs[destination]
         output = (active_record_schema(raw) if destination == 'schemas/records.schema.json'
                   else adapted_messages(raw) if destination == 'schemas/message-payload-contracts.json'
                   else adapted_domains(raw, workflow_expansions=True) if destination == 'schemas/record-domains.json' else raw)
@@ -403,7 +421,7 @@ def main():
         if not allowed:
             raise SystemExit('Refusing to overwrite an adapted contract: ' + destination)
         prepared[destination] = output
-        provenance[destination] = {'source': source.relative_to(ROOT).as_posix(),
+        provenance[destination] = {'source': historical_source(destination),
                                    'sha256': hashlib.sha256(output).hexdigest()}
         if destination == 'schemas/record-domains.json':
             provenance[destination]['workflow_expansions_adaptation_version'] = 1
@@ -476,11 +494,11 @@ def main():
                 'schemas/publication-records.schema.json': hashlib.sha256((ROOT / 'schemas/publication-records.schema.json').read_bytes()).hexdigest(),
                 'schemas/publication-policy-v2.schema.json': hashlib.sha256((ROOT / 'schemas/publication-policy-v2.schema.json').read_bytes()).hexdigest(),
                 'schemas/publication-journal.schema.json': hashlib.sha256((ROOT / 'schemas/publication-journal.schema.json').read_bytes()).hexdigest(),
-                'docs/baseline/schemas/value.schema.json': hashlib.sha256((ROOT / 'docs/baseline/schemas/value.schema.json').read_bytes()).hexdigest(),
+                historical_source(VALUE_SCHEMA): SOURCE_SEAL[VALUE_SCHEMA][1],
             })
     profile_path = ROOT / 'profiles/candidates/native-read.json'
     if not profile_path.exists():
-        profile = json.loads((ROOT / 'docs/baseline/examples/operational-profile.fixture.json').read_text())
+        profile = json.loads(inputs[PROFILE_SEED], object_pairs_hook=unique_pairs)
         del profile['profile_id']
         profile['target_identity'] = 'EXPLORATORY_LINUX_X86_64_NATIVE_READ'
         profile['limits'].update(metadata_document_bytes='1048576', inline_value_bytes='1048576', source_depth='64', value_depth='64',
@@ -493,8 +511,10 @@ def main():
     # atomic; the set is NOT crash-atomic. Install provenance last so an interrupted
     # update is detected next time, requiring restoration of a matched set.
     prepared['contracts/provenance.json'] = (json.dumps(provenance, indent=2) + '\n').encode()
+    # The unchanged contracts are sealed source inputs, never install targets.
     changed = {path: output for path, output in prepared.items()
-               if not (ROOT / path).exists() or (ROOT / path).read_bytes() != output}
+               if COPIES.get(path) != path
+               and (not (ROOT / path).exists() or (ROOT / path).read_bytes() != output)}
     # A small pending marker also detects interruption during first installation,
     # when there is no older provenance to expose a mixed output set.
     if changed:

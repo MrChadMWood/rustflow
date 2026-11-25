@@ -174,11 +174,54 @@ class NativeIdentity(unittest.TestCase):
         raw = b'{"domain":"result","payload":' + b'[' * 70 + b'0' + b']' * 70 + b'}'
         self.assertEqual(self.call('identity', raw).returncode, 8)
 
+    def test_nonempty_python_definition_is_passive_and_strict(self):
+        def ref(domain):
+            return domain + ':sha256:' + '1' * 64
+        task = {'path': 'group/task', 'implementation': {'kind': 'python', 'module': 'must_not_import',
+                'qualname': 'must_not_run', 'source_identity': ref('source_snapshot'), 'environment_id': ref('environment')},
+                'bindings': {'x': {'kind': 'literal', 'value': {'tag': 'int', 'decimal': '9'}}},
+                'outputs': [], 'control_rule': 'all_success',
+                'effect_contract': {'kind': 'OPAQUE', 'adapter_id': None, 'scope_id': None, 'dedup_contract_id': None},
+                'dependency_contract': {'mode': 'OPAQUE_NONCACHEABLE', 'code_ids': [], 'environment_id': ref('environment'),
+                                        'context_fields': [], 'scope_observation_ids': []},
+                'configuration': {'tag': 'map', 'entries': {}}, 'execution_policy_id': ref('policy'),
+                'resources': {'workers': '1', 'cpu_units': '1', 'memory_bytes': '1000', 'staging_bytes': '0', 'log_bytes': '0', 'external': {}},
+                'mapping_id': None, 'partition_policy_id': None, 'branch_contract_id': None,
+                'continuation_contract_id': None, 'required_validator_ids': []}
+        payload = {'dag_id': 'passive', 'tasks': [task], 'edges': [], 'component_lock_ids': [],
+                   'construction_observation_ids': [], 'parameters': {'tag': 'null'}, 'schedule_id': None,
+                   'partition_policy_ids': [], 'required_outputs': [], 'operational_policy_id': ref('policy')}
+
+        def sealed():
+            body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+            preimage = b'localflow\0' + struct.pack('>HH', 1, 10) + b'definition' + struct.pack('>Q', len(body)) + body
+            return b'lf/1\n' + json.dumps({'schema_version': 1, 'record_type': 'definition',
+                'record_id': 'definition:sha256:' + hashlib.sha256(preimage).hexdigest(), 'payload': payload}).encode()
+
+        result = self.call('inspect', sealed())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        task['implementation']['surprise_callback'] = 'not allowed'
+        self.assertEqual(self.call('inspect', sealed()).returncode, 2)
+
+
+class ImportProvenance(unittest.TestCase):
     def test_imported_contracts_match_source_or_approved_adaptation(self):
         provenance = json.loads((ROOT / 'contracts/provenance.json').read_text())
+        self.assertEqual(set(provenance), {
+            'contracts/identity-vectors.json', 'schemas/message-payload-contracts.json',
+            'schemas/operational-profile.schema.json', 'schemas/record-domains.json',
+            'schemas/records.schema.json', 'schemas/value.schema.json',
+            'schemas/worker-envelope.schema.json',
+        })
         for destination, binding in provenance.items():
             raw = (ROOT / destination).read_bytes()
-            source = (ROOT / binding['source']).read_bytes()
+            historical = ('examples/identity-vectors.json'
+                          if destination == 'contracts/identity-vectors.json' else destination)
+            self.assertEqual(binding['source'], 'docs/baseline/' + historical)
+            # Independently resolve maintained inputs, not the archive lineage label.
+            source_path = (Path('schemas/import-inputs') / Path(destination).name
+                           if 'adaptation' in binding else Path(destination))
+            source = (ROOT / source_path).read_bytes()
             if 'adaptation' in binding:
                 if destination == 'schemas/record-domains.json':
                     self.assertEqual(binding['adaptation'], 'docs/decisions/RF-SDK-FIRST-002/ASSET_IDENTITIES.md')
@@ -219,37 +262,10 @@ class NativeIdentity(unittest.TestCase):
                     self.assertTrue(all((ROOT/path).is_file() for path in binding['successor_adaptations']))
                 self.assertEqual(hashlib.sha256(source).hexdigest(), binding['source_sha256'])
                 for path, digest in binding.get('adaptation_inputs', {}).items():
+                    if path == 'docs/baseline/schemas/value.schema.json':
+                        path = 'schemas/value.schema.json'
                     self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
                 self.assertTrue((ROOT / binding['adaptation']).is_file())
             else:
                 self.assertEqual(raw, source)
             self.assertEqual(hashlib.sha256(raw).hexdigest(), binding['sha256'])
-
-    def test_nonempty_python_definition_is_passive_and_strict(self):
-        def ref(domain):
-            return domain + ':sha256:' + '1' * 64
-        task = {'path': 'group/task', 'implementation': {'kind': 'python', 'module': 'must_not_import',
-                'qualname': 'must_not_run', 'source_identity': ref('source_snapshot'), 'environment_id': ref('environment')},
-                'bindings': {'x': {'kind': 'literal', 'value': {'tag': 'int', 'decimal': '9'}}},
-                'outputs': [], 'control_rule': 'all_success',
-                'effect_contract': {'kind': 'OPAQUE', 'adapter_id': None, 'scope_id': None, 'dedup_contract_id': None},
-                'dependency_contract': {'mode': 'OPAQUE_NONCACHEABLE', 'code_ids': [], 'environment_id': ref('environment'),
-                                        'context_fields': [], 'scope_observation_ids': []},
-                'configuration': {'tag': 'map', 'entries': {}}, 'execution_policy_id': ref('policy'),
-                'resources': {'workers': '1', 'cpu_units': '1', 'memory_bytes': '1000', 'staging_bytes': '0', 'log_bytes': '0', 'external': {}},
-                'mapping_id': None, 'partition_policy_id': None, 'branch_contract_id': None,
-                'continuation_contract_id': None, 'required_validator_ids': []}
-        payload = {'dag_id': 'passive', 'tasks': [task], 'edges': [], 'component_lock_ids': [],
-                   'construction_observation_ids': [], 'parameters': {'tag': 'null'}, 'schedule_id': None,
-                   'partition_policy_ids': [], 'required_outputs': [], 'operational_policy_id': ref('policy')}
-
-        def sealed():
-            body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
-            preimage = b'localflow\0' + struct.pack('>HH', 1, 10) + b'definition' + struct.pack('>Q', len(body)) + body
-            return b'lf/1\n' + json.dumps({'schema_version': 1, 'record_type': 'definition',
-                'record_id': 'definition:sha256:' + hashlib.sha256(preimage).hexdigest(), 'payload': payload}).encode()
-
-        result = self.call('inspect', sealed())
-        self.assertEqual(result.returncode, 0, result.stderr)
-        task['implementation']['surprise_callback'] = 'not allowed'
-        self.assertEqual(self.call('inspect', sealed()).returncode, 2)
