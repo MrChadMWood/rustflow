@@ -956,8 +956,9 @@ impl TaskExecutionPermit<'_, '_> {
         if capture.record()["payload"]["original_digest"] != context["source_digest"] {
             return Err(Error("CORRUPT_SOURCE_BYTES"));
         }
-        let source_text =
-            std::str::from_utf8(capture.bytes()).map_err(|_| Error("CORRUPT_SOURCE_BYTES"))?;
+        let source_len = std::str::from_utf8(capture.bytes())
+            .map_err(|_| Error("CORRUPT_SOURCE_BYTES"))?
+            .len();
         constructions::verify_prepared_capture(
             &self.store.connection,
             profile,
@@ -1119,13 +1120,15 @@ impl TaskExecutionPermit<'_, '_> {
             // Final authorization consumes validation, not another input reply.
             // All physical/source/driver/SDK checks above still ran. Preserve
             // the source-page work, but neither build nor encode a discarded
-            // response tree (including another owned captured-source String).
-            read_operation::step(&self.store.connection, source_text.len().div_ceil(4096))?;
+            // response tree.
+            read_operation::step(&self.store.connection, source_len.div_ceil(4096))?;
             return Ok((Value::Null, monitor));
         }
-        let mut result = object!({"source_record":capture.record(),"source_utf8":source_text,
-            "implementation_identity":context["implementation_identity"],"implementation_descriptor":context["implementation_descriptor"],
+        let (source_record, source_bytes) = capture.into_parts();
+        let mut result = object!({"implementation_identity":context["implementation_identity"],"implementation_descriptor":context["implementation_descriptor"],
             "callable":context["callable"],"input_bindings":context["input_bindings"],"configuration":context["configuration"],"permission":self.permission});
+        // Direct Value assignment moves the authenticated record; json! would serialize it.
+        result["source_record"] = source_record;
         if reporting == flow_model::result_reporting::ResultReporting::TrustedPythonV1 {
             result["result_reporting"] = reporting.name().into();
         }
@@ -1158,22 +1161,16 @@ impl TaskExecutionPermit<'_, '_> {
         }
         // Captured source has its own finite byte budget and retained digest.
         // Large prepared closures travel by sealed handle, not control JSON.
-        let source = result
-            .as_object_mut()
-            .ok_or(Error("INVALID_RECORD"))?
-            .remove("source_utf8")
-            .ok_or(Error("INVALID_RECORD"))?;
-        let bytes = identity::canonical(&result, self.store.profile.limits)?;
+        let metadata_len = identity::canonical(&result, self.store.profile.limits)?.len();
         read_operation::step(
             &self.store.connection,
-            bytes.len()
-                + source
-                    .as_str()
-                    .ok_or(Error("INVALID_RECORD"))?
-                    .len()
-                    .div_ceil(4096),
+            metadata_len + source_len.div_ceil(4096),
         )?;
-        result["source_utf8"] = source;
+        // UTF-8 was already checked above, before the other proofs. The safe
+        // conversion reuses the authenticated Vec's allocation.
+        result["source_utf8"] = Value::String(
+            String::from_utf8(source_bytes).map_err(|_| Error("CORRUPT_SOURCE_BYTES"))?,
+        );
         Ok((result, monitor))
     }
     pub fn authorize(mut self, binding: &Binding, process: &Value) -> Result<Value, Error> {

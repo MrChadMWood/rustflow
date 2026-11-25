@@ -47,14 +47,16 @@ fn permit_fixture(typed_time: bool) {
         store
             .register_source_capture_policy(&owner, &event("command", 2), &capture_policy)
             .unwrap();
+        let source = "def run(context):\r\n    return None  # e\u{301}\r\n";
         let captured = CapturedSource::capture(
-            b"def run(context):\n    return None\n",
+            source.as_bytes(),
             "python",
             capture_policy["record_id"].as_str().unwrap(),
             profile.limits,
             source_capture_budget(&profile).unwrap(),
         )
         .unwrap();
+        let source_record = captured.record().clone();
         let source_id = captured.record()["record_id"].clone();
         let mut capture = store
             .prepare_source_capture(&owner, &event("command", 3), captured)
@@ -235,6 +237,8 @@ fn permit_fixture(typed_time: bool) {
         drop(store.permit_launch(&launch).unwrap());
         let permit = store.task_execution_permit(&admitted).unwrap();
         let expected = permit.prepare_inputs().unwrap();
+        assert_eq!(expected["source_record"], source_record);
+        assert_eq!(expected["source_utf8"], source);
         let before = state(&store.connection).unwrap();
         let durable = || {
             ["runtime_admissions", "runtime_workers", "launches"]
