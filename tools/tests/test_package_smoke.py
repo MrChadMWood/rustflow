@@ -1,5 +1,6 @@
 """Fast helper controls; the documented command runs the real native smoke."""
 
+import io
 import subprocess
 import tarfile
 import tempfile
@@ -60,6 +61,52 @@ class PackageSmoke(unittest.TestCase):
             smoke.elf_needs(report + "(NEEDED) [libpython3.so]\n")
         with self.assertRaisesRegex(ValueError, "search path"):
             smoke.elf_needs(report + "(RUNPATH) [/host/path]\n")
+
+    def test_unicode_notice_must_come_from_the_verified_crate(self):
+        key = "unicode-ident-1.0.27"
+        root = self.root / "registry/src/index" / key
+        root.mkdir(parents=True)
+        archive = self.root / "registry/cache/index" / f"{key}.crate"
+        archive.parent.mkdir(parents=True)
+        license_text = "(MIT OR Apache-2.0) AND Unicode-3.0"
+        package = {"name": "unicode-ident", "version": "1.0.27", "manifest_path": str(root / "Cargo.toml"),
+                   "source": smoke.REGISTRY, "license": license_text, "license_file": None}
+        members = {"Cargo.toml": f'[package]\nlicense = "{license_text}"\n'.encode(), "LICENSE-MIT": b"MIT"}
+
+        def write_crate():
+            with tarfile.open(archive, "w:gz") as tar:
+                for name, data in members.items():
+                    (root / name).write_bytes(data)
+                    member = tarfile.TarInfo(f"{key}/{name}")
+                    member.size = len(data)
+                    tar.addfile(member, io.BytesIO(data))
+            return smoke.digest(archive.read_bytes())
+
+        with self.assertRaisesRegex(ValueError, "missing required crate notice"):
+            smoke.crate_files(package, self.root, write_crate(), {})
+        members["LICENSE-UNICODE"] = b"UNICODE LICENSE V3"
+        checksum = write_crate()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            smoke.crate_files(package, self.root, "0" * 64, {})
+        files = {}
+        smoke.crate_files(package, self.root, checksum, files)
+        self.assertEqual(files[f"licenses/crates/{key}/LICENSE-UNICODE"], members["LICENSE-UNICODE"])
+        (root / "LICENSE-UNICODE").write_bytes(b"not the original")
+        with self.assertRaisesRegex(ValueError, "different cached crate member"):
+            smoke.crate_files(package, self.root, checksum, {})
+
+    def test_link_map_requires_a_live_sqlite_object_not_just_a_name(self):
+        link_map = self.root / "flow.map"
+        link_map.write_text(
+            "VMA LMA Size Align Out In Symbol\n"
+            "   10 10 4 1 /target/liblive.rlib(obj.o):(.text.x)\n"
+            "    0  0 4 1 /target/libdiscarded.rlib(obj.o):(.debug_info)\n"
+            "   20 20 0 1 /target/libother.rlib(v-sqlite3.o):(.text.sqlite3_sourceid)\n"
+        )
+        self.assertEqual(smoke.link_inputs(link_map), ({"/target/liblive.rlib"}, set(), None))
+        with link_map.open("a") as stream:
+            stream.write("   30 30 4 1 /target/libsqlite.rlib(v-sqlite3.o):(.text.sqlite3_sourceid)\n")
+        self.assertEqual(smoke.link_inputs(link_map)[2], "/target/libsqlite.rlib")
 
 
 if __name__ == "__main__":

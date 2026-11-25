@@ -36,9 +36,12 @@ cmp "$BASE/first/rustflow-native-local-only.tar" "$BASE/second/rustflow-native-l
 
 For another checkout layout, choose a scratch `BASE` outside the repository.
 Keep the logs next to the artifacts; the helper records the actual cut, build
-environment, commands, results, and final SHA-256. It uses `cargo build --locked
---offline -p flow-cli --bin flow` (dev profile, without debug info or incremental
-compilation) and ordered tar members with fixed modes, owners, and times. The
+environment, commands, results, and final SHA-256. It uses locked, offline Cargo
+metadata/tree and `cargo rustc --locked --offline --target x86_64-unknown-linux-gnu
+-p flow-cli --bin flow` (dev profile without debug info or incremental
+compilation). The pinned compiler's LLD map and Cargo's raw build messages and
+metadata stay beside the tar, not inside it. The tar has ordered members with
+fixed modes, owners, and times. The
 comparison tests repeatability on that host, not compiler/linker or OS
 independence. No source export or artifact is uploaded.
 
@@ -52,8 +55,18 @@ independence. No source export or artifact is uploaded.
   web assets are included, not served. No private evidence or separate SDK tree
   is packaged.
 - `PACKAGE.json` binds the commit, compiler and member hashes/sizes/modes.
-  `Cargo.lock` and `cargo-tree.txt` give locked inputs and the selected host
-  normal/build dependency graph, not a linked-object SBOM.
+  `Cargo.lock`, `cargo-tree.txt`, and `DEPENDENCIES.json` record the selected
+  target's normal/build graph and distinguish linked archive inputs observed in
+  the map, target crates compiled without a distinct map input (which may still
+  contribute through inlining, generics or macros), and host-only build units.
+  This is not per-symbol source attribution or a linked-object SBOM.
+- `licenses/` includes the selected crates' top-level license, notice, copying,
+  and copyright files and any Cargo-declared license file, copied from local
+  `.crate` archives verified against `Cargo.lock` and checked against the
+  extracted build cache. It includes the Unicode V3 text from the build-only
+  `unicode-ident` dependency and from the installed Rust standard library
+  notices. Host build-unit notices are retained as evidence, not evidence that
+  those units were linked or shipped as executables.
 
 After verifying the extracted bytes and modes, the helper runs `/installed/bin/flow`
 from `/unrelated` inside an isolated mount and network namespace. Only the
@@ -68,16 +81,28 @@ test setup, not an execution containment claim.
 ## Dependencies and clearance still open
 
 The ELF loader and host libraries are **not** in the artifact; the log shows
-`PT_INTERP`, `DT_NEEDED` and the actual library mounts. Expect GNU libc (loader,
+`PT_INTERP`, `DT_NEEDED` and the actual library mounts; the dependency inventory
+records the mounted file hashes. Expect GNU libc (loader,
 `libc.so.6`, `libm.so.6`) and GCC unwind support (`libgcc_s.so.1`) on the local
 candidate host. The binary uses locked Rust crates and bundled SQLite C source
-via `libsqlite3-sys` rather than a separate `libsqlite3.so`. Build dependencies,
+via `libsqlite3-sys` rather than a separate `libsqlite3.so`. The selected crate
+archive's `sqlite3.c` SHA3-256, header version and source ID must agree with the
+tracked SQLite contract, and the final binary and LLD map must show the bundled
+source ID and SQLite object contribution. The archive includes the wrapper's
+MIT license and the copyright-disclaimer excerpt from that amalgamation, not
+the entire SQLite source, SQLCipher, or a fresh compile-option qualification.
+Build dependencies,
 including the Rust toolchain, C toolchain and Cargo cache, are not installation
 inputs for the passive checks.
 
-The included original-code and Saphyr notices do **not** clear the artifact for
-redistribution. Still needed: a reviewed artifact-specific SBOM and exact linked
-source inventory (including compiler runtime and SQLite), a complete dependency
-license/notice set and corresponding-source compliance plan, current advisory
-review, ownership and namespace clearance, and actual approved-target
-qualification. The local smoke does not close those gates or approve any profile.
+The included notices do **not** clear the artifact for redistribution. In
+particular, `unicode-normalization` ships Rust notices and a generator that names
+four Unicode 17.0.0 UCD inputs, but not the original input files or a data-specific
+notice; the available Unicode V3 texts do not independently establish those
+inputs' terms and provenance. Installed Rust copyright files accompany the
+observed sysroot archives; their full source/patch/notice mapping and that of
+the observed system startup objects remain unresolved. The hosts supplying the
+ELF loader and shared libraries have not been reviewed for redistribution.
+Still needed: a reviewed linked SBOM, complete notice and corresponding-source
+review, current advisories, ownership/namespace authority, and actual
+approved-target qualification. This smoke approves neither release nor profiles.
