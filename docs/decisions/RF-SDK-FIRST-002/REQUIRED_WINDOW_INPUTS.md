@@ -30,4 +30,4 @@ Omitted task fields preserve existing Definition wire preimages.
 
 Python `RequiredInputWindow` specifications and prepared YAML normalize to the same
 task field and native engine. This document records implementation authority and
-schema adaptation, not qualification; root `todo.md` records live evidence/gates.
+schema adaptation, not qualification. For live gates, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).

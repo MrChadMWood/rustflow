@@ -1,7 +1,7 @@
 # LF-DX008 — next native mapped-DATA execution join
 
-Implementation design, not another status ledger. Root `todo.md` owns
-progress. Independent read-only reviewer `ses_e945771f0ffe5KYO6U2vdUEuAf` cleared this
+Implementation design, not a status ledger. Independent read-only reviewer
+`ses_e945771f0ffe5KYO6U2vdUEuAf` cleared this
 premise after inspecting the actual execution seams. Nothing here is implemented
 or qualified merely by documenting it.
 
@@ -63,8 +63,7 @@ ancestors, deleted registered roots and forged later birth metadata remain
 corruption, not a reason to clear recovery. Runtime preparation routes only the
 finite declaration-error set through that native verifier; unknown failures keep
 their recovery fence. Acceptance requires the actual rejection→later registration→
-source-free replay and full-operation rejection/replay controls. Current evidence
-and unresolved gates are recorded only in root `todo.md`.
+source-free replay and full-operation rejection/replay controls.
 
 ## First coherent execution increment
 

@@ -88,5 +88,5 @@ joins remain. Forced runtime shutdown is not automatically a persisted QUIESCENT
 receipt: unresolved durable launch state remains a reconciliation barrier even
 when the physical process was stopped. Additional owner/child successor proofs,
 running/remote reconciliation, retries/continuations and broader LF-DX009 operators
-remain required. Root `todo.md` owns actual verification, failures and release
-limits; candidate execution is not shipped activation or task/release acceptance.
+remain required. Candidate execution is not shipped activation or task/release
+acceptance.

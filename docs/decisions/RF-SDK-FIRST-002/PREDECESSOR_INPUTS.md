@@ -1,7 +1,7 @@
 # Finite predecessor completeness assertions
 
 This specifies LF-DX008's coherent successor boundary and schema adaptation under
-RF-SDK-FIRST-002. Implementation progress is recorded only in root `todo.md`.
+RF-SDK-FIRST-002. For implementation progress, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).
 It is not increment acceptance, owner approval, task exit or release qualification.
 Until the boundary below is joined and exercised, public admission stays closed.
 
@@ -11,9 +11,8 @@ native boundary and complete Python/YAML execution/restatement/source-free
 journeys are implemented and development-tested at explicit200k task candidates,
 with the original100k profiles and failures preserved. These candidates retain
 64KiB transaction batches and other limits; neither their success nor this note
-approves defaults/support/performance. Current qualification/exit status belongs
-only to root `todo.md`; see `docs/development/lf-dx008-predecessors.md` for current
-meaning and clearly separated historical blockers. The native assertions and
+approves defaults/support/performance. See the [engineering note](../../development/lf-dx008-predecessors.md)
+for the recorded exit scope and historical blockers. The native assertions and
 reader/authorization fences below are unchanged.
 
 ## Native meaning

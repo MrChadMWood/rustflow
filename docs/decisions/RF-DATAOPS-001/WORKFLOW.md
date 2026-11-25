@@ -1,8 +1,11 @@
 # Agent workflow for the adopted full-release implementation
 
-This file owns development procedure. The effective product direction remains
-[RF-SDK-FIRST-002](../RF-SDK-FIRST-002/DECISION.md), the retained baseline and
-applicable adopted contracts. Root `todo.md` alone owns live task status.
+The [maintained development workflow](../../development/WORKFLOW.md) governs
+startup, recovery, waiting and integration. For live status, follow its
+[explicit coordinator state route](../../development/WORKFLOW.md#start-or-recover).
+This note retains DataOps owner directions and engineering rules. The effective
+product direction remains [RF-SDK-FIRST-002](../RF-SDK-FIRST-002/DECISION.md),
+the retained baseline and applicable adopted contracts.
 
 ## Effective procedure and authority
 
@@ -13,18 +16,16 @@ close a task. Preserve original failures and the reasons unsafe proposals were
 rejected. Ordinary authorized edits and controlled diagnostics may proceed.
 
 Current owner directions and effective amendments govern within their scope.
-Task contracts define required outcomes; this workflow defines how to develop
-them; the handoff records current facts. A handoff, review report or chosen proof
-method cannot silently add a release requirement or override an owner decision.
+Task contracts define required outcomes; the maintained workflow governs
+procedure; the handoff records current facts. A handoff, review report or chosen
+proof method cannot silently add a release requirement or override an owner decision.
 Resolve a real conflict at its existing authority; do not choose whichever text
 permits a desired result. Archive superseded instructions with an explicit
 supersession pointer. Do not install another policy registry.
 
 ## Start, resume and required reading
 
-On a new session or compaction, read root `AGENTS.md`, this workflow, the effective
-SDK-first decision, and only `todo.md`'s headers/current handoff. Obtain the active
-contract with `python3 -B tools/project.py task TASK_ID --tests`. Read the affected
+For adopted DataOps work, read the effective SDK-first decision, the affected
 scope notes and precise task/baseline sections before changes; follow additional
 references when the affected boundary requires them. For LF-DX009 repeat-use work,
 read [the repair contract](../../development/lf-dx009-repeat-use.md).
@@ -57,7 +58,7 @@ diagnostic polish. Low-effort work is appropriate when it enables or closes the
 selected outcome. Dependencies, native guarantees, integration and independent
 review still govern completion; effort alone does not justify unnecessary machinery.
 This updates selection priority, not task scope, budgets, public activation or Git
-permissions. Root todo owns the active outcome and job state.
+permissions.
 
 The owner further directs that unmet RESOURCE_LIMIT quotas alone must not hold
 back downstream development when the exposed API and functionality are otherwise
@@ -79,7 +80,7 @@ Stop refining the increment when its defined behavior, affected guarantees, inte
 
 Keep deferred work in its existing task entry/note: unresolved obligation, affected consumers and existing hold, source-bound evidence, reason for deferral, and concrete condition for returning. Distinguish unfinished engineering from a missing dependency. Reconsider it during normal selection; resume when a selected consumer needs it, relevant changes alter its diagnosis, or its task/profile/release exit requires it. All adopted mandatory obligations remain due. Preserve established capability restrictions on invalid paths without silently disabling previously supported behavior or adding a rejection that changes required error order. An experimental label does not excuse a violated invariant.
 
-One coordinator owns integration and the existing live ledger. Delegate bounded, independent work with a clear consumer and return condition; a subagent may not expand its assignment into another prerequisite ladder without a concrete contract or counterexample. On recovery, reconcile jobs and the selected outcome; read deeper history only when an affected boundary requires it. Keep the current increment, local holds, deferred obligations, and next useful selection durable in existing files. Avoid routine approval requests and repeated pending-only finals. If every viable next increment is blocked, identify the real shared obstruction and resolve it or ask only the genuine unresolved owner question.
+Delegate bounded, independent work with a clear consumer and return condition; a subagent may not expand its assignment into another prerequisite ladder without a concrete contract or counterexample. Read deeper history only when an affected boundary requires it. Avoid routine approval requests and repeated pending-only finals. If every viable next increment is blocked, identify the real shared obstruction and resolve it or ask only the genuine unresolved owner question.
 
 Superseded selection wording is preserved once in
 [existing history](../history/workflow-before-functional-breadth-20261115.md).
@@ -140,7 +141,7 @@ evidence or infer the build closure from extensions alone. Retain commands,
 outcomes, selected/omitted checks, key controls, logs, source bindings and material
 limitations; avoid a new recorder or full-source copy for every helper change.
 
-One coordinator owns shared files, architecture, integration and root todo.
+One coordinator owns shared files, architecture, integration and workspace state.
 Delegate independent implementation/test/review slices with exact base, allowed
 files, interfaces, outcome and evidence. A worker must not approve its own work.
 Use independent read-only review at consequential semantic/store/security/public
@@ -152,12 +153,8 @@ must have a retained job identity, immutable input cut, owned output/result path
 last verified state and next reconciliation action in the current handoff. A file
 appearing or notification arriving is not necessarily final completion. On a
 wake/restart, reconcile the recorded job once before deciding what to do next.
-Before every wait, check for safe, high-value work that can be completed in
-parallel. Repeat the check after dispatching a subagent or completing independent
-work if about to wait again; a previous check does not count. Skip this check
-only when all five concurrent subagent slots are occupied. If suitable work is
-ready, do it or delegate it within the five-slot limit; otherwise use the harness
-wait mechanism. Do not busy-poll, fabricate activity, or duplicate a live job.
+Follow the maintained workflow's [dependency-frontier and waiting guidance](../../development/WORKFLOW.md#assign-and-integrate).
+Do not busy-poll, fabricate activity, or duplicate a live job.
 Freeze every input of running qualification and use separate worktrees, build
 paths and fixtures for concurrent work. The coordinator independently validates
 and selectively integrates completed work while preserving the mixed index.
@@ -171,15 +168,9 @@ failure and use its supported mechanism; more policy text is not a wakeup repair
 
 ## Maintain state and preserve the checkout
 
-At a meaningful checkpoint, replace obsolete handoff facts and next actions;
-do not prepend another chronology. Keep source/capability cut, current outcome,
-evidence pointers, genuine blockers, live jobs and one next user-visible action.
-Aim for roughly 400–700 words of current handoff; this is a readability target,
-not a quota, test gate or reason to split work into smaller tasks. Move superseded
-narrative once into existing history with provenance; do not archive every tool
-call. Preserve all task/gate/contribution rows and receipt paths. After ledger
-changes run `python3 -B tools/project.py check-progress`; this checks structure,
-not truth or runtime behavior. Keep `STATUS.md` a pointer.
+Follow the maintained workflow for state updates. Preserve historical
+task/gate/contribution rows and receipt paths with their provenance. Keep
+`STATUS.md` a pointer, not a second status record.
 
 Keep indispensable current source, small runner recipes and evidence in an owned
 backup-included location. `/tmp` and excluded `target/` may contain disposable

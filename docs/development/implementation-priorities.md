@@ -3,7 +3,7 @@
 The owner approved the comprehensive project assessment and requested priority for
 work that is both highest lift and highest project value. This is a planning
 assessment of remaining effort, not a second progress ledger, delivery estimate,
-acceptance waiver or release promise. Root `todo.md` retains all live task states.
+acceptance waiver or release promise.
 The effective SDK-first decision and adopted task contracts retain full scope.
 
 ## Selection and meaning of lift
@@ -134,5 +134,4 @@ cosmetic rewrites, unnecessary providers and general proof/cache abstractions.
 
 The user's requested outcome is functional correctness and completion, not a new
 ranking system. Keep this assessment static until a material discovery changes
-relative effort/value. Record implementation results, blockers, jobs and next action
-only in root todo; retained reports remain evidence at their original source cut.
+relative effort/value. Retained reports remain evidence at their original source cut.

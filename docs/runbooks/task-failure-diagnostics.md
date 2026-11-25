@@ -85,8 +85,7 @@ It does not require every future frontend feature or whole owning-task completio
 Selected affected suites follow completion/privacy/SOURCE/output/prepared/sealed
 SDK, native frontend parity, semantic-reader and importer dependencies. They do not
 inherit publication-history, unrelated partition/reuse/graph-feature or benchmark
-campaigns automatically. G2 finding dispositions and remaining witnesses live only
-in root `todo.md`; whole-project/release gates remain explicitly separate. The
+campaigns automatically. Whole-project/release gates remain explicitly separate. The
 finite publication70/history/current-proof/cache-pressure correction was
 [subsequently accepted](../../qualification/reviews/LF-T044/publication70-current-proof-review.md)
 at its recorded development cut; broader LF-T044/LF-DX027 capacity/performance
@@ -94,5 +93,5 @@ qualification remains open.
 
 Reviewed closure evidence: [31-batch dependency-selected packet](../../qualification/progress/LF-T011/task-failure-and-frontend-parity-development-v1/receipt.json)
 and [independent original-criterion review](../../qualification/reviews/LF-DX006/g2-failure-and-frontend-parity-review.md).
-RF-A08 and RF-A29 are satisfied at this bounded profile scope; root todo retains
-the actual remaining G2 witnesses and separate whole-task/release obligations.
+The reviewed packet satisfies RF-A08 and RF-A29 at this bounded profile scope;
+it does not establish the other G2 witnesses or whole-task/release qualification.

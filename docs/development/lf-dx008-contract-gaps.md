@@ -2,9 +2,9 @@
 
 **Recorded exit:** LF-DX008 is DONE at its E2 prepared-Linux/local-SQLite scope;
 see the [actual task receipt](../../qualification/tasks/LF-DX008/e5817198e1dd/prepared-linux-sparse-partitions/receipt.json).
-No default/support/performance/release approval follows. Root `todo.md` controls
-live status. The development progression below predates that exit; its closed
-admission and pending-review language is historical, not an active gate.
+No default/support/performance/release approval follows. The development
+progression below predates that exit; its closed-admission and pending-review
+language is historical, not an active gate.
 
 LF-DX006's reviewed identity/reference interfaces are complete. LF-DX007's separate
 producer-graph authoring exit is recorded at5a0ae60e…. Existing bounded partition
@@ -22,8 +22,7 @@ are accepted at persisted v3. [Mapped DATA v2](../../qualification/progress/LF-T
 adds reviewed native hour/day dependency consumption at its own source cut.
 [Required-window integration v1](../../qualification/progress/LF-T011/required-window-inputs-development-v1/receipt.json)
 records actual Python/YAML/SDK full-set consumption and source-free history; its
-integration PASS is not independent activation acceptance. Root `todo.md` alone
-records the live task state and next action.
+integration PASS is not independent activation acceptance.
 
 | Actual contract | Existing implementation | Concrete remaining join |
 |---|---|---|

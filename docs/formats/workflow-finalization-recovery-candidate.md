@@ -115,5 +115,5 @@ null seal, mismatched closure kind, missing/substituted predecessor and evidence
 cut changes. Native faults also reach the terminal fact, workflow/header updates
 and workflow projection before aborting the final workspace projection; complete
 catalog equality proves rollback. Exact event/byte limits, inherited exhaustion
-and immutable replay remain separately controlled. See root `todo.md` for source
-cut, review and integration status; none of these controls closes the whole task.
+and immutable replay remain separately controlled. None of these controls closes
+the whole task.

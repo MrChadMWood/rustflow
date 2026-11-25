@@ -9,7 +9,7 @@ before interpreting older report, registry or engineering prose.
 **Purpose:** Introduce the accepted full-release architecture into the existing, implemented Rustflow workspace without replacing it.  
 **Review snapshot:** `RustFlow.tar.gz`, received 19 October 2026 UTC / 18 October 2026 Pacific.  
 **Effectiveness:** This amendment is effective when the project owner installs this kit or explicitly directs its adoption. Installing it authorizes the implementation direction below, not successful qualification.  
-**Live status authority:** Root `todo.md`. The JSON registry is a static contract, not another status queue.
+**Live status:** Follow the [development workflow](../../development/WORKFLOW.md#start-or-recover) using only the state path supplied by the coordinator. Independent checkouts use maintained static contracts without private state. The original JSON registry and its status locators preserve adoption provenance; they are not the live status source or inputs to current task lookup.
 
 ## 1. Decision
 
@@ -25,9 +25,9 @@ The frozen `docs/baseline/` package and its seals remain byte-for-byte unchanged
 
 Authority for this change is: current operator instructions; this explicit amendment and its engineering contracts; unchanged higher baseline requirements; effective implementation contracts; research rationale. The original report's assertions about a preimplementation archive and its proposed file locations are historical. `CURRENT_STATE_REVIEW.md` and inspected live source supersede those assertions for implementation placement and progress. Examples labeled proposed APIs are not compatibility obligations to non-existent released APIs.
 
-Retain all 60 LF-T task IDs, original exit evidence and historical statuses. Add LF-DX001–LF-DX028 in the same root ledger. Their `contributes_to_baseline_tasks` joins identify shared implementation work, not a second copy to implement. Completing a DX task may contribute evidence to an LF-T exit, but never automatically declares that larger LF-T task, Q-case or release gate complete.
+Retain all 60 LF-T task IDs, original exit evidence and historical statuses. The original adoption added LF-DX001–LF-DX028 to the then-current root ledger. Their `contributes_to_baseline_tasks` joins identify shared implementation work, not a second copy to implement. Completing a DX task may contribute evidence to an LF-T exit, but never automatically declares that larger LF-T task, Q-case or release gate complete.
 
-The patched existing `tools/project.py` reads both contract sets and their acceptance cases. It remains a read-only developer navigation/structure checker. A file's existence or a helper PASS is not authenticity, independent review, runtime qualification or approval.
+`python3 -B tools/project.py task LF-ID --tests` reads the effective task contract and its acceptance cases from the maintained catalogs. It is read-only developer navigation. A file's existence or a helper PASS is not authenticity, independent review, runtime qualification or approval.
 
 ## 3. Explicit scope and ordering amendments
 
@@ -66,4 +66,4 @@ No network service charges, credential exposure, package publication, remote pus
 
 LF-T048 retains its existing nonwaiving gate and additionally requires the complete selected DataOps scope. All W01–W24 journeys and RF-DA-01–24 changes need appropriate native, physical-boundary, provider/platform, usability and performance evidence. A local fake provider is not actual provider qualification; source inspection and Python reference models are not native runtime tests.
 
-The companion registry makes omitted tasks, unknown acceptance joins and premature release statuses structurally visible. The real release/evidence implementation must enforce the semantic obligations as well; do not treat the navigation helper as the release implementation.
+The original registry documented adoption coverage. Maintained contract checks can detect structural gaps, but the release/evidence implementation must enforce the semantic obligations; do not treat the navigation helper as the release implementation.

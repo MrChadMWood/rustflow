@@ -86,7 +86,6 @@ metadata closure, preserving original identities and markers. This is not full
 SOURCE recovery qualification: loss before committed construction, running/remote or
 uncertain admissions, private/file/generated recovery, additional metadata-owner
 continuations, retries/backoff and remaining LF-DX009 operators stay required.
-Reached scoped native rollback/bounds/refusal controls, affected integration and
-consequential review are recorded in root `todo.md`; their bounded source cuts do
-not establish full SOURCE recovery qualification or later metadata-derivation
-changes. Root todo records actual source cuts, failures, pending work and limits.
+Scoped native rollback/bounds/refusal controls, affected integration and
+consequential review do not establish full SOURCE recovery qualification or
+qualify later metadata-derivation changes.

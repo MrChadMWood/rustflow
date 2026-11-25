@@ -84,5 +84,4 @@ Retention alone is a prerequisite, **not completion**. The separately gated
 original evidence and publishes same-attempt completion after controller loss
 without Python, budget resets or overriding producer ownership. Execution
 recovery still refuses an unreleased admission. Prior UNKNOWN
-histories cannot retroactively obtain proposals. Root `todo.md` owns live source,
-test/review/evidence accounting and remaining task obligations.
+histories cannot retroactively obtain proposals.

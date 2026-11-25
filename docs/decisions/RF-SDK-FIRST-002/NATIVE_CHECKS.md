@@ -45,7 +45,7 @@ not enable reuse. There are no freshness/time-validity
 predicates in this first local contract: a recent evaluation does not establish
 source freshness. Broader schema, SQL and cross-resource checks, contextual
 compatibility, source clock/completeness semantics and full LF-DX011 qualification
-remain required; root todo is the sole live status ledger.
+remain required. For live status, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).
 
 ## Opt-in exact output schema checking
 

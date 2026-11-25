@@ -3,8 +3,7 @@
 Two hourly producers can feed an ordinary day-total task in one finite workflow.
 Python and prepared YAML share the native planner, scheduler and writer. This
 development path proves declared pair-authorized consumption, not whole-window
-completeness, checks, publication or LF-DX008 qualification. Root `todo.md` records
-the current evidence and open gates.
+completeness, checks, publication or LF-DX008 qualification.
 
 ## Declare each named mapping
 

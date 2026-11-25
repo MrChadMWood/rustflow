@@ -2,8 +2,8 @@
 
 This prerequisite's accepted source/product scope precedes the later
 [native-owned output slot](candidate-output-slot.md). Its retained boundary
-observations describe that earlier cut; root todo and the latest source-bound
-packet identify current transfer capability. Full-scale commit remains open.
+observations describe that earlier cut and do not establish full-scale commit
+qualification.
 
 The existing native builder supplies a versioned `authoring_budget` in its BUILD
 grant, derived from the selected profile's `graph_nodes` and `graph_edges` limits.

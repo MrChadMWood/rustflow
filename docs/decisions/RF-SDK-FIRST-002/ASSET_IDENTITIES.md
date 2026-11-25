@@ -2,7 +2,7 @@
 
 Owner G2 continuation authorizes this retained native-semantic work under
 RF-SDK-FIRST-002. This is a candidate implementation contract, not qualification
-or release approval. Root todo remains the sole live progress ledger.
+or release approval. For live progress, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).
 
 ## Identity and authority
 

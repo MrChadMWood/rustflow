@@ -1,11 +1,10 @@
 # Workflow invocation budget — unshipped execution candidate
 
-Status lives in root `todo.md`. This implements durable initial intent and
+This implements durable initial intent and
 separately capability-fenced execution. A version-two opt-in adds bounded
 quiescent recovery. Ordinary and mapped recovery have bounded integrated
-development evidence; see root `todo.md` for the controlling source cut.
-**Admitted-work reconciliation, task continuation, general cancellation and
-platform qualification remain incomplete**.
+development evidence. **That evidence does not qualify admitted-work reconciliation,
+task continuation, general cancellation or supported platforms.**
 
 An explicit `run_workflow.arguments.invocation_policy` is a closed object:
 

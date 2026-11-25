@@ -85,5 +85,4 @@ passive inspection and completed-workflow new-owner reopen. A separate gated
 controller loss after closed child outcomes; it does not resume execution.
 CONTROL-only success/failure/empty joins are separately gated as above. This is
 not shipped scheduler activation, concurrency/scale qualification, nesting,
-general branch/join or durable setup/cleanup completion. Root
-`todo.md` retains the actual remaining LF-DX009 obligations and source cuts.
+general branch/join or durable setup/cleanup completion.

@@ -49,6 +49,6 @@ Current window stores require `partition-window-inputs:1` alongside unchanged
 matched historical reader; crossed access refuses without migration or mutation.
 No store relabeling, resealing or implicit migration is supported.
 
-See root `todo.md` for the current evidence cut and remaining capacity,
-predecessor-state and task-exit obligations. Preserve failed campaigns and exact
-historical readers; a focused test PASS is not activation acceptance.
+Capacity, predecessor-state and task-exit obligations are separate. Preserve
+failed campaigns and exact historical readers; a focused test PASS is not
+activation acceptance.

@@ -63,5 +63,4 @@ Native UNKNOWN evidence is useful diagnosis, not complete admitted recovery or
 restart-safe cleanup acceptance. Running/uncertain process and remote-effect
 reconciliation, generated membership, incomplete SOURCE, retries/backoff,
 continuations, broader dynamic operators/triggers, supported platforms and task
-exit qualification remain required. Root `todo.md` records actual source cuts,
-controls, review and failures; no capability is shipped by these development tests.
+exit qualification remain required. No capability is shipped by these development tests.

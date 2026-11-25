@@ -35,5 +35,4 @@ There is no automatic migration, relabeling, resealing or new background service
 This is in-flight development, not activation acceptance or task qualification.
 Whole-operation budgets remain unchanged; support/capacity is only as broad as the
 recorded full-path witnesses. Synthetic footer oracles are not a claim that every
-ordinary timezone file, horizon or composed history fits a profile. See root
-`todo.md` for source cuts, failed evidence, review and remaining obligations.
+ordinary timezone file, horizon or composed history fits a profile.

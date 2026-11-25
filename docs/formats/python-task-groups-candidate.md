@@ -88,10 +88,10 @@ an approved performance comparison or a promise that every graph fits that profi
 
 Task/group and finite list/tuple wiring are implemented; this contribution does
 not close the broader LF-T011 acceptance or independent review gates. Earlier
-claims that named/optional outputs and all list wiring were absent are historical;
-current source and root todo own those capabilities. Existing source-map capture remains bound, but this increment
+claims that named/optional outputs and all list wiring were absent are historical.
+Existing source-map capture remains bound, but this increment
 does not claim new task-specific diagnostic spans or full Q07/parity/component /
-supported-target/release completion. LF-T011 remains IN_PROGRESS.
+supported-target/release completion.
 
 The subsequent [call-provenance increment](python-call-provenance-candidate.md)
 adds precise successful-construction task maps and native coordinate validation;

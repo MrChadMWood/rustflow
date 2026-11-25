@@ -176,8 +176,8 @@ to its original version-2 tooling.
 ## Historical version-2 implementation notes — not live task status
 
 The following paragraphs retain their original version-2 evidence scope. Their
-in-progress wording described that earlier cut, **not current LF-DX002 status**:
-root `todo.md` now records LF-DX002 DONE and alone owns live task state. No older
+in-progress wording described that earlier cut, **not current LF-DX002 status**.
+The pre-retirement ledger subsequently recorded LF-DX002 DONE. No older
 PASS or manifest is rewritten by this clarification or by the Cargo-root repair.
 
 At that historical cut, LF-DX002 remained in progress pending integrated source-bound

@@ -66,7 +66,7 @@ producer, child execution and later metadata-publication roles separately.
 
 ## Verification boundary
 
-Root `todo.md` owns live status. Native synthetic-process transaction controls are
+Native synthetic-process transaction controls are
 distinct from physical SIGKILL/source-removal execution witnesses. Required local
 and affected integration, historical corruption/refusal, rollback/bounds and
 consequential review do not establish task/profile/platform/release qualification.

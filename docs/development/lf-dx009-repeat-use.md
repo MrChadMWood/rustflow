@@ -1,8 +1,7 @@
 # LF-DX009 — repeat-use repair contract
 
 This note owns the focused repair's acceptance and constraint references. It adds
-no task, status queue, general framework or release-scope reduction. Root
-`todo.md` owns current source, results, jobs and next action. The effective full
+no task, status queue, general framework or release-scope reduction. The effective full
 task comes from `python3 -B tools/project.py task LF-DX009 --tests`.
 
 This repair remains required but has no exclusive project priority. Its unresolved obligations block their actual dependent behaviors and exits; independent ready work follows WORKFLOW.md.
@@ -148,5 +147,4 @@ That profile's complete identity, the current SDK and native source are **not
 established as the lost V61 bindings**. The runner uses the existing injected
 generation-capability fixture, not a genuine public candidate initializer. Its
 results are controlled diagnostics only; they cannot qualify a held path, public
-enablement or exact original-profile repair. Live results and remaining recovery
-limitations belong solely in root todo.
+enablement or exact original-profile repair.

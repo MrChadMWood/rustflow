@@ -1,7 +1,6 @@
 # LF-DX009 — durable unstarted task cancellation
 
 Development implementation, not LF-DX009 exit or general cancellation support.
-Root `todo.md` is the live ledger.
 
 ## User journey and authority
 
@@ -183,9 +182,8 @@ equality, lost-response replay under another successor, unchanged original-owner
 cancellation replay without the new capability, and coherent fact/intent/request
 rewriting that tries to borrow a later segment for an earlier cancellation. The
 same genuine native rollback, inherited-work and exact/one-short byte controls
-also run under an acquired successor. See root `todo.md` for current integration
-and review status. Generated-child/template cancellation and stopping/reconciling
-admitted, running or remote work remain outside this primitive.
+also run under an acquired successor. Generated-child/template cancellation and
+stopping/reconciling admitted, running or remote work remain outside this primitive.
 
 ## Capacity and final development evidence
 

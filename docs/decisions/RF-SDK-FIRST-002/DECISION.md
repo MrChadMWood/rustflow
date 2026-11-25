@@ -2,7 +2,7 @@
 
 **Adopted:** Owner directive, 19 October 2026. Integrates the review kit's
 `templates/DECISION.md`. Implementation authority is not qualification.
-Root `todo.md` is the sole live status ledger.
+For live status, use the [development workflow's coordinator state route](../../development/WORKFLOW.md#start-or-recover). Independent checkouts use maintained static contracts without private state.
 
 ## Product premise and explicit supersession
 
@@ -77,7 +77,7 @@ obligations; an early local milestone does not silently close those exits.
 | SF-08 | Consequential seams consume validated domain types where practicable; serialize at wire/store boundaries. | LF-T013/014; stable wire goldens, explicit absence/null; incremental, no rewrite. |
 | SF-09 | Local assets, exact-version checks and inspection do not require a vendor catalogue. | LF-DX006/007/011/022/026; mixed journey, failed/wrong-version negatives. |
 | SF-10 | Reuse, partitions, repair and concurrency share the engine and measured public paths. | LF-DX008/010/027, LF-T007/014; differential outcomes and measured limits. |
-| SF-11 | All RF-A01–32 and R2-N01–03 retain dispositions and existing owners. | LF-DX002; root todo, effective joins and source-bound closure. |
+| SF-11 | All RF-A01–32 and R2-N01–03 retain dispositions and existing owners. | LF-DX002; coordinator state, effective joins and source-bound closure. |
 | SF-12 | Entry exposes premise and relevant scope before changes and after restart/compaction. | Root AGENTS and explicitly read scopes; brief premise-aware readback/review. |
 
 ## Change selection and review
@@ -93,7 +93,7 @@ failures, not-run and superseded claims distinct. Independent reviewers inspect
 actual code/evidence and challenge product value and simpler alternatives.
 Self-review is not independent approval.
 
-One coordinator owns shared files/root todo. Preserve mixed index, historical
+One coordinator owns shared files and workspace state. Preserve mixed index, historical
 readers/worktrees, failed evidence and baseline. Do not change pins, move sole
 source under target/, incur charges, publish or push without authority. No new
 memory service, evidence engine, daemon or scheduler is needed.

@@ -1,7 +1,7 @@
 # LF-DX008 — proposed whole-window input contract
 
 Reviewed design for closed-admission implementation, not qualification or activation.
-Root `todo.md` owns status. The mapped-DATA increment remains accepted only at its
+The mapped-DATA increment's acceptance is scoped to its
 recorded v2 cut; this proposal does not change that cut or its invocation3 decision.
 
 ## User journey and simpler alternative

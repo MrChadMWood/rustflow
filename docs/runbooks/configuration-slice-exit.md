@@ -4,7 +4,8 @@ This is a historical recipe. On the maintained checkout `--task-exit` returns
 4/BLOCKED; the commands below describe the recorded source cut with its exact
 prepared inputs. Current configuration progress is not a slice exit.
 
-Read AGENTS.md, live todo.md, exact LF-T009 contract/joins and its task-exit audit.
+For that cut, read its AGENTS.md, then-current `todo.md`, exact LF-T009
+contract/joins and task-exit audit.
 Use the prepared Python and existing offline registry; acquire nothing implicitly.
 
 The implemented read-only readiness command is:

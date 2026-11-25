@@ -84,7 +84,7 @@ standalone lf/1 transport remain separate. Older semantic cuts are unsupported,
 not migrated. Preserve old stores and use their matched readers. This is an
 in-flight candidate: native exact-version checks/acceptance, public asset
 authoring, partition execution/mapping, reuse/repair and clean independent task
-qualification retain their existing owners in root todo.
+qualification retain their existing owners.
 
 Revision 2 requires complete response/page admission (including wrappers) and
 one operation-scoped cooperative work/deadline bound through nested SQL proofs.

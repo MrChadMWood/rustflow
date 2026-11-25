@@ -26,7 +26,6 @@ baseline predicate; `one_done` remains outside that baseline parser. Native
 execution now admits the prior five rules plus only these two selected rules.
 There is no new evaluator, scheduler, writer or observation receiver.
 
-Root `todo.md` records source-bound results and remaining task obligations.
 Genuine early execution requires live-sibling handshake evidence, not execution
 after every parent completes. Test-owned two-worker envelopes are not default
 profile capacity qualification; prior resource/deadline failures remain visible.

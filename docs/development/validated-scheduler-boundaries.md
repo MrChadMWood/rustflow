@@ -2,7 +2,7 @@
 
 This inventories decisions and their actual consumers, not occurrences of Value.
 Wire/storage JSON remains appropriate at boundaries. A shape check alone is not
-automatically a typed transition. Root todo is the sole live disposition ledger.
+automatically a typed transition.
 
 ## Already admitted domain/capability seams
 

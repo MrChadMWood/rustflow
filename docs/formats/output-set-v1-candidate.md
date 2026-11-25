@@ -274,7 +274,7 @@ report, then rejects the combined set after all three blobs are installed and
 the worker is QUIESCENT, without any accepted prefix or reservation release.
 Independent inspection identified the last two gaps; both were reproduced red
 before implementation and now pass. Whole task/profile qualification and
-source-bound evidence remain separate obligations in `todo.md`. The passing
+source-bound evidence remain separate obligations. The passing
 `output-sets-multi-file-integrated` packet covers the initial eight file controls;
 the corrected ordering fixture and three added controls have a separate targeted
 successor rather than extending that receipt retrospectively.

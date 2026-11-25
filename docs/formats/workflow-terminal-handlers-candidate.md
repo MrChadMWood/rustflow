@@ -1,6 +1,6 @@
 # Native terminal handlers — unshipped execution contract
 
-Root `todo.md` owns status. This candidate does not activate the full common
+This candidate does not activate the full common
 trigger library, branch skips, general operators or LF-DX009 exit qualification.
 
 ## Ordinary handler bodies, native eligibility
@@ -94,8 +94,8 @@ candidate does not silently acquire a segment, reset deadlines or retry a task.
 Completed outcome inspection/replay does not re-execute handlers.
 
 Focused ordinary-worker tests and synthetic-process native proof/corruption tests
-have different meanings. Root todo records actual cuts and results; neither this
-document nor a focused PASS is task/profile/platform/release qualification. Full
+have different meanings. Neither this document nor a focused PASS is
+task/profile/platform/release qualification. Full
 common triggers, native branch choice/skip evidence, bounded/nested groups,
 operators and collection-consuming asset provenance remain separate required
 LF-DX009 work.

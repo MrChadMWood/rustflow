@@ -14,8 +14,7 @@ scheduler, timezone service or host timezone-database lookup.
 validated TZif v2/v3 bytes. The portable legacy `PinnedCalendar::from_tzif` still
 refuses every nonempty footer with `UNSUPPORTED_CALENDAR_FUTURE_RULES`. Native
 `partition-time:2` callers now explicitly select `compile_with_future_rules`;
-time1 stores retain their matched readers. Root `todo.md` is the sole
-live task-status ledger.
+time1 stores retain their matched readers.
 
 ## Portable meaning
 

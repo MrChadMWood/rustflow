@@ -2,7 +2,7 @@
 
 This implementation contract versions a storage representation correction; it is
 not owner approval, increment acceptance, task exit or release qualification.
-Root `todo.md` remains the live progress authority.
+For live progress, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).
 
 The measured six-state predecessor workflow cannot begin at the unchanged 65,536
 transaction-byte cap: its 28,083-byte intended body is written to fact, receipt and

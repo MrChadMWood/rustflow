@@ -5,8 +5,8 @@ and `record_artifact_progress.py` return `4/BLOCKED`. Run the procedure below
 only at the original recorded source cut with its matching inputs.
 
 The implemented candidate is one opaque argv file result, not the complete
-workflow/check/publication/reuse lifecycle. Root `todo.md` remains the live status
-authority. Read `qualification/reviews/LF-T007/task-exit-audit.md` and the exact
+workflow/check/publication/reuse lifecycle. At that cut, root `todo.md` was the
+status authority. Read `qualification/reviews/LF-T007/task-exit-audit.md` and the exact
 LF-T007 contract before deciding that its bounded exit is met.
 
 ## Read-only readiness

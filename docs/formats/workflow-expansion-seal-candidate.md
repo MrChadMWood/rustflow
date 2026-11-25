@@ -1,7 +1,7 @@
 # Workspace workflow expansion seal contract
 
-**Durable writer/reader implemented; child/family execution is separately gated.** Root `todo.md`
-is the live ledger. Existing standalone lf/1 `expansion` records retain their old meanings.
+**Durable writer/reader implemented; child/family execution is separately gated.**
+Existing standalone lf/1 `expansion` records retain their old meanings.
 Their `validated` boolean cannot replace this complete binding.
 
 `flow_model::expansion_seal::WorkflowExpansionContract` validates a closed,
@@ -108,6 +108,6 @@ eight Store doc PASS,53 affected public PASS, Clippy/format PASS;16 existing ign
 Product SHA `f28218e9a469cee1f4b04e718f0a9e25cce157726ece6561c5c1cfaa534442a6`.
 The v1 complete PASS remains pre-shared-reference-fix evidence.
 
-The packet above predates durable publication. Current development controls and
-review are recorded in root `todo.md`; they do not establish resource/effect
+The packet above predates durable publication. Development controls and
+review do not establish resource/effect
 lifecycle enforcement, runnable children, clean task qualification or support.

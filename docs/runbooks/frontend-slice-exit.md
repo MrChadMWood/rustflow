@@ -50,4 +50,5 @@ that an operator or reviewer is genuine or a sophisticated fabricated history is
 authentic. Independent critical review remains LF-T041/release work. The bounded
 candidate task receipt is not whole Q08/Q09, normalized Definition/component/parity /
 expansion, supported-platform/profile, performance/license/distribution or release
-approval. Review actual source-bound results before changing the sole live todo.md.
+approval. At the recorded cut, actual source-bound results had to be reviewed
+before updating the then-current `todo.md`.

@@ -1,15 +1,14 @@
 # Finite predecessor-state proof — native boundary and retained history
 
-LF-DX008 is **DONE** at its recorded E2 prepared-Linux/local-SQLite reference
-scope ([receipt](../../qualification/tasks/LF-DX008/e5817198e1dd/prepared-linux-sparse-partitions/receipt.json)).
+The recorded LF-DX008 exit was **DONE** at the E2 prepared-Linux/local-SQLite
+reference scope ([receipt](../../qualification/tasks/LF-DX008/e5817198e1dd/prepared-linux-sparse-partitions/receipt.json)).
 Later closed-admission/pending-exit subsections retain historical development
 cuts, not current gates. Candidate/default, performance, late-worker coverage and
-release limitations remain explicit; root `todo.md` is authoritative.
+release limitations remain explicit.
 
-Root `todo.md` is the sole live progress authority. The native boundary is
-implemented: ordinary finite Python/YAML tasks and mapped DATA carry execution;
-the optional group assertion independently authenticates the complete pinned
-civil predecessor relation at the original invocation cut. No second scheduler,
+The native boundary is implemented: ordinary finite Python/YAML tasks and
+mapped DATA carry execution. The optional group assertion independently authenticates
+the complete pinned civil predecessor relation at the original invocation cut. No second scheduler,
 implicit seed lookup or Cartesian expansion is introduced.
 
 The explicit task candidates are
@@ -38,8 +37,8 @@ and [actual review](../../qualification/reviews/LF-DX008/actual-contract-exit-re
 The aggregate explicitly retains nonPASS helper campaigns and joins their
 resolved verification-input/fixture/environment failures. It does not approve
 defaults, support, performance, release, full freshness or campaign recovery.
-Root `todo.md` remains the live task authority. The detailed progression below is
-historical evidence, **not current admission status or extra exit gates**.
+The detailed progression below is historical evidence, **not current admission
+status or extra exit gates**. Its ledger references describe the record at those cuts.
 
 <details>
 <summary>Historical implementation cuts and capacity blockers, preserved verbatim</summary>

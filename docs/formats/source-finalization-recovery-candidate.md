@@ -43,5 +43,5 @@ external-effect, check, acceptance and candidate-publication meanings do not cha
 
 The shipped manifest remains unchanged. Focused controls are development evidence,
 not activation, full recovery, LF-DX009 completion, profile/platform qualification
-or release approval. Root `todo.md` records actual source cuts, failures, review
-and remaining work, including running/remote/earlier-loss SOURCE recovery.
+or release approval. Running, remote and earlier-loss SOURCE recovery are outside
+the scope of these controls.

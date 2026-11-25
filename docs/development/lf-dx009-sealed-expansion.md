@@ -1,7 +1,7 @@
 # LF-DX009 — finite expansion and sealing
 
-Root `todo.md` is the live ledger. Gated sequential leaf execution is in flight;
-public dynamic authoring and complete expansion-family lifecycle are not active.
+Gated sequential leaf execution does not authorize public dynamic authoring or
+activation of the complete expansion-family lifecycle.
 
 ## Current boundary
 
@@ -58,8 +58,8 @@ under the existing native frontier, rather than an example manually enumerating
 every child. This initial sequential join is not shipped activation or concurrency
 support. Full operators/nesting, branch/join and durable setup/cleanup retain
 the actual LF-DX009 contract. Existing all_success-only public admission is not
-expanded by a seal or prepared handle. Root todo records current source evidence;
-the earlier sections below remain historical development increments.
+expanded by a seal or prepared handle. The earlier sections below describe
+historical development increments.
 
 ## Journey and boundary
 

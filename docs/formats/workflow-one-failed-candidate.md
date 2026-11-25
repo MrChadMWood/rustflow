@@ -31,7 +31,6 @@ The baseline `ControlRule::TryFrom` grammar is unchanged. Only `all_success`,
 CommonV2 predicates remain inactive. No new scheduler, writer, observation
 receiver, implicit remote cancellation or dependent-generation seal is added.
 
-Root `todo.md` records actual verification. In particular, proving execution
-after all parents finish does not prove early execution: a real-worker witness
-must observe the report before the gated sibling completes. Scoped semantic
+Proving execution after all parents finish does not prove early execution: a
+real-worker witness must observe the report before the gated sibling completes. Scoped semantic
 results do not fix prior capacity/deadline failures or qualify LF-DX009/release.

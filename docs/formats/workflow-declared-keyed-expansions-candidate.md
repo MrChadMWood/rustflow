@@ -1,7 +1,7 @@
 # Definition-declared keyed expansion — unshipped development contract
 
-Root `todo.md` owns live progress and evidence. This contract does not ship a
-capability, migrate a workspace, qualify LF-DX009 or approve a release. Do not
+This contract does not ship a capability, migrate a workspace, qualify LF-DX009
+or approve a release. Do not
 enable it by editing an existing workspace's semantic manifest.
 
 ## Ordinary authoring, one native engine

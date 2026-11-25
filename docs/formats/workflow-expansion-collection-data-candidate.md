@@ -1,7 +1,6 @@
 # Ordered family collection DATA — unshipped development contract
 
-Root `todo.md` owns live implementation and verification status. This development
-contract is not task qualification, a shipped capability or public dynamic-CLI
+This development contract is not task qualification, a shipped capability or public dynamic-CLI
 activation.
 
 ## Complete behavior and simplest computation
@@ -41,7 +40,7 @@ Every invocation still obeys its selected profile's
 resource, document, work and lifetime limits. A diagnostic passing with a larger
 existing work allowance is not an efficiency improvement or a universal
 supported-capacity promise; original smaller-envelope refusals remain evidence
-at their own source/profile cuts. Root `todo.md` records current results.
+at their own source/profile cuts.
 
 ## Explicit declarations, not scalar coercion
 
@@ -109,9 +108,9 @@ route executes workers, accepts a candidate, runs checks or publishes an asset.
 Collection-asset writer/reader syntax is being joined in the isolated successor.
 The ordinary collection-DATA capability alone grants no collection-asset support;
 the separate required `asset-materialization-collection-consumption: 1` capability
-depends on collection DATA. Default initialization is unchanged. Root `todo.md`
-records whether the coherent native/worker/compatibility boundary is enabled and
-verified; syntax and an internal projection are not feature qualification.
+depends on collection DATA. Default initialization is unchanged by this contract.
+Syntax and an internal projection do not establish enablement or qualification of
+the coherent native/worker/compatibility boundary.
 
 ## Reference, evidence cut and compact provenance
 

@@ -2,9 +2,9 @@
 
 The accepted transfer-only cutb3e98bdd… predates the later
 [construction-members contract](../decisions/RF-SDK-FIRST-002/CONSTRUCTION_MEMBERS.md).
-Its recorded store refusals retain that source scope. The current commit
-representation and capacity evidence are identified by root todo and successor
-packets; transfer success alone remains distinct from full-scale qualification.
+Its recorded store refusals retain that source scope. Use source-bound successor
+evidence for the commit representation and capacity; transfer success alone
+remains distinct from full-scale qualification.
 
 Ordinary public Python construction produces a complete Definition and source map
 before task execution. The existing control frame cannot carry larger candidates.

@@ -98,4 +98,4 @@ UNKNOWN cannot acquire a proposal retroactively. Missing bytes, running/remote
 reconciliation, further execution after metadata ownership, retries,
 continuations, SOURCE and remaining LF-DX009 operators/cleanup stay required.
 This scalar development slice is not task exit, platform qualification, shipped
-activation or release approval. Root `todo.md` owns actual evidence and review.
+activation or release approval.

@@ -6,9 +6,8 @@ Pending qualification/review statements below apply to their dated source cuts,
 not the current ledger. Original failures and profile/performance/support/release
 limitations remain unchanged.
 
-Development diagnosis, not acceptance. Live status and one next action remain in
-root `todo.md`. The pre-convergence ledger snapshot of 2026-10-27 is retained as
-private provenance; it is not required to use this account.
+Development diagnosis, not acceptance. The pre-convergence ledger snapshot of
+2026-10-27 is retained as private provenance; it is not required to use this account.
 
 ## Controlling workload and source
 
@@ -2866,8 +2865,8 @@ values based on these public-call CPU samples.
 ### LF-DX008 exit focus: envelope recommendation and failure disposition
 
 The owner refocused this work on the actual LF-DX008 exit, not exhaustive engine
-accounting. The bounded live obligation list is in root todo. The 2026-10-28
-pre-exit-focus handoff is retained verbatim as private provenance (SHA-256
+accounting. The bounded obligation list at that cut was in the then-current
+ledger. The 2026-10-28 pre-exit-focus handoff is retained verbatim as private provenance (SHA-256
 `c04ffd169d68ad87c70471957e171746ad4213b7dd9fd26153145ae3368124e8`), not as a
 dependency of this account.
 

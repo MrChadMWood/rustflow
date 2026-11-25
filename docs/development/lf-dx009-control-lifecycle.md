@@ -1,6 +1,6 @@
 # Native control, sealed expansion and lifecycle — LF-DX009
 
-Root `todo.md` is the live ledger. This task is in progress, not qualified.
+This engineering note is not task qualification.
 
 The owner's 29 October clarification defers only a particular proposed
 same-invocation handoff mechanism, not required LF-DX009 incomplete-work recovery

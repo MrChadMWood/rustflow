@@ -32,7 +32,6 @@ and this selected join, not arbitrary CommonV2 predicates. The later independent
 neither capability implies the other. Native dependent generations, pair fan-out,
 runtime-discovered groups and family reuse remain separate adopted work.
 
-Root `todo.md` records the actual source-bound verification and unresolved
-capacity/deadline limits. Focused predicate, worker or SDK parity results are
-not whole-task, profile or release qualification. Installed-source parity does
+Focused predicate, worker or SDK parity results do not resolve capacity/deadline
+limits and are not whole-task, profile or release qualification. Installed-source parity does
 not claim installed-wheel or redistribution qualification.
