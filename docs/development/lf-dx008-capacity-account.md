@@ -451,8 +451,11 @@ registered-target journey image on the original prepared-Python profile. The
 manifest pins the copied inputs. The image retains synthetic absolute paths;
 these Store controls do not need the recorded interpreter or project. V2 uses
 the newer native capability set and is not an older-reader fixture. The original
-SOURCE meter, including both SQLite sidecars, remains in private custody and
-Git history; the other meter families, including terminal v3, are unchanged.
+SOURCE meter and the four earlier mapped SOURCE meters remain in private
+custody and Git history, including both SQLite sidecars for each. The mapped
+fixture preparer's CLI generates only completeness meters; the staged
+registered-target SOURCE recipe still uses its packaging helper. The retained
+completeness meters and terminal v3 are unchanged.
 
 The original v2 terminal campaign established these controls in
 `workflow_terminal_verification_tests.rs`; the v3 controls derive their exact

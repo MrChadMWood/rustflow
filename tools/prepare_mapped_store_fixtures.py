@@ -1,4 +1,4 @@
-"""Create fresh invocation:3 native meter fixtures; never relabel older stores."""
+"""Create fresh invocation:3 completeness meters; never relabel older stores."""
 
 import hashlib
 import argparse
@@ -90,7 +90,11 @@ def write_manifest(
         stream.write("\n")
 
 
-def prepare_source(prefix="partition-invocation-three"):
+def prepare_source(prefix):
+    # The private registered-target SOURCE v2 recipe calls this helper in
+    # isolated staging. Do not recreate the retired historical SOURCE meters.
+    if prefix != "workflow-members-one":
+        raise ValueError("Only the staged registered-target SOURCE recipe is supported")
     import test_registered_targets as source_fixture
 
     source_fixture.RegisteredTargets.setUpClass()
@@ -198,18 +202,13 @@ def prepare_coverage(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--only", choices=("source", "completeness"))
+    parser.add_argument("--only", choices=("completeness",))
     parser.add_argument("--window-inputs", action="store_true")
     parser.add_argument("--future-rules", action="store_true")
     parser.add_argument("--predecessor-inputs", action="store_true")
     parser.add_argument("--workflow-construction", action="store_true")
     parser.add_argument("--dx008-envelope", action="store_true")
     options = parser.parse_args()
-    if options.dx008_envelope and options.only != "completeness":
-        parser.error(
-            "--dx008-envelope requires --only completeness; historical fixtures stay unchanged"
-        )
-    selected = [options.only] if options.only else ["source", "completeness"]
     prefix = (
         "workflow-members-one-dx008"
         if options.dx008_envelope
@@ -223,15 +222,11 @@ if __name__ == "__main__":
         if options.window_inputs or options.future_rules
         else "partition-invocation-three"
     )
-    for name in selected:
-        if (ROOT / "tests/fixtures/store" / f"{prefix}-{name}-meter").exists():
-            raise FileExistsError(name)
-    if "source" in selected:
-        prepare_source(prefix)
-    if "completeness" in selected:
-        prepare_coverage(
-            prefix,
-            "profiles/candidates/prepared-python-linux-dx008.json"
-            if options.dx008_envelope
-            else "profiles/candidates/prepared-python-linux.json",
-        )
+    if (ROOT / "tests/fixtures/store" / f"{prefix}-completeness-meter").exists():
+        raise FileExistsError("completeness")
+    prepare_coverage(
+        prefix,
+        "profiles/candidates/prepared-python-linux-dx008.json"
+        if options.dx008_envelope
+        else "profiles/candidates/prepared-python-linux.json",
+    )
