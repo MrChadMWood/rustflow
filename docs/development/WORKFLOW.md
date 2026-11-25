@@ -37,11 +37,25 @@ activate a held capability. Local integration does not imply publication.
 
 ## Verify and retain results
 
+Before integrating each increment, check whether it changes documented behavior,
+public interfaces, architecture, operating procedures, engineering conventions,
+or authoritative requirements. Update the owning documentation and any affected
+ADRs in the same integration. Prefer correcting existing authoritative pages
+over adding new ones. If no meaningful documented behavior or contract changes,
+no documentation edit is needed. Review this alongside the change, not through a
+separate report or checklist submission.
+
 Use focused behavior checks while editing, affected integration when combining
 changes, and full relevant qualification at actual exits. Negative tests must
 reach the intended gate. Test current behavior with the current executable;
 request historical compatibility executables separately. Do not substitute a
 raised diagnostic limit or an earlier PASS for the original-profile result.
+
+Use the existing [strict public docs build](public-docs.md#build-and-preview)
+for affected public pages, and `python3 -B tools/project.py check-contracts`
+when changing the maintained task or acceptance catalogs. Verify changed examples
+and procedures at their stated scope with the applicable checks; a rendered page
+or structural check cannot establish that its behavior claims are true.
 
 Record source, selected build, fixtures and profile, exact command, outcome and
 limitations together. Keep useful failures and independent oracles. Keep

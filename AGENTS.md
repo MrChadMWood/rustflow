@@ -20,5 +20,7 @@ ownership, pre-growth admission, wire meanings, and compatibility guarantees.
 | Python, SDK, worker, frontend | [Python](docs/development/scopes/python.md) |
 | Tests, tooling, and verification | [Verification](docs/development/scopes/verification.md) |
 
+Before integrating, follow the workflow's [documentation and verification checks](docs/development/WORKFLOW.md#verify-and-retain-results).
+
 Do not discard user work, weaken a retained guarantee, or infer activation from
 review. Local integration does not authorize remote publication or charges.

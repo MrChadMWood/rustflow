@@ -36,6 +36,9 @@ command.
 
 ## Before integrating changes
 
+Follow the workflow's [documentation synchronization rule](docs/development/WORKFLOW.md#verify-and-retain-results)
+in the same change as the implementation.
+
 Run these checks on the intended committed source, with locked dependencies
 provisioned separately. For an offline run, append `--offline` to Cargo's
 build, test and Clippy commands.
