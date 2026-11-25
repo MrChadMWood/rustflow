@@ -16,6 +16,10 @@ readers rather than substituting another build or claiming a skipped check.
 contract and its acceptance cases. A coordinator can supply an exact external
 workspace-state path for ongoing work. An independent checkout does not need it.
 
+`python3 -B tools/project.py check-contracts` checks the current task and
+acceptance catalogs without an archived design package. The check is structural,
+not product qualification.
+
 Run an exact current Python test with `python3 -B tools/project.py test-tools
 --case module.Class.test_method`. Use `--compatibility --list` to list the
 separate compatibility selection. Supply the exact reader artifacts described

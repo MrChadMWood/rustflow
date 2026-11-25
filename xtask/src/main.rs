@@ -1,7 +1,7 @@
 //! Development entry points are separate from the product's command authority.
 #![forbid(unsafe_code)]
 
-mod baseline;
+mod contracts;
 mod evidence;
 mod evidence_applicability;
 mod evidence_claims;
@@ -27,7 +27,7 @@ use std::{env, path::PathBuf, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(command) = args.next() else {
-        eprintln!("usage: xtask baseline [--root PATH] [--python EXECUTABLE]");
+        eprintln!("usage: xtask <contracts|evidence|performance|performance-fixture> [options]");
         return ExitCode::from(2);
     };
     if command == "evidence" {
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
     if command == "performance-fixture" {
         return performance_fixture::entry(args.collect());
     }
-    if command != "baseline" {
+    if command != "contracts" {
         eprintln!("unsupported xtask command: {}", command.to_string_lossy());
         return ExitCode::from(2);
     }
@@ -75,10 +75,10 @@ fn main() -> ExitCode {
             }
         }
     }
-    match baseline::verify(&project, &root, &python) {
+    match contracts::verify(&project, &root, &python) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("baseline gate could not execute: {error}");
+            eprintln!("contract check could not execute: {error}");
             ExitCode::from(2)
         }
     }
