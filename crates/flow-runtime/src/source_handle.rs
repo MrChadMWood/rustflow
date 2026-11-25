@@ -146,7 +146,7 @@ mod tests {
     use flow_model::prepared_project;
 
     const SOURCE: &str = include_str!(
-        "../../../tests/fixtures/store/native-cycle-diagnostic-v1/source-9e847d48e5df3b7c0369fd7d3d9edcf0825d6ae5455f3005607e5e324df2a039.utf8"
+        "../../../tests/fixtures/store/native-cycle-diagnostic-v2/source-10c59eedc65ba9db227affc0e4d2eaa93709168ecf59e0d3f6df1df4c8dc7c53.utf8"
     );
 
     #[cfg(target_os = "linux")]
