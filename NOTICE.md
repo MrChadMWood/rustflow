@@ -1,7 +1,20 @@
 # Source and licensing notice
 
-The supplied design records MPL-2.0 as the intended license direction for original product source, while explicitly retaining source-ownership, third-party, namespace and distribution-clearance gates. This workspace preserves that position. It does not invent a license grant for the included historical/source materials or clear a future distributable.
+Original RustFlow code in this repository is licensed under the GNU Affero General
+Public License, version 3 or (at your option) any later version. The SPDX
+expression is `AGPL-3.0-or-later`. See [LICENSE](LICENSE). The software is provided
+without warranty, as described in that license.
 
-All original input artifacts are retained under `docs/baseline/inputs/`; their recorded identities and provenance remain in the baseline. The packaging additions are agent instructions, a live progress ledger, navigation, ordinary repository configuration and document-checking utilities. They do not vendor product dependencies or import a third-party runtime.
+Third-party material retains its own license and attribution. The vendored and
+modified Saphyr parser is offered under MIT or Apache-2.0. Its
+[license notice](third_party/saphyr-parser/LICENSE) identifies the accompanying
+license texts for both upstream authors. See the
+[modification notice](third_party/SAPHYR_MODIFICATION_NOTICE.md),
+[patch](third_party/saphyr-parser-range.patch), and
+[provenance](third_party/saphyr-parser.provenance.json).
 
-LF-T002 and LF-T045 must establish the actual authorized source/dependency inventory and correct LICENSE/NOTICE/SBOM for a release. Do not interpret a cited URL, this notice, or a checksum as incorporation/distribution permission.
+The original-code grant does not relicense historical inputs or dependencies.
+The release process must still check source ownership, namespace and
+redistribution clearance and include the correct dependency inventory, licenses,
+notices and SBOM for each distributed artifact. This notice does not record a
+completed release check.
