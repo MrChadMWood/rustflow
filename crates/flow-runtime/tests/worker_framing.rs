@@ -3,17 +3,15 @@
 
 use flow_model::{Limits, worker};
 use flow_runtime::{python_builder, python_worker};
-use serde_json::Value;
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 const PROBE: &str = include_str!("support/worker_framing.py");
 
 fn check(source: &str, case: &str, expected_message: &str) {
-    let location: Value = serde_json::from_str(include_str!(
-        "../../../contracts/python-bootstrap-location.json"
-    ))
-    .unwrap();
-    let output = Command::new(location["executable"].as_str().unwrap())
+    let input =
+        std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").expect("supply the fixed interpreter");
+    let (path, _) = python_worker::fixed_probe_interpreter(Path::new(&input)).unwrap();
+    let output = Command::new(path)
         .args([
             "-I",
             "-S",

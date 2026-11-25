@@ -2,8 +2,16 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
+
+
+def forward_fixed_test_input(env):
+    # Test harnesses validate the explicit input against the current pin.
+    name = 'RUSTFLOW_TEST_FIXED_PYTHON'
+    if name in os.environ:
+        env[name] = os.environ[name]
 
 
 def git_bytes(root, *args):

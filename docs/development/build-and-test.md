@@ -87,7 +87,11 @@ release claim. The prepared inventory is an explicit, separately hashed input.
 Native integration checks need the prepared test interpreter and dependencies
 (including `jsonschema` where used), locked Cargo inputs, and each test's named
 profile and fixtures. Some fixtures use `.venv-dev/bin/python` and `.cargo-home`
-relative to the checkout. For harness imports of the SDK, set
+relative to the checkout. The physical SDK handle and builder SDK ordering
+cases also require `RUSTFLOW_TEST_FIXED_PYTHON` set to the absolute path of
+the provisioned fixed interpreter (or an alias); the harness checks the
+fixed path and image pins. This is separate from the interpreter used to run
+the test selector. For harness imports of the SDK, set
 `PYTHONPATH="$PWD/python"`. Use separate scratch output for parallel builds and
 fixtures. Missing inputs, errors, and skips are not passes.
 

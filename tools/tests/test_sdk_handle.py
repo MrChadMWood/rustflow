@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 class SdkHandle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from prepare_python_location import fixed_test_interpreter
+        cls.interpreter = fixed_test_interpreter()['executable']
         cls.observations = []
         if os.environ.get('RUSTFLOW_SDK_SENDER'):
             cls.sender = Path(os.environ['RUSTFLOW_SDK_SENDER']).resolve(strict=True)
@@ -27,7 +29,6 @@ class SdkHandle(unittest.TestCase):
             if result.returncode: raise AssertionError(result.stderr)
             cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
         cls.receiver = (ROOT/'python/rustflow_worker/sdk_handle.py').read_text()
-        cls.interpreter = json.loads((ROOT/'contracts/python-bootstrap-location.json').read_text())['executable']
 
     @classmethod
     def tearDownClass(cls):
@@ -65,7 +66,7 @@ print(json.dumps(result,sort_keys=True))
         self.addCleanup(child.close)
         worker = self.child(child, "verified=receive_sdk_handle(connection,description)\nwith load_sdk_handle(verified).install('builder'):\n" +
                             '\n'.join('    ' + line for line in probe.splitlines()))
-        sender = subprocess.run([str(self.sender)], stdin=parent, capture_output=True, timeout=10,
+        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
         output, error = worker.communicate(timeout=10)
         self.assertEqual(sender.returncode, 0, sender.stderr)
@@ -143,7 +144,7 @@ with load_sdk_handle(verified).install('builder'):
         self.addCleanup(parent.close)
         self.addCleanup(child.close)
         worker = self.child(child, body)
-        sender = subprocess.run([str(self.sender)], stdin=parent, capture_output=True, timeout=10,
+        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
         output, error = worker.communicate(timeout=60)
         (self.root/'prepared-native.log').write_bytes(output+error)
@@ -196,7 +197,7 @@ with load_sdk_handle(verified).install('builder') as sdk:
         'own_high_water_rss_kib_before':rss_before,'own_high_water_rss_kib_after':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}))
 assert not any(name=='flow_sdk' or name.startswith('flow_sdk.') for name in __import__('sys').modules)
 ''')
-        sender = subprocess.run([str(self.sender)],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.assertEqual(sender.returncode,0,sender.stderr)
         output,error = worker.communicate(timeout=10)
         self.assertEqual(worker.returncode,0,error.decode())
@@ -288,7 +289,7 @@ else:
     print(json.dumps(dict(mode=MODE,positive=True)))
 '''.replace('SOURCE',repr(source)).replace('MODE',repr(mode))
             worker = self.child(child,body)
-            sender = subprocess.run([str(self.sender)],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
             self.assertEqual(sender.returncode,0,sender.stderr)
             output,error = worker.communicate(timeout=10)
             self.assertEqual(worker.returncode,0,error.decode())
@@ -340,7 +341,7 @@ except ValueError as error:
     print(json.dumps({"rejected_before_proposal":True,"diagnostic":str(error)}))
 '''.replace('EXPECTED', repr(expected_digest)).replace('DELIVERED', repr(delivered)).replace('ALTERED', repr(altered))
             worker = self.child(child, body)
-            sender = subprocess.run([str(self.sender)], stdin=parent, capture_output=True, timeout=10,
+            sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
                                     cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
             self.assertEqual(sender.returncode, 0, sender.stderr)
             output, error = worker.communicate(timeout=10)

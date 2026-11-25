@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import checked_review, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
+from record_support import checked_review, forward_fixed_test_input, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -138,6 +138,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='config-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),
             'CARGO_TARGET_DIR':str(temporary/'clean-build'),'CARGO_INCREMENTAL':'0','TMPDIR':str(temporary)}
+        forward_fixed_test_input(env)
         for index,command in enumerate(commands):
             # 739 existing developer cases measured 839.614s; eighteen real
             # secret-worker controls add about a minute. Outer batch bound only;

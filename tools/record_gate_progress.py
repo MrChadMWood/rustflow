@@ -18,7 +18,7 @@ import tempfile
 
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, read_native_packet, run_command, source_changed, source_names, tool_command
+from record_support import forward_fixed_test_input, git_identity, read_native_packet, run_command, source_changed, source_names, tool_command
 from record_slice import archive_binary, gate_packet_errors, prepare_target, GATE_PACKETS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +51,7 @@ def main():
         env = {'PATH':os.environ['PATH'], 'HOME':os.environ['HOME'],
                'CARGO_HOME':str(ROOT/'.cargo-home'), 'CARGO_TARGET_DIR':str(temporary/'clean-build'),
                'CARGO_INCREMENTAL':'0', 'TMPDIR':str(temporary)}
+        forward_fixed_test_input(env)
         commands = [
             [sys.executable,'-B','tools/dependencies.py','check','qualification/candidates/native-startup/workspace-inventory.json','--manifest','Cargo.toml','--policy','docs/dependencies/native-policy.json'],
             ['cargo','fmt','--all','--','--check'],
@@ -147,7 +148,7 @@ def main():
             'helper_contract_sha256':sha(ROOT/'contracts/namespace-helper.json'),
             'python_bootstrap_source_sha256':sha(ROOT/'python/rustflow_worker/bootstrap.py'),
             'interpreter_contract_sha256':sha(ROOT/'contracts/python-bootstrap-interpreter.json'),
-            'interpreter_location_sha256':sha(ROOT/'contracts/python-bootstrap-location.json'),
+            'fixed_runtime_pin_sha256':sha(ROOT/'contracts/python-fixed-runtime.json'),
             'builder_interpreter_contract_sha256':sha(ROOT/'contracts/python-builder-interpreter.json'),
             'builder_profile_sha256':sha(ROOT/'profiles/candidates/builder-linux.json'),
             'excluded_unrelated_state':'.opencode/opencode-loop/'}),

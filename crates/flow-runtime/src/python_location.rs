@@ -1,12 +1,12 @@
 //! Native location policy for the reviewed Python image. A path is a selection,
 //! not permission to introduce a new import tree or a digest supplied by a project.
-use flow_model::{Error, identity::BlobHasher};
+use flow_model::{Error, identity};
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -18,11 +18,18 @@ const PATHS: &[&str] = &[
     "lib/python3.13/lib-dynload",
 ];
 
-pub(crate) fn legacy() -> Result<Value, Error> {
-    serde_json::from_str(include_str!(
-        "../../../contracts/python-bootstrap-location.json"
-    ))
-    .map_err(|_| Error("INVALID_BOOTSTRAP"))
+fn fixed_pin() -> Result<Value, Error> {
+    let pin: Value =
+        serde_json::from_str(include_str!("../../../contracts/python-fixed-runtime.json"))
+            .map_err(|_| Error("INVALID_BOOTSTRAP"))?;
+    if pin["scope"] != "INTERNAL_CPYTHON_313_FIXED_RUNTIME_V1" {
+        return Err(Error("INVALID_BOOTSTRAP"));
+    }
+    Ok(pin)
+}
+
+pub(crate) fn interpreter_digest() -> Result<Value, Error> {
+    Ok(fixed_pin()?["interpreter_digest"].take())
 }
 
 pub(crate) struct Location {
@@ -33,7 +40,9 @@ pub(crate) struct Location {
 impl Location {
     pub(crate) fn select(path: &Path) -> Result<Self, Error> {
         let actual = fs::canonicalize(path).map_err(|_| Error("INTERPRETER_IO"))?;
-        if legacy()?["executable"].as_str().map(Path::new) == Some(actual.as_path()) {
+        if fixed_pin()?["canonical_executable_sha256"]
+            == identity::blob_digest(actual.as_os_str().as_bytes())
+        {
             return Ok(Self {
                 executable: actual,
                 relocated_root: None,
@@ -92,11 +101,15 @@ impl Location {
 
     pub(crate) fn hello(&self) -> Result<Value, Error> {
         let Some(root) = &self.relocated_root else {
-            return legacy();
+            // Only the exact canonical path match reaches here. The retained
+            // observation has both prefixes at this root and this path order.
+            let root = self.executable.ancestors().nth(2).ok_or(MISMATCH)?;
+            return Ok(json!({"scope":"INTERNAL_PREPARED_INTERPRETER_LOCATION",
+                "executable":self.executable,"interpreter_digest":interpreter_digest()?,
+                "prefix":root,"exec_prefix":root,"paths":search_paths(root),
+                "stdlib_content_qualification":"NOT_COMPLETE"}));
         };
-        Ok(
-            json!({"prefix":root,"exec_prefix":root,"paths":PATHS.iter().map(|p| root.join(p)).collect::<Vec<_>>()}),
-        )
+        Ok(json!({"prefix":root,"exec_prefix":root,"paths":search_paths(root)}))
     }
 
     pub(crate) fn verify_import_tree(&self) -> Result<(), Error> {
@@ -108,7 +121,7 @@ impl Location {
         ))
         .map_err(|_| Error("INVALID_BOOTSTRAP"))?;
         if policy["scope"] != "INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1"
-            || policy["interpreter_digest"] != legacy()?["interpreter_digest"]
+            || policy["interpreter_digest"] != interpreter_digest()?
         {
             return Err(Error("INVALID_BOOTSTRAP"));
         }
@@ -128,6 +141,10 @@ impl Location {
         }
         Ok(())
     }
+}
+
+fn search_paths(root: &Path) -> Vec<PathBuf> {
+    PATHS.iter().map(|p| root.join(p)).collect()
 }
 
 fn exact_children(path: &Path, names: &[&str]) -> Result<(), Error> {
@@ -167,7 +184,7 @@ struct Tree {
     // siblings across the recursion stack share one enumeration allowance.
     children: u64,
     bytes: u64,
-    digest: BlobHasher,
+    digest: identity::BlobHasher,
 }
 
 impl Tree {

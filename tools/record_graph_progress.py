@@ -19,7 +19,7 @@ from project import compatibility_cases, historical_case, historical_selectors, 
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 from input_scopes import capture as capture_scopes
-from record_support import clean_git_tree, git_identity, run_command, suite_passes, tool_command
+from record_support import clean_git_tree, forward_fixed_test_input, git_identity, run_command, suite_passes, tool_command
 
 WORKFLOW_REUSE_UNAVAILABLE_ORACLE = 'test_native_preparation_refusal_terminalizes_only_unstarted_source_and_preserves_use'
 UNAVAILABLE_ORACLE_ERROR = 'UNAVAILABLE_REQUIRED_NATIVE_GROUP_ORACLE:'
@@ -1057,6 +1057,7 @@ def main():
             errors.append('CONFORMANCE_PRODUCT_CHANGED_FROM_ACCEPTED_BASELINE')
     with tempfile.TemporaryDirectory(prefix='graph-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);build_root=ROOT/'target' if selected_mode=='developer' else temporary/'build';env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],CARGO_HOME=str(ROOT/'.cargo-home'),CARGO_TARGET_DIR=str(build_root),CARGO_INCREMENTAL='1' if selected_mode=='developer' else '0',TMPDIR=str(temporary))
+        forward_fixed_test_input(env)
         native_env = {}
         if native_inputs:
             fixture_dir = temporary / 'native-fixture'

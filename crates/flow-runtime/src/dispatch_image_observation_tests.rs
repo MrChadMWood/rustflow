@@ -21,33 +21,22 @@ fn binding() -> Binding {
     }
 }
 
-#[test]
-fn shared_constructor_description_matches_fresh_public_descriptions() {
+fn shared_constructor_description_matches_fresh_public_descriptions(path: &Path) -> Value {
     let p = profile();
-    let path = std::env::var_os("RUSTFLOW_TEST_RELOCATED_PYTHON").map_or_else(
-        || {
-            PathBuf::from(
-                python_location::legacy().unwrap()["executable"]
-                    .as_str()
-                    .unwrap(),
-            )
-        },
-        PathBuf::from,
-    );
-    let image = ObservedInterpreter::capture(&path).unwrap();
+    let image = ObservedInterpreter::capture(path).unwrap();
     let environment = crate::python_builder::environment_from_observation(&image, &p).unwrap();
     assert_eq!(
         environment,
-        crate::python_builder::environment_record(&path, &p).unwrap()
+        crate::python_builder::environment_record(path, &p).unwrap()
     );
     let binding = binding();
     let shared = task_request_from_observation(image, Path::new("/"), &binding, &p).unwrap();
     assert_eq!(
         shared,
-        task_request(&path, Path::new("/"), &binding, &p).unwrap()
+        task_request(path, Path::new("/"), &binding, &p).unwrap()
     );
     let (actual, _) = interpreter_image(&shared).unwrap();
-    let expected = File::open(&path).unwrap();
+    let expected = File::open(path).unwrap();
     assert_eq!(
         (
             actual.metadata().unwrap().dev(),
@@ -58,19 +47,79 @@ fn shared_constructor_description_matches_fresh_public_descriptions() {
             expected.metadata().unwrap().ino()
         )
     );
+    environment
 }
 
 #[test]
-#[ignore = "requires a disposable normalized interpreter copy; see trusted-builder.md"]
+#[ignore = "requires the explicitly provisioned fixed interpreter and retained location observation"]
+fn fixed_image_matches_retained_observation_and_admits_legacy_alias() {
+    let path = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").unwrap());
+    let evidence =
+        std::fs::read(std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON_RECORD").unwrap()).unwrap();
+    assert_eq!(
+        identity::blob_digest(&evidence),
+        "sha256:26cda76fc85212dc70176741189767040ffea2debe260fc2c6156af6f3084c25"
+    );
+    let retained: Value = serde_json::from_slice(&evidence).unwrap();
+    let (canonical, hello) = fixed_probe_interpreter(&path).unwrap();
+    assert_eq!(hello, retained);
+    shared_constructor_description_matches_fresh_public_descriptions(&path);
+
+    let dir = std::env::temp_dir().join(crate::python::event("command").unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    let alias = dir.join("legacy-python");
+    std::os::unix::fs::symlink(&canonical, &alias).unwrap();
+    let mut launch = request(&path, &dir, &binding(), &profile()).unwrap();
+    launch["argv"][0] = json!(alias);
+    let result = (|| {
+        crate::supervisor::validate_request(&launch)?;
+        let (image, location) = interpreter_image(&launch)?;
+        assert!(!location.relocated());
+        assert_eq!(location.executable, canonical);
+        let output = location.command(&image, launch["argv"][0].as_str().unwrap())
+            .env_clear().current_dir(&dir).args(["-I", "-S", "-c", concat!(
+                "import sys; ",
+                "assert not sys.dont_write_bytecode; ",
+                "sys.dont_write_bytecode=True; import json; ",
+                "print(json.dumps(dict(prefix=sys.prefix,exec_prefix=sys.exec_prefix,paths=sys.path)))"
+            )]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            actual,
+            json!({"prefix":retained["prefix"],"exec_prefix":retained["exec_prefix"],"paths":retained["paths"]})
+        );
+        Ok::<(), Error>(())
+    })();
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    result.unwrap();
+}
+
+#[test]
+#[ignore = "requires fixed input and a disposable normalized interpreter copy; see trusted-builder.md"]
 fn relocated_image_pins_startup_tree_and_rechecks_before_exec() {
     let path = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_RELOCATED_PYTHON").unwrap());
     let root = path.parent().unwrap().parent().unwrap();
     assert!(root.to_str().unwrap().contains(' '));
     assert!(Location::select(&path).unwrap().relocated());
+    let environment = shared_constructor_description_matches_fresh_public_descriptions(&path);
+    let fixed = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").unwrap());
+    let (fixed, _) = fixed_probe_interpreter(&fixed).unwrap();
+    assert_eq!(
+        environment,
+        crate::python_builder::environment_record(&fixed, &profile()).unwrap()
+    );
     let launch = request(&path, root, &binding(), &profile()).unwrap();
     assert_eq!(launch["argv"][1], "-I");
     assert_eq!(launch["argv"][2], "-S");
     assert_eq!(launch["environment"], json!({}));
+    let mut aliased = launch.clone();
+    aliased["argv"][0] = json!(format!("{}/./bin/python3.13", root.display()));
+    assert_eq!(
+        crate::supervisor::validate_request(&aliased),
+        Err(Error("INTERPRETER_LOCATION_MISMATCH"))
+    );
     let mut claimed = launch.clone();
     claimed["bootstrap"]["interpreter_digest"] = identity::blob_digest(b"different image").into();
     assert_eq!(

@@ -13,7 +13,7 @@ import tempfile
 import time
 from dependencies import ROOT,sha
 from project import local_path
-from record_support import git_identity, historical_exit, read_native_packet, run_command
+from record_support import forward_fixed_test_input, git_identity, historical_exit, read_native_packet, run_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 import frontend_exit
@@ -43,6 +43,7 @@ def main():
     rows=[];errors=[];artifact=None;packet=None
     with tempfile.TemporaryDirectory(prefix='frontend-product-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],CARGO_HOME=str(ROOT/'.cargo-home'),CARGO_TARGET_DIR=str(temporary/'build'),CARGO_INCREMENTAL='0',TMPDIR=str(temporary))
+        forward_fixed_test_input(env)
         for batch_id,command in commands:
             evidence=temporary/f'frontend-{len(rows)}.json';started=time.monotonic()
             row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_FRONTEND_EVIDENCE=str(evidence),RUSTFLOW_FRONTEND_LOSS_EVIDENCE=str(evidence.with_name(evidence.stem+'-loss.json')),RUSTFLOW_FRONTEND_IO_EVIDENCE=str(evidence.with_name(evidence.stem+'-io.json')),RUSTFLOW_FRONTEND_BATCH_EVIDENCE=str(evidence.with_name(evidence.stem+'-batch.json')),RUSTFLOW_FRONTEND_REFS_EVIDENCE=str(evidence.with_name(evidence.stem+'-refs.json')),RUSTFLOW_FRONTEND_CORPUS_EVIDENCE=str(evidence.with_name(evidence.stem+'-corpus.json'))),timeout=1200 if command[-1]=='test-tools' else 180,retain_timeout=True)

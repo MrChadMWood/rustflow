@@ -16,6 +16,7 @@ fn profile() -> OperationalProfile {
 fn shipped_package_has_exact_manifest_and_independent_size_budget() {
     let package = SdkPackage::shipped(&profile()).unwrap();
     let description = package.description();
+    assert!(description.get("python_paths").is_none());
     let manifest = package.manifest();
     assert_eq!(manifest["schema_version"], 1);
     assert_eq!(
@@ -139,16 +140,15 @@ fn shipped_package_charges_four_complete_containers_to_the_invocation() {
 #[ignore = "requires the pinned Linux bootstrap interpreter"]
 fn current_sealed_package_preserves_live_verification_representations_before_install() {
     use flow_runtime::sdk_bundle::{RECEIVER, send_descriptor};
-    use std::{os::fd::OwnedFd, os::unix::net::UnixStream, process::Command};
+    use std::{os::fd::OwnedFd, os::unix::net::UnixStream, path::Path, process::Command};
 
-    let package = SdkPackage::shipped(&profile()).unwrap();
+    let input =
+        std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").expect("supply the fixed interpreter");
+    let (path, package) =
+        SdkPackage::shipped_for_fixed_probe(&profile(), Path::new(&input)).unwrap();
     let file = package.sealed_file().unwrap();
     let (parent, child) = UnixStream::pair().unwrap();
-    let location: Value = serde_json::from_str(include_str!(
-        "../../../contracts/python-bootstrap-location.json"
-    ))
-    .unwrap();
-    let probe = Command::new(location["executable"].as_str().unwrap())
+    let probe = Command::new(path)
         .args([
             "-I",
             "-S",

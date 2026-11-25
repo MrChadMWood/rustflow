@@ -15,6 +15,7 @@ from dependencies import sha
 from project import local_path
 from record_gate_progress import snapshot, git
 from record_slice import archive_binary
+from record_support import forward_fixed_test_input
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -50,6 +51,7 @@ def main():
         temporary=Path(temporary)
         env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),
             'CARGO_TARGET_DIR':str(temporary/'clean-build'),'CARGO_INCREMENTAL':'0','TMPDIR':str(temporary)}
+        forward_fixed_test_input(env)
         for index,command in enumerate(commands):
             packet=temporary/f'{index}-governance.json'
             analysis_packet=temporary/f'{index}-analysis.json'

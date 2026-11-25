@@ -145,11 +145,12 @@ with DAG('typed') as workflow:
         self.assertEqual(len({item[1] for item in contexts}),2)
 
     def sdk_peer(self):
-        parent,child=socket.socketpair();self.addCleanup(parent.close)
+        from prepare_python_location import fixed_test_interpreter
         from worker_source import worker_source
+        location = fixed_test_interpreter()
+        parent,child=socket.socketpair();self.addCleanup(parent.close)
         source = worker_source('sdk_handle.py', 'values.py', 'framing.py', 'builder.py')
-        interpreter=json.loads((ROOT/'contracts/python-bootstrap-location.json').read_text())['executable']
-        process=subprocess.Popen([interpreter,'-I','-S','-c',source],stdin=child,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        process=subprocess.Popen([location['executable'],'-I','-S','-c',source],stdin=child,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         child.close()
         def cleanup():
             if process.poll() is None:process.kill()
@@ -180,7 +181,7 @@ with DAG('typed') as workflow:
         package=dict(format=1,bundle_id=manifest['bundle_id'],sha256='sha256:'+hashlib.sha256(raw).hexdigest(),size_bytes=len(raw),
             loader_offset=12+len(encoded)+len(sources[0][1]),loader_bytes=len(sources[1][1]),loader_digest='sha256:'+hashlib.sha256(sources[1][1]).hexdigest(),
             budget=json.loads((ROOT/'contracts/sdk-bundle-budget.json').read_text())['limits'],
-            python_paths=json.loads((ROOT/'contracts/python-bootstrap-location.json').read_text())['paths'])
+            python_paths=location['paths'])
         grant=dict(major=1,kind='SDK_BUNDLE_V1',binding=binding,source_id='source',environment_id='environment',package=package)
         fd=os.memfd_create('sdk-order-probe',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING);self.addCleanup(os.close,fd)
         os.write(fd,raw);fcntl.fcntl(fd,1033,0x0f)

@@ -92,12 +92,15 @@ config, site packages and bytecode caches. The verifier caps work at 2,048
 entries, 96 MiB of file content, depth 12 from `lib` and 512 bytes per
 root-relative entry path.
 
-`python-bootstrap-location.json` and `python-builder-interpreter.json` record
-observations from the already prepared interpreter. The fixed-location lane
-retains its existing behavior; the relocated lane does not broaden that
-exception. Put the relocated copy outside project control and keep it stable
-for the invocation. The gate pins the executable descriptor, not the live
-filesystem or the host system loader/libraries. This is not a distribution
+`python-fixed-runtime.json` pins the SHA-256 of the exact canonical executable
+path bytes (no newline) separately from the interpreter image digest. Only an
+exact fixed-path match permits the legacy aliases and the reconstruction of
+the two prefixes and ordered search paths from that canonical root. The
+original `python-bootstrap-location.json` observation stays in private
+historical custody and is not a current runtime input. The relocated lane
+does not broaden the fixed exception. Put the relocated copy outside project
+control and keep it stable for the invocation. The gate pins the executable
+descriptor, not the live filesystem or the host system loader/libraries. This is not a distribution
 contract, arbitrary-code sandbox or cacheable dependency-closure claim. The
 interpreter identity and `OPAQUE_NONCACHEABLE` environment semantics are
 unchanged. No installation occurs at launch.
@@ -107,8 +110,10 @@ installation as input. Copy only `bin/python3.13` and `lib` to a new root
 (including one with spaces). Omit `lib/pkgconfig`, `lib/libpython3.13.so` (the
 symlink), `lib/python3.13/site-packages` and all `__pycache__` directories.
 These are preparation rules for this particular input, not runtime exclusions.
-Set `RUSTFLOW_TEST_RELOCATED_PYTHON` to the copied image and run the focused
-tests with external `CARGO_HOME`, `CARGO_TARGET_DIR` and `TMPDIR`:
+Set `RUSTFLOW_TEST_RELOCATED_PYTHON` to the copied image, `RUSTFLOW_TEST_FIXED_PYTHON`
+to the exact fixed interpreter (or an alias to it), and
+`RUSTFLOW_TEST_FIXED_PYTHON_RECORD` to the private historical observation.
+Run the focused tests with external `CARGO_HOME`, `CARGO_TARGET_DIR` and `TMPDIR`:
 
 ```sh
 cargo test --locked --offline -p flow-runtime --lib python_worker::observation_tests -- --include-ignored --test-threads=1

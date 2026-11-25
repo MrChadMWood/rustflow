@@ -9,6 +9,7 @@ from project import local_path
 ROOT=Path(__file__).resolve().parents[1]
 PROFILE_NAME='cfg1-bindings-linux-candidate'
 PREDECESSOR='qualification/tasks/LF-T008/d2a27aed2c28/prepared-python-linux-candidate/receipt.json'
+# Recorded-cut inputs, not substitutable with current admission contracts.
 INPUTS=('qualification/candidates/task-config/workspace-inventory.json','docs/dependencies/native-policy.json',
     'profiles/candidates/builder-linux.json','contracts/namespace-helper.json','contracts/python-bootstrap-location.json',
     'contracts/python-bootstrap-interpreter.json','contracts/python-builder-interpreter.json','crates/flow-store/src/schema.sql',

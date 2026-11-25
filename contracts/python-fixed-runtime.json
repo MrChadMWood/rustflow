@@ -1,0 +1,5 @@
+{
+  "scope": "INTERNAL_CPYTHON_313_FIXED_RUNTIME_V1",
+  "canonical_executable_sha256": "sha256:1f926d2babf9a0f1b150fc02edd91c9e7fce62048742c21f22fbccbced7a56de",
+  "interpreter_digest": "sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f"
+}

@@ -126,7 +126,7 @@ class RecordCommands(unittest.TestCase):
 
             for name in ('Cargo.lock', 'profiles/candidates/gate-linux.json', 'profiles/candidates/builder-linux.json',
                          'contracts/namespace-helper.json', 'contracts/python-bootstrap-interpreter.json',
-                         'contracts/python-bootstrap-location.json', 'contracts/python-builder-interpreter.json',
+                         'contracts/python-fixed-runtime.json', 'contracts/python-builder-interpreter.json',
                          'python/rustflow_worker/bootstrap.py', 'tests/fixtures/compatibility/cases.txt',
                          'tools/historical-test-cases.txt', 'tests/fake_service/.keep', 'tools/tests/.keep',
                          'tests/fixtures/minimal/two_tasks.py'):
@@ -179,6 +179,10 @@ raise SystemExit(recorder.main())
             receipt = json.loads((out/'receipt.json').read_text())
             self.assertFalse(receipt['checks_passed'])
             observed = json.loads((out/'observations.json').read_text())
+            if cohort == 'gate':
+                build = json.loads((out/'build-manifest.json').read_text())
+                self.assertIn('fixed_runtime_pin_sha256', build)
+                self.assertNotIn('interpreter_location_sha256', build)
             if cohort == 'frontend':
                 observed = dict(commands=observed, errors=receipt['errors'])
             first = observed['commands'][0]

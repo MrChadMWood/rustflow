@@ -54,7 +54,7 @@ impl ObservedInterpreter {
             &path,
             Error("INTERPRETER_IO"),
         )?)?;
-        if python_location::legacy()?["interpreter_digest"] != digest {
+        if python_location::interpreter_digest()? != digest {
             return Err(Error("UNREVIEWED_INTERPRETER"));
         }
         let location = Location::select(&path)?;
@@ -64,6 +64,23 @@ impl ObservedInterpreter {
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
+}
+
+/// Startup oracle for physical fixed-lane probes, not an execution permit.
+pub fn fixed_probe_interpreter(interpreter: &Path) -> Result<(PathBuf, Value), Error> {
+    if !interpreter.is_absolute() {
+        return Err(Error("INTERPRETER_LOCATION_MISMATCH"));
+    }
+    let location = Location::select(interpreter)?;
+    if location.relocated() {
+        return Err(Error("INTERPRETER_LOCATION_MISMATCH"));
+    }
+    checked_interpreter_file(
+        &location.executable,
+        &python_location::interpreter_digest()?,
+    )?;
+    let hello = location.hello()?;
+    Ok((location.executable, hello))
 }
 
 pub(crate) fn digest_image(file: &mut File) -> Result<String, Error> {
@@ -303,7 +320,7 @@ pub(crate) fn validate_request(request: &Value, limits: Limits) -> Result<(), Er
 pub(crate) fn interpreter_image(request: &Value) -> Result<(File, Location), Error> {
     let location = Location::from_request(request)?;
     let expected = &request["bootstrap"]["interpreter_digest"];
-    if *expected != python_location::legacy()?["interpreter_digest"] {
+    if *expected != python_location::interpreter_digest()? {
         return Err(Error("UNREVIEWED_INTERPRETER"));
     }
     let image = checked_interpreter_file(&location.executable, expected)?;

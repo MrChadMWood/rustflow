@@ -20,6 +20,7 @@ GATE_PACKETS={'gate_boundaries':'RUSTFLOW_GATE_EVIDENCE','store_boundaries':'RUS
     'environment_metadata_boundaries':'RUSTFLOW_ENVIRONMENT_EVIDENCE','plan_context_boundaries':'RUSTFLOW_PLAN_EVIDENCE',
     'source_capture_boundaries':'RUSTFLOW_SOURCE_EVIDENCE','trusted_builder_boundaries':'RUSTFLOW_BUILDER_EVIDENCE',
     'execution_policy_boundaries':'RUSTFLOW_POLICY_EVIDENCE'}
+# Recorded-cut inputs: the current fixed runtime pin is not historical evidence.
 GATE_INPUTS=('qualification/candidates/native-startup/workspace-inventory.json','docs/dependencies/native-policy.json',
     'profiles/candidates/builder-linux.json','profiles/candidates/gate-linux.json','contracts/namespace-helper.json',
     'contracts/python-bootstrap-interpreter.json','contracts/python-bootstrap-location.json','contracts/python-builder-interpreter.json',

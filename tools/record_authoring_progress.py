@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import checked_review, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
+from record_support import checked_review, forward_fixed_test_input, git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -136,6 +136,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='authoring-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),
             'CARGO_TARGET_DIR':str(temporary/'clean-build'),'CARGO_INCREMENTAL':'0','TMPDIR':str(temporary)}
+        forward_fixed_test_input(env)
         for index,command in enumerate(commands):
             packet=temporary/f'{index}-builder.json';workflow_packet=temporary/f'{index}-workflow.json';context_packet=temporary/f'{index}-context.json';file_packet=temporary/f'{index}-file.json';file_data_packet=temporary/f'{index}-file-data.json';source_packet=temporary/f'{index}-source.json'
             limit=900 if command[-1]=='test-tools' else 360 if 'test_trusted_builder.py' in command else 180

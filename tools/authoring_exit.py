@@ -8,6 +8,7 @@ from project import local_path
 from record_slice import unexpected_entries
 
 ROOT=Path(__file__).resolve().parents[1]
+# Recorded-cut inputs, not substitutable with current admission contracts.
 INPUTS=('qualification/candidates/native-startup/workspace-inventory.json','docs/dependencies/native-policy.json',
     'profiles/candidates/builder-linux.json','contracts/namespace-helper.json','contracts/python-bootstrap-location.json',
     'contracts/python-bootstrap-interpreter.json','contracts/python-builder-interpreter.json','crates/flow-store/src/schema.sql',

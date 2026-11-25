@@ -89,6 +89,8 @@ fn package_budget() -> Result<(SdkBundleBudget, Value), Error> {
 }
 
 impl SdkPackage {
+    /// Content and identity only. A worker description also needs the search
+    /// paths independently selected by the native gate.
     pub fn shipped(profile: &OperationalProfile) -> Result<Self, Error> {
         let (budget, limits) = package_budget()?;
         let structural = Limits {
@@ -135,8 +137,7 @@ impl SdkPackage {
             bytes.extend_from_slice(raw);
         }
         let description = json!({"format":1,"bundle_id":manifest["bundle_id"],"sha256":identity::blob_digest(&bytes),
-            "size_bytes":bytes.len(),"loader_offset":loader_offset,"loader_bytes":LOADER.len(),"loader_digest":identity::blob_digest(LOADER.as_bytes()),"budget":limits,
-            "python_paths":crate::python_location::legacy()?["paths"]});
+            "size_bytes":bytes.len(),"loader_offset":loader_offset,"loader_bytes":LOADER.len(),"loader_digest":identity::blob_digest(LOADER.as_bytes()),"budget":limits});
         Ok(Self {
             manifest,
             bytes,
@@ -157,6 +158,17 @@ impl SdkPackage {
     pub(crate) fn with_python_paths(mut self, paths: Value) -> Self {
         self.description["python_paths"] = paths;
         self
+    }
+
+    /// Bind the physical SDK probe to explicitly provisioned fixed-lane input.
+    #[cfg(target_os = "linux")]
+    pub fn shipped_for_fixed_probe(
+        profile: &OperationalProfile,
+        interpreter: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, Self), Error> {
+        let package = Self::shipped(profile)?;
+        let (path, mut hello) = crate::python_worker::fixed_probe_interpreter(interpreter)?;
+        Ok((path, package.with_python_paths(hello["paths"].take())))
     }
 
     #[cfg(target_os = "linux")]
