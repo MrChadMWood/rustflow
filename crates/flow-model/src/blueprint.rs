@@ -300,6 +300,8 @@ pub fn registry(source: &str, limits: Limits) -> Result<(Vec<Manifest>, Value), 
     Ok((manifests, project))
 }
 
+type ProvenanceReferences = (Value, Value, BTreeMap<String, Vec<String>>);
+
 impl Provenance {
     pub fn parse(value: &Value, limits: Limits) -> Result<Self, Error> {
         identity::canonical(value, limits)?;
@@ -403,10 +405,7 @@ impl Provenance {
         Ok(())
     }
 
-    pub fn references(
-        &self,
-        limits: Limits,
-    ) -> Result<(Value, Value, BTreeMap<String, Vec<String>>), Error> {
+    pub fn references(&self, limits: Limits) -> Result<ProvenanceReferences, Error> {
         let mut locks = BTreeSet::new();
         let mut observations = BTreeSet::new();
         let mut validators: BTreeMap<String, Vec<String>> = BTreeMap::new();

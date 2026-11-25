@@ -34,6 +34,10 @@ impl Write for Comparison<'_> {
     }
 }
 
+type MemberVisitor<'callback> = dyn FnMut(&str, std::ops::Range<usize>) + 'callback;
+type ElementVisitor<'callback> = dyn FnMut(usize, std::ops::Range<usize>) + 'callback;
+type ObjectMembers<const N: usize> = (usize, [Option<std::ops::Range<usize>>; N]);
+
 struct Seed<'a, 'raw, 'names, 'callback> {
     output: &'a mut Comparison<'raw>,
     remaining: &'a mut usize,
@@ -43,8 +47,8 @@ struct Seed<'a, 'raw, 'names, 'callback> {
     require_object: bool,
     require_array: bool,
     member_count: Option<&'a mut usize>,
-    visit_member: Option<&'a mut (dyn FnMut(&str, std::ops::Range<usize>) + 'callback)>,
-    visit_element: Option<&'a mut (dyn FnMut(usize, std::ops::Range<usize>) + 'callback)>,
+    visit_member: Option<&'a mut MemberVisitor<'callback>>,
+    visit_element: Option<&'a mut ElementVisitor<'callback>>,
     expected: Option<&'a serde_json::Value>,
     equal: Option<&'a mut bool>,
 }
@@ -284,7 +288,7 @@ pub fn canonical_object_members<const N: usize>(
     raw: &[u8],
     limits: Limits,
     names: [&str; N],
-) -> Result<(usize, [Option<std::ops::Range<usize>>; N]), Error> {
+) -> Result<ObjectMembers<N>, Error> {
     let mut members = names.map(|name| (name, None));
     let mut count = 0;
     validate(
@@ -318,13 +322,13 @@ pub fn visit_canonical_object_members(
     failure.map_or(Ok(()), Err)
 }
 
-fn validate(
+fn validate<'callback>(
     raw: &[u8],
     limits: Limits,
     members: &mut [(&str, Option<std::ops::Range<usize>>)],
     object: bool,
     member_count: Option<&mut usize>,
-    visit_member: Option<&mut dyn FnMut(&str, std::ops::Range<usize>)>,
+    visit_member: Option<&'callback mut MemberVisitor<'callback>>,
     comparison: Option<(&serde_json::Value, &mut bool)>,
 ) -> Result<(), Error> {
     validate_with_array(
@@ -376,10 +380,10 @@ fn validate_with_array<'callback>(
     members: &mut [(&str, Option<std::ops::Range<usize>>)],
     object: bool,
     member_count: Option<&mut usize>,
-    visit_member: Option<&mut (dyn FnMut(&str, std::ops::Range<usize>) + 'callback)>,
+    visit_member: Option<&mut MemberVisitor<'callback>>,
     comparison: Option<(&serde_json::Value, &mut bool)>,
     array: bool,
-    visit_element: Option<&mut (dyn FnMut(usize, std::ops::Range<usize>) + 'callback)>,
+    visit_element: Option<&mut ElementVisitor<'callback>>,
 ) -> Result<(), Error> {
     #[cfg(test)]
     VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));

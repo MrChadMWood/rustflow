@@ -654,6 +654,8 @@ impl TemplateDiscoveryBinding {
     }
 }
 
+type CandidateParts = (ProjectedBindings, Value, Vec<u8>, Vec<u8>, usize);
+
 impl KeyedTemplate {
     pub fn new(
         definition: &Value,
@@ -934,7 +936,7 @@ impl KeyedTemplate {
         row: &Value,
         p: &OperationalProfile,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
-    ) -> Result<(ProjectedBindings, Value, Vec<u8>, Vec<u8>, usize), Error> {
+    ) -> Result<CandidateParts, Error> {
         if self.payload["profile_id"] != p.profile_id {
             return Err(Error("EXPANSION_PROFILE_MISMATCH"));
         }

@@ -522,9 +522,8 @@ fn captured_bindings_length_uses_real_encoder_ranges_and_small_fallbacks() {
             );
         }
         for budget in [0, debit - 1, debit, debit + 1] {
-            let mut left = budget;
             let (_, work) = bindings_length(&task, limits, Some(range), bytes.len()).unwrap();
-            let result = left.checked_sub(work).ok_or(Error("ARTIFACT_DEADLINE"));
+            let result = budget.checked_sub(work).ok_or(Error("ARTIFACT_DEADLINE"));
             assert_eq!(result.is_ok(), budget >= debit);
         }
     }

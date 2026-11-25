@@ -15,18 +15,19 @@ pub fn bundle_digest() -> String {
     identity::blob_digest(BUNDLE)
 }
 
+type SharedMeter<T> = std::sync::Arc<dyn Fn(T) -> Result<(), Error> + Send + Sync>;
+
 /// Source ceilings and monotone owned-memory admission. In a native invocation,
 /// every source work unit additionally debits 64 units from the caller's existing
 /// SQL/store-proof meter. Thus source work is a sublimit, not a second entitlement.
 /// Standalone model tests can use `new`; native consumers use `with_shared_work`.
 pub struct Budget {
     remaining: usize,
-    shared_work: Option<std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>>,
+    shared_work: Option<SharedMeter<usize>>,
     memory: usize,
     staged: usize,
     descriptors: usize,
-    shared_resources:
-        Option<std::sync::Arc<dyn Fn(Reservation) -> Result<(), Error> + Send + Sync>>,
+    shared_resources: Option<SharedMeter<Reservation>>,
     resource_owner: Option<std::sync::Arc<()>>,
     pub object_bytes: usize,
     pub limits: Limits,
@@ -59,7 +60,7 @@ impl Budget {
     }
     pub fn with_shared_work(
         p: &OperationalProfile,
-        meter: std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>,
+        meter: SharedMeter<usize>,
     ) -> Result<Self, Error> {
         let mut budget = Self::new(p)?;
         budget.shared_work = Some(meter);
@@ -67,8 +68,8 @@ impl Budget {
     }
     pub fn with_shared_resources(
         p: &OperationalProfile,
-        work: std::sync::Arc<dyn Fn(usize) -> Result<(), Error> + Send + Sync>,
-        resources: std::sync::Arc<dyn Fn(Reservation) -> Result<(), Error> + Send + Sync>,
+        work: SharedMeter<usize>,
+        resources: SharedMeter<Reservation>,
         owner: std::sync::Arc<()>,
     ) -> Result<Self, Error> {
         let mut budget = Self::with_shared_work(p, work)?;
