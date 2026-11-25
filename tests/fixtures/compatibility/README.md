@@ -51,14 +51,14 @@ the readers without private history remains unresolved.
 ## Native task-log compatibility
 
 The native v1 task-log reader case uses a separate executable and closed v1
-workspace. It does not discover them through qualification logs. Explicitly
-supply absolute `FLOW_TASK_LOGS_V1_READER` and `FLOW_TASK_LOGS_V1_WORKSPACE`
-paths and run:
+workspace. It does not discover them through qualification logs or ambient
+environment variables. Keep both supplied artifacts stable throughout the run:
 
 ```sh
-cargo test --locked --offline -p flow-store --lib \
-  native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota \
-  -- --ignored
+python3 -B tools/project.py test-native --offline \
+  --case workspace::task_logs::tests::native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota \
+  --input FLOW_TASK_LOGS_V1_READER=/absolute/path/to/predecessor-flow \
+  --input FLOW_TASK_LOGS_V1_WORKSPACE=/absolute/path/to/closed-v1-workspace
 ```
 
 The test verifies the exact predecessor executable (SHA-256

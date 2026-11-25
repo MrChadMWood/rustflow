@@ -30,6 +30,8 @@ class NativeTestRouting(unittest.TestCase):
                 native.ARCHIVE,
             'workspace::runtime_admissions::independent_launch_controls::historical_pristine_reload_exact_body':
                 native.LAUNCH,
+            'workspace::task_logs::tests::native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota':
+                native.TASK_LOG_V1,
         }
         for case, required in cases.items():
             with self.subTest(case=case):

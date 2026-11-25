@@ -16,6 +16,7 @@ import tempfile
 NATIVE2 = ('INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_PROFILE')
 LAUNCH = ('LAUNCH_CONTROL_FIXTURE', 'LAUNCH_CONTROL_PROFILE')
 ARCHIVE = ('FLOW_ARCHIVE_TEST_PYTHON',)
+TASK_LOG_V1 = ('FLOW_TASK_LOGS_V1_READER', 'FLOW_TASK_LOGS_V1_WORKSPACE')
 CASES: dict[str, tuple[str, ...]] = {}
 
 
@@ -63,6 +64,8 @@ register('archive_inventory::tests', ARCHIVE, '''
 ''')
 register('archive_inventory::tests', ('FLOW_ARCHIVE_INVENTORY_FIXTURE',),
          'composed_archive_inventory_requires_fact_projection_and_record_closure')
+register('task_logs::tests', TASK_LOG_V1,
+         'native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota')
 
 WORKSPACES = {'INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_OTHER_ROOT',
               'LAUNCH_CONTROL_FIXTURE', 'LAUNCH_CONTROL_OTHER_ROOT', 'FLOW_ARCHIVE_INVENTORY_FIXTURE'}
@@ -83,7 +86,7 @@ def resolve_inputs(required: set[str], specifications: list[str]) -> dict[str, P
     if missing := required - artifacts.keys():
         raise ValueError('Missing native inputs: ' + ', '.join('--input ' + name + '=PATH' for name in sorted(missing)))
     for name, path in artifacts.items():
-        if name in WORKSPACES:
+        if name in WORKSPACES or name == 'FLOW_TASK_LOGS_V1_WORKSPACE':
             if (not path.is_dir() or path.is_symlink() or
                     any(not (path / member).is_file() or (path / member).is_symlink()
                         for member in ('format.json', 'metadata.sqlite'))):
@@ -91,6 +94,9 @@ def resolve_inputs(required: set[str], specifications: list[str]) -> dict[str, P
         elif name in ARCHIVE:
             if not path.is_file() or not os.access(path, os.X_OK):
                 raise ValueError(f'{name}: expected an executable interpreter: {path}')
+        elif name == 'FLOW_TASK_LOGS_V1_READER':
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f'{name}: expected an executable predecessor reader: {path}')
         elif not path.is_file() or not os.access(path, os.R_OK):
             raise ValueError(f'{name}: expected a readable profile file: {path}')
     for fixture, other in (('INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_OTHER_ROOT'),
@@ -120,7 +126,9 @@ def case_environment(case: str, artifacts: dict[str, Path], scratch: Path, cli: 
             # Require a frozen tree of only regular files and directories.
             # copytree makes independent copies, including any WAL sidecars.
             shutil.copytree(source, target, symlinks=True, ignore=check_workspace_members)
-        elif name in ARCHIVE:
+        elif name in ARCHIVE or name in TASK_LOG_V1:
+            # The v1 test hashes its predecessor and copies only its own
+            # named, hash-bound members, not an entire historical tree.
             target = source
         else:
             shutil.copy2(source, target)

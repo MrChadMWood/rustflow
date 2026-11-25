@@ -100,6 +100,12 @@ Use an isolated `CARGO_TARGET_DIR` for parallel builds. Both ordinary and
 opt-in libtest cases are run by exact name. A filtered-out or ignored result
 is not a pass; each selector must execute and pass exactly once.
 
+The v1 task-log reader control also runs through `test-native`. See
+`tests/fixtures/compatibility/README.md` in the source checkout for its exact
+command. It requires a pinned predecessor executable
+and a closed v1 workspace. Instead of copying the entire workspace, the Rust
+test verifies and copies only the named members it consumes.
+
 Independent native2, independent launch admission, and archive running-cut
 controls are opt-in: the ordinary workspace suite does not provision their
 historical inputs or the running-cut CLI and Python. Run them through
