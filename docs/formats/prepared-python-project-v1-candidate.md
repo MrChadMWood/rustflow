@@ -30,18 +30,26 @@ transitive dependencies. This path reads the wheels directly; it invokes no
 installer, resolver or package code. The caller is responsible for selecting
 compatible versions, `Requires-Python`, markers and extras, and for including all
 required distributions; the retained metadata is not used to solve or recheck
-those decisions. For the same retained contents and wheel identities, both routes
-produce the same artifact.
+those decisions. For wheels in the shared role—copying admitted Python modules,
+native images, resources and metadata without installer-generated files—both
+routes produce the same artifact from the same retained paths, bytes and wheel
+identities. Direct preparation refuses `console_scripts` and `gui_scripts`
+entry-point groups rather than omitting wrappers that uv generates. Use the uv
+route when relying on that preparation behavior; this does not grant native
+execution of installed command wrappers.
 
 Direct preparation checks wheel filenames/tags, distribution metadata, member
 paths and `RECORD` hashes against the local wheels. It admits the supported
 platform-independent Python tags and exact CPython/Linux x86-64 native tags in
 the existing native-extension candidate. It retains root and `.data/purelib`
 or `.data/platlib` files under the existing artifact rules, not scripts, headers,
-or arbitrary installation data. Direct inputs are bounded to 128 wheels, 1,024
-ZIP entries, and 1 MiB each of compressed and expanded bytes across the set;
-existing artifact bounds still apply. No route installs at runtime or searches
-ambient packages.
+or arbitrary installation data. It accepts single-disk, seekable ZIP32 with
+stored or deflated entries, matching central and local headers, and no data
+descriptors. It rejects file/directory conflicts before and after placement.
+Direct inputs are bounded to 128 wheels, 1,024 ZIP entries, and 1 MiB each of
+archive and measured expanded bytes across the set. Each ASCII member name is
+limited to 1,024 bytes and 64 path components. Existing artifact bounds still
+apply. No route installs at runtime or searches ambient packages.
 
 The output is created exclusively after validation; existing output is not
 overwritten. Required local modules/packages are explicit. For packages, declare

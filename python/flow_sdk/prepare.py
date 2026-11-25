@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import configparser
 import csv
 import email.parser
 import hashlib
@@ -11,11 +12,13 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import sysconfig
 import tempfile
 import zipfile
+import zlib
 from typing import Any
 
 from ._prepared import MAX_BYTES, PREFIX, NATIVE_PREFIX, YAML_SOURCE_PATH, _members
@@ -145,10 +148,206 @@ def _verify_wheel_record(files, record):
         raise ValueError("INVALID_PREPARED_WHEEL_RECORD")
 
 
+_ZIP_END = struct.Struct("<4s4H2IH")
+_ZIP_CENTRAL = struct.Struct("<4s6H3I5H2I")
+_ZIP_LOCAL = struct.Struct("<4s5H3I2H")
+_ZIP_EXTRA = struct.Struct("<HH")
+
+
+def _claim_wheel_path(tree, parts, directory, error):
+    """Refuse a file that is also a directory, in either discovery order."""
+    for part in parts:
+        if None in tree:
+            raise ValueError(error)
+        tree = tree.setdefault(part, {})
+    if not directory:
+        if tree:
+            raise ValueError(error)
+        tree[None] = True
+    elif None in tree:
+        raise ValueError(error)
+
+
+def _check_zip_extra(raw, start, end):
+    while start < end:
+        if end - start < _ZIP_EXTRA.size:
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        kind, size = _ZIP_EXTRA.unpack_from(raw, start)
+        start += _ZIP_EXTRA.size + size
+        # Neither ZIP64 sizes nor an alternate Unicode path may override the
+        # headers we verify and use for placement.
+        if start > end or kind in {0x0001, 0x7075}:
+            raise ValueError("INVALID_PREPARED_WHEEL")
+
+
+def _decode_wheel_member(raw, method, size, crc, remaining):
+    if size > remaining:
+        raise ValueError("PREPARED_PROJECT_LIMIT")
+    if method == zipfile.ZIP_STORED:
+        data = raw
+        complete = True
+    else:
+        decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+        # The extra byte distinguishes exact output from overflow; never flush
+        # into an unbounded buffer or let a declared size hide trailing output.
+        data = decoder.decompress(raw, size + 1)
+        complete = (
+            decoder.eof and not decoder.unconsumed_tail and not decoder.unused_data
+        )
+    if len(data) > remaining:
+        raise ValueError("PREPARED_PROJECT_LIMIT")
+    if not complete or len(data) != size or zlib.crc32(data) != crc:
+        raise ValueError("INVALID_PREPARED_WHEEL")
+    return data
+
+
+def _read_resolved_zip(raw, members_left, expanded_left):
+    """Admit a single-disk, seekable ZIP32 wheel, without ZipFile's eager list."""
+    end = raw.rfind(b"PK\x05\x06", max(0, len(raw) - _ZIP_END.size - 65535))
+    if end < 0 or len(raw) - end < _ZIP_END.size:
+        raise ValueError("INVALID_PREPARED_WHEEL")
+    _, disk, central_disk, disk_count, count, length, central, comment = (
+        _ZIP_END.unpack_from(raw, end)
+    )
+    if (
+        disk
+        or central_disk
+        or disk_count != count
+        or central + length != end
+        or end + _ZIP_END.size + comment != len(raw)
+    ):
+        raise ValueError("INVALID_PREPARED_WHEEL")
+    if count > members_left:
+        raise ValueError("PREPARED_PROJECT_LIMIT")
+
+    cursor = central
+    declared = 0
+    entries = []
+    paths: dict = {}
+    names: set[str] = set()
+    for _ in range(count):
+        if end - cursor < _ZIP_CENTRAL.size:
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        (
+            signature,
+            _,
+            version,
+            flags,
+            method,
+            time,
+            date,
+            crc,
+            compressed,
+            size,
+            name_length,
+            extra_length,
+            comment_length,
+            disk,
+            _,
+            attrs,
+            offset,
+        ) = _ZIP_CENTRAL.unpack_from(raw, cursor)
+        header = (version, flags, method, time, date, crc, compressed, size)
+        name_at = cursor + _ZIP_CENTRAL.size
+        extra_at = name_at + name_length
+        extra_end = extra_at + extra_length
+        cursor = extra_end + comment_length
+        allowed_flags = 0x800 | (6 if method == zipfile.ZIP_DEFLATED else 0)
+        if (
+            signature != b"PK\x01\x02"
+            or cursor > end
+            or disk
+            or version > 20
+            or method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+            or flags & ~allowed_flags
+            or (method == zipfile.ZIP_STORED and compressed != size)
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        _check_zip_extra(raw, extra_at, extra_end)
+        name_bytes = raw[name_at:extra_at]
+        if len(name_bytes) > 1024:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        name = name_bytes.decode("ascii")
+        directory = name.endswith("/")
+        name = name.removesuffix("/")
+        parts = name.split("/")
+        if len(parts) > 64:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        if (
+            any(ord(char) < 32 or ord(char) == 127 for char in name)
+            or "\\" in name
+            or any(part in {"", ".", ".."} for part in parts)
+            or name in names
+            or stat.S_IFMT(attrs >> 16)
+            not in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+            or (not directory and attrs & 0x10)
+            or (directory and (size or crc))
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        names.add(name)
+        _claim_wheel_path(paths, parts, directory, "INVALID_PREPARED_WHEEL")
+        declared += size
+        if declared > expanded_left:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        entries.append((offset, name_bytes, name, directory, header))
+    if cursor != end:
+        raise ValueError("INVALID_PREPARED_WHEEL")
+
+    files = {}
+    directories = []
+    cursor = 0
+    for offset, name_bytes, name, directory, header in sorted(entries):
+        if offset != cursor or central - offset < _ZIP_LOCAL.size:
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        signature, *local = _ZIP_LOCAL.unpack_from(raw, offset)
+        name_length, extra_length = local[-2:]
+        name_at = offset + _ZIP_LOCAL.size
+        extra_at = name_at + name_length
+        data_at = extra_at + extra_length
+        _, _, method, _, _, crc, compressed, size = header
+        cursor = data_at + compressed
+        if (
+            signature != b"PK\x03\x04"
+            or tuple(local[:-2]) != header
+            or cursor > central
+            or raw[name_at:extra_at] != name_bytes
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL")
+        _check_zip_extra(raw, extra_at, data_at)
+        data = _decode_wheel_member(
+            raw[data_at:cursor], method, size, crc, expanded_left
+        )
+        expanded_left -= len(data)
+        if directory:
+            directories.append(name)
+        else:
+            files[name] = data
+    if cursor != central:
+        raise ValueError("INVALID_PREPARED_WHEEL")
+    return files, directories, members_left - count, expanded_left
+
+
+def _refuse_wheel_wrappers(raw):
+    entry_points = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    try:
+        text = raw.decode("utf-8")
+        entry_points.read_string(text)
+    except (configparser.Error, UnicodeError) as error:
+        raise ValueError("INVALID_PREPARED_WHEEL_METADATA") from error
+    # Refuse a wrapper section even if indentation makes this parser read its
+    # header as a continuation while another installer treats it as a section.
+    if any(
+        re.match(r"\[\s*(?:console_scripts|gui_scripts)\s*\]", line.lstrip(), re.I)
+        for line in text.splitlines()
+    ):
+        raise ValueError("UNSUPPORTED_PREPARED_WHEEL_WRAPPERS")
+
+
 def _resolved_wheels(wheels, retain):
     """Read only bounded, hashed wheel bytes; no installer or dependency solver."""
     distributions: list[dict[str, str]] = []
-    names, claimed_paths = set(), set()
+    names: set[str] = set()
+    claimed_paths: dict = {}
     compressed_left, expanded_left, members_left = MAX_BYTES, MAX_BYTES, 1024
     for path, expected in wheels:
         if len(distributions) >= 128:
@@ -169,34 +368,10 @@ def _resolved_wheels(wheels, retain):
             raise ValueError("PREPARED_WHEEL_MISMATCH")
 
         try:
-            with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as archive:
-                infos = archive.infolist()
-                members_left -= len(infos)
-                expanded_left -= sum(info.file_size for info in infos)
-                if members_left < 0 or expanded_left < 0:
-                    raise ValueError("PREPARED_PROJECT_LIMIT")
-                files = {}
-                entries = set()
-                for info in infos:
-                    name = info.orig_filename.removesuffix("/")
-                    kind = stat.S_IFMT(info.external_attr >> 16)
-                    if (
-                        not name.isascii()
-                        or any(ord(char) < 32 or ord(char) == 127 for char in name)
-                        or "\\" in name
-                        or any(part in {"", ".", ".."} for part in name.split("/"))
-                        or name in entries
-                        or kind
-                        not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG)
-                        or info.compress_type
-                        not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                        or info.flag_bits & 1
-                    ):
-                        raise ValueError("INVALID_PREPARED_WHEEL")
-                    entries.add(name)
-                    if not info.is_dir():
-                        files[name] = archive.read(info)
-        except (zipfile.BadZipFile, NotImplementedError) as error:
+            files, directories, members_left, expanded_left = _read_resolved_zip(
+                wheel_bytes, members_left, expanded_left
+            )
+        except (UnicodeError, zlib.error) as error:
             raise ValueError("INVALID_PREPARED_WHEEL") from error
 
         prefix = "-".join(path.name.split("-")[:2]) + ".dist-info/"
@@ -216,14 +391,23 @@ def _resolved_wheels(wheels, retain):
             _verify_wheel_record(files, prefix + "RECORD")
         except (csv.Error, UnicodeError) as error:
             raise ValueError("INVALID_PREPARED_WHEEL_RECORD") from error
+        if prefix + "entry_points.txt" in files:
+            _refuse_wheel_wrappers(files[prefix + "entry_points.txt"])
 
-        for member, data in files.items():
+        for member in (*directories, *files):
+            directory = member not in files
             parts = member.split("/")
             if parts[0] == stem + ".data":
+                if (len(parts) == 1 and directory) or (
+                    len(parts) == 2 and directory and parts[1] in {"purelib", "platlib"}
+                ):
+                    continue
                 if len(parts) < 3 or parts[1] not in {"purelib", "platlib"}:
                     raise ValueError("UNSUPPORTED_PREPARED_WHEEL_LAYOUT")
                 parts = parts[2:]
             if any(part.endswith(".dist-info") for part in parts):
+                if directory and member == prefix.removesuffix("/"):
+                    continue
                 if member != "/".join(parts) or not member.startswith(prefix):
                     raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
                 if len(parts) != 2 or parts[1] not in _RETAINED_METADATA:
@@ -232,15 +416,18 @@ def _resolved_wheels(wheels, retain):
                 pure and parts[-1].endswith(".so")
             ):
                 raise ValueError("UNSUPPORTED_PREPARED_WHEEL_LAYOUT")
-            relative = "/".join(parts)
-            if relative in claimed_paths:
-                raise ValueError("PREPARED_WHEEL_PATH_COLLISION")
-            if relative.endswith(".py") and not all(
+            if parts[0] == ".lock":
+                raise ValueError("UNSUPPORTED_PREPARED_WHEEL_LAYOUT")
+            _claim_wheel_path(
+                claimed_paths, parts, directory, "PREPARED_WHEEL_PATH_COLLISION"
+            )
+            if directory:
+                continue
+            if parts[-1].endswith(".py") and not all(
                 part.isidentifier() for part in [*parts[:-1], parts[-1][:-3]]
             ):
                 raise ValueError("INVALID_PREPARED_MODULE")
-            claimed_paths.add(relative)
-            retain(Path(relative), data)
+            retain(Path(*parts), files[member])
         distributions.append(
             dict(
                 name=metadata["Name"],

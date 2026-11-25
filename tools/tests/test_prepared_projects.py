@@ -19,7 +19,7 @@ from store_fixtures import database
 
 
 def write_fixture_wheel(
-    path, files, *, metadata=None, tag="py3-none-any", record_suffix=b""
+    path, files, *, metadata=None, tag="py3-none-any", record_suffix=b"", directories=()
 ):
     stem = "-".join(path.name.split("-")[:2])
     info = stem + ".dist-info/"
@@ -44,9 +44,69 @@ def write_fixture_wheel(
     writer.writerow((info + "RECORD", "", ""))
     files[info + "RECORD"] = records.getvalue().encode() + record_suffix
     with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        for directory in directories:
+            archive.writestr(directory + "/", b"")
         for name, data in files.items():
             archive.writestr(name, data)
     return path
+
+
+class ResolvedWheelAdmission(unittest.TestCase):
+    def test_zip_directory_and_decoding_caps(self):
+        # Use ordinary ZIPs and raw DEFLATE streams, not malformed wheel artifacts.
+        root = fixture.fixtures.ROOT
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                """
+import io, sys, zipfile, zlib
+sys.path.insert(0, sys.argv[1])
+from flow_sdk.prepare import _decode_wheel_member, _read_resolved_zip
+
+def refuse(operation, expected):
+    try:
+        operation()
+    except ValueError as error:
+        assert str(error) == expected, str(error)
+    else:
+        raise AssertionError(expected)
+
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr('package/', b'')
+    archive.writestr('package/resource', b'data')
+raw = buffer.getvalue()
+assert _read_resolved_zip(raw, 2, 4) == ({'package/resource': b'data'}, ['package'], 0, 0)
+refuse(lambda: _read_resolved_zip(raw, 1, 4), 'PREPARED_PROJECT_LIMIT')
+refuse(lambda: _read_resolved_zip(raw, 2, 3), 'PREPARED_PROJECT_LIMIT')
+refuse(lambda: _read_resolved_zip(raw[:-1], 2, 4), 'INVALID_PREPARED_WHEEL')
+# Change only the local timestamp; the central metadata is now inconsistent.
+different_time = raw[:10] + bytes([raw[10] ^ 1]) + raw[11:]
+refuse(lambda: _read_resolved_zip(different_time, 2, 4), 'INVALID_PREPARED_WHEEL')
+
+data = b'data' * 256
+crc = zlib.crc32(data)
+compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+encoded = compressor.compress(data) + compressor.flush()
+def decode(raw, size, remaining):
+    return _decode_wheel_member(raw, zipfile.ZIP_DEFLATED, size, crc, remaining)
+
+assert decode(encoded, len(data), len(data)) == data
+refuse(lambda: decode(encoded, len(data) - 1, len(data) - 1), 'PREPARED_PROJECT_LIMIT')
+refuse(lambda: decode(encoded, len(data) - 1, len(data)), 'INVALID_PREPARED_WHEEL')
+refuse(lambda: decode(encoded[:-1], len(data), len(data)), 'INVALID_PREPARED_WHEEL')
+refuse(lambda: decode(encoded + b'!', len(data), len(data)), 'INVALID_PREPARED_WHEEL')
+""",
+                str(root / "python"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class PreparedProjects(unittest.TestCase):
@@ -232,6 +292,7 @@ class PreparedProjects(unittest.TestCase):
                 b"    assert version('prepared-numbers') == '1.0'\n"
                 b"    return sum(map(int, text.split(',')))\n"
             },
+            directories=("prepared_numbers-1.0.data/purelib",),
         )
         via_uv = self.prepare(extra_wheels=[numbers])
         self.assertEqual(via_uv.returncode, 0, via_uv.stderr)
@@ -307,6 +368,50 @@ class PreparedProjects(unittest.TestCase):
         result = self.prepare(resolved=True, expected="0" * 64)
         self.assertIn("PREPARED_WHEEL_MISMATCH", result.stderr)
         self.assertFalse(self.source.exists())
+
+    def test_direct_wheel_refuses_wrappers_without_changing_uv_role(self):
+        wheel = write_fixture_wheel(
+            self.project / "tool_example-1.0-py3-none-any.whl",
+            {
+                "tool_example.py": b"def main(): return 0\n",
+                "tool_example-1.0.dist-info/entry_points.txt": (
+                    b"[console_scripts]\nexample-tool = tool_example:main\n"
+                ),
+            },
+        )
+        direct = self.prepare(resolved=True, extra_wheels=[wheel])
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertIn("UNSUPPORTED_PREPARED_WHEEL_WRAPPERS", direct.stderr)
+        self.assertFalse(self.source.exists())
+        legacy = self.prepare(extra_wheels=[wheel])
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        manifest = json.loads(self.source.read_text().splitlines()[1][2:])
+        self.assertIn(
+            "bin/example-tool", {item["path"] for item in manifest["resources"]}
+        )
+
+    def test_direct_wheel_refuses_file_directory_role_conflicts(self):
+        for payload, expected in (
+            ({"folder": b"data", "folder/resource": b"data"}, "INVALID_PREPARED_WHEEL"),
+            (
+                {
+                    "folder": b"data",
+                    "conflict-1.0.data/purelib/folder/resource": b"data",
+                },
+                "PREPARED_WHEEL_PATH_COLLISION",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                wheel = write_fixture_wheel(
+                    self.project / "conflict-1.0-py3-none-any.whl", payload
+                )
+                result = self.prepare(resolved=True, extra_wheels=[wheel])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(
+                    result.stderr.splitlines()[-1], f"ValueError: {expected}"
+                )
+                self.assertFalse(self.source.exists())
+                wheel.unlink()
 
     def test_retained_second_module_and_hashed_dependency_execute_then_passive_replay(
         self,

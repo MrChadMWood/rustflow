@@ -34,6 +34,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             "flow_sdk/authoring.py",
             "flow_sdk/blueprint.py",
             "flow_sdk/client.py",
+            "flow_sdk/observations.py",
             "flow_sdk/prepare.py"
         ]
     );
@@ -78,6 +79,15 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             }
             "flow_sdk/blueprint.py" => {
                 assert_eq!(raw, include_bytes!("../../../python/flow_sdk/blueprint.py"))
+            }
+            "flow_sdk/observations.py" => {
+                assert_eq!(
+                    raw,
+                    include_bytes!("../../../python/flow_sdk/observations.py")
+                )
+            }
+            "flow_sdk/prepare.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/prepare.py"))
             }
             _ => {}
         }
