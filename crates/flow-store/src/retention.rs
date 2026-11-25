@@ -110,7 +110,7 @@ pub(super) fn result_blob(
     producer: &str,
     visit: &mut impl FnMut(&str) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    result_closure(roots, c, p, cut, id, producer, 0, visit)
+    result_closure(roots, c, p, cut, ResultOrigin { id, producer }, 0, visit)
 }
 
 /// Native collection/family proofs are not scalar Result edges. In particular,
@@ -138,16 +138,21 @@ pub(super) fn input_reference(input: &Value) -> Result<(&str, &str), Error> {
     ))
 }
 
+struct ResultOrigin<'a> {
+    id: &'a str,
+    producer: &'a str,
+}
+
 fn result_closure(
     roots: &mut ResultRoots<'_>,
     c: &Connection,
     p: &OperationalProfile,
     cut: i64,
-    id: &str,
-    producer: &str,
+    origin: ResultOrigin<'_>,
     depth: usize,
     visit: &mut dyn FnMut(&str) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let ResultOrigin { id, producer } = origin;
     roots.check(c, p)?;
     if depth >= p.limits.depth {
         return Err(Error("RESOURCE_LIMIT"));
@@ -253,14 +258,13 @@ fn result_closure(
         .as_object()
         .ok_or(Error("UNSUPPORTED_RETENTION_ROOT"))?;
     for input in inputs.values() {
-        let (result, producer) = input_reference(input)?;
+        let (id, producer) = input_reference(input)?;
         result_closure(
             roots,
             c,
             p,
             sequence - 1,
-            result,
-            producer,
+            ResultOrigin { id, producer },
             depth + 1,
             &mut retain,
         )?;
