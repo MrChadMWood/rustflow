@@ -880,7 +880,7 @@ impl BuilderSession {
             Err((rejection, candidate)) => {
                 let validated = if rejection.error == Error("GRAPH_CYCLE") {
                     flow_core::cycle_diagnostic::NativeCycleEvidence::capture(
-                        &candidate, &mapping, capture, profile,
+                        candidate, &mapping, capture, profile,
                     )
                     .map(|(proof, captures)| {
                         (Some(proof.diagnostic().clone()), captures, Some(proof))

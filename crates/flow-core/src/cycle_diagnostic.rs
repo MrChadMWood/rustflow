@@ -9,25 +9,28 @@ pub struct NativeCycleEvidence(Value);
 
 impl NativeCycleEvidence {
     pub fn capture(
-        candidate: &Value,
+        candidate: Value,
         mapping: &Value,
         root: &flow_model::source::CapturedSource,
         profile: &OperationalProfile,
     ) -> Result<(Self, Vec<flow_model::source::CapturedSource>), Error> {
-        // Admit the complete input before cloning an envelope or projecting it.
+        // Admit the complete input before building the envelope or projection.
         // This is a component bound, not an aggregate allocator/RSS theorem.
-        let bytes = identity::canonical(candidate, profile.limits)?
-            .len()
-            .checked_add(identity::canonical(mapping, profile.limits)?.len())
+        let bytes = identity::canonical_size(&candidate, profile.limits)?
+            .checked_add(identity::canonical_size(mapping, profile.limits)?)
             .ok_or(Error("RESOURCE_LIMIT"))?;
         if bytes > profile.query_bytes || bytes > profile.limit("parser_memory_bytes")? / 8 {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        let envelope = json!({"schema_version":1,"record_type":"definition","record_id":identity::content_id("definition", candidate, profile.limits)?,"payload":candidate});
+        let record_id = identity::content_id("definition", &candidate, profile.limits)?;
+        let mut envelope =
+            json!({"schema_version":1,"record_type":"definition","record_id":record_id});
+        envelope["payload"] = candidate;
         let rejection = definition::validate_graph_detailed(&envelope, profile)
             .err()
             .filter(|rejection| rejection.error == Error("GRAPH_CYCLE"))
             .ok_or(Error("INVALID_GRAPH_WITNESS"))?;
+        let candidate = &envelope["payload"];
         let (diagnostic, captures) = crate::authoring_diagnostic::graph_rejection_prepared(
             &rejection, candidate, mapping, root, profile,
         )?;

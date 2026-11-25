@@ -63,7 +63,7 @@ fn proof(
     )
     .unwrap();
     let mapping = object!({"schema_version":1,"record_type":"source_map","record_id":identity::content_id("source_map",&candidate["source_map"],p.limits).unwrap(),"payload":candidate["source_map"]});
-    NativeCycleEvidence::capture(&candidate["definition"], &mapping, &root, p)
+    NativeCycleEvidence::capture(candidate["definition"].clone(), &mapping, &root, p)
         .unwrap()
         .0
         .bind_report(report, p)
