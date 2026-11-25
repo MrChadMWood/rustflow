@@ -97,39 +97,6 @@ pub(super) fn for_task(
     credential_driver::select_authorization(&request, &references, &resources, profile.limits)
 }
 
-pub(super) fn derive(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    command: &Value,
-    context: &Value,
-) -> Result<Value, Error> {
-    derive_with_command_view(
-        connection,
-        profile,
-        runtime_admissions::CommandView::Raw(command),
-        context,
-    )
-}
-
-pub(super) fn derive_with_command_view(
-    connection: &Connection,
-    profile: &OperationalProfile,
-    command_view: runtime_admissions::CommandView<'_>,
-    context: &Value,
-) -> Result<Value, Error> {
-    let command = command_view.value();
-    task_context::validate_context_fields(context)?;
-    let construction = constructions::read(
-        connection,
-        profile,
-        command["arguments"]["construction_id"]
-            .as_str()
-            .ok_or(Error("CORRUPT_STORE"))?,
-    )?
-    .ok_or(Error("CONSTRUCTION_NOT_FOUND"))?;
-    derive_with_construction(connection, profile, command_view, context, &construction)
-}
-
 /// Immediate immutable dependency sharing inside a native reload. This is the
 /// actual construction reader's whole owner, not caller context/ID testimony.
 /// Task, reporting, callable, outputs and credential bindings remain compared.

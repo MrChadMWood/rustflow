@@ -299,6 +299,7 @@ fn wrapped(
     Ok((bytes, shape))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     c: &Connection,

@@ -829,6 +829,7 @@ pub(super) struct CurrentAdmission<T = read_operation::ReadValue> {
     digest: String,
 }
 impl CurrentAdmission {
+    #[cfg(test)]
     pub(super) fn read(
         c: &Connection,
         p: &OperationalProfile,

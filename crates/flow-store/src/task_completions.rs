@@ -661,8 +661,8 @@ pub(super) fn read_with_pure_inputs(
     read_scoped(connection, profile, id, hint, alternate, None, loan)
 }
 
-/// Only native history supplies the already-authenticated completion sequence;
-/// ordinary reads retain strict duplicate refusal even during cold bootstrap.
+/// Exercises the history-scoped plain read against the native history controls.
+#[cfg(test)]
 pub(super) fn read_for_history(
     connection: &Connection,
     profile: &OperationalProfile,
