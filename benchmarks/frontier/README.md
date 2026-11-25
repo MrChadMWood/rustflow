@@ -32,9 +32,11 @@ evaluation, use the scan-to-fixed-point reference on small untargeted cases, and
 check exact work-budget acceptance and one-below refusal. Compare each series
 row's input and callback-stream digests, ready and blocked sets, and each chain
 invocation's total work across builds. For `plan`, compare the complete records
-and callback-stream digest; both builds check plan reasons and explicit units
-against a separate selection oracle. The instrumented run checks structural
-frontier bounds; the uninstrumented run checks timing calibration and dispersion
+and callback-stream digest. A separate oracle covers every static, unpartitioned,
+unmapped EXECUTE unit and explicitly selected unit exactly once, checking its
+complete wire fields, dependencies, eligibility and reason arguments. It does not
+independently verify record identities or policy/run envelopes. The instrumented
+run checks structural frontier bounds; the uninstrumented run checks timing calibration and dispersion
 and retains all measured batches. The plan constructor reports one uninstrumented
 duration, not a timing distribution.
 

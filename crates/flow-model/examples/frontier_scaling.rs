@@ -407,19 +407,28 @@ fn case(
     report
 }
 
-fn reason_check(command: &Value, graph: &Value, records: &Value) {
+// Independent oracle for unpartitioned, unmapped EXECUTE-only static plans.
+// Scan the fixture edges per unit, rather than constructing the model's index.
+fn check_static_plan(command: &Value, graph: &Value, records: &Value) -> Result<(), String> {
+    for field in ["partition", "task_partitions", "reuse_eligible"] {
+        if command["arguments"].get(field).is_some() {
+            return Err(format!("static plan oracle does not cover {field}"));
+        }
+    }
+    if graph["payload"].get("keyed_expansions").is_some() {
+        return Err("static plan oracle does not cover keyed expansions".into());
+    }
     let tasks = graph["payload"]["tasks"].as_array().unwrap();
     let edges = graph["payload"]["edges"].as_array().unwrap();
     let targets = command["arguments"]
         .get("targets")
         .map(|x| x.as_array().unwrap());
-    let mut selected = if let Some(targets) = targets {
-        targets
+    let mut selected: BTreeSet<_> = match targets {
+        None => tasks.iter().map(|t| t["path"].as_str().unwrap()).collect(),
+        Some(ts) => ts
             .iter()
             .map(|t| t["task_path"].as_str().unwrap())
-            .collect::<BTreeSet<_>>()
-    } else {
-        tasks.iter().map(|t| t["path"].as_str().unwrap()).collect()
+            .collect(),
     };
     loop {
         let before = selected.len();
@@ -428,84 +437,98 @@ fn reason_check(command: &Value, graph: &Value, records: &Value) {
                 selected.insert(edge["from_task"].as_str().unwrap());
             }
         }
-        if selected.len() == before {
+        if before == selected.len() {
             break;
         }
     }
-    let mut expected = BTreeMap::new();
-    for task in tasks {
-        let path = task["path"].as_str().unwrap();
-        if !selected.contains(path) {
-            continue;
-        }
-        let ports = task["outputs"].as_array().unwrap();
-        let names = if ports.is_empty() {
-            vec![None]
-        } else {
-            ports.iter().map(|p| p["name"].as_str()).collect()
-        };
-        for port in names {
-            let roots = targets.map(|ts| {
-                ts.iter()
-                    .filter(|t| t["task_path"] == path)
-                    .collect::<Vec<_>>()
-            });
-            let root = roots.as_ref().is_some_and(|ts| !ts.is_empty());
-            let port_goal = roots.as_ref().is_some_and(|ts| {
-                ts.iter()
-                    .any(|t| port.is_some() && t["output_name"].as_str() == port)
-            });
-            let explicit = targets.is_none()
-                || roots
-                    .as_ref()
-                    .is_some_and(|ts| ts.iter().any(|t| t["output_name"].is_null()))
-                || port_goal;
-            let reason = if targets.is_none() {
-                "EXPLICIT_WORKFLOW"
-            } else if explicit {
-                "EXPLICIT_WORKFLOW_TARGET"
-            } else if root {
-                "WHOLE_TASK_OUTPUT_FOOTPRINT"
-            } else {
-                "REQUIRED_WORKFLOW_ANCESTOR"
-            };
-            expected.insert((path, port), (reason, port_goal, explicit));
-        }
-    }
-    let units = records["plan"]["payload"]["units"].as_array().unwrap();
-    assert_eq!(units.len(), expected.len());
-    let mut expected_selected = BTreeSet::new();
-    for unit in units {
-        let key = (
-            unit["unit"]["task_path"].as_str().unwrap(),
-            unit["unit"]["output_name"].as_str(),
-        );
-        let &(reason, port, explicit) = expected.get(&key).unwrap();
-        assert_eq!(unit["reason_code"], reason);
-        assert_eq!(unit["action"], "EXECUTE");
-        assert_eq!(
-            unit["reason_arguments"]["entries"]
-                .get("target_requirement")
-                .is_some(),
-            port
-        );
-        if port {
-            assert_eq!(
-                unit["reason_arguments"]["entries"]["target_requirement"]["value"],
-                "EXPLICIT_PORT_PRESENT"
-            );
-        }
-        if explicit {
-            expected_selected.insert(key);
-        }
-    }
-    let actual_selected = records["plan"]["payload"]["selected_units"]
-        .as_array()
-        .unwrap()
+    let units: BTreeSet<_> = tasks
         .iter()
-        .map(|u| (u["task_path"].as_str().unwrap(), u["output_name"].as_str()))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(actual_selected, expected_selected);
+        .flat_map(|task| {
+            let path = task["path"].as_str().unwrap();
+            let outputs = task["outputs"].as_array().unwrap();
+            let ports = if outputs.is_empty() {
+                vec![None]
+            } else {
+                outputs
+                    .iter()
+                    .map(|port| Some(port["name"].as_str().unwrap()))
+                    .collect()
+            };
+            ports.into_iter().map(move |port| (path, port))
+        })
+        .filter(|(path, _)| selected.contains(path))
+        .collect();
+    let wire = |(path, port): (&str, Option<&str>)| object!({"task_path":path,"output_name":port,"mapped_key":null,"partition_key":null});
+    let mut expected = BTreeMap::new();
+    let mut explicit_units = BTreeMap::new();
+    for &(path, port) in &units {
+        let roots = targets
+            .into_iter()
+            .flatten()
+            .filter(|target| target["task_path"] == path);
+        let port_goal = port.is_some() && roots.clone().any(|t| t["output_name"].as_str() == port);
+        let explicit =
+            targets.is_none() || port_goal || roots.clone().any(|t| t["output_name"].is_null());
+        let reason = match (targets.is_none(), explicit, roots.count() != 0) {
+            (true, _, _) => "EXPLICIT_WORKFLOW",
+            (_, true, _) => "EXPLICIT_WORKFLOW_TARGET",
+            (_, _, true) => "WHOLE_TASK_OUTPUT_FOOTPRINT",
+            _ => "REQUIRED_WORKFLOW_ANCESTOR",
+        };
+        let mut dependencies = BTreeSet::new();
+        for edge in edges.iter().filter(|edge| edge["to_task"] == path) {
+            let parent = edge["from_task"].as_str().unwrap();
+            match edge["kind"].as_str().unwrap() {
+                "DATA" => {
+                    dependencies.insert((parent, Some(edge["output_name"].as_str().unwrap())));
+                }
+                "CONTROL" => {
+                    dependencies.extend(units.iter().copied().filter(|(task, _)| *task == parent))
+                }
+                other => return Err(format!("unexpected fixture dependency {other}")),
+            }
+        }
+        let entries = if port_goal {
+            object!({"target_requirement":{"tag":"text","value":"EXPLICIT_PORT_PRESENT"}})
+        } else {
+            object!({})
+        };
+        if explicit {
+            explicit_units.insert((path, port), wire((path, port)));
+        }
+        expected.insert(
+            (path, port),
+            object!({
+                "unit":wire((path, port)),"action":"EXECUTE","reason_code":reason,
+                "expected_result_id":null,"reason_arguments":{"tag":"map","entries":entries},
+                "eligibility":if dependencies.is_empty() { "READY" } else { "PENDING" },
+                "dependency_units":dependencies.into_iter().map(wire).collect::<Vec<_>>()
+            }),
+        );
+    }
+    let payload = &records["plan"]["payload"];
+    for (field, mut remaining) in [("units", expected), ("selected_units", explicit_units)] {
+        for row in payload[field]
+            .as_array()
+            .ok_or_else(|| format!("{field} is not an array"))?
+        {
+            let key = if field == "units" { &row["unit"] } else { row };
+            let path = key["task_path"]
+                .as_str()
+                .ok_or_else(|| format!("missing task_path in {field}"))?;
+            let key = (path, key["output_name"].as_str());
+            let expected_row = remaining
+                .remove(&key)
+                .ok_or_else(|| format!("unexpected or repeated {key:?} in {field}"))?;
+            if *row != expected_row {
+                return Err(format!("incorrect {field} row for {key:?}"));
+            }
+        }
+        if !remaining.is_empty() {
+            return Err(format!("omitted {field}: {:?}", remaining.keys()));
+        }
+    }
+    Ok(())
 }
 
 fn invocation(n: usize, p: &profile::OperationalProfile) -> Value {
@@ -611,7 +634,8 @@ fn plan(p: &profile::OperationalProfile, input: &Value) -> Value {
             Ok(())
         })
     });
-    reason_check(&input["command"], &input["outcome"]["definition"], &records);
+    check_static_plan(&input["command"], &input["outcome"]["definition"], &records)
+        .expect("independent static plan oracle");
     let elapsed = (!OBSERVING).then(|| {
         let start = Instant::now();
         black_box(construct(&mut |_| Ok(())));
@@ -619,7 +643,7 @@ fn plan(p: &profile::OperationalProfile, input: &Value) -> Value {
     });
     object!({"checks_passed":true,"records":records,"counts":counts,"callback_work":charges.iter().sum::<usize>(),
         "callback_stream_sha256":identity::blob_digest(&serde_json::to_vec(&charges).unwrap()),
-        "complete_reason_oracle":true,"single_plan_constructor_ns":elapsed})
+        "oracle_scope":"STATIC_UNPARTITIONED_UNMAPPED_EXECUTE_PLAN_UNITS","single_plan_constructor_ns":elapsed})
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -646,4 +670,92 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     run().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_plan_oracle_rejects_missing_duplicate_and_corrupt_units() {
+        let profile = profile::parse(
+            include_bytes!("../../../benchmarks/frontier/profile-v1.json"),
+            true,
+        )
+        .unwrap();
+        let input: Value =
+            serde_json::from_str(include_str!("../../../benchmarks/frontier/plan-v1.json"))
+                .unwrap();
+        let mut command = input["command"].clone();
+        let outcome = &input["outcome"];
+        let graph = &outcome["definition"];
+        let construct = |command: &Value| {
+            workflow::records(
+                command,
+                outcome,
+                input["baseline"].as_str().unwrap(),
+                input["run"].as_str().unwrap(),
+                input["generation"].as_str().unwrap(),
+                &profile,
+            )
+            .unwrap()
+        };
+        let records = construct(&command);
+        assert_eq!(check_static_plan(&command, graph, &records), Ok(()));
+        let mut changed = records.clone();
+        let rows = changed["plan"]["payload"]["units"].as_array_mut().unwrap();
+        let ancestors: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row["reason_code"] == "REQUIRED_WORKFLOW_ANCESTOR")
+            .map(|(i, _)| i)
+            .collect();
+        rows[ancestors[1]] = rows[ancestors[0]].clone();
+        assert!(
+            check_static_plan(&command, graph, &changed)
+                .unwrap_err()
+                .contains("repeated")
+        );
+        for (field, replacement) in [
+            ("dependency_units", object!([])),
+            ("eligibility", object!("READY")),
+            ("expected_result_id", object!("forged")),
+            (
+                "reason_arguments",
+                object!({"tag":"map","entries":{"unrelated":null}}),
+            ),
+        ] {
+            let mut changed = records.clone();
+            let row = changed["plan"]["payload"]["units"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["eligibility"] == "PENDING")
+                .unwrap();
+            row[field] = replacement;
+            assert!(
+                check_static_plan(&command, graph, &changed)
+                    .unwrap_err()
+                    .contains("incorrect")
+            );
+        }
+        let mut changed = records.clone();
+        let rows = changed["plan"]["payload"]["selected_units"]
+            .as_array_mut()
+            .unwrap();
+        rows.push(rows[0].clone());
+        assert!(
+            check_static_plan(&command, graph, &changed)
+                .unwrap_err()
+                .contains("repeated")
+        );
+        command["arguments"]
+            .as_object_mut()
+            .unwrap()
+            .remove("targets");
+        assert_eq!(
+            check_static_plan(&command, graph, &construct(&command)),
+            Ok(())
+        );
+    }
 }
