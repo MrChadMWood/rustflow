@@ -146,6 +146,45 @@ fn candidate_slot_refuses_mutability_size_digest_and_deadline() {
 }
 
 #[test]
+fn strict_parse_and_post_parse_deadline_precede_key_inclusive_refusal() {
+    let cases = [
+        (
+            br#"{"definition":{"a":null},"source_map":{}}"#.as_slice(),
+            Error("RESOURCE_LIMIT"),
+            Error("BUILDER_DEADLINE"),
+        ),
+        (
+            br#"{"definition":{"a":null},"source_map":{},"source_map":{}}"#.as_slice(),
+            Error("DUPLICATE_KEY"),
+            Error("DUPLICATE_KEY"),
+        ),
+        (
+            br#"{"definition":{"a":null},"source_map":{}}false"#.as_slice(),
+            Error("INVALID_JSON"),
+            Error("INVALID_JSON"),
+        ),
+    ];
+    for (raw, expected, with_deadline) in cases {
+        let mut slot = filled(raw, seals());
+        // Four values pass strict decode, but their three keys exceed this cap.
+        slot.limits.nodes = 6;
+        assert_eq!(slot.read(&description(raw), || Ok(())), Err(expected));
+        let mut ticks = 0;
+        assert_eq!(
+            slot.read(&description(raw), || {
+                ticks += 1;
+                if ticks == 4 {
+                    Err(Error("BUILDER_DEADLINE"))
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(with_deadline),
+        );
+    }
+}
+
+#[test]
 fn candidate_slot_enforces_payload_grammar_and_key_inclusive_limits() {
     for raw in [
         br#"{"definition":{},"source_map":{},"definition":{}}"#.as_slice(),
