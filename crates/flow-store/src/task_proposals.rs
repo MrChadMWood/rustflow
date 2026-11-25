@@ -287,107 +287,6 @@ pub(super) fn check_completion_read(
     Ok(())
 }
 
-#[cfg(test)]
-mod borrowed_shape_tests {
-    use super::*;
-    use json_read::JsonRead;
-
-    // Retained independent pre-draft expression, not the new Value wrapper.
-    fn original_shape(admission: &Value) -> Result<bool, Error> {
-        Ok(admission["context"]["secret_bindings"]
-            .as_object()
-            .is_some_and(|bindings| bindings.is_empty())
-            && admission["context"]["driver_authorization"].is_null()
-            && admission["context"].get("expansion_membership").is_none()
-            && flow_model::task_output::file_names(&admission["context"]["declared_outputs"])?
-                .is_empty()
-            && admission["resources"]["external"] == object!({}))
-    }
-
-    #[test]
-    fn borrowed_shape_matches_independent_original_missing_null_and_constraints() {
-        let limits = flow_model::Limits {
-            bytes: 1_048_576,
-            nodes: 200_000,
-            depth: 64,
-            integer_digits: 64,
-        };
-        let base = object!({"context":{"secret_bindings":{},"driver_authorization":null,
-            "declared_outputs":[]},"resources":{"external":{}}});
-        let scalar = object!([{"name":"result","optional":false,"codec":"json",
-            "codec_version":"1","schema_id":null,"managed":true}]);
-        let file = object!([{"name":"result","optional":false,"codec":"file",
-            "codec_version":"1","schema_id":null,"managed":true}]);
-        let mut candidates = vec![Value::Null, object!({}), base.clone()];
-        for (container, field, values) in [
-            (
-                "context",
-                "secret_bindings",
-                vec![Value::Null, object!([]), object!({"s":"x"})],
-            ),
-            (
-                "context",
-                "driver_authorization",
-                vec![Value::Null, object!({}), object!([])],
-            ),
-            (
-                "context",
-                "expansion_membership",
-                vec![Value::Null, object!({}), object!(false)],
-            ),
-            (
-                "context",
-                "declared_outputs",
-                vec![
-                    Value::Null,
-                    object!({}),
-                    scalar,
-                    file,
-                    object!([{"codec":"file"}]),
-                    object!([null]),
-                ],
-            ),
-            (
-                "resources",
-                "external",
-                vec![Value::Null, object!([]), object!({"db":"1"})],
-            ),
-        ] {
-            let mut missing = base.clone();
-            missing[container].as_object_mut().unwrap().remove(field);
-            candidates.push(missing);
-            for value in values {
-                let mut candidate = base.clone();
-                candidate[container][field] = value;
-                candidates.push(candidate);
-            }
-        }
-        // Earlier shape rejection must not validate later malformed contracts.
-        for field in [
-            "secret_bindings",
-            "driver_authorization",
-            "expansion_membership",
-        ] {
-            let mut candidate = base.clone();
-            candidate["context"][field] = object!({"unsupported":true});
-            candidate["context"]["declared_outputs"] = object!([null]);
-            candidates.push(candidate);
-        }
-        for candidate in candidates {
-            let expected = original_shape(&candidate);
-            assert_eq!(supported_shape(&candidate), expected);
-            let bytes = identity::canonical(&candidate, limits).unwrap();
-            assert_eq!(
-                supported_shape_read(JsonRead::Canonical {
-                    raw: &bytes,
-                    limits,
-                }),
-                expected
-            );
-        }
-    }
-}
-
 impl Snapshot<'_> {
     pub fn retained_task_proposal(&self, id: &str) -> Result<Option<Value>, Error> {
         valid_intent(id)?;
@@ -560,5 +459,106 @@ impl Store<'_> {
         tx.commit().map_err(db_error)?;
         self.root.validate_database_files()?;
         Ok(retained)
+    }
+}
+
+#[cfg(test)]
+mod borrowed_shape_tests {
+    use super::*;
+    use json_read::JsonRead;
+
+    // Retained independent pre-draft expression, not the new Value wrapper.
+    fn original_shape(admission: &Value) -> Result<bool, Error> {
+        Ok(admission["context"]["secret_bindings"]
+            .as_object()
+            .is_some_and(|bindings| bindings.is_empty())
+            && admission["context"]["driver_authorization"].is_null()
+            && admission["context"].get("expansion_membership").is_none()
+            && flow_model::task_output::file_names(&admission["context"]["declared_outputs"])?
+                .is_empty()
+            && admission["resources"]["external"] == object!({}))
+    }
+
+    #[test]
+    fn borrowed_shape_matches_independent_original_missing_null_and_constraints() {
+        let limits = flow_model::Limits {
+            bytes: 1_048_576,
+            nodes: 200_000,
+            depth: 64,
+            integer_digits: 64,
+        };
+        let base = object!({"context":{"secret_bindings":{},"driver_authorization":null,
+            "declared_outputs":[]},"resources":{"external":{}}});
+        let scalar = object!([{"name":"result","optional":false,"codec":"json",
+            "codec_version":"1","schema_id":null,"managed":true}]);
+        let file = object!([{"name":"result","optional":false,"codec":"file",
+            "codec_version":"1","schema_id":null,"managed":true}]);
+        let mut candidates = vec![Value::Null, object!({}), base.clone()];
+        for (container, field, values) in [
+            (
+                "context",
+                "secret_bindings",
+                vec![Value::Null, object!([]), object!({"s":"x"})],
+            ),
+            (
+                "context",
+                "driver_authorization",
+                vec![Value::Null, object!({}), object!([])],
+            ),
+            (
+                "context",
+                "expansion_membership",
+                vec![Value::Null, object!({}), object!(false)],
+            ),
+            (
+                "context",
+                "declared_outputs",
+                vec![
+                    Value::Null,
+                    object!({}),
+                    scalar,
+                    file,
+                    object!([{"codec":"file"}]),
+                    object!([null]),
+                ],
+            ),
+            (
+                "resources",
+                "external",
+                vec![Value::Null, object!([]), object!({"db":"1"})],
+            ),
+        ] {
+            let mut missing = base.clone();
+            missing[container].as_object_mut().unwrap().remove(field);
+            candidates.push(missing);
+            for value in values {
+                let mut candidate = base.clone();
+                candidate[container][field] = value;
+                candidates.push(candidate);
+            }
+        }
+        // Earlier shape rejection must not validate later malformed contracts.
+        for field in [
+            "secret_bindings",
+            "driver_authorization",
+            "expansion_membership",
+        ] {
+            let mut candidate = base.clone();
+            candidate["context"][field] = object!({"unsupported":true});
+            candidate["context"]["declared_outputs"] = object!([null]);
+            candidates.push(candidate);
+        }
+        for candidate in candidates {
+            let expected = original_shape(&candidate);
+            assert_eq!(supported_shape(&candidate), expected);
+            let bytes = identity::canonical(&candidate, limits).unwrap();
+            assert_eq!(
+                supported_shape_read(JsonRead::Canonical {
+                    raw: &bytes,
+                    limits,
+                }),
+                expected
+            );
+        }
     }
 }

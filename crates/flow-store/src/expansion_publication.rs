@@ -1727,81 +1727,6 @@ pub(super) fn with_encoded_metadata_sizing<T>(read: impl FnOnce() -> T) -> T {
     read()
 }
 
-#[cfg(test)]
-mod metadata_sizing_tests {
-    use super::*;
-
-    #[test]
-    fn size_only_metadata_keeps_limits_and_both_real_work_frontiers() {
-        // Portable sizing/accounting only, never native producer authority.
-        let p = flow_model::profile::parse(
-            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
-            true,
-        )
-        .unwrap();
-        let c = Connection::open_in_memory().unwrap();
-        let run = |value: &Value, offered: &OperationalProfile, allowance, encode| {
-            let operation =
-                read_operation::Operation::begin(&c, &p, std::time::Instant::now()).unwrap();
-            let remaining = read_operation::remaining_work(&c);
-            read_operation::step(&c, remaining - allowance).unwrap();
-            let read = || charge_metadata_sizing(&c, offered, value);
-            let result = if encode {
-                with_encoded_metadata_sizing(read)
-            } else {
-                read()
-            };
-            let work = allowance - read_operation::remaining_work(&c);
-            (result, work, operation.finish(&c, Ok(())))
-        };
-        for value in [
-            Value::Null,
-            object!({}),
-            object!([[], {}, null]),
-            object!({"z":"escaped\n\"\\", "𐀀":["é", true], "\u{e000}":"x".repeat(1024)}),
-        ] {
-            let bytes = canonical(&value, &p).unwrap().len();
-            let measured = identity::canonical_measure(&value, p.limits).unwrap();
-            assert_eq!(measured.bytes(), bytes);
-            assert!(measured.work_units() <= bytes);
-            for (encode, cost) in [(true, bytes), (false, measured.work_units())] {
-                for allowance in [0, cost - 1, cost, cost + 1] {
-                    let (result, work, latch) = run(&value, &p, allowance, encode);
-                    if allowance < cost {
-                        assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
-                        assert_eq!(latch, Err(Error("RESOURCE_LIMIT")));
-                    } else {
-                        assert_eq!(result, Ok(()));
-                        assert_eq!(latch, Ok(()));
-                        assert_eq!(work, cost);
-                    }
-                }
-            }
-            for (field, limit) in [
-                ("bytes", 0),
-                ("bytes", bytes - 1),
-                ("depth", 0),
-                ("nodes", 0),
-                ("nodes", 1),
-                ("integer_digits", 0),
-            ] {
-                let mut restricted = p.clone();
-                match field {
-                    "bytes" => restricted.limits.bytes = limit,
-                    "depth" => restricted.limits.depth = limit,
-                    "nodes" => restricted.limits.nodes = limit,
-                    "integer_digits" => restricted.limits.integer_digits = limit,
-                    _ => unreachable!(),
-                }
-                let original = run(&value, &restricted, p.limits.nodes, true);
-                let direct = run(&value, &restricted, p.limits.nodes, false);
-                assert_eq!(original.0, direct.0, "{field}={limit}");
-                assert_eq!(original.2, direct.2);
-                assert!(direct.1 <= original.1);
-            }
-        }
-    }
-}
 fn historical_sequences(payload: &Value, birth: i64) -> Result<(), Error> {
     if payload["workflow"]["committed_sequence"]
         .as_str()
@@ -2544,5 +2469,81 @@ impl SealReader<'_> {
         let result = object!({"record":&*record,"receipt":primary});
         read_operation::response(self.profile, &result)?;
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod metadata_sizing_tests {
+    use super::*;
+
+    #[test]
+    fn size_only_metadata_keeps_limits_and_both_real_work_frontiers() {
+        // Portable sizing/accounting only, never native producer authority.
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let c = Connection::open_in_memory().unwrap();
+        let run = |value: &Value, offered: &OperationalProfile, allowance, encode| {
+            let operation =
+                read_operation::Operation::begin(&c, &p, std::time::Instant::now()).unwrap();
+            let remaining = read_operation::remaining_work(&c);
+            read_operation::step(&c, remaining - allowance).unwrap();
+            let read = || charge_metadata_sizing(&c, offered, value);
+            let result = if encode {
+                with_encoded_metadata_sizing(read)
+            } else {
+                read()
+            };
+            let work = allowance - read_operation::remaining_work(&c);
+            (result, work, operation.finish(&c, Ok(())))
+        };
+        for value in [
+            Value::Null,
+            object!({}),
+            object!([[], {}, null]),
+            object!({"z":"escaped\n\"\\", "𐀀":["é", true], "\u{e000}":"x".repeat(1024)}),
+        ] {
+            let bytes = canonical(&value, &p).unwrap().len();
+            let measured = identity::canonical_measure(&value, p.limits).unwrap();
+            assert_eq!(measured.bytes(), bytes);
+            assert!(measured.work_units() <= bytes);
+            for (encode, cost) in [(true, bytes), (false, measured.work_units())] {
+                for allowance in [0, cost - 1, cost, cost + 1] {
+                    let (result, work, latch) = run(&value, &p, allowance, encode);
+                    if allowance < cost {
+                        assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
+                        assert_eq!(latch, Err(Error("RESOURCE_LIMIT")));
+                    } else {
+                        assert_eq!(result, Ok(()));
+                        assert_eq!(latch, Ok(()));
+                        assert_eq!(work, cost);
+                    }
+                }
+            }
+            for (field, limit) in [
+                ("bytes", 0),
+                ("bytes", bytes - 1),
+                ("depth", 0),
+                ("nodes", 0),
+                ("nodes", 1),
+                ("integer_digits", 0),
+            ] {
+                let mut restricted = p.clone();
+                match field {
+                    "bytes" => restricted.limits.bytes = limit,
+                    "depth" => restricted.limits.depth = limit,
+                    "nodes" => restricted.limits.nodes = limit,
+                    "integer_digits" => restricted.limits.integer_digits = limit,
+                    _ => unreachable!(),
+                }
+                let original = run(&value, &restricted, p.limits.nodes, true);
+                let direct = run(&value, &restricted, p.limits.nodes, false);
+                assert_eq!(original.0, direct.0, "{field}={limit}");
+                assert_eq!(original.2, direct.2);
+                assert!(direct.1 <= original.1);
+            }
+        }
     }
 }

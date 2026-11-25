@@ -283,6 +283,178 @@ impl Authority {
     }
 }
 
+/// Historical metadata predecessor only. This cannot become invocation-segment
+/// authority; authenticate the actual complete task receipt before using it.
+pub(super) fn predecessor(
+    c: &Connection,
+    p: &OperationalProfile,
+    initial: &WorkflowInitialView,
+    cut: i64,
+) -> Result<Option<(i64, Value)>, Error> {
+    if !enabled(c, p)? {
+        return Ok(None);
+    }
+    let workflow = initial["command"]["command_id"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let sequence:Option<i64>=c.query_row("SELECT sequence FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT 1",params![workflow,KIND,cut],|row|row.get(0)).optional().map_err(db_error)?;
+    let Some(sequence) = sequence else {
+        return Ok(None);
+    };
+    let authority = Authority::read(c, p, initial, sequence)?;
+    if number(&authority.body["completion_sequence"])? > cut {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let receipt = task_completions::read(
+        c,
+        p,
+        authority.body["command_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?,
+    )?
+    .ok_or(Error("CORRUPT_STORE"))?;
+    if receipt.get("recovery") != Some(&authority.reference) {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(Some((
+        number(&authority.body["owner_generation"])?,
+        authority.reference,
+    )))
+}
+
+impl Store<'_> {
+    /// Publish retained evidence without Python, execution authority or another
+    /// attempt. Original producer identity and its deadline remain immutable.
+    pub fn recover_retained_task_completion(
+        path: &Path,
+        p: &OperationalProfile,
+        command: &Value,
+        task_path: &str,
+    ) -> Result<Value, Error> {
+        admit(p)?;
+        let root = Root::open(path, false)?;
+        root.filesystem(0)?;
+        let owner = Owner::acquire(&root, false)?;
+        owner.verify(&root)?;
+        let header = header(&root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
+        if header["profile_id"] != p.profile_id {
+            return Err(Error("PROFILE_CONFLICT"));
+        }
+        let guard = ContentGuard::shared(&root, false)?;
+        root.validate_database_files()?;
+        let mut c = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
+        sqlite::validate_schema(&c)?;
+        check_header(&c, &header, p)?;
+        let operation =
+            read_operation::Operation::begin_at_root(&c, p, &root, std::time::Instant::now())?;
+        let result = recover(&root, &owner, &guard, &mut c, p, command, task_path);
+        operation.finish(&c, result)
+    }
+}
+
+fn recover(
+    root: &Root,
+    owner: &Owner,
+    guard: &ContentGuard,
+    c: &mut Connection,
+    p: &OperationalProfile,
+    command: &Value,
+    path: &str,
+) -> Result<Value, Error> {
+    require(c, p)?;
+    let (initial, id) = initial(c, p, command, path)?;
+    let retained = task_proposals::load(c, p, &id)?.ok_or(Error("TASK_PROPOSAL_NOT_RETAINED"))?;
+    if let Some(prior) = task_completions::read(c, p, &id)? {
+        let prior = prior.into_owned(c)?;
+        read_operation::response(p, &prior)?;
+        return Ok(prior);
+    }
+    let workflow = command["command_id"]
+        .as_str()
+        .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?;
+    let orphan: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind=?2)",
+            params![workflow, KIND],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if orphan {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    launch::reject_unfinished(c, p)?;
+    retention_state::reject_pending(c, p)?;
+    file_outputs::ensure_free(c, p)?;
+    source_commands::ensure_free(c, p)?;
+    let unrelated:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE state='ADMITTED' AND command_id!=?1) OR EXISTS(SELECT 1 FROM workflows WHERE terminal_sequence IS NULL AND command_id!=?2)",params![id,workflow],|row|row.get(0)).map_err(db_error)?;
+    if unrelated {
+        return Err(Error("RESOURCE_BUSY"));
+    }
+    let cut = publication::cut(c)?;
+    let authority = Authority::derive(c, p, &initial, &retained, cut)?;
+    let prior = stamp(c)?;
+    if authority.body["incarnation"] != prior.incarnation
+        || number(&authority.body["previous_owner_generation"])? != prior.generation
+    {
+        return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
+    }
+    let current = OwnerStamp {
+        incarnation: prior.incarnation.clone(),
+        generation: number(&authority.body["owner_generation"])?,
+    };
+    let admission = runtime_admissions::load(c, p, &id)?.ok_or(Error("CORRUPT_STORE"))?;
+    let before = state(c)?;
+    let mut prepared =
+        task_completions::prepare_retained(c, p, &current, &admission, &retained, &authority)?;
+    if prepared.body["committed_sequence"] != authority.body["completion_sequence"] {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    let acquired = object!({"generation":current.generation.to_string()});
+    let prefix_bytes = write_canonical(&acquired, p)?
+        .len()
+        .checked_add(write_canonical(&authority.body, p)?.len())
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    prepared.admit(p, prefix_bytes, 2)?;
+    read_operation::response(p, &prepared.body)?;
+    owner.verify(root)?;
+    guard.verify(root)?;
+    admit_write(root, c, p)?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    if stamp(&tx)? != prior || state(&tx)? != before {
+        return Err(Error("STALE_OWNER"));
+    }
+    read_operation::commit_handoff(&tx)?;
+    fact(
+        &tx,
+        cut + 1,
+        &current,
+        &current.incarnation,
+        "OWNER_ACQUIRED",
+        &acquired,
+        p,
+    )?;
+    fact(
+        &tx,
+        authority.sequence(),
+        &current,
+        workflow,
+        KIND,
+        &authority.body,
+        p,
+    )?;
+    tx.execute(
+        "UPDATE workspace_header SET generation=?1,last_sequence=?2 WHERE singleton=1",
+        params![current.generation, authority.sequence()],
+    )
+    .map_err(db_error)?;
+    prepared.write(&tx, p, &current)?;
+    tx.commit().map_err(db_error)?;
+    root.validate_database_files()?;
+    Ok(prepared.body)
+}
+
 #[cfg(test)]
 mod borrowed_completion_tests {
     use super::*;
@@ -502,176 +674,4 @@ mod borrowed_completion_tests {
             assert_eq!(candidate.equals_value(&expected), Ok(same == expected));
         }
     }
-}
-
-/// Historical metadata predecessor only. This cannot become invocation-segment
-/// authority; authenticate the actual complete task receipt before using it.
-pub(super) fn predecessor(
-    c: &Connection,
-    p: &OperationalProfile,
-    initial: &WorkflowInitialView,
-    cut: i64,
-) -> Result<Option<(i64, Value)>, Error> {
-    if !enabled(c, p)? {
-        return Ok(None);
-    }
-    let workflow = initial["command"]["command_id"]
-        .as_str()
-        .ok_or(Error("CORRUPT_STORE"))?;
-    let sequence:Option<i64>=c.query_row("SELECT sequence FROM facts WHERE entity_id=?1 AND kind=?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT 1",params![workflow,KIND,cut],|row|row.get(0)).optional().map_err(db_error)?;
-    let Some(sequence) = sequence else {
-        return Ok(None);
-    };
-    let authority = Authority::read(c, p, initial, sequence)?;
-    if number(&authority.body["completion_sequence"])? > cut {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    let receipt = task_completions::read(
-        c,
-        p,
-        authority.body["command_id"]
-            .as_str()
-            .ok_or(Error("CORRUPT_STORE"))?,
-    )?
-    .ok_or(Error("CORRUPT_STORE"))?;
-    if receipt.get("recovery") != Some(&authority.reference) {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    Ok(Some((
-        number(&authority.body["owner_generation"])?,
-        authority.reference,
-    )))
-}
-
-impl Store<'_> {
-    /// Publish retained evidence without Python, execution authority or another
-    /// attempt. Original producer identity and its deadline remain immutable.
-    pub fn recover_retained_task_completion(
-        path: &Path,
-        p: &OperationalProfile,
-        command: &Value,
-        task_path: &str,
-    ) -> Result<Value, Error> {
-        admit(p)?;
-        let root = Root::open(path, false)?;
-        root.filesystem(0)?;
-        let owner = Owner::acquire(&root, false)?;
-        owner.verify(&root)?;
-        let header = header(&root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
-        if header["profile_id"] != p.profile_id {
-            return Err(Error("PROFILE_CONFLICT"));
-        }
-        let guard = ContentGuard::shared(&root, false)?;
-        root.validate_database_files()?;
-        let mut c = sqlite::connect(&root.sqlite_path()?, p, true, false)?;
-        sqlite::validate_schema(&c)?;
-        check_header(&c, &header, p)?;
-        let operation =
-            read_operation::Operation::begin_at_root(&c, p, &root, std::time::Instant::now())?;
-        let result = recover(&root, &owner, &guard, &mut c, p, command, task_path);
-        operation.finish(&c, result)
-    }
-}
-
-fn recover(
-    root: &Root,
-    owner: &Owner,
-    guard: &ContentGuard,
-    c: &mut Connection,
-    p: &OperationalProfile,
-    command: &Value,
-    path: &str,
-) -> Result<Value, Error> {
-    require(c, p)?;
-    let (initial, id) = initial(c, p, command, path)?;
-    let retained = task_proposals::load(c, p, &id)?.ok_or(Error("TASK_PROPOSAL_NOT_RETAINED"))?;
-    if let Some(prior) = task_completions::read(c, p, &id)? {
-        let prior = prior.into_owned(c)?;
-        read_operation::response(p, &prior)?;
-        return Ok(prior);
-    }
-    let workflow = command["command_id"]
-        .as_str()
-        .ok_or(Error("INVALID_WORKFLOW_REQUEST"))?;
-    let orphan: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM facts WHERE entity_id=?1 AND kind=?2)",
-            params![workflow, KIND],
-            |row| row.get(0),
-        )
-        .map_err(db_error)?;
-    if orphan {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    launch::reject_unfinished(c, p)?;
-    retention_state::reject_pending(c, p)?;
-    file_outputs::ensure_free(c, p)?;
-    source_commands::ensure_free(c, p)?;
-    let unrelated:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE state='ADMITTED' AND command_id!=?1) OR EXISTS(SELECT 1 FROM workflows WHERE terminal_sequence IS NULL AND command_id!=?2)",params![id,workflow],|row|row.get(0)).map_err(db_error)?;
-    if unrelated {
-        return Err(Error("RESOURCE_BUSY"));
-    }
-    let cut = publication::cut(c)?;
-    let authority = Authority::derive(c, p, &initial, &retained, cut)?;
-    let prior = stamp(c)?;
-    if authority.body["incarnation"] != prior.incarnation
-        || number(&authority.body["previous_owner_generation"])? != prior.generation
-    {
-        return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
-    }
-    let current = OwnerStamp {
-        incarnation: prior.incarnation.clone(),
-        generation: number(&authority.body["owner_generation"])?,
-    };
-    let admission = runtime_admissions::load(c, p, &id)?.ok_or(Error("CORRUPT_STORE"))?;
-    let before = state(c)?;
-    let mut prepared =
-        task_completions::prepare_retained(c, p, &current, &admission, &retained, &authority)?;
-    if prepared.body["committed_sequence"] != authority.body["completion_sequence"] {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    let acquired = object!({"generation":current.generation.to_string()});
-    let prefix_bytes = write_canonical(&acquired, p)?
-        .len()
-        .checked_add(write_canonical(&authority.body, p)?.len())
-        .ok_or(Error("RESOURCE_LIMIT"))?;
-    prepared.admit(p, prefix_bytes, 2)?;
-    read_operation::response(p, &prepared.body)?;
-    owner.verify(root)?;
-    guard.verify(root)?;
-    admit_write(root, c, p)?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_error)?;
-    if stamp(&tx)? != prior || state(&tx)? != before {
-        return Err(Error("STALE_OWNER"));
-    }
-    read_operation::commit_handoff(&tx)?;
-    fact(
-        &tx,
-        cut + 1,
-        &current,
-        &current.incarnation,
-        "OWNER_ACQUIRED",
-        &acquired,
-        p,
-    )?;
-    fact(
-        &tx,
-        authority.sequence(),
-        &current,
-        workflow,
-        KIND,
-        &authority.body,
-        p,
-    )?;
-    tx.execute(
-        "UPDATE workspace_header SET generation=?1,last_sequence=?2 WHERE singleton=1",
-        params![current.generation, authority.sequence()],
-    )
-    .map_err(db_error)?;
-    prepared.write(&tx, p, &current)?;
-    tx.commit().map_err(db_error)?;
-    root.validate_database_files()?;
-    Ok(prepared.body)
 }
