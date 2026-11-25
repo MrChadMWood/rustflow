@@ -51,7 +51,7 @@ impl CandidateSlot {
     }
 
     pub(crate) fn read(
-        &self,
+        self,
         description: &Value,
         mut tick: impl FnMut() -> Result<(), Error>,
     ) -> Result<Value, Error> {
@@ -121,13 +121,17 @@ impl CandidateSlot {
         if hasher.finish() != (digest.to_owned(), size as u64) {
             return Err(Error("CANDIDATE_DIGEST_MISMATCH"));
         }
+        // The verified snapshot now owns the input to strict decode. Release
+        // our descriptor before growing the decoded tree.
+        let limits = self.limits;
+        drop(self.file);
         tick()?;
-        let value = json::parse_with_key_inclusive_capacity(&raw, self.limits)?;
+        let value = json::parse_with_key_inclusive_capacity(&raw, limits)?;
         drop(raw);
         // A capacity refusal is still a payload quota, not a strict parse error.
         tick()?;
         let value = value.ok_or(Error("RESOURCE_LIMIT"))?;
-        validate_payload(&value, self.limits)?;
+        validate_payload(&value, limits)?;
         tick()?;
         Ok(value)
     }

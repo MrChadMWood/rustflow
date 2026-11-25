@@ -1,6 +1,7 @@
 use super::*;
 use rustix::fs::fcntl_add_seals;
 use std::io::{Seek, SeekFrom, Write};
+use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
 fn profile() -> OperationalProfile {
     flow_model::profile::parse(
@@ -40,8 +41,8 @@ fn original_deadline_callback_interrupts_after_reads_parse_and_validation() {
     let raw =
         serde_json::to_vec(&object!({"definition":{"padding":"x".repeat(140000)},"source_map":{}}))
             .unwrap();
-    let slot = filled(&raw, seals());
     for fail_at in [3, 5, 6, 7] {
+        let slot = filled(&raw, seals());
         let mut ticks = 0;
         let result = slot.read(&description(&raw), || {
             ticks += 1;
@@ -83,6 +84,25 @@ fn candidate_slot_derives_budget_and_respects_descriptor_admission() {
 }
 
 #[test]
+fn candidate_slot_releases_its_descriptor_before_decode() {
+    let slot = filled(EMPTY, seals());
+    let metadata = slot.file.metadata().unwrap();
+    let fd_path = format!("/proc/self/fd/{}", slot.file.as_raw_fd());
+    let mut ticks = 0;
+    slot.read(&description(EMPTY), || {
+        ticks += 1;
+        // Check the file identity, not whether another test reused the fd.
+        let same_file = std::fs::metadata(&fd_path).is_ok_and(|current| {
+            current.ino() == metadata.ino() && current.dev() == metadata.dev()
+        });
+        assert_eq!(same_file, ticks < 3);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(ticks, 5);
+}
+
+#[test]
 fn candidate_slot_reads_exact_sealed_payload_without_shared_offset() {
     let mut slot = filled(EMPTY, seals());
     slot.limits.bytes = EMPTY.len();
@@ -97,7 +117,8 @@ fn candidate_slot_reads_exact_sealed_payload_without_shared_offset() {
         object!({"definition":{},"source_map":{}})
     );
     assert!(ticks >= 4);
-    slot.limits.bytes -= 1;
+    let mut slot = filled(EMPTY, seals());
+    slot.limits.bytes = EMPTY.len() - 1;
     assert_eq!(
         slot.read(&description(EMPTY), || Ok(())).unwrap_err(),
         Error("RESOURCE_LIMIT")
@@ -116,21 +137,21 @@ fn candidate_slot_refuses_mutability_size_digest_and_deadline() {
             Error("INVALID_CANDIDATE_SLOT")
         );
     }
-    let slot = filled(EMPTY, seals());
     let mut wrong = description(EMPTY);
     wrong["size_bytes"] = (EMPTY.len() + 1).into();
     assert_eq!(
-        slot.read(&wrong, || Ok(())).unwrap_err(),
+        filled(EMPTY, seals()).read(&wrong, || Ok(())).unwrap_err(),
         Error("INVALID_CANDIDATE_SLOT")
     );
     wrong = description(EMPTY);
     wrong["sha256"] = format!("sha256:{}", "0".repeat(64)).into();
     assert_eq!(
-        slot.read(&wrong, || Ok(())).unwrap_err(),
+        filled(EMPTY, seals()).read(&wrong, || Ok(())).unwrap_err(),
         Error("CANDIDATE_DIGEST_MISMATCH")
     );
     assert_eq!(
-        slot.read(&description(EMPTY), || Err(Error("BUILDER_DEADLINE")))
+        filled(EMPTY, seals())
+            .read(&description(EMPTY), || Err(Error("BUILDER_DEADLINE")))
             .unwrap_err(),
         Error("BUILDER_DEADLINE")
     );
@@ -141,7 +162,7 @@ fn candidate_slot_refuses_mutability_size_digest_and_deadline() {
         object!({"sha256":identity::blob_digest(EMPTY),"size_bytes":true}),
         object!({"sha256":identity::blob_digest(EMPTY),"size_bytes":0}),
     ] {
-        assert!(slot.read(&wrong, || Ok(())).is_err());
+        assert!(filled(EMPTY, seals()).read(&wrong, || Ok(())).is_err());
     }
 }
 
@@ -169,6 +190,8 @@ fn strict_parse_and_post_parse_deadline_precede_key_inclusive_refusal() {
         // Four values pass strict decode, but their three keys exceed this cap.
         slot.limits.nodes = 6;
         assert_eq!(slot.read(&description(raw), || Ok(())), Err(expected));
+        let mut slot = filled(raw, seals());
+        slot.limits.nodes = 6;
         let mut ticks = 0;
         assert_eq!(
             slot.read(&description(raw), || {
@@ -204,7 +227,9 @@ fn candidate_slot_enforces_payload_grammar_and_key_inclusive_limits() {
     slot.limits.nodes = 5;
     slot.limits.depth = 1;
     assert!(slot.read(&description(EMPTY), || Ok(())).is_ok());
+    let mut slot = filled(EMPTY, seals());
     slot.limits.nodes = 4;
+    slot.limits.depth = 1;
     assert_eq!(
         slot.read(&description(EMPTY), || Ok(())).unwrap_err(),
         Error("RESOURCE_LIMIT")
@@ -216,6 +241,7 @@ fn candidate_slot_enforces_payload_grammar_and_key_inclusive_limits() {
         slot.read(&description(raw), || Ok(())).unwrap_err(),
         Error("RESOURCE_LIMIT")
     );
+    let mut slot = filled(raw, seals());
     slot.limits.integer_digits = 3;
     assert!(slot.read(&description(raw), || Ok(())).is_ok());
 }

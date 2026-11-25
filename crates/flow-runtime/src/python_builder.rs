@@ -713,10 +713,8 @@ impl BuilderSession {
                 return Err(Error("BUILDER_BINDING_MISMATCH"));
             }
             let mut payload = candidate_slot
-                .as_ref()
                 .ok_or(Error("INVALID_CANDIDATE_SLOT"))?
                 .read(&proposal["payload"], || self.tick())?;
-            drop(candidate_slot);
             let object = proposal
                 .as_object_mut()
                 .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?;
