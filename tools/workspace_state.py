@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Validate private workspace state and derive its current handoff.
+
+The caller chooses the state file explicitly. Contract references are relative to
+the workspace (the parent of .todo), not a search through ancestor directories.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+
+
+STATUS = {"NOT_STARTED", "IN_PROGRESS", "BLOCKED", "DONE", "NOT_SELECTED"}
+SOURCE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def text(value, name):
+    if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value):
+        raise ValueError(f"invalid {name}: expected nonempty single-line text")
+
+
+def relative(value, name):
+    text(value, name)
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or path.as_posix() != value or value == ".":
+        raise ValueError(f"invalid {name}: expected a workspace-relative path")
+    return path
+
+
+def source_ref(value, name):
+    if not isinstance(value, str) or SOURCE.fullmatch(value) is None:
+        raise ValueError(f"invalid {name}: expected full Git object ID")
+
+
+def definition_ids(workspace, path):
+    payload = load(workspace / relative(path, "contract file"))
+    records = payload["tasks"]
+    ids = [entry["task_id"] if "task_id" in entry else entry["id"] for entry in records]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"duplicate task ID in {path}")
+    return set(ids)
+
+
+def validate(path):
+    state = load(path)
+    if type(state["schema_version"]) is not int or state["schema_version"] != 1:
+        raise ValueError("unsupported state schema_version")
+    updated = datetime.fromisoformat(state["updated"])
+    if updated.tzinfo is None:
+        raise ValueError("updated must contain a time zone")
+    workspace = path.parent.parent
+    plan = state["plan"]
+    ids_by_file = {plan: definition_ids(workspace, plan)}
+    tasks = state["tasks"]
+    if not isinstance(tasks, dict):
+        raise ValueError("tasks must be keyed by task ID")
+    if not ids_by_file[plan] <= tasks.keys():
+        raise ValueError("missing tasks from selected plan")
+    for task_id, record in tasks.items():
+        status = record["status"]
+        if status not in STATUS:
+            raise ValueError(f"invalid task status: {task_id}")
+        ref = record.get("contract_ref")
+        if task_id.startswith("LF-") and ref is None:
+            raise ValueError(f"missing contract_ref: {task_id}")
+        file, fragment = (plan, task_id) if ref is None else ref.rsplit("#", 1)
+        if file not in ids_by_file:
+            ids_by_file[file] = definition_ids(workspace, file)
+        if fragment != task_id or task_id not in ids_by_file[file]:
+            raise ValueError(f"unknown contract: {task_id}")
+    selected = state["selected"]
+    if selected["task_id"] not in tasks:
+        raise ValueError("unknown selected task")
+    text(selected["increment"], "selected increment")
+    text(state["next_action"], "next action")
+    source = state["integrated_source"]
+    relative(source["repository"], "integrated repository")
+    source_ref(source["commit"], "integrated commit")
+    for kind in ("holds", "blockers"):
+        for item in state[kind]:
+            if not item["tasks"] or any(task not in tasks for task in item["tasks"]):
+                raise ValueError(f"invalid affected {kind} tasks")
+            for key in ("condition", "resolution"):
+                text(item[key], f"{kind} {key}")
+    seen_jobs = set()
+    for job in state["jobs"]:
+        job_id = job["id"]
+        text(job_id, "job identity")
+        if job_id in seen_jobs or job["task_id"] not in tasks:
+            raise ValueError(f"duplicate job or unknown owner task: {job_id}")
+        seen_jobs.add(job_id)
+        source_ref(job["base"], "job base")
+        relative(job["checkout"], "job checkout")
+        relative(job["result"], "job result")
+        for key in ("owner", "observed"):
+            text(job[key], f"job {key}")
+    return state
+
+
+def render(state):
+    selected = state["selected"]
+    task_id = selected["task_id"]
+    status = state["tasks"][task_id]["status"]
+    source = state["integrated_source"]
+    lines = ["# Current workspace handoff", "", "Generated from `state.json`.", "",
+             f"**Selected:** {task_id} ({status}) — {selected['increment']}",
+             f"**Next:** {state['next_action']}",
+             f"**Integrated source:** `{source['repository']}` at `{source['commit']}`",
+             f"**State updated:** {state['updated']}"]
+    for name in ("blockers", "holds"):
+        if state[name]:
+            lines += ["", f"## {name.title()}", ""]
+            for item in state[name]:
+                tasks = ", ".join(item["tasks"])
+                lines.append(f"- {tasks}: {item['condition']} Resolution: {item['resolution']}")
+    if state["jobs"]:
+        lines += ["", "## Jobs", ""]
+        for job in state["jobs"]:
+            lines.append(f"- {job['task_id']} `{job['id']}` ({job['owner']}): {job['observed']} "
+                         f"Source: `{job['checkout']}` at `{job['base']}`; result: `{job['result']}`.")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("action", choices=("check", "render"))
+    args = parser.parse_args(argv)
+    try:
+        state = validate(args.state.absolute())
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        print(f"Invalid workspace state: {exc}", file=sys.stderr)
+        return 1
+    if args.action == "render":
+        print(render(state), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
