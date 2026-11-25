@@ -40,6 +40,23 @@ fn source_is_owned_and_not_unicode_normalized() {
     );
 }
 #[test]
+fn captured_source_transfers_record_and_utf8_storage() {
+    let text = "# e\u{301}\r\n";
+    let captured = capture(text.as_bytes());
+    let expected = captured.record().clone();
+    let record_id_buffer = captured.record()["record_id"].as_str().unwrap().as_ptr();
+    let bytes_buffer = captured.bytes().as_ptr();
+    let (record, bytes) = captured.into_parts();
+    assert_eq!(record, expected);
+    assert_eq!(
+        record["record_id"].as_str().unwrap().as_ptr(),
+        record_id_buffer
+    );
+    let utf8 = String::from_utf8(bytes).unwrap();
+    assert_eq!(utf8, text);
+    assert_eq!(utf8.as_ptr(), bytes_buffer);
+}
+#[test]
 fn map_ranges_are_half_open_utf8_boundaries_and_pointers_are_data() {
     let captured = capture("é\n".as_bytes());
     let valid = mapping(&captured, "0", "2", "/a~1b/~0key");

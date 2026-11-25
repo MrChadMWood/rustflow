@@ -118,6 +118,10 @@ impl CapturedSource {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    /// Transfers the exact snapshot and bytes without cloning either owner.
+    pub fn into_parts(self) -> (Value, Vec<u8>) {
+        (self.record, self.bytes)
+    }
 }
 
 pub fn validate_map(record: &Value, limits: Limits) -> Result<(), Error> {
