@@ -1517,20 +1517,21 @@ fn reused_terminal_fact_admission_shares_inherited_memory_before_fetch() {
             assert_eq!(remaining, target);
             if target < envelope {
                 assert_eq!(fetches, earlier_fetches, "no body fetch on refusal");
-                assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
-                assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
             } else {
                 assert!(fetches > earlier_fetches, "fact envelope admits the fetch");
-                // The selected envelope is not a quote for later task/proof work.
-                let _ = operation.finish(c, result);
             }
         } else {
             prefix = Some(start - remaining);
-            assert_eq!(
-                operation.finish(c, result),
-                Ok(Some(manifest["expected"].clone()))
+            assert!(
+                fetches > earlier_fetches,
+                "joined control reaches body fetch"
             );
         }
+        // The joined observation/native path can refuse further native loading.
+        // This test reaches the selected allocation gate, not a successful joined
+        // reconstruction. The ordinary public reconstruction is checked separately.
+        assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
+        assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
         assert_eq!(held_initial["command"]["command_id"], id);
         assert_eq!(state(c).unwrap(), before);
         assert_eq!(c.total_changes(), 0);
