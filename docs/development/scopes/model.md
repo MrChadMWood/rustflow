@@ -1,5 +1,5 @@
 # Model boundary
-Read with root AGENTS and RF-SDK-FIRST-002.
+Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
 Model owns portable validated meanings and serialization, not physical SDK/provider implementations. No endpoint parsing, provider-name dispatch, filesystem/network execution or embedded provider script belongs here. A generic implementation descriptor is acceptable; a list of vendor-specific variants is not.
 

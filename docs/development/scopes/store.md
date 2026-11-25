@@ -1,5 +1,5 @@
 # Store boundary
-Read with root AGENTS and RF-SDK-FIRST-002.
+Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
 Store owns one fenced transactional authority, immutable records, acceptance and passive read views. It does not execute Python, resolve credentials or maintain vendor semantics. A native controller attestation is trusted testimony, not cryptographic proof against hostile native code.
 

@@ -1,5 +1,5 @@
 # Python boundary
-Read with root AGENTS and RF-SDK-FIRST-002.
+Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
 Python is a readable public authoring and worker interface, not a second scheduler. Users must be able to organize normal prepared multi-module projects and call established third-party SDKs after permission. YAML must converge on the same native semantics; parse-only success is not runnable parity.
 

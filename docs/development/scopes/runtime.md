@@ -1,5 +1,5 @@
 # Runtime boundary
-Read with root AGENTS and RF-SDK-FIRST-002.
+Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
 Runtime owns processes, scoped permission, private credential delivery, prepared environments, bounded resources and physical execution. Native scheduling/acceptance meanings come from the common core/store, not a provider worker.
 

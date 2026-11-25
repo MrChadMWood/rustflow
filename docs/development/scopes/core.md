@@ -1,5 +1,5 @@
 # Core boundary
-Read with root AGENTS and RF-SDK-FIRST-002.
+Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
 Core owns normalization, planning, eligibility, partition relations and policy, with no I/O authority. Tasks and assets share this engine. Provider-specific routing, Python schedulers and duplicate mutable asset truth do not belong here.
 
