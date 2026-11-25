@@ -1,6 +1,16 @@
 """Explicit public-CLI adaptations; expectations remain bound to original oracles."""
 import json
 import struct
+from pathlib import Path
+
+ORACLES = Path(__file__).resolve().parents[1] / 'tests/fixtures/yaml/oracles'
+ORACLE_NAMES = ('typed_scalar_oracle', 'schema_oracle', 'document_oracle', 'lexical_oracle', 'span_oracle')
+# The immutable v1 manifest keeps the original provenance locators. Resolve
+# only these known sources, never an arbitrary path from a corpus manifest.
+ORACLE_SOURCES = {
+    f'qualification/candidates/yaml-parsers/{name}.py': ORACLES / f'{name}.py'
+    for name in ORACLE_NAMES
+}
 
 HEADER=b'schema_version: 1\ndag_id: a\nsteps: {}\nparameters:\n'
 FIXED_SCALAR_BYTES=sum(len(value) for value in ('schema_version','1','dag_id','a','steps','parameters'))

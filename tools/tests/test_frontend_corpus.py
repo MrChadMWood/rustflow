@@ -25,8 +25,9 @@ class FrontendCorpus(unittest.TestCase):
         scalar_path=CORPUS.with_name('public-scalars-v1.json')
         assert hashlib.sha256(scalar_path.read_bytes()).hexdigest()=='2d546c22a9aa9d649b659b7cb2c6c947267a9b7e3da36c5f5704bd2e0c42e4ea'
         scalar=json.loads(scalar_path.read_text());assert scalar['source_manifest_sha256']==CORPUS_SHA and scalar['scalars']==cls.corpus['scalars']
-        source_root=Path(os.environ.get('FRONTEND_CORPUS_SOURCE_ROOT', str(ROOT)))
-        for path,digest in cls.corpus['source_files'].items():assert hashlib.sha256((source_root/path).read_bytes()).hexdigest()==digest,path
+        assert cls.corpus['source_files'].keys() == adapt.ORACLE_SOURCES.keys()
+        for path,digest in cls.corpus['source_files'].items():
+            assert hashlib.sha256(adapt.ORACLE_SOURCES[path].read_bytes()).hexdigest()==digest,path
         cls.binary=build_current_cli(ROOT);cls.observations=[]
 
     def setUp(self):
