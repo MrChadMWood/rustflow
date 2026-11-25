@@ -123,6 +123,14 @@ impl LiteralLogs {
     }
 }
 
+impl Drop for LiteralLogs {
+    fn drop(&mut self) {
+        for cell in &mut self.pending {
+            *cell = (0, false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,13 +242,5 @@ mod tests {
             Err(flow_model::Error("TASK_DEADLINE"))
         );
         assert!(output.is_empty());
-    }
-}
-
-impl Drop for LiteralLogs {
-    fn drop(&mut self) {
-        for cell in &mut self.pending {
-            *cell = (0, false);
-        }
     }
 }

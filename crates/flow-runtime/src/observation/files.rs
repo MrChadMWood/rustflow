@@ -1,5 +1,5 @@
 //! Descriptor-contained, read-only local byte capture. Not a FILES_COMPAT seal.
-use flow_model::{Error, identity, profile::OperationalProfile};
+use flow_model::{Error, identity};
 use rustix::fs::{Mode, OFlags, open, openat};
 use std::{
     fs::{File, Metadata},
@@ -14,8 +14,9 @@ const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK);
 
-/// One allowance shared by all captures in a finite invocation. Failed work is
-/// charged too. Retained bytes are not refunded on drop or renewed per object.
+/// Test allowance for descriptor and byte-capture controls. Production uses the
+/// observation journal's shared operation budget instead.
+#[cfg(test)]
 pub struct CaptureBudget {
     work: usize,
     retained: usize,
@@ -23,23 +24,8 @@ pub struct CaptureBudget {
     handles: usize,
 }
 
+#[cfg(test)]
 impl CaptureBudget {
-    pub fn from_profile(profile: &OperationalProfile) -> Result<Self, Error> {
-        Ok(Self {
-            work: profile.limit("observation_invocation_work")?,
-            retained: profile
-                .limit("observation_staging_bytes")?
-                .min(profile.limit("parser_memory_bytes")? / 8),
-            object_bytes: profile.limit("observation_object_bytes")?,
-            // Keep two transient descriptors available for ancestor traversal
-            // and entry rechecks, in addition to all retained scopes/captures.
-            handles: profile
-                .limit("live_descriptors")?
-                .checked_sub(2)
-                .ok_or(Error("UNSUPPORTED_PROFILE"))?,
-        })
-    }
-
     fn charge(&mut self, work: usize) -> Result<(), Error> {
         // Exhaustion is sticky, including when a caller retries after failure.
         let remaining = self.work.checked_sub(work);
@@ -71,6 +57,7 @@ pub struct ReadScope {
     root: File,
 }
 
+#[cfg(test)]
 impl ReadScope {
     pub fn open(path: &Path, budget: &mut CaptureBudget) -> Result<Self, Error> {
         if !path.is_absolute() || path.as_os_str().len() > 4096 {
@@ -211,6 +198,7 @@ fn version(file: &File) -> Result<FileVersion, Error> {
     })
 }
 
+#[cfg(test)]
 fn validate_digest(digest: &str) -> Result<(), Error> {
     let hex = digest
         .strip_prefix("sha256:")
@@ -263,6 +251,7 @@ impl CapturedFile {
     /// Recheck both the held inode and current directory entry after staging and
     /// immediately before admission. It cannot exclude a hostile same-UID writer
     /// racing after this check; immutable producer ownership remains a premise.
+    #[cfg(test)]
     pub fn recheck(&self, scope: &ReadScope, budget: &mut CaptureBudget) -> Result<(), Error> {
         budget.charge(256)?;
         let root = scope
