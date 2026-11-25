@@ -61,6 +61,33 @@ fn bounded(length: i64, maximum: usize) -> Result<(), Error> {
 thread_local! {
     static FACT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FACT_FETCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FACT_ADMISSION_PROBE: std::cell::Cell<Option<FactAdmissionProbe>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct FactAdmissionProbe {
+    sequence: i64,
+    pub(super) before_fetch: Option<(usize, usize)>,
+}
+
+#[cfg(test)]
+pub(super) fn observe_fact_admission(sequence: i64) {
+    assert!(
+        FACT_ADMISSION_PROBE
+            .replace(Some(FactAdmissionProbe {
+                sequence,
+                before_fetch: None,
+            }))
+            .is_none()
+    );
+}
+
+#[cfg(test)]
+pub(super) fn take_fact_admission() -> FactAdmissionProbe {
+    FACT_ADMISSION_PROBE
+        .take()
+        .expect("fact admission probe armed")
 }
 
 #[cfg(test)]
@@ -208,6 +235,17 @@ fn read_fact_bytes_inner(
     }
     // Raw bytes, parsed/canonical trees and the caller's native fact envelope
     // join any later observation invocation before either can allocate more.
+    #[cfg(test)]
+    if let Some(mut probe) = FACT_ADMISSION_PROBE.get()
+        && sequence == probe.sequence
+        && probe.before_fetch.is_none()
+    {
+        probe.before_fetch = Some((
+            read_operation::observation_memory_remaining(connection),
+            FACT_FETCHES.get(),
+        ));
+        FACT_ADMISSION_PROBE.set(Some(probe));
+    }
     read_operation::native_owned_memory(
         connection,
         length

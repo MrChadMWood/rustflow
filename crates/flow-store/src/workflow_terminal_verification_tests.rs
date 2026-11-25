@@ -1485,6 +1485,59 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
 }
 
 #[test]
+fn reused_terminal_fact_admission_shares_inherited_memory_before_fetch() {
+    let (_scratch, p, path, manifest) = fixture();
+    let id = manifest["workflow_id"].as_str().unwrap();
+    let mut prefix = None;
+    for adjustment in [None, Some(-1), Some(0), Some(1)] {
+        let reader = Snapshot::open(&path, &p).unwrap();
+        let c = &reader.connection;
+        let before = state(c).unwrap();
+        let (seq, len): (i64, usize) = c.query_row(
+            "SELECT sequence,length(canonical_body) FROM facts WHERE entity_id=?1 AND kind='WORKFLOW_COMPLETED'",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        let envelope = len * 128 + 4096;
+        let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
+        let held_initial = initial(c, &p, id).unwrap().unwrap();
+        let mut budget = read_operation::observation_budget(c, &p).unwrap();
+        let available = read_operation::observation_memory_remaining(c);
+        let target = adjustment.map(|delta| envelope.checked_add_signed(delta).unwrap());
+        let start = target.map_or(available, |target| prefix.unwrap() + target);
+        budget.memory(available - start).unwrap();
+        file_outputs::take_fact_fetch_count();
+        file_outputs::observe_fact_admission(seq);
+        let result = reader.workflow_outcome(id);
+        let (remaining, earlier_fetches) = file_outputs::take_fact_admission()
+            .before_fetch
+            .expect("public caller reached the terminal fact envelope");
+        let fetches = file_outputs::take_fact_fetch_count();
+        if let Some(target) = target {
+            assert_eq!(remaining, target);
+            if target < envelope {
+                assert_eq!(fetches, earlier_fetches, "no body fetch on refusal");
+                assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
+                assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
+            } else {
+                assert!(fetches > earlier_fetches, "fact envelope admits the fetch");
+                // The selected envelope is not a quote for later task/proof work.
+                let _ = operation.finish(c, result);
+            }
+        } else {
+            prefix = Some(start - remaining);
+            assert_eq!(
+                operation.finish(c, result),
+                Ok(Some(manifest["expected"].clone()))
+            );
+        }
+        assert_eq!(held_initial["command"]["command_id"], id);
+        assert_eq!(state(c).unwrap(), before);
+        assert_eq!(c.total_changes(), 0);
+    }
+}
+
+#[test]
 fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
     let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
@@ -1555,25 +1608,39 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
     changed["unexpected_header"] = object!({"unselected":[{"nested":{}},{"nested":[]}]});
     changes.push(changed);
     let late_case = changes.len() - 1;
+    let reply_bytes = canonical(&manifest["expected"], &p).unwrap().len();
+    let mut short_reply = flow_model::profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    short_reply.query_bytes = reply_bytes - 1;
     for (case, changed) in changes.into_iter().enumerate() {
         for warm in [false, true] {
             for native in [false, true] {
-                let mut reader = Snapshot::open(&path, &p).unwrap();
+                // The valid public answer refuses at this cap in the size
+                // matrix above. Corruption at the reached header must win.
+                let p = if case == late_case && !native {
+                    &short_reply
+                } else {
+                    &p
+                };
+                let mut reader = Snapshot::open(&path, p).unwrap();
                 // Test-only writable connection for deliberate fact corruption;
                 // production snapshot opening/settings are never weakened.
                 reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
                 let before = state(&reader.connection).unwrap();
                 let operation =
-                    read_operation::Operation::begin(&reader.connection, &p, Instant::now())
+                    read_operation::Operation::begin(&reader.connection, p, Instant::now())
                         .unwrap();
                 if warm {
-                    initial(&reader.connection, &p, id).unwrap().unwrap();
+                    initial(&reader.connection, p, id).unwrap().unwrap();
                 }
                 reader
                     .connection
                     .execute_batch("SAVEPOINT terminal_damage")
                     .unwrap();
-                let changed_bytes = canonical(&changed, &p).unwrap();
+                let changed_bytes = canonical(&changed, p).unwrap();
                 reader
                     .connection
                     .execute(
@@ -1590,7 +1657,7 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
                 assert_eq!(
                     file_outputs::read_fact(
                         &reader.connection,
-                        &p,
+                        p,
                         sequence,
                         "WORKFLOW_COMPLETED",
                         id
@@ -1611,7 +1678,7 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
                     // work left the same caller must refuse at the resource
                     // gate, without classifying its invalid terminal header.
                     let operation =
-                        read_operation::Operation::begin(&reader.connection, &p, Instant::now())
+                        read_operation::Operation::begin(&reader.connection, p, Instant::now())
                             .unwrap();
                     let remaining = read_operation::remaining_work(&reader.connection);
                     read_operation::step(&reader.connection, remaining).unwrap();
