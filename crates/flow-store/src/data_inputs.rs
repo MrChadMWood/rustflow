@@ -21,6 +21,15 @@ pub(super) struct MaterializedInputs {
     pub runtime_context: Option<Value>,
 }
 
+/// The task whose inputs are being resolved, at the caller's exact cut.
+/// Grouping these inputs does not establish a validated history or proof.
+pub(super) struct InputSubject<'a> {
+    pub command: &'a Value,
+    pub definition: &'a Value,
+    pub task: &'a Value,
+    pub cut: i64,
+}
+
 pub(super) fn materialize(
     connection: &Connection,
     profile: &OperationalProfile,
@@ -33,10 +42,12 @@ pub(super) fn materialize(
     materialize_with_history(
         connection,
         profile,
-        command,
-        definition,
-        task,
-        cut,
+        InputSubject {
+            command,
+            definition,
+            task,
+            cut,
+        },
         runtime_binding,
         None,
     )
@@ -45,20 +56,14 @@ pub(super) fn materialize(
 pub(super) fn materialize_with_history(
     connection: &Connection,
     profile: &OperationalProfile,
-    command: &Value,
-    definition: &Value,
-    task: &Value,
-    cut: i64,
+    subject: InputSubject<'_>,
     runtime_binding: Option<&Value>,
     history: Option<&workflows::ValidatedHistory>,
 ) -> Result<MaterializedInputs, Error> {
     let resolved = resolve_with_history(
         connection,
         profile,
-        command,
-        definition,
-        task,
-        cut,
+        subject,
         Resolution::Materialize(runtime_binding),
         history,
     )?;
@@ -218,10 +223,12 @@ pub(super) fn verify_materialized(
     verify_materialized_with_history(
         connection,
         profile,
-        command,
-        definition,
-        task,
-        cut,
+        InputSubject {
+            command,
+            definition,
+            task,
+            cut,
+        },
         runtime_binding,
         expected_provenance,
         None,
@@ -231,10 +238,7 @@ pub(super) fn verify_materialized(
 pub(super) fn verify_materialized_with_history(
     connection: &Connection,
     profile: &OperationalProfile,
-    command: &Value,
-    definition: &Value,
-    task: &Value,
-    cut: i64,
+    subject: InputSubject<'_>,
     runtime_binding: Option<&Value>,
     expected_provenance: &Value,
     history: Option<&workflows::ValidatedHistory>,
@@ -242,10 +246,7 @@ pub(super) fn verify_materialized_with_history(
     let resolved = resolve_with_history(
         connection,
         profile,
-        command,
-        definition,
-        task,
-        cut,
+        subject,
         Resolution::VerifyMaterialized(runtime_binding, expected_provenance),
         history,
     )?;
@@ -305,20 +306,32 @@ fn resolve(
     mode: Resolution<'_>,
 ) -> Result<ResolvedInputs, Error> {
     resolve_with_history(
-        connection, profile, command, definition, task, cut, mode, None,
+        connection,
+        profile,
+        InputSubject {
+            command,
+            definition,
+            task,
+            cut,
+        },
+        mode,
+        None,
     )
 }
 
 fn resolve_with_history(
     connection: &Connection,
     profile: &OperationalProfile,
-    command: &Value,
-    definition: &Value,
-    task: &Value,
-    cut: i64,
+    subject: InputSubject<'_>,
     mode: Resolution<'_>,
     history: Option<&workflows::ValidatedHistory>,
 ) -> Result<ResolvedInputs, Error> {
+    let InputSubject {
+        command,
+        definition,
+        task,
+        cut,
+    } = subject;
     if let Some(history) = history {
         history.check(
             connection,

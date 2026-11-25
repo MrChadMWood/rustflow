@@ -2102,10 +2102,12 @@ impl SealReader<'_> {
             let data = data_inputs::materialize_with_history(
                 c,
                 p,
-                &command,
-                definition,
-                task,
-                birth - 1,
+                data_inputs::InputSubject {
+                    command: &command,
+                    definition,
+                    task,
+                    cut: birth - 1,
+                },
                 None,
                 history.as_ref(),
             )?;

@@ -890,10 +890,12 @@ impl TaskExecutionPermit<'_, '_> {
             let materialized = data_inputs::verify_materialized_with_history(
                 &self.store.connection,
                 profile,
-                &self.admitted["command"],
-                definition,
-                task,
-                cut,
+                data_inputs::InputSubject {
+                    command: &self.admitted["command"],
+                    definition,
+                    task,
+                    cut,
+                },
                 Some(&self.admitted["binding"]),
                 &context["input_provenance"],
                 history,

@@ -327,10 +327,12 @@ impl Store<'_> {
         let materialized = data_inputs::materialize_with_history(
             &self.connection,
             profile,
-            command,
-            &outcome["definition"],
-            task,
-            cut,
+            data_inputs::InputSubject {
+                command,
+                definition: &outcome["definition"],
+                task,
+                cut,
+            },
             runtime_binding,
             history.as_ref(),
         )?;
