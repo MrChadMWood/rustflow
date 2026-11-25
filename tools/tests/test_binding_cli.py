@@ -18,13 +18,16 @@ class BindingCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
+        env=dict(os.environ)
+        if (ROOT/'.cargo-home').is_dir():
+            env.setdefault('CARGO_HOME',str(ROOT/'.cargo-home'))
         built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=env,capture_output=True,text=True)
         if built.returncode:raise AssertionError(built.stderr)
         cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
 
     def setUp(self):
-        temp=tempfile.TemporaryDirectory(prefix='binding-cli-',dir=ROOT/'target');self.addCleanup(temp.cleanup)
+        temp=tempfile.TemporaryDirectory(prefix='binding-cli-');self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.input=self.root/'request.json'
         self.request={'schema_version':1,'phase':'STATIC','bindings':{},'parameters':value_map(),'context':{}}
 
