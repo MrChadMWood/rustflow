@@ -82,7 +82,7 @@ the model tests do not establish those observations.
   to execution; a pathname-only check is insufficient. No network package
   acquisition or resident interpreter is introduced.
 
-Cross-boundary callers inspected: `python_worker::AUTHORING_SOURCE`, former `authoring_fragments`,
+Cross-boundary callers inspected: `sdk_bundle::AUTHORING_SOURCE`, former `authoring_fragments`,
 `python_builder::{builtin_dependencies,BuilderSession::build}`, task-worker
 `bind_sdk`/handshake, `builder.py`, `bootstrap.py`, `task.py`, authoring `_install`,
 and installed `flow_sdk/__init__.py`. They now converge on the package; the
@@ -116,12 +116,12 @@ memory costs and full affected suites are required at transport integration.
 
 ## Canonical container and Linux handle adapter
 
-`flow-runtime::sdk_bundle::SdkPackage` embeds exactly the installed SDK source
-inventory: `__init__.py`, `_bundle.py`, `_locations.py`, `_prepared.py`,
-`authoring.py`, `client.py` and `prepare.py`. The latter two additions implement
-the [prepared-project candidate](prepared-python-project-v1-candidate.md) through
-existing delivery; they do not add a runtime dependency resolver. There is no
-second hand-maintained SDK. Container bytes are `RFSKD001`, a four-byte big-endian
+`flow-runtime::sdk_bundle::SdkPackage` embeds the exact SDK source inventory
+from `python/flow_sdk`. Private modules participate in the same aggregate identity
+as public modules, including the passive manifest adapter `_manifest.py`.
+The [prepared-project candidate](prepared-python-project-v1-candidate.md) uses this
+delivery without adding a runtime dependency resolver. There is no second
+hand-maintained SDK. Container bytes are `RFSKD001`, a four-byte big-endian
 canonical manifest length, the canonical manifest JSON, then each exact module
 in manifest order. No decompression, archive extraction or path lookup occurs.
 The entire container has an independent SHA-256. A small descriptor carries

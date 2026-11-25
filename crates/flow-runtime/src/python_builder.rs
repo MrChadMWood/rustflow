@@ -1,6 +1,7 @@
 //! I03 trusted authoring bridge. Builder outputs remain non-authoritative proposals.
 use crate::{
     ipc, python_worker,
+    sdk_bundle::AUTHORING_SOURCE,
     supervisor::{GatedChild, ObservedExit},
 };
 use flow_model::{
@@ -18,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SDK: &str = python_worker::AUTHORING_SOURCE;
 pub const SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/sdk_handle.py"),
     "\n",
@@ -34,7 +34,7 @@ fn builtin_dependencies(profile: &OperationalProfile) -> Result<Value, Error> {
     let dependencies = object!([
         {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(python_worker::SOURCE.as_bytes()),"size_bytes":python_worker::SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
         {"path":"builtin:rustflow_worker/builder.py","digest":identity::blob_digest(SOURCE.as_bytes()),"size_bytes":SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(SDK.as_bytes()),"size_bytes":SDK.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(AUTHORING_SOURCE.as_bytes()),"size_bytes":AUTHORING_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
         {"path":"builtin:flow_sdk/bundle-v1","digest":package.description()["sha256"],"size_bytes":package.bytes().len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
         {"path":"builtin:flow_sdk/bundle-budget-v1","digest":identity::blob_digest(crate::sdk_bundle::BUDGET_SOURCE.as_bytes()),"size_bytes":crate::sdk_bundle::BUDGET_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
         {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(python_worker::TASK_SOURCE.as_bytes()),"size_bytes":python_worker::TASK_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}

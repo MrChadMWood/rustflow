@@ -29,6 +29,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             "flow_sdk/__init__.py",
             "flow_sdk/_bundle.py",
             "flow_sdk/_locations.py",
+            "flow_sdk/_manifest.py",
             "flow_sdk/_native.py",
             "flow_sdk/_prepared.py",
             "flow_sdk/authoring.py",
@@ -74,6 +75,9 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
         let raw = &bytes[offset..offset + size];
         assert_eq!(module["sha256"], identity::blob_digest(raw));
         match module["path"].as_str().unwrap() {
+            "flow_sdk/_manifest.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/_manifest.py"))
+            }
             "flow_sdk/authoring.py" => {
                 assert_eq!(raw, include_bytes!("../../../python/flow_sdk/authoring.py"))
             }
@@ -111,4 +115,21 @@ fn sealed_handle_refuses_write_resize_and_seal_removal_with_exact_readback() {
     let seals = SealFlags::SEAL | SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW;
     assert_eq!(fcntl_get_seals(&file).unwrap() & seals, seals);
     assert!(fcntl_add_seals(&file, SealFlags::empty()).is_err());
+}
+
+#[test]
+fn shipped_package_charges_four_complete_containers_to_the_invocation() {
+    let mut selected = profile();
+    let package = SdkPackage::shipped(&selected).unwrap();
+    let required = 4 * package.bytes().len();
+    // Diagnostic boundary around the current package, not a replacement profile.
+    selected.payload["limits"]["memory_reservation_bytes"] = (required - 1).to_string().into();
+    assert_eq!(
+        SdkPackage::shipped(&selected).err(),
+        Some(flow_model::Error("RESOURCE_LIMIT"))
+    );
+    selected.payload["limits"]["memory_reservation_bytes"] = required.to_string().into();
+    let exact = SdkPackage::shipped(&selected).unwrap();
+    assert_eq!(exact.bytes(), package.bytes());
+    assert_eq!(exact.description(), package.description());
 }
