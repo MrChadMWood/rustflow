@@ -75,7 +75,9 @@ same owned-case selector (`test-tools --module test_name.py`, optionally with
 `--match`). A current oracle needs its exact full-ID pass and its observation
 in the same targeted batch. Historical and compatibility requirements are
 reported as separate, unrun oracles; they cannot satisfy qualification. A
-required current oracle that did not run is still missing. Current graph checks do not run
+required current oracle that did not run is still missing. The unavailable
+workflow-reuse preparation-refusal oracle remains required; the current
+SOURCE-finalization refusal does not replace it. Current graph checks do not run
 retired baseline or verification commands; `check-contracts` is only a
 structural check. Graph development and integration record control-only and
 Git-metadata drift separately from product and verification drift. Clean
@@ -135,7 +137,9 @@ established. Never substitute a current reader or count listing as verification.
 
 `test-tools --historical --list` lists the additional historical cases omitted
 from current discovery. Run one with `test-tools --historical --case
-module.Class.test_method` in a private, explicitly provisioned checkout. This
+module.Class.test_method` in a private, explicitly provisioned checkout. Cases
+reported separately as `recorded_cut_only_cases` are not runnable from this
+checkout even with `--historical`; use the recorded cut and inputs. This
 selection includes old evidence and archived reader checks, fixture setup
 that needs old local inputs, and historical slice-exit admission checks. Keep
 their original paths, hashes, tools and prerequisites; a missing input is not

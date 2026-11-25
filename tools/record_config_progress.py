@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, historical_exit, run_command, source_changed, tool_command
+from record_support import git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -145,23 +145,23 @@ def main():
             packet=temporary/f'{index}-config.json';binding_packet=temporary/f'{index}-binding.json';parameter_packet=temporary/f'{index}-parameter.json';context_packet=temporary/f'{index}-context.json';secret_packet=temporary/f'{index}-secret.json';layered_packet=temporary/f'{index}-layered.json';limit=1200 if command[-1]=='test-tools' and args.secrets else 900 if command[-1]=='test-tools' else 180
             default_packet=temporary/f'{index}-defaults.json';default_worker_packet=temporary/f'{index}-default-worker.json'
             row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_CONFIG_EVIDENCE=str(packet),RUSTFLOW_BINDING_EVIDENCE=str(binding_packet),RUSTFLOW_PARAMETER_EVIDENCE=str(parameter_packet),RUSTFLOW_RUNTIME_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_SECRET_EVIDENCE=str(secret_packet),RUSTFLOW_LAYERED_CONFIG_EVIDENCE=str(layered_packet),RUSTFLOW_CONFIG_DEFAULT_EVIDENCE=str(default_packet),RUSTFLOW_DEFAULT_WORKER_EVIDENCE=str(default_worker_packet)),timeout=limit,retain_timeout=True)
-            if row.pop('timeout',False):errors.append('COMMAND_TIMED_OUT:'+str(index))
+            if row.get('timeout'):errors.append('COMMAND_TIMED_OUT:'+str(index))
             row['timeout_seconds']=limit
-            if packet.is_file():
-                data=json.loads(packet.read_text());row['config_controls']=data
+            if read_native_packet(packet,row,'config_controls',errors,require_cases=True):
+                data=row['config_controls']
                 cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                 errors.extend('MISSING_NATIVE_CFG1_ORACLE:'+name for name in sorted(REQUIRED-cases))
             elif 'test_config_cli.py' in command or command[-1]=='test-tools':errors.append('CONFIG_OBSERVATIONS_MISSING')
             if args.bindings:
                 for file,pattern,key,required in ((binding_packet,'test_binding_cli.py','binding_controls',BINDING_REQUIRED),(parameter_packet,'test_parameter_worker.py','parameter_controls',PARAMETER_REQUIRED)):
-                    if file.is_file():
-                        data=json.loads(file.read_text());row[key]=data
+                    if read_native_packet(file,row,key,errors,require_cases=True):
+                        data=row[key]
                         cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                         errors.extend('MISSING_NATIVE_BINDING_ORACLE:'+name for name in sorted(required-cases))
                     elif pattern in command or command[-1]=='test-tools':errors.append('BINDING_OBSERVATIONS_MISSING:'+key)
             if args.runtime_context:
-                if context_packet.is_file():
-                    data=json.loads(context_packet.read_text());row['runtime_context_controls']=data
+                if read_native_packet(context_packet,row,'runtime_context_controls',errors,require_cases=True):
+                    data=row['runtime_context_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_CONTEXT_ORACLE:'+name for name in sorted(CONTEXT_REQUIRED-cases))
                 elif 'test_runtime_context_worker.py' in command or command[-1]=='test-tools':errors.append('RUNTIME_CONTEXT_OBSERVATIONS_MISSING')
@@ -170,21 +170,21 @@ def main():
                 except ValueError:summary={}
                 if summary.get('status')!='PASS' or type(summary.get('tests_run')) is not int or summary['tests_run']<=0 or any(type(summary.get(k)) is not int or summary[k]!=0 for k in ('failures','errors','skips')):errors.append('SUITE_NOT_COMPLETE:'+command[-1])
             if args.secrets:
-                if secret_packet.is_file():
-                    data=json.loads(secret_packet.read_text());row['secret_controls']=data
+                if read_native_packet(secret_packet,row,'secret_controls',errors,require_cases=True):
+                    data=row['secret_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_SECRET_ORACLE:'+name for name in sorted(SECRET_REQUIRED-cases))
                 elif 'test_secret_worker.py' in command or command[-1]=='test-tools':errors.append('SECRET_OBSERVATIONS_MISSING')
             if args.layered_config:
-                if layered_packet.is_file():
-                    data=json.loads(layered_packet.read_text());row['layered_config_controls']=data
+                if read_native_packet(layered_packet,row,'layered_config_controls',errors,require_cases=True):
+                    data=row['layered_config_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_LAYERED_CONFIG_ORACLE:'+name for name in sorted(LAYERED_REQUIRED-cases))
                 elif 'test_layered_config_worker.py' in command or command[-1]=='test-tools':errors.append('LAYERED_CONFIG_OBSERVATIONS_MISSING')
             if args.schema_defaults:
                 for file,key,required in ((default_packet,'schema_default_controls',DEFAULT_REQUIRED),(default_worker_packet,'default_worker_controls',DEFAULT_WORKER_REQUIRED)):
-                    if file.is_file():
-                        data=json.loads(file.read_text());row[key]=data
+                    if read_native_packet(file,row,key,errors,require_cases=True):
+                        data=row[key]
                         cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                         errors.extend('MISSING_NATIVE_SCHEMA_DEFAULT_ORACLE:'+name for name in sorted(required-cases))
                     elif 'test_config_defaults.py' in command or command[-1]=='test-tools':errors.append('SCHEMA_DEFAULT_OBSERVATIONS_MISSING:'+key)

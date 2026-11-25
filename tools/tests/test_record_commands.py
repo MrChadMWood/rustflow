@@ -14,6 +14,44 @@ TOOLS = Path(__file__).resolve().parents[1]
 
 
 class RecordCommands(unittest.TestCase):
+    def test_workflow_reuse_missing_oracle_remains_required(self):
+        from record_graph_progress import current_graph_oracles, WORKFLOW_REUSE_UNAVAILABLE_ORACLE
+
+        root = TOOLS.parent
+        planned = subprocess.run([sys.executable,'-B','tools/record_graph_progress.py','--workflow-reuse',
+                                  '--focused','--plan','--inventory','unused.json','--out',
+                                  'qualification/progress/LF-T011/rs16-missing-oracle-test'],
+                                 cwd=root,text=True,capture_output=True,timeout=15)
+        self.assertEqual(planned.returncode,0,planned.stderr)
+        plan = json.loads(planned.stdout)
+        missing = WORKFLOW_REUSE_UNAVAILABLE_ORACLE
+        self.assertEqual(plan['unavailable_required_oracles'],[missing])
+        rows = [dict(argv=argv,exit_code=0,stdout='{}') for argv in plan['commands']]
+        errors, separate = current_graph_oracles(root,rows,{missing})
+        self.assertEqual(errors,['UNAVAILABLE_REQUIRED_NATIVE_GROUP_ORACLE:'+missing])
+        self.assertEqual(separate,[])
+
+    def test_retired_recorders_and_plan_test_refuse_before_execution(self):
+        root = TOOLS.parent
+        routes = [(['tools/record_slice.py','LF-T007','--task-exit',*args],'LF-T007')
+                  for args in ([],['--plan'])]
+        routes += [([f'tools/record_{name}_progress.py','--out','must-not-be-opened'],task)
+                   for name,task in (('artifact','LF-T007'),('evidence','LF-T040'),('startup','LF-T053'))]
+        for argv, task in routes:
+            with self.subTest(argv=argv):
+                result = subprocess.run([sys.executable,'-B',*argv],cwd=root,text=True,
+                                        capture_output=True,timeout=10)
+                self.assertEqual(result.returncode,4,result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report['task_id'],task)
+                self.assertEqual(report['input_errors'],['HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT'])
+                self.assertFalse(report['task_exit_recorded'])
+        case = 'test_slice_exit.SliceExit.test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit'
+        result = subprocess.run([sys.executable,'-B','tools/project.py','test-tools','--historical','--case',case],
+                                cwd=root,text=True,capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,2,result.stdout)
+        self.assertIn('Recorded source cut only: '+case,result.stderr)
+
     def test_graph_requires_full_id_pass_and_witness_from_same_batch(self):
         from record_graph_progress import current_graph_oracles
 
@@ -59,7 +97,17 @@ class RecordCommands(unittest.TestCase):
         self.assertIn('NAMED_SUITE_NOT_COMPLETE:native-frontends',
                       completion_errors([row],None,[],[],require_clean=False,planned=planned))
 
-    def test_gate_timeout_retains_failed_receipt_and_later_command_results(self):
+    def test_timeout_retains_failed_receipts_and_later_command_results(self):
+        for cohort, task, variable, key in (
+            ('gate','LF-T006','RUSTFLOW_GATE_EVIDENCE','gate_boundaries'),
+            ('authoring','LF-T008','RUSTFLOW_BUILDER_EVIDENCE','native_builder_controls'),
+            ('config','LF-T009','RUSTFLOW_CONFIG_EVIDENCE','config_controls'),
+            ('frontend','LF-T010','RUSTFLOW_FRONTEND_EVIDENCE','frontend_observations'),
+        ):
+            with self.subTest(cohort=cohort):
+                self.check_timeout_receipt(cohort, task, variable, key)
+
+    def check_timeout_receipt(self, cohort, task, variable, key):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
@@ -73,19 +121,24 @@ class RecordCommands(unittest.TestCase):
                          'contracts/namespace-helper.json', 'contracts/python-bootstrap-interpreter.json',
                          'contracts/python-bootstrap-location.json', 'contracts/python-builder-interpreter.json',
                          'python/rustflow_worker/bootstrap.py', 'tests/fixtures/compatibility/cases.txt',
-                         'tools/historical-test-cases.txt', 'tests/fake_service/.keep', 'tools/tests/.keep'):
+                         'tools/historical-test-cases.txt', 'tests/fake_service/.keep', 'tools/tests/.keep',
+                         'tests/fixtures/minimal/two_tasks.py',
+                         'qualification/reviews/LF-T008/authoring-construction-review.md',
+                         'qualification/reviews/LF-T009/literal-config-review.md'):
                 write(name)
             write('.gitignore','target/\n')
-            write('tools/dependencies.py', '''from pathlib import Path
+            write('tools/dependencies.py', f'''from pathlib import Path
 import hashlib
+ROOT = Path(__file__).resolve().parents[1]
 def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 if __name__ == '__main__':
  import os, time
- Path(os.environ['RUSTFLOW_GATE_EVIDENCE']).write_text('{')
+ Path(os.environ[{variable!r}]).write_text('{{')
  print('partial output', flush=True)
  time.sleep(30)
 ''')
-            for module in ('record_gate_progress', 'record_slice', 'record_support', 'project'):
+            for module in {'record_gate_progress', 'record_slice', 'record_support', 'project',
+                           f'record_{cohort}_progress', 'frontend_exit', 'frontend_corpus'}:
                 shutil.copy(TOOLS / (module + '.py'), root / 'tools')
             for executable in ('cargo', 'rustc'):
                 write(f'bin/{executable}', '#!/bin/sh\nprintf "synthetic command\\n"\n').chmod(0o700)
@@ -94,18 +147,18 @@ if __name__ == '__main__':
             subprocess.run([*git,'add','.'],check=True)
             subprocess.run([*git,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
                             '-c','commit.gpgsign=false','commit','-qm','fixture'],check=True)
-            out = root / 'qualification/progress/LF-T006/regression'
+            out = root / f'qualification/progress/{task}/regression'
             # Shorten only the test's first wait; the real subprocess and the
             # production timeout/receipt handling execute unchanged.
-            script = '''import sys
+            script = f'''import sys
 sys.path.insert(0,'tools')
-import record_gate_progress as gate
-run = gate.run_command
+import record_{cohort}_progress as recorder
+run = recorder.run_command
 def shortened(argv, **kw):
  if 'tools/dependencies.py' in argv: kw['timeout'] = 2
  return run(argv, **kw)
-gate.run_command = shortened
-raise SystemExit(gate.main())
+recorder.run_command = shortened
+raise SystemExit(recorder.main())
 '''
             result = subprocess.run([sys.executable,'-B','-c',script,'--out',str(out.relative_to(root))],
                                     cwd=root, env=dict(os.environ,PATH=str(root/'bin')+':'+os.environ['PATH']),
@@ -115,11 +168,17 @@ raise SystemExit(gate.main())
             receipt = json.loads((out/'receipt.json').read_text())
             self.assertFalse(receipt['checks_passed'])
             observed = json.loads((out/'observations.json').read_text())
+            if cohort == 'frontend':
+                observed = dict(commands=observed, errors=receipt['errors'])
             first = observed['commands'][0]
             self.assertIsNone(first['exit_code'])
             self.assertTrue(first['timeout'])
-            self.assertIn('partial output',first['stdout'])
-            self.assertIn('UNREADABLE_NATIVE_PACKET:gate_boundaries',observed['errors'])
+            stdout = first['stdout']
+            if cohort != 'gate':
+                stdout = (out/stdout['path']).read_text()
+            self.assertIn('partial output',stdout)
+            self.assertNotIn(key,first)
+            self.assertIn('UNREADABLE_NATIVE_PACKET:'+key,observed['errors'])
             self.assertTrue(any(row['argv'][-1]=='check-contracts' for row in observed['commands']))
 
     def test_graph_cohort_projection_and_separate_control_drift(self):

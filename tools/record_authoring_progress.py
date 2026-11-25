@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, historical_exit, run_command, source_changed, tool_command
+from record_support import git_identity, historical_exit, read_native_packet, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -140,42 +140,42 @@ def main():
             packet=temporary/f'{index}-builder.json';workflow_packet=temporary/f'{index}-workflow.json';context_packet=temporary/f'{index}-context.json';file_packet=temporary/f'{index}-file.json';file_data_packet=temporary/f'{index}-file-data.json';source_packet=temporary/f'{index}-source.json'
             limit=900 if command[-1]=='test-tools' else 360 if 'test_trusted_builder.py' in command else 180
             row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_BUILDER_EVIDENCE=str(packet),RUSTFLOW_WORKFLOW_EVIDENCE=str(workflow_packet),RUSTFLOW_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_FILE_EVIDENCE=str(file_packet),RUSTFLOW_FILE_DATA_EVIDENCE=str(file_data_packet),RUSTFLOW_SOURCE_COMMAND_EVIDENCE=str(source_packet)),timeout=limit,retain_timeout=True)
-            if row.pop('timeout',False):
+            if row.get('timeout'):
                 errors.append('COMMAND_TIMED_OUT:'+str(index))
                 row.update(status='TIMED_OUT',shutdown='NOT_INDEPENDENTLY_OBSERVED')
             row['timeout_seconds']=limit
-            if packet.is_file():
-                data=json.loads(packet.read_text());row['native_builder_controls']=data
+            if read_native_packet(packet,row,'native_builder_controls',errors,require_cases=True):
+                data=row['native_builder_controls']
                 cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                 errors.extend('MISSING_NATIVE_AUTHORING_ORACLE:'+name for name in sorted(required-cases))
             elif 'test_trusted_builder.py' in command or command[-1]=='test-tools':errors.append('NATIVE_AUTHORING_OBSERVATIONS_MISSING')
             if workflow_scope:
-                if workflow_packet.is_file():
-                    data=json.loads(workflow_packet.read_text());row['native_workflow_controls']=data
+                if read_native_packet(workflow_packet,row,'native_workflow_controls',errors,require_cases=True):
+                    data=row['native_workflow_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_WORKFLOW_ORACLE:'+name for name in sorted(workflow_required-cases))
                 elif 'test_python_workflow.py' in command or command[-1]=='test-tools':errors.append('NATIVE_WORKFLOW_OBSERVATIONS_MISSING')
             if context_scope:
-                if context_packet.is_file():
-                    data=json.loads(context_packet.read_text());row['native_context_controls']=data
+                if read_native_packet(context_packet,row,'native_context_controls',errors,require_cases=True):
+                    data=row['native_context_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_CONTEXT_ORACLE:'+name for name in sorted(CONTEXT_REQUIRED-cases))
                 elif 'test_python_context.py' in command or command[-1]=='test-tools':errors.append('NATIVE_CONTEXT_OBSERVATIONS_MISSING')
             if file_scope:
-                if file_packet.is_file():
-                    data=json.loads(file_packet.read_text());row['native_file_controls']=data
+                if read_native_packet(file_packet,row,'native_file_controls',errors,require_cases=True):
+                    data=row['native_file_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_FILE_ORACLE:'+name for name in sorted(FILE_REQUIRED-cases))
                 elif 'test_python_file.py' in command or command[-1]=='test-tools':errors.append('NATIVE_FILE_OBSERVATIONS_MISSING')
             if file_data_scope:
-                if file_data_packet.is_file():
-                    data=json.loads(file_data_packet.read_text());row['native_file_data_controls']=data
+                if read_native_packet(file_data_packet,row,'native_file_data_controls',errors,require_cases=True):
+                    data=row['native_file_data_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_FILE_DATA_ORACLE:'+name for name in sorted(FILE_DATA_REQUIRED-cases))
                 elif 'test_python_file_workflow.py' in command or command[-1]=='test-tools':errors.append('NATIVE_FILE_DATA_OBSERVATIONS_MISSING')
             if args.scope=='source':
-                if source_packet.is_file():
-                    data=json.loads(source_packet.read_text());row['native_source_controls']=data
+                if read_native_packet(source_packet,row,'native_source_controls',errors,require_cases=True):
+                    data=row['native_source_controls']
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_SOURCE_ORACLE:'+name for name in sorted(SOURCE_REQUIRED-cases))
                 elif 'test_source_cli.py' in command or command[-1]=='test-tools':errors.append('NATIVE_SOURCE_OBSERVATIONS_MISSING')

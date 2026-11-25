@@ -22,7 +22,7 @@ class SliceExit(unittest.TestCase):
         finally:sys.path.remove(str(ROOT/'tools'))
         cls.recorder.prepare_target(ROOT)
 
-    def test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit(self):
+    def recorded_cut_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit(self):
         before=subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit','--plan'],
             cwd=ROOT,capture_output=True,text=True,timeout=15)
@@ -88,7 +88,7 @@ class SliceExit(unittest.TestCase):
         self.assertEqual(data['unexpected_tree_entry_count'],100);self.assertTrue(data['tree_entries_truncated'])
         self.assertEqual(data['unexpected_tree_entries_sha256'],hashlib.sha256(json.dumps(entries,separators=(',',':')).encode()).hexdigest())
 
-    def test_artifact_exit_plan_requires_current_native_oracles_sizes_and_clean_source(self):
+    def recorded_cut_artifact_exit_plan_requires_current_native_oracles_sizes_and_clean_source(self):
         before=subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit','--plan'],cwd=ROOT,capture_output=True,text=True,timeout=15)
         self.assertIn(result.returncode,(0,4),result.stderr);data=json.loads(result.stdout)
@@ -128,9 +128,9 @@ class SliceExit(unittest.TestCase):
     def test_artifact_exit_execution_refuses_dirty_source_and_implicit_exit_mode(self):
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007'],cwd=ROOT,capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,2);self.assertIn('requires --task-exit',result.stderr)
-        if subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],cwd=ROOT):
-            result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit'],cwd=ROOT,capture_output=True,text=True,timeout=15)
-            self.assertNotEqual(result.returncode,0);self.assertIn('Commit product source first',result.stderr)
+        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit'],cwd=ROOT,capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,4)
+        self.assertIn('HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT',json.loads(result.stdout)['input_errors'])
 
 
 if __name__=='__main__':unittest.main()

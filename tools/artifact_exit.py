@@ -1,19 +1,15 @@
 """Clean LF-T007 slice recipe/admission. Not whole-case or release qualification."""
-from datetime import datetime,timezone
 import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import stat
-import subprocess
 import sys
-import tempfile
 from dependencies import sha
 from project import local_path
-from record_slice import archive_binary,prepare_target,unexpected_entries
-from native_output_sizes import run as run_sizes
+from record_slice import unexpected_entries
+from record_support import historical_exit
 
 ROOT=Path(__file__).resolve().parents[1]
 PACKETS={'artifact_boundaries':'RUSTFLOW_ARTIFACT_EVIDENCE','output_boundaries':'RUSTFLOW_OUTPUT_EVIDENCE'}
@@ -55,6 +51,7 @@ EXPECTED={1048576:'sha256:9bc1b2a288b26af7257a36277ae3816a7d4f16e89c1e7e77d0a5c4
 
 
 def recipe(revision):
+    """Historical command identities for retained LF-T007 packet admission."""
     commands=[
         [sys.executable,'-B','tools/dependencies.py','check',INPUTS[0],'--manifest','Cargo.toml','--policy',INPUTS[1]],
         ['cargo','fmt','--all','--','--check'],['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
@@ -72,7 +69,7 @@ def recipe(revision):
 
 
 def readiness(revision,entries,allow_untracked_loop_state=False):
-    plan=recipe(revision);references=[];errors=[]
+    plan=recipe(revision);references=[];errors=['HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT']
     for name in INPUTS:
         path=local_path(ROOT,name)
         if not path.is_file():errors.append('MISSING_INPUT:'+name);continue
@@ -148,71 +145,4 @@ def size_probe_errors(probe,binaries):
 
 
 def execute(revision,entries,allow_untracked_loop_state=False):
-    plan=readiness(revision,entries,allow_untracked_loop_state)
-    if plan['unexpected_tree_entry_count']:raise SystemExit('Commit product source first; unexpected tracked/untracked changes remain.')
-    if plan['input_errors']:raise SystemExit('Task-exit inputs are not ready: '+', '.join(plan['input_errors']))
-    prepare_target(ROOT);out=local_path(ROOT,plan['out_path']);results=[];errors=[];binaries={}
-    env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),'CARGO_INCREMENTAL':'0'}
-    with tempfile.TemporaryDirectory(prefix='artifact-exit-',dir=ROOT/'target') as temporary:
-        temporary=Path(temporary);env.update(CARGO_TARGET_DIR=str(temporary/'clean-build'),TMPDIR=str(temporary))
-        for index,command in enumerate(plan['commands']):
-            paths={name:temporary/f'{index}-{name}.json' for name in PACKETS};timeout=450 if command[-1]=='test-tools' else 180
-            try:
-                result=subprocess.run(command,cwd=ROOT,env=dict(env,**{PACKETS[name]:str(path) for name,path in paths.items()}),capture_output=True,text=True,timeout=timeout)
-                row={'argv':command,'timeout_seconds':timeout,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}
-            except subprocess.TimeoutExpired as error:
-                def text(value):return value.decode('utf-8',errors='replace') if isinstance(value,bytes) else value or ''
-                row={'argv':command,'timeout_seconds':timeout,'exit_code':None,'status':'TIMED_OUT','shutdown':'NOT_INDEPENDENTLY_OBSERVED',
-                    'stdout':text(error.stdout),'stderr':text(error.stderr)}
-            packets={name:json.loads(path.read_text()) for name,path in paths.items() if path.is_file()}
-            row['native_packets']=packets
-            if command[:2]==['cargo','test']:errors.extend(rust_suite_errors(row['stdout']))
-            if command[-1]=='test-tools':
-                try:suite=json.loads(row['stdout'])
-                except ValueError:suite=None
-                row['suite']=suite;errors.extend(packet_errors(packets,suite))
-            results.append(row)
-        for name,relative in BINARIES.items():
-            binary=Path(env['CARGO_TARGET_DIR'])/relative
-            if binary.is_file():binaries[name]=archive_binary(binary,name)
-            else:errors.append('NATIVE_BINARY_MISSING:'+name)
-        if {'managed_output-release','flow-release'}<=binaries.keys():
-            probe=run_sizes(Path(env['CARGO_TARGET_DIR'])/BINARIES['managed_output-release'],Path(env['CARGO_TARGET_DIR'])/BINARIES['flow-release'],'release')
-        else:probe=None
-        errors.extend(size_probe_errors(probe,binaries))
-        rustc=subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
-    final=[entry for entry in subprocess.check_output(['git','status','--porcelain','-z','--untracked-files=all'],cwd=ROOT).decode().split('\0') if entry]
-    errors.extend('SOURCE_NOT_CLEAN:'+entry for entry in unexpected_entries(final,allow_untracked_loop_state))
-    if subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()!=revision:errors.append('SOURCE_REVISION_CHANGED_DURING_QUALIFICATION')
-    source={name:sha(local_path(ROOT,name)) for name in sorted(subprocess.check_output(['git','ls-files','-z'],cwd=ROOT).decode().split('\0')) if name and not name.startswith('qualification/tasks/')}
-    digest=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest();ok=not errors and all(row['exit_code']==0 for row in results)
-    out.mkdir(parents=True);raw=[]
-    def write(name,value,role):
-        path=out/name;path.write_text(json.dumps(value,indent=2)+'\n');ref={'path':str(path.relative_to(ROOT)),'sha256':sha(path),'size_bytes':path.stat().st_size,'role':role};raw.append(ref);return ref
-    for index,row in enumerate(results):
-        for stream in ('stdout','stderr'):
-            if row[stream]:row[stream]=write(f'{index}-{stream}.json',{'text':row[stream]},'supplement')
-        for name,packet in list(row['native_packets'].items()):row['native_packets'][name]=write(f'{index}-{name}.json',packet,'supplement')
-    write('observations.json',{'commands':results,'errors':errors},'observations')
-    write('build-manifest.json',{'source_revision':revision,'source_sha256':digest,'source_files':source,'initial_tree_state':entries,
-        'final_tree_state':final,'tracked_product_source_clean':not unexpected_entries(final,allow_untracked_loop_state),
-        'clean_build_directory':True,'build_profiles':['dev-tests','release-size-probe'],'inherited_compiler_overrides':False,
-        'binary_artifacts':binaries,'cargo_lock_sha256':sha(ROOT/'Cargo.lock'),'rustc':rustc,'python':sys.version,'host':platform.platform()},'build_manifest')
-    write('fixture-manifest.json',{'required_native_packets':list(PACKETS),'required_slice_oracles':sorted(REQUIRED_CASES),
-        'inputs':plan['inputs'],'fault_model':'REAL_PROCESS_SYSCALL_AND_WRITE_DENIAL_NOT_DEVICE_OR_POWER_LOSS'},'fixture_manifest')
-    write('profile-manifest.json',{'path':plan['profile_path'],'sha256':sha(ROOT/plan['profile_path']),'status':'CANDIDATE_UNQUALIFIED',
-        'size_probe_profile':probe.get('profile') if isinstance(probe,dict) else None,'performance_qualified':False,'power_loss_qualified':False},'profile_manifest')
-    write('native-output-size-probe.json',probe,'supplement')
-    for name in REVIEWS:
-        data=(ROOT/'qualification/reviews/LF-T007'/name).read_bytes();path=out/name;path.write_bytes(data)
-        raw.append({'path':str(path.relative_to(ROOT)),'sha256':sha(path),'size_bytes':len(data),'role':'supplement'})
-    contract=json.loads((ROOT/'docs/baseline/supporting/work_item_contracts.json').read_text())['tasks'];task=next(row for row in contract if row['task_id']=='LF-T007')
-    write('receipt.json',{'task_id':'LF-T007','scope':'TASK_SLICE_NATIVE_ARGV_MANAGED_OUTPUT','slice_complete':ok,'checks_passed':ok,'evidence_level':'E2',
-        'source_revision':revision,'source_sha256':digest,'executed_at':datetime.now(timezone.utc).isoformat(),'raw_evidence':list(raw),
-        'reviewer':'OpenCode implementation agent; self-review only','review_decision':'Native managed-output slice accepted' if ok else 'Slice failed',
-        'product_qualification':'PARTIAL_COMPONENT_ONLY','acceptance_dispositions':{case:{'verdict':'NOT_RUN','reason':'Component native slice exercised; full joined qualification/matrix/frontend/resource/publication procedure remains open.'} for case in task['acceptance_ids']},
-        'limitations':['Opaque argv output and launch-only provenance, not full workflow/check/publication or reuse qualification',
-            'Candidate profiles only; syscall errors/process death are not physical device/power-loss qualification',
-            'No calibrated full process-memory/IPC or B01 performance confirmation; no general live-worker takeover/GC',
-            'No independent critical/release review or approved support/distribution claim']},'supplement')
-    print(str((out/'receipt.json').relative_to(ROOT)));return 0 if ok else 1
+    return historical_exit('LF-T007')

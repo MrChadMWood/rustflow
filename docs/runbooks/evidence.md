@@ -284,7 +284,8 @@ calendar validation independently rejects impossible dates. This is not a claim
 of universal JSON-Schema or optional-validator parity.
 
 `tools/record_evidence_progress.py --out <new qualification/progress/LF-T040 directory>`
-records fresh actual checker tests, shared raw manifests and a source-schema E1
+is historical and returns `4/BLOCKED` on the maintained checkout. At the recorded
+cut it records fresh checker tests, shared raw manifests and a source-schema E1
 INCONCLUSIVE requirement record. The whole requirement is not declared PASS by a
 bounded component exercise. Real released claims stay in `docs/claims.json` and
 cannot be self-approved by the checker or fixture suite.

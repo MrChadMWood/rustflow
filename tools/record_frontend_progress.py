@@ -13,7 +13,7 @@ import tempfile
 import time
 from dependencies import ROOT,sha
 from project import local_path
-from record_support import git_identity, historical_exit, run_command
+from record_support import git_identity, historical_exit, read_native_packet, run_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 import frontend_exit
@@ -51,17 +51,11 @@ def main():
             observed_binary=temporary/'build/debug/flow'
             if observed_binary.is_file():
                 status=observed_binary.stat();row['native_binary']=dict(sha256=sha(observed_binary),size_bytes=status.st_size,device=status.st_dev,inode=status.st_ino)
-            if evidence.exists():row['frontend_observations']=json.loads(evidence.read_text())
-            loss=evidence.with_name(evidence.stem+'-loss.json')
-            if loss.exists():row['frontend_lifecycle_observations']=json.loads(loss.read_text())
-            io=evidence.with_name(evidence.stem+'-io.json')
-            if io.exists():row['frontend_io_observations']=json.loads(io.read_text())
-            batch=evidence.with_name(evidence.stem+'-batch.json')
-            if batch.exists():row['frontend_batch_observations']=json.loads(batch.read_text())
-            refs=evidence.with_name(evidence.stem+'-refs.json')
-            if refs.exists():row['frontend_ref_observations']=json.loads(refs.read_text())
-            corpus=evidence.with_name(evidence.stem+'-corpus.json')
-            if corpus.exists():row['frontend_corpus_observations']=json.loads(corpus.read_text())
+            read_native_packet(evidence,row,'frontend_observations',errors,require_cases=True)
+            for suffix, key in (('loss','frontend_lifecycle_observations'),('io','frontend_io_observations'),
+                                ('batch','frontend_batch_observations'),('refs','frontend_ref_observations'),
+                                ('corpus','frontend_corpus_observations')):
+                read_native_packet(evidence.with_name(evidence.stem+'-'+suffix+'.json'),row,key,errors,require_cases=True)
             rows.append(row);print(json.dumps(dict(command=command,exit_code=row['exit_code'],elapsed_seconds=row['elapsed_seconds'])),flush=True)
         binary=temporary/'build/debug/flow'
         if binary.is_file():artifact=archive_binary(binary,'flow')

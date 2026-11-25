@@ -207,7 +207,8 @@ full Q20/platform qualification. See the
 On the maintained checkout this returns exit 4/BLOCKED without replaying
 historical commands or writing a receipt. Use the exact recorded source cut
 and inputs for the old recipe; its clean-source, reference, native packet and
-binary-retention requirements still apply there.
+binary-retention requirements still apply there. The original LF-T006 plan
+assertion remains in the recorded `fee040151ea9` source cut.
 
 The old LF-T006 invocation without --task-exit remains historical partial IPC/
 containment progress. The dirty development recorder does not bypass either

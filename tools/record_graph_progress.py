@@ -20,6 +20,9 @@ from record_slice import archive_binary,prepare_target
 from input_scopes import capture as capture_scopes
 from record_support import clean_git_tree, git_identity, run_command, suite_passes, tool_command
 
+WORKFLOW_REUSE_UNAVAILABLE_ORACLE = 'test_native_preparation_refusal_terminalizes_only_unstarted_source_and_preserves_use'
+UNAVAILABLE_ORACLE_ERROR = 'UNAVAILABLE_REQUIRED_NATIVE_GROUP_ORACLE:'
+
 NAMED_OUTPUT_CASES = frozenset({
     'test_named_scalar_port_binds_and_commits_selected_name_end_to_end',
     'test_named_optional_absence_blocks_selected_data_without_result_alias',
@@ -387,7 +390,9 @@ def current_graph_oracles(root, rows, required):
         if len(ids) > 1:
             errors.append('AMBIGUOUS_NATIVE_GROUP_ORACLE:' + name)
         elif not ids:
-            errors.append('UNRESOLVED_NATIVE_GROUP_ORACLE:' + name)
+            prefix = (UNAVAILABLE_ORACLE_ERROR if name == WORKFLOW_REUSE_UNAVAILABLE_ORACLE
+                      else 'UNRESOLVED_NATIVE_GROUP_ORACLE:')
+            errors.append(prefix + name)
         else:
             case, = ids
             if case in compatibility or historical_case(case, replay):
@@ -1007,6 +1012,8 @@ def main():
     if args.plan:
         print(json.dumps(dict(scope='GRAPH_COMMAND_PLAN_ONLY', run_mode=selected_mode,
                               historical_replay=args.historical_replay, commands=commands,
+                              unavailable_required_oracles=[WORKFLOW_REUSE_UNAVAILABLE_ORACLE]
+                              if args.workflow_reuse and not args.historical_replay else [],
                               product_qualification='NOT_RUN'), indent=2))
         return 0
     identity=git_identity(ROOT);source=source_snapshot()
@@ -1518,7 +1525,7 @@ def main():
             required |= {'test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions',
                          'test_combined_coordinate_selection_history_remains_usable',
                          'test_coordinate_selection_directory_and_materialization_keep_their_boundaries',
-                         'test_native_preparation_refusal_terminalizes_only_unstarted_source_and_preserves_use',
+                         WORKFLOW_REUSE_UNAVAILABLE_ORACLE,
                          'test_code_effect_resource_selection_and_request_permission_invalidate_or_decline',
                          'test_opaque_mixed_context_and_absent_outputs_execute_instead_of_reusing',
                          'test_present_null_empty_and_all_sibling_outputs_are_reused_together',
@@ -1782,6 +1789,8 @@ def main():
     receipt['developer_suite_timeout_seconds']=args.developer_suite_timeout
     receipt.update(historical_replay=args.historical_replay,
                    historical_oracles_not_run=separate_oracles,
+                   unavailable_required_oracles=[error.removeprefix(UNAVAILABLE_ORACLE_ERROR)
+                       for error in errors if error.startswith(UNAVAILABLE_ORACLE_ERROR)],
                    inventory_input=dict(path=args.inventory,sha256=inventory_sha256))
     if args.mixed_declarations:
         receipt.update(mixed_declarations=True,whole_LF_DX007_qualified=False,
