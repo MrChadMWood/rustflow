@@ -112,15 +112,14 @@ After an accepted increment continue the adopted dependency graph.
 
 ## Evidence origins and supersession
 
-The prior current ledger is preserved verbatim at
-[`../decisions/history/management-2026-11-11/todo.md`](../decisions/history/management-2026-11-11/todo.md).
-Its V66 records retain the authority counterexamples; V70 records delimit
-owned/requested representations versus RSS; the owner V168 resolution delimits
-normal-return/error/drop accounting; the owner early-reservation rejection
-preserves error priority. Follow the original report links when modifying those
-boundaries. The 2026-11-11 review and supplied original intervention establish
-V61 as the last retained complete failing pair in their reviewed scope; reconcile
-any authentic newer result before relying on that temporal claim.
+The 2026-11-11 ledger snapshot is retained verbatim as private provenance, not
+as a dependency of this contract. Its V66 records retain the authority
+counterexamples; V70 records delimit owned/requested representations versus RSS;
+the owner V168 resolution delimits normal-return/error/drop accounting; the
+owner early-reservation rejection preserves error priority. The 2026-11-11
+review and supplied original intervention establish V61 as the last retained
+complete failing pair in their reviewed scope; reconcile any authentic newer
+result before relying on that temporal claim.
 
 Historical proof reports remain evidence at their original scope. Their
 reports-only sequencing and blanket no-implementation/no-diagnostic instructions

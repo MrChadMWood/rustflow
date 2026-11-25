@@ -7,8 +7,8 @@ not the current ledger. Original failures and profile/performance/support/releas
 limitations remain unchanged.
 
 Development diagnosis, not acceptance. Live status and one next action remain in
-root `todo.md`. Detailed preceding history is preserved in
-`docs/decisions/history/ledger-before-dx008-convergence-20261027.md`.
+root `todo.md`. The pre-convergence ledger snapshot of 2026-10-27 is retained as
+private provenance; it is not required to use this account.
 
 ## Controlling workload and source
 
@@ -2866,10 +2866,10 @@ values based on these public-call CPU samples.
 ### LF-DX008 exit focus: envelope recommendation and failure disposition
 
 The owner refocused this work on the actual LF-DX008 exit, not exhaustive engine
-accounting. The bounded live obligation list is in root todo; prior detailed
-handoff was preserved verbatim in
-`docs/decisions/history/ledger-before-dx008-exit-focus-20261028.md` (SHA-256
-`c04ffd169d68ad87c70471957e171746ad4213b7dd9fd26153145ae3368124e8`).
+accounting. The bounded live obligation list is in root todo. The 2026-10-28
+pre-exit-focus handoff is retained verbatim as private provenance (SHA-256
+`c04ffd169d68ad87c70471957e171746ad4213b7dd9fd26153145ae3368124e8`), not as a
+dependency of this account.
 
 **Recommended task-scoped candidate envelope:** 200,000 work units and the existing
 coupled200,000 JSON-node bound, retaining64KiB transaction batches, one worker,
