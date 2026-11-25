@@ -554,7 +554,7 @@ pub(super) fn validate_native(
                 .as_array()
                 .ok_or(Error("CORRUPT_STORE"))?;
             if sources.get(index) != Some(&request["source_intent"])
-                || request["next_source"] != ((index + 1) % sources.len()).to_string()
+                || !exact_unsigned_decimal(request.get("next_source"), (index + 1) % sources.len())
                 || latest_before(
                     c,
                     p,
@@ -664,7 +664,7 @@ pub(super) fn validate_native(
                 0
             };
             if sources.get(index) != Some(&d["source_intent"])
-                || d["next_source"] != ((index + 1) % sources.len()).to_string()
+                || !exact_unsigned_decimal(d.get("next_source"), (index + 1) % sources.len())
             {
                 return Err(Error("CORRUPT_STORE"));
             }
@@ -1016,7 +1016,7 @@ fn selected_manifest<'a>(
             .ok_or(Error("RESOURCE_LIMIT"))?;
         let selected = chain
             .iter()
-            .find(|m| m["publication_sequence"] == next.to_string())
+            .find(|m| exact_unsigned_decimal(m.get("publication_sequence"), next))
             .ok_or(Error("OBSERVATION_UNCHANGED"))?;
         if selected["previous_manifest_digest"] != progress["manifest_digest"] {
             return Err(Error("OBSERVATION_CONFLICT"));

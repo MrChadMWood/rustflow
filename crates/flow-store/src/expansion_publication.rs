@@ -501,7 +501,7 @@ fn verify_retained_child(
     if identity["workflow_id"] != seal["payload"]["workflow"]["workflow_id"]
         || identity["seal_id"] != seal["record_id"]
         || identity["template_path"] != path
-        || identity["ordinal"] != index.to_string()
+        || !exact_unsigned_decimal(identity.get("ordinal"), index)
         || identity["row"] != *row
         || identity["task"] != *candidate.task()
         || identity["command_id"] != id

@@ -303,6 +303,21 @@ fn exact_sequence(value: Option<&Value>, sequence: i64) -> bool {
         && text.parse::<i64>() == Ok(sequence)
 }
 
+// Both usize indices and u64 counters use the same unsigned wire spelling.
+fn exact_unsigned_decimal<T: std::str::FromStr + PartialEq>(
+    value: Option<&Value>,
+    expected: T,
+) -> bool {
+    let Some(text) = value
+        .and_then(Value::as_str)
+        .filter(|text| text.len() <= 20)
+    else {
+        return false;
+    };
+    (text == "0" || matches!(text.as_bytes().first(), Some(b'1'..=b'9')))
+        && text.parse::<T>().is_ok_and(|actual| actual == expected)
+}
+
 fn admit(profile: &OperationalProfile) -> Result<(), Error> {
     if profile.selected_store != "SQLITE_WAL" {
         return Err(Error("UNSUPPORTED_STORE_BRANCH"));

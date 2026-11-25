@@ -18,6 +18,33 @@ fn sequence_match_preserves_exact_decimal_string_semantics() {
     assert!(!exact_sequence(None, 0));
     assert!(!exact_sequence(Some(&Value::Null), 0));
 }
+
+#[test]
+fn unsigned_counters_match_only_canonical_decimal_strings() {
+    for expected in [0, 1, i64::MAX as u64 + 1, u64::MAX] {
+        let canonical = expected.to_string();
+        for spelling in [
+            canonical.clone(),
+            format!("0{canonical}"),
+            format!("+{canonical}"),
+            format!("-{canonical}"),
+            format!("{canonical} "),
+            String::from("18446744073709551616"),
+            String::from("０"),
+        ] {
+            assert_eq!(
+                exact_unsigned_decimal(Some(&object!(spelling)), expected),
+                spelling == canonical,
+                "{spelling:?} against {expected}"
+            );
+        }
+        assert!(!exact_unsigned_decimal(Some(&object!(expected)), expected));
+    }
+    let max_index = object!(usize::MAX.to_string());
+    assert!(exact_unsigned_decimal(Some(&max_index), usize::MAX));
+    assert!(!exact_unsigned_decimal(None, 0usize));
+    assert!(!exact_unsigned_decimal(Some(&Value::Null), 0usize));
+}
 use crate::test_scratch::Scratch;
 use std::{
     fs,

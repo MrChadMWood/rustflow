@@ -1526,7 +1526,7 @@ impl Store<'_> {
             if (stage && kind != "STAGE")
                 || (!stage && kind != "RECEIPT" && kind != "ALIAS")
                 || data["scan_intent"] != scan
-                || data["candidate_index"] != index.to_string()
+                || !exact_unsigned_decimal(data.get("candidate_index"), index)
                 || data["list_complete"] != complete
                 || (!complete && data["entry_index"] != "0")
             {
