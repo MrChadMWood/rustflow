@@ -872,21 +872,15 @@ fn records_inner_composed<'d>(
         "source_map_id":outcome["source_map"]["record_id"],"environment_id":outcome["bindings"]["environment_id"],"baseline_acceptance_event":baseline,
         "request_id":command["command_id"],"selected_units":selected,"units":units,"observation_ids":[],"approval_ids":[],"profile_id":profile.profile_id,
         "expansion_contract_ids":[],"effect_scope_ids":[],"expires_policy_id":readiness.as_ref().unwrap_or(&expiry)["record_id"]});
-    let plan_id = if composed {
-        identity::content_id_with_meter("plan", &payload, profile.limits, &mut spend)?
+    let plan_record = if composed {
+        plan::construct_for_archive(&payload, profile.limits, &mut spend)?
     } else {
-        identity::content_id("plan", &payload, profile.limits)?
-    };
-    if composed {
-        identity::admit_value_copy(&payload, &mut spend)?;
-    }
-    let plan_record =
-        json!({"schema_version":1,"record_type":"plan","record_id":plan_id,"payload":payload});
-    if composed {
-        plan::validate_with_meter(&plan_record, profile.limits, &mut spend)?;
-    } else {
+        let plan_id = identity::content_id("plan", &payload, profile.limits)?;
+        let plan_record =
+            json!({"schema_version":1,"record_type":"plan","record_id":plan_id,"payload":payload});
         plan::validate(&plan_record, profile.limits)?;
-    }
+        plan_record
+    };
     let run_payload = json!({"workspace_id":command["workspace"],"incarnation":command["expected_incarnation"],"request_id":command["command_id"],"plan_id":plan_record["record_id"],
         "parent_run_id":null,"mode":"RUN","definition_id":outcome["definition"]["record_id"],"environment_id":outcome["bindings"]["environment_id"],"expansion_ids":[]});
     let run_record =

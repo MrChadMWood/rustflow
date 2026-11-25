@@ -15,6 +15,45 @@ fn fixture() -> (Value, OperationalProfile) {
 }
 
 #[test]
+fn constructed_plan_keeps_envelope_and_semantic_gates() {
+    let (view, p) = fixture();
+    let record = &view["initial"]["records"]["plan"];
+    let payload = &record["payload"];
+    let construct = |payload: &Value, limits| {
+        crate::plan::construct_for_archive(payload, limits, &mut |_| Ok(()))
+    };
+    assert_eq!(construct(payload, p.limits).unwrap(), *record);
+
+    let envelope_too_large = crate::Limits {
+        bytes: identity::canonical_size(payload, p.limits).unwrap(),
+        ..p.limits
+    };
+    identity::content_id("plan", payload, envelope_too_large).unwrap();
+    assert_eq!(
+        construct(payload, envelope_too_large),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+
+    let mut invalid = payload.clone();
+    // A valid event-ID spelling in the wrong domain passes shape, not semantics.
+    invalid["workspace_id"] = payload["request_id"].clone();
+    assert_eq!(
+        construct(&invalid, p.limits),
+        Err(Error("INVALID_PLAN_REFERENCE"))
+    );
+    invalid["unexpected_field"] = json!(true);
+    assert_eq!(construct(&invalid, p.limits), Err(Error("INVALID_FIELDS")));
+
+    // Untrusted records must still prove identity before reference semantics.
+    let mut forged = record.clone();
+    forged["payload"]["workspace_id"] = payload["request_id"].clone();
+    assert_eq!(
+        crate::plan::validate(&forged, p.limits),
+        Err(Error("IDENTITY_MISMATCH"))
+    );
+}
+
+#[test]
 fn portable_scope_never_flattens_blueprint_proof_or_ignores_required_references() {
     let (view, p) = fixture();
     let command = &view["initial"]["command"];

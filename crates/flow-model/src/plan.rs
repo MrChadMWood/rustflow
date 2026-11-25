@@ -77,17 +77,50 @@ pub fn validate(record: &Value, limits: Limits) -> Result<(), Error> {
     validate_with_meter(record, limits, &mut |_| Ok(()))
 }
 
-pub(crate) fn validate_with_meter(
+/// Construct a passive Plan with its own computed identity. The envelope and
+/// semantic checks are still required; only recomputing that same ID is redundant.
+pub(crate) fn construct_for_archive(
+    payload: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Value, Error> {
+    let id = identity::content_id_with_meter("plan", payload, limits, charge)?;
+    identity::admit_value_copy(payload, charge)?;
+    let record = serde_json::json!({
+        "schema_version": 1, "record_type": "plan", "record_id": id, "payload": payload,
+    });
+    validate_envelope(&record, limits, charge)?;
+    validate_payload(&record["payload"], limits, charge)?;
+    Ok(record)
+}
+
+fn validate_with_meter(
+    record: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    validate_envelope(record, limits, charge)?;
+    let payload = &record["payload"];
+    if record["record_id"] != identity::content_id_with_meter("plan", payload, limits, charge)? {
+        return Err(Error("IDENTITY_MISMATCH"));
+    }
+    validate_payload(payload, limits, charge)
+}
+
+fn validate_envelope(
     record: &Value,
     limits: Limits,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
     identity::canonical_with_meter(record, limits, charge)?;
-    definition::validate_shape_with_meter(record, "plan", limits, charge)?;
-    let payload = &record["payload"];
-    if record["record_id"] != identity::content_id_with_meter("plan", payload, limits, charge)? {
-        return Err(Error("IDENTITY_MISMATCH"));
-    }
+    definition::validate_shape_with_meter(record, "plan", limits, charge)
+}
+
+fn validate_payload(
+    payload: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
     for (field, domain) in [
         ("workspace_id", "workspace"),
         ("incarnation", "incarnation"),
