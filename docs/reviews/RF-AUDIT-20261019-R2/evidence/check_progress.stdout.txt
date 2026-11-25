@@ -1,7 +1,0 @@
-{
-  "scope": "DEVELOPER_WORKSPACE_STRUCTURE_ONLY",
-  "errors": [],
-  "product_qualification": "NOT_RUN",
-  "effective_task_count": 88,
-  "status": "PASS"
-}

@@ -1,9 +1,0 @@
-{
-  "status": "PASS",
-  "source_archive_sha256": "8c87a6d0c1b87047add9c1a7df267ddb27e072b4abcc18d2c01f67eea86816e4",
-  "original_members": 175,
-  "retained_members": 175,
-  "all_member_bytes_identical": true,
-  "errors": [],
-  "product_qualification": "NOT_RUN"
-}
