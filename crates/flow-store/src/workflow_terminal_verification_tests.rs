@@ -1699,6 +1699,88 @@ fn reused_terminal_hydration_and_owned_transfer_share_inherited_work() {
 }
 
 #[test]
+fn original_terminal_shared_completion_copy_keeps_inherited_admission() {
+    use read_operation::completion_copy_witness;
+
+    let (_scratch, p, path, manifest) = fixture();
+    let id = manifest["expected"]["reuse"]["origin_workflow_id"]
+        .as_str()
+        .unwrap();
+    let mut prefix = None;
+    for short in [None, Some(1), Some(0)] {
+        let reader = Snapshot::open(&path, &p).unwrap();
+        let c = &reader.connection;
+        let before = state(c).unwrap();
+        let operation =
+            read_operation::Operation::begin_at_root(c, &p, &reader._root, Instant::now()).unwrap();
+        let held_initial = initial(c, &p, id).unwrap().unwrap();
+        // Only a surviving reader (not the memo alone) forces the shared copy.
+        let held: Vec<_> = held_initial["task_commands"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, id)| {
+                (
+                    path,
+                    task_completions::read(c, &p, id.as_str().unwrap())
+                        .unwrap()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let (task, receipt) = &held[0];
+        let bytes = receipt.encoded_bytes().unwrap();
+        assert_eq!(canonical(receipt, &p).unwrap().len(), bytes);
+        let start = read_operation::remaining_work(c);
+        if let Some(short) = short {
+            read_operation::step(c, start - (prefix.unwrap() + bytes - short)).unwrap();
+        }
+        completion_copy_witness::watch(receipt);
+        let result = reader.workflow_outcome(id);
+        let observed = completion_copy_witness::take();
+        let debit = observed.before.expect("actual public completion copy");
+        if short == Some(1) {
+            assert!(observed.after.is_none());
+            let (work, native_bytes, _, _, _) = read_operation::observation_composition_usage(c);
+            assert_eq!(work, debit.work);
+            assert_eq!(native_bytes, debit.native_bytes);
+        } else {
+            let after = observed.after.expect("exact debit admits copy");
+            assert_eq!(after.work, debit.work - bytes);
+            assert_eq!(after.native_bytes, debit.native_bytes + bytes * 128);
+        }
+        if let Some(short) = short {
+            assert_eq!(debit.work, bytes - short);
+            // Exact admits the copy, not the remaining work for the reply.
+            assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
+            assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
+        } else {
+            prefix = Some(start - debit.work);
+            let mut reply = operation.finish(c, result).unwrap().unwrap();
+            assert_eq!(reply["execution"], "SUCCEEDED");
+            let owned = &mut reply["tasks"][task.as_str()];
+            assert_eq!(*owned, **receipt);
+            assert_ne!(
+                owned["command_id"].as_str().unwrap().as_ptr(),
+                receipt["command_id"].as_str().unwrap().as_ptr()
+            );
+            owned["outputs"] = Value::Null;
+        }
+        assert_eq!(
+            receipt["outputs"],
+            manifest["expected"]["tasks"][task.as_str()]["outputs"]
+        );
+        assert_eq!(state(c).unwrap(), before);
+        assert_eq!(c.total_changes(), 0);
+        assert_eq!(held_initial["command"]["command_id"], id);
+        eprintln!(
+            "original terminal copy prefix={:?} wire_bytes={bytes} short={short:?}",
+            prefix
+        );
+    }
+}
+
+#[test]
 fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
     let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();

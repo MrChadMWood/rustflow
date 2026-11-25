@@ -878,8 +878,13 @@ impl ReadValue {
                     data: ReadData { value, ..self.data },
                     ..self
                 };
+                #[cfg(test)]
+                completion_copy_witness::before(c, &shared);
                 shared.reserve_owned(c)?;
-                Ok(shared.data.value.as_ref().clone())
+                let owned = shared.data.value.as_ref().clone();
+                #[cfg(test)]
+                completion_copy_witness::after(c, &shared, &owned);
+                Ok(owned)
             }
         }
     }
@@ -919,6 +924,77 @@ impl ReadValue {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod completion_copy_witness {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy)]
+    pub(in crate::workspace) struct CopyBudget {
+        pub work: usize,
+        pub native_bytes: usize,
+    }
+
+    pub(in crate::workspace) struct CompletionCopy {
+        backing: usize,
+        pub before: Option<CopyBudget>,
+        pub after: Option<CopyBudget>,
+    }
+
+    thread_local! {
+        static WITNESS: Cell<Option<CompletionCopy>> = const { Cell::new(None) };
+    }
+
+    pub(in crate::workspace) fn watch(receipt: &ReadValue) {
+        assert!(
+            WITNESS
+                .replace(Some(CompletionCopy {
+                    backing: Arc::as_ptr(&receipt.data.value) as usize,
+                    before: None,
+                    after: None,
+                }))
+                .is_none()
+        );
+    }
+
+    pub(in crate::workspace) fn take() -> CompletionCopy {
+        WITNESS
+            .take()
+            .expect("watch an authenticated completion first")
+    }
+
+    fn measure(c: &Connection) -> CopyBudget {
+        let (work, native_bytes, _, _, _) = observation_composition_usage(c);
+        CopyBudget { work, native_bytes }
+    }
+
+    pub(super) fn before(c: &Connection, receipt: &ReadValue) {
+        if let Some(mut witness) = WITNESS.take() {
+            if witness.backing == Arc::as_ptr(&receipt.data.value) as usize {
+                assert!(witness.before.replace(measure(c)).is_none());
+                assert!(receipt.raw_owners_for_test() > 1);
+            }
+            WITNESS.set(Some(witness));
+        }
+    }
+
+    pub(super) fn after(c: &Connection, receipt: &ReadValue, owned: &Value) {
+        if let Some(mut witness) = WITNESS.take() {
+            if witness.backing == Arc::as_ptr(&receipt.data.value) as usize {
+                assert!(witness.before.is_some());
+                assert_eq!(operation_failure(c), None);
+                assert!(witness.after.replace(measure(c)).is_none());
+                assert_eq!(**receipt, *owned);
+                assert_ne!(
+                    receipt["command_id"].as_str().unwrap().as_ptr(),
+                    owned["command_id"].as_str().unwrap().as_ptr()
+                );
+            }
+            WITNESS.set(Some(witness));
+        }
     }
 }
 struct State {
