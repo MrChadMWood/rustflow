@@ -64,6 +64,24 @@ def historical_exit(task):
     return 4
 
 
+def read_native_packet(path, row, key, errors, *, require_cases=False):
+    """A timed-out exporter can leave an incomplete file, never a witness."""
+    if not path.is_file():
+        return False
+    try:
+        packet = json.loads(path.read_bytes())
+        if require_cases and (not isinstance(packet, dict)
+                or not isinstance(packet.get('observations'), list)
+                or any(not isinstance(item, dict) or not isinstance(item.get('case', ''), str)
+                       for item in packet['observations'])):
+            raise ValueError('Malformed observations')
+    except (OSError, ValueError):
+        errors.append('UNREADABLE_NATIVE_PACKET:' + key)
+        return False
+    row[key] = packet
+    return True
+
+
 def run_command(argv, *, cwd, env=None, timeout, retain_timeout=False):
     """Record the process exit as-is. A timeout is not a numeric child exit."""
     try:

@@ -134,17 +134,11 @@ def main():
     if args.task=='LF-T009' and not args.task_exit:parser.error('LF-T009 requires --task-exit')
     if args.task=='LF-T009' and args.allow_untracked_loop_state:parser.error('LF-T009 requires a fully clean source including untracked harness state')
     if args.task=='LF-T010' and (not args.task_exit or args.allow_untracked_loop_state):parser.error('LF-T010 requires --task-exit and fully clean source, including harness state')
-    if args.task in ('LF-T006', 'LF-T008', 'LF-T009', 'LF-T010'):
+    if args.task in ('LF-T006', 'LF-T007', 'LF-T008', 'LF-T009', 'LF-T010'):
         return historical_exit(args.task)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     entries = subprocess.check_output(['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0')
     entries = [entry for entry in entries if entry]
-    if args.task=='LF-T007':
-        from artifact_exit import readiness,execute
-        if args.plan:
-            plan=readiness(revision,entries,args.allow_untracked_loop_state)
-            print(json.dumps(plan,indent=2));return 4 if plan['status']=='BLOCKED' else 0
-        return execute(revision,entries,args.allow_untracked_loop_state)
     if args.plan:
         plan=gate_exit_readiness(revision,entries,args.allow_untracked_loop_state)
         print(json.dumps(plan,indent=2));return 4 if plan['status']=='BLOCKED' else 0

@@ -202,6 +202,12 @@ def historical_selectors(root: Path):
     return selectors
 
 
+def recorded_cut_only_cases(root: Path):
+    prefix = '# recorded-cut-only: '
+    return [line[len(prefix):] for line in (root / 'tools/historical-test-cases.txt').read_text(
+        encoding='utf-8').splitlines() if line.startswith(prefix)]
+
+
 def historical_case(name, selectors):
     return any(name == selector or name.rsplit('.', 1)[0] == selector for selector in selectors)
 
@@ -220,7 +226,8 @@ def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) 
         discovered, compatibility, replay = case_selection(root)
         if historical:
             return report_selection(unittest.TestSuite(test for test in discovered if test.id() in replay),
-                                    'HISTORICAL_REPLAY_CASES', list_only)
+                                    'HISTORICAL_REPLAY_CASES', list_only,
+                                    recorded_cut_only_cases=recorded_cut_only_cases(root))
         return report_selection(unittest.TestSuite(test for test in discovered if test.id() not in compatibility | replay),
                                 'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS', list_only,
                                 separate_compatibility_cases=sorted(compatibility),
@@ -284,6 +291,9 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
         raise ValueError('Select exact unique tests as module.Class.test_method')
     if not compatibility and set(names).intersection(compatibility_names):
         raise ValueError('Historical reader cases require --compatibility')
+    blocked = set(names).intersection(recorded_cut_only_cases(root))
+    if blocked:
+        raise ValueError('Recorded source cut only: ' + ', '.join(sorted(blocked)))
     scope = ('EXPLICIT_COMPATIBILITY_CASES' if compatibility else
              'HISTORICAL_REPLAY_CASES' if historical else 'EXPLICIT_CURRENT_CASES')
     if compatibility and list_only:

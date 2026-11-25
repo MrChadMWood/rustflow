@@ -18,7 +18,7 @@ import tempfile
 
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, run_command, source_changed, source_names, tool_command
+from record_support import git_identity, read_native_packet, run_command, source_changed, source_names, tool_command
 from record_slice import archive_binary, gate_packet_errors, prepare_target, GATE_PACKETS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,9 +77,7 @@ def main():
                 errors.append('COMMAND_TIMED_OUT:'+str(index))
             for field, path in zip(GATE_PACKETS, (gate_packet, store_packet, environment_packet,
                                                   plan_packet, source_packet, builder_packet, policy_packet)):
-                if path.is_file():
-                    try:observed[field] = json.loads(path.read_bytes())
-                    except (OSError, ValueError):errors.append('UNREADABLE_NATIVE_PACKET:'+field)
+                read_native_packet(path,observed,field,errors)
             if command[-1] == 'test-tools' and not all(field in observed for field in GATE_PACKETS):
                 errors.append('NATIVE_BOUNDARY_OBSERVATIONS_MISSING')
             if command[-1]=='test-tools':

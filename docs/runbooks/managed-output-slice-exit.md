@@ -1,5 +1,9 @@
 # LF-T007 native managed-output slice exit
 
+This is a historical recipe. On the maintained checkout both `--task-exit`
+and `record_artifact_progress.py` return `4/BLOCKED`. Run the procedure below
+only at the original recorded source cut with its matching inputs.
+
 The implemented candidate is one opaque argv file result, not the complete
 workflow/check/publication/reuse lifecycle. Root `todo.md` remains the live status
 authority. Read `qualification/reviews/LF-T007/task-exit-audit.md` and the exact
@@ -49,7 +53,7 @@ PARTIAL_COMPONENT_ONLY product qualification.
 
 ## Development evidence before a clean exit
 
-`tools/record_artifact_progress.py` remains a create-only dirty progress recorder.
+At the recorded cut, `tools/record_artifact_progress.py` is a create-only dirty progress recorder.
 Its output-and-sizes scope exercises the same named-oracle/size admission against
 fresh real evidence and records readiness separately. An expected dirty BLOCKED
 plan never becomes a task exit. Scoped durability-only runs explicitly leave the
