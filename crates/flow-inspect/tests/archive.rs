@@ -7,6 +7,16 @@ use std::io::{self, Write};
 
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/archive/native-ordinary.lfar");
 
+fn fixture_parts() -> (&'static [u8], &'static [u8]) {
+    let header_len = u64::from_be_bytes(FIXTURE[8..16].try_into().unwrap()) as usize;
+    let offset = 16 + header_len;
+    let view_len = u64::from_be_bytes(FIXTURE[offset..offset + 8].try_into().unwrap()) as usize;
+    (
+        &FIXTURE[16..offset],
+        &FIXTURE[offset + 8..offset + 8 + view_len],
+    )
+}
+
 // Independent container resealing: negative controls must pass checksum gates.
 fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
     use flow_model::identity;
@@ -15,13 +25,9 @@ fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
         true,
     )
     .unwrap();
-    let length = u64::from_be_bytes(FIXTURE[8..16].try_into().unwrap()) as usize;
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&FIXTURE[16..16 + length]).unwrap();
-    let offset = 16 + length;
-    let length = u64::from_be_bytes(FIXTURE[offset..offset + 8].try_into().unwrap()) as usize;
-    let mut view: serde_json::Value =
-        serde_json::from_slice(&FIXTURE[offset + 8..offset + 8 + length]).unwrap();
+    let (header, member) = fixture_parts();
+    let mut manifest: serde_json::Value = serde_json::from_slice(header).unwrap();
+    let mut view: serde_json::Value = serde_json::from_slice(member).unwrap();
     change(&mut view);
     let member = identity::canonical(&view, p.limits).unwrap();
     manifest["members"][0]["size"] = member.len().to_string().into();
@@ -342,12 +348,10 @@ fn mandatory_metadata_and_reproduction_claims_are_checked_before_output() {
 
 #[test]
 fn closed_scope_refuses_branch_effect_expansion_reuse_and_absent_null_fields() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    let view = archive::read(FIXTURE, &p, BudgetPolicy::Development20261116).unwrap();
+    // Only the scope predicate is under test here. Decode the trusted test data
+    // directly; the roundtrip test still requires the metered archive reader.
+    let (_, member) = fixture_parts();
+    let view: serde_json::Value = serde_json::from_slice(member).unwrap();
     let command = &view["initial"]["command"];
     let definition = &view["initial"]["construction"]["definition"];
     assert_eq!(
