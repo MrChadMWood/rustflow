@@ -14,22 +14,43 @@ resolution are allowed in this preparation command:
 PYTHONPATH=python .venv-dev/bin/python -m flow_sdk.prepare \
   --entry project/main.py \
   --module project_tasks project/project_tasks.py \
+  --resolved-wheels \
   --dependency-wheel wheels/dependency-1.0-py3-none-any.whl EXPECTED_SHA256 \
   --out prepared-workflow.py
 ```
 
-The helper delegates dependency resolution/install to existing uv with offline,
-no-index, hash-required, binary-only selection into an owned temporary target.
-Every transitive required distribution must be explicitly available in that
-hashed input set. There is no solver implementation, service or runtime install.
+By default the helper uses uv for offline, no-index, hash-required, binary-only
+selection into an owned temporary target. Every transitive required distribution
+must be explicitly available in that hashed input set.
+
+If another tool has already resolved the complete wheel set for this interpreter,
+pass `--resolved-wheels` (or `resolved_wheels=True` to `prepare` or `prepare_yaml`)
+and repeat `--dependency-wheel PATH SHA256` for each selected wheel, including
+transitive dependencies. This path reads the wheels directly; it invokes no
+installer, resolver or package code. The caller is responsible for selecting
+compatible versions, `Requires-Python`, markers and extras, and for including all
+required distributions; the retained metadata is not used to solve or recheck
+those decisions. For the same retained contents and wheel identities, both routes
+produce the same artifact.
+
+Direct preparation checks wheel filenames/tags, distribution metadata, member
+paths and `RECORD` hashes against the local wheels. It admits the supported
+platform-independent Python tags and exact CPython/Linux x86-64 native tags in
+the existing native-extension candidate. It retains root and `.data/purelib`
+or `.data/platlib` files under the existing artifact rules, not scripts, headers,
+or arbitrary installation data. Direct inputs are bounded to 128 wheels, 1,024
+ZIP entries, and 1 MiB each of compressed and expanded bytes across the set;
+existing artifact bounds still apply. No route installs at runtime or searches
+ambient packages.
+
 The output is created exclusively after validation; existing output is not
 overwritten. Required local modules/packages are explicit. For packages, declare
 their `__init__.py` and retained children, or supply a normally built project
 wheel. Missing parents, namespace-package assumptions, reserved module roots,
 collisions, syntax failures and wrong/missing wheel artifacts refuse preparation.
-Preparation records the executing Python implementation/version/ABI and resolves
-wheels with that same interpreter. A mismatched runtime refuses before
-construction. Wheel metadata is read from the same bytes whose hash was checked.
+Preparation records the executing Python implementation/version/ABI. A mismatched
+runtime refuses before construction. Wheel metadata is read from the same bytes
+whose hash was checked.
 
 The native CLI requires `--trust-project --prepared-project` for this artifact;
 the thin SDK client's run/compile request supports `prepared_project=True`.

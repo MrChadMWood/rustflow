@@ -1,12 +1,15 @@
-"""Explicit offline preparation; uv handles wheel installation/resolution."""
+"""Prepare an explicit offline closure, directly or via the uv convenience route."""
 
 import argparse
+import base64
+import csv
 import email.parser
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -18,6 +21,236 @@ from typing import Any
 from ._prepared import MAX_BYTES, PREFIX, NATIVE_PREFIX, YAML_SOURCE_PATH, _members
 
 
+_RETAINED_METADATA = {"METADATA", "WHEEL", "entry_points.txt", "top_level.txt"}
+_WHEEL_VERSION = re.compile(
+    r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?"
+    r"(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _distribution_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _wheel_header(raw, *fields):
+    message = email.parser.BytesHeaderParser().parsebytes(raw)
+    if message.defects or any(
+        len(values := message.get_all(field, [])) != 1
+        or type(values[0]) is not str
+        or not values[0].strip()
+        for field in fields
+    ):
+        raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+    return message
+
+
+def _direct_wheel_kind(filename, metadata, raw_wheel):
+    fields = filename.removesuffix(".whl").split("-")
+    if (
+        not filename.endswith(".whl")
+        or len(fields) not in (5, 6)
+        or not all(re.fullmatch(r"[a-zA-Z0-9_.!+]+", field) for field in fields)
+        or (len(fields) == 6 and not fields[2][0].isdigit())
+        or not re.fullmatch(
+            r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?", metadata["Name"]
+        )
+        or _distribution_name(fields[0]) != _distribution_name(metadata["Name"])
+        or not _WHEEL_VERSION.fullmatch(fields[1])
+        or fields[1].lower() != metadata["Version"].lower()
+        or not re.fullmatch(r"[12]\.[0-9]", metadata["Metadata-Version"])
+    ):
+        raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+
+    wheel = _wheel_header(raw_wheel, "Wheel-Version", "Root-Is-Purelib")
+    pure = wheel["Root-Is-Purelib"].lower()
+    if wheel["Wheel-Version"] != "1.0" or pure not in {"true", "false"}:
+        raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+    tag_parts = [set(field.split(".")) for field in fields[-3:]]
+    major, minor = sys.version_info[:2]
+    python_tag = f"cp{major}{minor}"
+    abi = (sysconfig.get_config_var("SOABI") or "").split("-")
+    abi_tag = "cp" + abi[1] if abi[:1] == ["cpython"] and len(abi) >= 2 else None
+    linux = sys.platform == "linux" and sysconfig.get_platform() == "linux-x86_64"
+    glibc = (
+        os.confstr("CS_GNU_LIBC_VERSION") or ""
+        if linux and "CS_GNU_LIBC_VERSION" in os.confstr_names
+        else ""
+    )
+    libc_match = re.fullmatch(r"glibc (\d+)\.(\d+)", glibc)
+    libc = tuple(map(int, libc_match.groups())) if libc_match else (0, 0)
+    compatible = False
+    tags = wheel.get_all("Tag", [])
+    if not tags:
+        raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+    for tag in tags:
+        parts = tag.split("-") if type(tag) is str else []
+        if len(parts) != 3 or not all(
+            re.fullmatch(r"[a-z0-9_]+", part) for part in parts
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+        if not all(part in allowed for part, allowed in zip(parts, tag_parts)):
+            continue
+        py, tag_abi, target = parts
+        if pure == "true":
+            supported = (
+                tag_abi == "none"
+                and target == "any"
+                and py in {f"py{major}", f"py{major}{minor}"}
+            )
+        else:
+            manylinux = re.fullmatch(
+                r"manylinux_([0-9]{1,2})_([0-9]{1,3})_x86_64", target
+            )
+            supported = (
+                linux
+                and py == python_tag
+                and tag_abi == abi_tag
+                and (
+                    target == "linux_x86_64"
+                    or (target == "manylinux2014_x86_64" and libc >= (2, 17))
+                    or (
+                        manylinux is not None
+                        and libc >= tuple(map(int, manylinux.groups()))
+                    )
+                )
+            )
+        compatible |= supported
+    if not compatible:
+        raise ValueError("UNSUPPORTED_PREPARED_WHEEL_TAG")
+    return "-".join(fields[:2]), pure == "true"
+
+
+def _verify_wheel_record(files, record):
+    remaining = set(files)
+    records = csv.reader(
+        io.StringIO(files[record].decode("utf-8"), newline=""), strict=True
+    )
+    for row in records:
+        if len(row) != 3 or row[0] not in remaining:
+            raise ValueError("INVALID_PREPARED_WHEEL_RECORD")
+        name, digest, size = row
+        remaining.remove(name)
+        if name == record and not digest and not size:
+            continue
+        algorithm, _, expected = digest.partition("=")
+        if algorithm not in {"sha256", "sha384", "sha512"} or size != str(
+            len(files[name])
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL_RECORD")
+        actual = base64.urlsafe_b64encode(hashlib.new(algorithm, files[name]).digest())
+        if expected != actual.decode("ascii").rstrip("="):
+            raise ValueError("INVALID_PREPARED_WHEEL_RECORD")
+    if remaining:
+        raise ValueError("INVALID_PREPARED_WHEEL_RECORD")
+
+
+def _resolved_wheels(wheels, retain):
+    """Read only bounded, hashed wheel bytes; no installer or dependency solver."""
+    distributions: list[dict[str, str]] = []
+    names, claimed_paths = set(), set()
+    compressed_left, expanded_left, members_left = MAX_BYTES, MAX_BYTES, 1024
+    for path, expected in wheels:
+        if len(distributions) >= 128:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        path = Path(path).resolve(strict=True)
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("INVALID_PREPARED_WHEEL")
+            wheel_bytes = stream.read(compressed_left + 1)
+        compressed_left -= len(wheel_bytes)
+        if compressed_left < 0:
+            raise ValueError("PREPARED_PROJECT_LIMIT")
+        expected = expected.removeprefix("sha256:")
+        if hashlib.sha256(wheel_bytes).hexdigest() != expected:
+            raise ValueError("PREPARED_WHEEL_MISMATCH")
+
+        try:
+            with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as archive:
+                infos = archive.infolist()
+                members_left -= len(infos)
+                expanded_left -= sum(info.file_size for info in infos)
+                if members_left < 0 or expanded_left < 0:
+                    raise ValueError("PREPARED_PROJECT_LIMIT")
+                files = {}
+                entries = set()
+                for info in infos:
+                    name = info.orig_filename.removesuffix("/")
+                    kind = stat.S_IFMT(info.external_attr >> 16)
+                    if (
+                        not name.isascii()
+                        or any(ord(char) < 32 or ord(char) == 127 for char in name)
+                        or "\\" in name
+                        or any(part in {"", ".", ".."} for part in name.split("/"))
+                        or name in entries
+                        or kind
+                        not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG)
+                        or info.compress_type
+                        not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or info.flag_bits & 1
+                    ):
+                        raise ValueError("INVALID_PREPARED_WHEEL")
+                    entries.add(name)
+                    if not info.is_dir():
+                        files[name] = archive.read(info)
+        except (zipfile.BadZipFile, NotImplementedError) as error:
+            raise ValueError("INVALID_PREPARED_WHEEL") from error
+
+        prefix = "-".join(path.name.split("-")[:2]) + ".dist-info/"
+        if not all(
+            prefix + field in files for field in ("METADATA", "WHEEL", "RECORD")
+        ):
+            raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+        metadata = _wheel_header(
+            files[prefix + "METADATA"], "Metadata-Version", "Name", "Version"
+        )
+        stem, pure = _direct_wheel_kind(path.name, metadata, files[prefix + "WHEEL"])
+        name = _distribution_name(metadata["Name"])
+        if name in names:
+            raise ValueError("PREPARED_DISTRIBUTION_COLLISION")
+        names.add(name)
+        try:
+            _verify_wheel_record(files, prefix + "RECORD")
+        except (csv.Error, UnicodeError) as error:
+            raise ValueError("INVALID_PREPARED_WHEEL_RECORD") from error
+
+        for member, data in files.items():
+            parts = member.split("/")
+            if parts[0] == stem + ".data":
+                if len(parts) < 3 or parts[1] not in {"purelib", "platlib"}:
+                    raise ValueError("UNSUPPORTED_PREPARED_WHEEL_LAYOUT")
+                parts = parts[2:]
+            if any(part.endswith(".dist-info") for part in parts):
+                if member != "/".join(parts) or not member.startswith(prefix):
+                    raise ValueError("INVALID_PREPARED_WHEEL_METADATA")
+                if len(parts) != 2 or parts[1] not in _RETAINED_METADATA:
+                    continue
+            if any(part.endswith(".data") for part in parts) or (
+                pure and parts[-1].endswith(".so")
+            ):
+                raise ValueError("UNSUPPORTED_PREPARED_WHEEL_LAYOUT")
+            relative = "/".join(parts)
+            if relative in claimed_paths:
+                raise ValueError("PREPARED_WHEEL_PATH_COLLISION")
+            if relative.endswith(".py") and not all(
+                part.isidentifier() for part in [*parts[:-1], parts[-1][:-3]]
+            ):
+                raise ValueError("INVALID_PREPARED_MODULE")
+            claimed_paths.add(relative)
+            retain(Path(relative), data)
+        distributions.append(
+            dict(
+                name=metadata["Name"],
+                version=metadata["Version"],
+                wheel_digest="sha256:" + expected,
+            )
+        )
+    return distributions
+
+
 def prepare(
     entry,
     modules,
@@ -26,6 +259,7 @@ def prepare(
     *,
     interpreter=sys.executable,
     uv="uv",
+    resolved_wheels=False,
     entry_text=None,
     native_extensions=False,
     _yaml_source=None,
@@ -35,8 +269,11 @@ def prepare(
 ):
     """Write a retained source closure from explicit modules and hashed wheels.
 
-    Wheels must already exist locally. uv's offline, hashed install resolves the
-    declared closure into an owned temporary target; execution never invokes uv.
+    By default uv resolves the declared local wheels into a temporary target.
+    With resolved_wheels=True the caller supplies the complete wheel set already
+    selected for this interpreter (including version, marker and extra decisions).
+    Preparation directly retains its admitted files without running a tool or
+    evaluating package requirements. Execution never installs wheels.
     Native dependencies require explicit native_extensions=True and the prepared
     Linux/CPython ELF subset; they never enable ambient installed-package lookup.
     """
@@ -47,6 +284,8 @@ def prepare(
         raise ValueError("INVALID_CALLABLE_LAYOUT_BINDING_OPTION")
     if type(native_extensions) is not bool:
         raise ValueError("INVALID_PREPARATION_NATIVE_OPTION")
+    if type(resolved_wheels) is not bool:
+        raise ValueError("INVALID_PREPARATION_WHEEL_OPTION")
     if output.exists():
         raise ValueError("PREPARATION_OUTPUT_EXISTS")
     if Path(interpreter).resolve() != Path(sys.executable).resolve():
@@ -80,113 +319,45 @@ def prepare(
     for name, path in modules:
         path = Path(path)
         add(name, path.read_bytes().decode("utf-8"), path.name == "__init__.py")
-    distributions, requirements = [], []
-    for path, expected in wheels:
-        path = Path(path).resolve(strict=True)
-        expected = expected.removeprefix("sha256:")
-        wheel_bytes = path.read_bytes()
-        if hashlib.sha256(wheel_bytes).hexdigest() != expected:
-            raise ValueError("PREPARED_WHEEL_MISMATCH")
-        with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as archive:
-            names = archive.namelist()
-            if any(
-                name.startswith("/") or ".." in Path(name).parts or "\\" in name
-                for name in names
-            ):
-                raise ValueError("INVALID_PREPARED_WHEEL")
-            metadata = [name for name in names if name.endswith(".dist-info/METADATA")]
-            if len(metadata) != 1:
-                raise ValueError("INVALID_PREPARED_WHEEL")
-            record = email.parser.BytesParser().parsebytes(archive.read(metadata[0]))
-            distributions.append(
+
+    def retain(relative, data):
+        if relative.suffix == ".py":
+            parts = list(relative.with_suffix("").parts)
+            package = parts[-1] == "__init__"
+            if package:
+                parts.pop()
+            add(".".join(parts), data.decode("utf-8"), package)
+            return
+        extension_suffix = sysconfig.get_config_var("EXT_SUFFIX")
+        if (
+            native_extensions
+            and extension_suffix
+            and relative.name.endswith(extension_suffix)
+        ):
+            name = ".".join(
+                (*relative.parts[:-1], relative.name.removesuffix(extension_suffix))
+            )
+            extensions.append(
                 dict(
-                    name=record["Name"],
-                    version=record["Version"],
-                    wheel_digest="sha256:" + expected,
+                    name=name,
+                    path=relative.as_posix(),
+                    digest="sha256:" + hashlib.sha256(data).hexdigest(),
                 )
             )
-        requirements.append(path.as_uri() + " --hash=sha256:" + expected)
-    with tempfile.TemporaryDirectory(
-        prefix="rustflow-prepare-", dir=output.parent
-    ) as temporary_name:
-        temporary = Path(temporary_name)
-        if requirements:
-            lock = temporary / "requirements.txt"
-            lock.write_text("\n".join(requirements) + "\n", encoding="utf-8")
-            target = temporary / "dependencies"
-            subprocess.run(
-                [
-                    uv,
-                    "--offline",
-                    "--cache-dir",
-                    str(temporary / "cache"),
-                    "pip",
-                    "install",
-                    "--no-index",
-                    "--require-hashes",
-                    "--only-binary",
-                    ":all:",
-                    "--python",
-                    str(interpreter),
-                    "--target",
-                    str(target),
-                    "-r",
-                    str(lock),
-                ],
-                check=True,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
+        elif relative.suffix in {".pyc", ".so", ".pyd", ".dll", ".dylib", ".pth"}:
+            raise ValueError(
+                "UNSUPPORTED_PREPARED_DEPENDENCY_FILE:" + relative.as_posix()
             )
-            for path in sorted(target.rglob("*")):
-                if not path.is_file():
-                    continue
-                relative = path.relative_to(target)
-                if relative.as_posix() == ".lock":
-                    continue
-                if any(part.endswith(".dist-info") for part in relative.parts):
-                    if path.name not in {
-                        "METADATA",
-                        "WHEEL",
-                        "entry_points.txt",
-                        "top_level.txt",
-                    }:
-                        continue
-                    resources[relative.as_posix()] = path.read_bytes()
-                    continue
-                if path.suffix != ".py":
-                    if native_extensions and path.name.endswith(
-                        sysconfig.get_config_var("EXT_SUFFIX")
-                    ):
-                        name = ".".join(
-                            (
-                                *relative.parts[:-1],
-                                path.name.removesuffix(
-                                    sysconfig.get_config_var("EXT_SUFFIX")
-                                ),
-                            )
-                        )
-                        data = path.read_bytes()
-                        resources[relative.as_posix()] = data
-                        extensions.append(
-                            dict(
-                                name=name,
-                                path=relative.as_posix(),
-                                digest="sha256:" + hashlib.sha256(data).hexdigest(),
-                            )
-                        )
-                        continue
-                    if path.suffix in {".pyc", ".so", ".pyd", ".dll", ".dylib", ".pth"}:
-                        raise ValueError(
-                            "UNSUPPORTED_PREPARED_DEPENDENCY_FILE:"
-                            + relative.as_posix()
-                        )
-                    resources[relative.as_posix()] = path.read_bytes()
-                    continue
-                parts = list(relative.with_suffix("").parts)
-                package = parts[-1] == "__init__"
-                if package:
-                    parts.pop()
-                add(".".join(parts), path.read_bytes().decode("utf-8"), package)
+        if relative.as_posix() in resources:
+            raise ValueError("PREPARED_RESOURCE_COLLISION")
+        resources[relative.as_posix()] = data
+
+    distributions = (
+        _resolved_wheels(wheels, retain)
+        if resolved_wheels
+        else _uv_wheels(wheels, output.parent, interpreter, uv, retain)
+    )
+
     if _yaml_source is not None:
         if YAML_SOURCE_PATH in resources:
             raise ValueError("PREPARED_RESOURCE_COLLISION")
@@ -253,6 +424,77 @@ def prepare(
     return manifest
 
 
+def _uv_wheels(wheels, output_dir, interpreter, uv, retain):
+    distributions, requirements = [], []
+    for path, expected in wheels:
+        path = Path(path).resolve(strict=True)
+        expected = expected.removeprefix("sha256:")
+        wheel_bytes = path.read_bytes()
+        if hashlib.sha256(wheel_bytes).hexdigest() != expected:
+            raise ValueError("PREPARED_WHEEL_MISMATCH")
+        with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as archive:
+            names = archive.namelist()
+            if any(
+                name.startswith("/") or ".." in Path(name).parts or "\\" in name
+                for name in names
+            ):
+                raise ValueError("INVALID_PREPARED_WHEEL")
+            metadata = [name for name in names if name.endswith(".dist-info/METADATA")]
+            if len(metadata) != 1:
+                raise ValueError("INVALID_PREPARED_WHEEL")
+            record = email.parser.BytesParser().parsebytes(archive.read(metadata[0]))
+            distributions.append(
+                dict(
+                    name=record["Name"],
+                    version=record["Version"],
+                    wheel_digest="sha256:" + expected,
+                )
+            )
+        requirements.append(path.as_uri() + " --hash=sha256:" + expected)
+    with tempfile.TemporaryDirectory(
+        prefix="rustflow-prepare-", dir=output_dir
+    ) as temporary_name:
+        temporary = Path(temporary_name)
+        if requirements:
+            lock = temporary / "requirements.txt"
+            lock.write_text("\n".join(requirements) + "\n", encoding="utf-8")
+            target = temporary / "dependencies"
+            subprocess.run(
+                [
+                    uv,
+                    "--offline",
+                    "--cache-dir",
+                    str(temporary / "cache"),
+                    "pip",
+                    "install",
+                    "--no-index",
+                    "--require-hashes",
+                    "--only-binary",
+                    ":all:",
+                    "--python",
+                    str(interpreter),
+                    "--target",
+                    str(target),
+                    "-r",
+                    str(lock),
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+            )
+            for path in sorted(target.rglob("*")):
+                if not path.is_file():
+                    continue
+                relative = path.relative_to(target)
+                if relative.as_posix() == ".lock":
+                    continue
+                if any(part.endswith(".dist-info") for part in relative.parts):
+                    if path.name not in _RETAINED_METADATA:
+                        continue
+                retain(relative, path.read_bytes())
+    return distributions
+
+
 def prepare_yaml(
     source,
     modules,
@@ -267,6 +509,7 @@ def prepare_yaml(
     native_extensions=False,
     interpreter=sys.executable,
     uv="uv",
+    resolved_wheels=False,
     source_locations=False,
     blueprint_registry=None,
 ):
@@ -352,6 +595,7 @@ def prepare_yaml(
         output,
         interpreter=interpreter,
         uv=uv,
+        resolved_wheels=resolved_wheels,
         entry_text=entry,
         native_extensions=native_extensions,
         _yaml_source=raw if source_locations else None,
@@ -388,6 +632,11 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--uv", default="uv")
+    parser.add_argument(
+        "--resolved-wheels",
+        action="store_true",
+        help="Retain the complete already-resolved local wheel set without uv",
+    )
     args = parser.parse_args()
     if args.yaml:
         if args.profile is None:
@@ -402,6 +651,7 @@ def main():
             candidate_profile=args.candidate_profile,
             interpreter=args.python,
             uv=args.uv,
+            resolved_wheels=args.resolved_wheels,
             native_extensions=args.native_extensions,
             source_locations=args.source_locations,
         )
@@ -415,6 +665,7 @@ def main():
         args.out,
         interpreter=args.python,
         uv=args.uv,
+        resolved_wheels=args.resolved_wheels,
         native_extensions=args.native_extensions,
     )
 

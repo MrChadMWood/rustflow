@@ -127,6 +127,11 @@ def produce():
     ):
         result = self.prepare(native_extensions=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        via_uv = self.source.read_bytes()
+        self.source.unlink()
+        result = self.prepare(native_extensions=True, resolved=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.source.read_bytes(), via_uv)
         manifest = json.loads(self.source.read_text().splitlines()[1][2:])
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["extensions"][0]["name"], "markupsafe._speedups")
@@ -233,10 +238,19 @@ def produce():
             str(self.wheel),
             self.provenance["wheel_sha256"],
             "--native-extensions",
+            "--resolved-wheels",
+            "--uv",
+            "/nonexistent/uv",
             "--out",
             str(self.source),
         ]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": "/nonexistent"},
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         shutil.rmtree(self.project)
         result = self.call()
@@ -249,10 +263,12 @@ def produce():
         self.observations.append(dict(case=self.id(), native_yaml_value=value))
 
     def test_native_flag_is_explicit_and_existing_hard_source_cap_still_refuses(self):
-        rejected = self.prepare()
-        self.assertNotEqual(rejected.returncode, 0)
-        self.assertIn("UNSUPPORTED_PREPARED_DEPENDENCY_FILE", rejected.stderr)
-        self.assertFalse(self.source.exists())
+        for resolved in (False, True):
+            with self.subTest(resolved=resolved):
+                rejected = self.prepare(resolved=resolved)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("UNSUPPORTED_PREPARED_DEPENDENCY_FILE", rejected.stderr)
+                self.assertFalse(self.source.exists())
         self.tasks.write_text(
             self.tasks.read_text() + "\nPAD=" + repr("x" * 400000) + "\n"
         )

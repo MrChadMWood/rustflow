@@ -18,6 +18,37 @@ import test_secret_worker as fixture
 from store_fixtures import database
 
 
+def write_fixture_wheel(
+    path, files, *, metadata=None, tag="py3-none-any", record_suffix=b""
+):
+    stem = "-".join(path.name.split("-")[:2])
+    info = stem + ".dist-info/"
+    files = dict(files)
+    files[info + "METADATA"] = (
+        metadata
+        or (
+            f"Metadata-Version: 2.1\nName: {stem.rsplit('-', 1)[0].replace('_', '-')}\n"
+            f"Version: {stem.rsplit('-', 1)[1]}\n"
+        ).encode()
+    )
+    files[info + "WHEEL"] = (
+        f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {tag}\n"
+    ).encode()
+    records = io.StringIO()
+    writer = csv.writer(records, lineterminator="\n")
+    for name, data in files.items():
+        digest = (
+            base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        )
+        writer.writerow((name, "sha256=" + digest, len(data)))
+    writer.writerow((info + "RECORD", "", ""))
+    files[info + "RECORD"] = records.getvalue().encode() + record_suffix
+    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return path
+
+
 class PreparedProjects(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
@@ -111,25 +142,12 @@ class PreparedProjects(unittest.TestCase):
             "from flow_sdk import task\nfrom prepared_records import total\n@task\ndef produce(credential):\n    assert credential.reveal_text()\n    return total('10,20,12')\n"
         )
         self.wheel = self.project / "prepared_records-1.0-py3-none-any.whl"
-        files = {
-            "prepared_records.py": b"def total(text):\n    return sum(int(value) for value in text.split(','))\n",
-            "prepared_records-1.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: prepared-records\nVersion: 1.0\n",
-            "prepared_records-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nGenerator: RustFlow qualification fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-        }
-        records = io.StringIO()
-        writer = csv.writer(records, lineterminator="\n")
-        for name, data in files.items():
-            digest = (
-                base64.urlsafe_b64encode(hashlib.sha256(data).digest())
-                .decode()
-                .rstrip("=")
-            )
-            writer.writerow((name, "sha256=" + digest, len(data)))
-        writer.writerow(("prepared_records-1.0.dist-info/RECORD", "", ""))
-        files["prepared_records-1.0.dist-info/RECORD"] = records.getvalue().encode()
-        with zipfile.ZipFile(self.wheel, "x") as archive:
-            for name, data in files.items():
-                archive.writestr(name, data)
+        write_fixture_wheel(
+            self.wheel,
+            {
+                "prepared_records.py": b"def total(text):\n    return sum(int(value) for value in text.split(','))\n",
+            },
+        )
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
         arguments = fixture.SecretWorker.argv(
@@ -142,7 +160,13 @@ class PreparedProjects(unittest.TestCase):
         return arguments
 
     def prepare(
-        self, *, expected=None, include_dependency=True, native_extensions=False
+        self,
+        *,
+        expected=None,
+        include_dependency=True,
+        native_extensions=False,
+        resolved=False,
+        extra_wheels=(),
     ):
         root = fixture.fixtures.ROOT
         digest = (
@@ -167,10 +191,20 @@ class PreparedProjects(unittest.TestCase):
                 str(self.entry),
                 *modules,
                 *(["--native-extensions"] if native_extensions else []),
+                *(["--resolved-wheels", "--uv", "/nonexistent/uv"] if resolved else []),
                 *(
                     ["--dependency-wheel", str(self.wheel), digest]
                     if include_dependency
                     else []
+                ),
+                *(
+                    argument
+                    for wheel in extra_wheels
+                    for argument in (
+                        "--dependency-wheel",
+                        str(wheel),
+                        hashlib.sha256(wheel.read_bytes()).hexdigest(),
+                    )
                 ),
                 "--out",
                 str(self.source),
@@ -178,7 +212,101 @@ class PreparedProjects(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=20,
+            env={"PATH": "/nonexistent"} if resolved else None,
         )
+
+    def test_direct_resolved_wheels_match_uv_and_run_from_retained_bytes(self):
+        self.wheel.unlink()
+        write_fixture_wheel(
+            self.wheel,
+            {"prepared_records.py": b"from prepared_numbers import total\n"},
+            metadata=(
+                b"Metadata-Version: 2.1\nName: prepared-records\nVersion: 1.0\n"
+                b"Requires-Dist: prepared-numbers (==1.0)\n"
+            ),
+        )
+        numbers = write_fixture_wheel(
+            self.project / "prepared_numbers-1.0-py3-none-any.whl",
+            {
+                "prepared_numbers-1.0.data/purelib/prepared_numbers.py": b"from importlib.metadata import version\ndef total(text):\n"
+                b"    assert version('prepared-numbers') == '1.0'\n"
+                b"    return sum(map(int, text.split(',')))\n"
+            },
+        )
+        via_uv = self.prepare(extra_wheels=[numbers])
+        self.assertEqual(via_uv.returncode, 0, via_uv.stderr)
+        expected = self.source.read_bytes()
+        self.source.unlink()
+        direct = self.prepare(resolved=True, extra_wheels=[numbers])
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual(self.source.read_bytes(), expected)
+        shutil.rmtree(self.project)
+        self.environment["PATH"] = "/nonexistent"
+        run = self.call()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        value = json.loads(run.stdout)["data"]["workflow"]["tasks"]["produce"][
+            "outputs"
+        ]["result"]
+        self.assertEqual(
+            value["result"]["payload"]["value"], {"tag": "int", "decimal": "42"}
+        )
+
+    def test_direct_resolved_wheel_invalid_inputs_publish_nothing(self):
+        for case, files, options, expected in (
+            (
+                "tag",
+                {"valid.py": b""},
+                {"tag": "py2-none-any"},
+                "UNSUPPORTED_PREPARED_WHEEL_TAG",
+            ),
+            (
+                "metadata",
+                {"valid.py": b""},
+                {"metadata": b"Metadata-Version: 2.1\nName: wrong\nVersion: 1.0\n"},
+                "INVALID_PREPARED_WHEEL_METADATA",
+            ),
+            (
+                "record",
+                {"valid.py": b""},
+                {"record_suffix": b"unlisted.py,,\n"},
+                "INVALID_PREPARED_WHEEL_RECORD",
+            ),
+            ("module", {"tasks.py": b""}, {}, "PREPARED_MODULE_COLLISION"),
+            ("path", {"../outside.txt": b""}, {}, "INVALID_PREPARED_WHEEL"),
+            ("hook", {"setup.pth": b""}, {}, "UNSUPPORTED_PREPARED_DEPENDENCY_FILE"),
+            (
+                "script",
+                {"example-1.0.data/scripts/command": b""},
+                {},
+                "UNSUPPORTED_PREPARED_WHEEL_LAYOUT",
+            ),
+            (
+                "size",
+                {"too_large.bin": b"0" * (1024 * 1024)},
+                {},
+                "PREPARED_PROJECT_LIMIT",
+            ),
+        ):
+            with self.subTest(case=case):
+                folder = self.project / case
+                folder.mkdir()
+                tag = options.get("tag", "py3-none-any")
+                invalid = write_fixture_wheel(
+                    folder / f"example-1.0-{tag}.whl", files, **options
+                )
+                result = self.prepare(resolved=True, extra_wheels=[invalid])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(self.source.exists())
+        duplicate = write_fixture_wheel(
+            self.project / "Prepared_Records-2.0-py3-none-any.whl", {"valid.py": b""}
+        )
+        result = self.prepare(resolved=True, extra_wheels=[duplicate])
+        self.assertIn("PREPARED_DISTRIBUTION_COLLISION", result.stderr)
+        self.assertFalse(self.source.exists())
+        result = self.prepare(resolved=True, expected="0" * 64)
+        self.assertIn("PREPARED_WHEEL_MISMATCH", result.stderr)
+        self.assertFalse(self.source.exists())
 
     def test_retained_second_module_and_hashed_dependency_execute_then_passive_replay(
         self,
