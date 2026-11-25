@@ -176,6 +176,14 @@ local filesystem for writable test scratch; tmpfs can fail before the
 asserted Store error. Historical v1 replay requires its recorded cut and exact
 private inputs, not the v2 fixture.
 
+The Store DX008 completeness control reads the checked-in
+`tests/fixtures/store/workflow-members-one-dx008-completeness-meter` fixture
+under the original DX008 profile. Its recorded source and interpreter paths
+are synthetic provenance; the control does not need those paths to exist.
+The separate ordinary 100k fixture is unchanged and is not qualified by the
+DX008 result. Use the original cut for historical replay of the prior DX008
+image.
+
 Use `python3 -B tools/project.py test-native --list` to list the supported
 `flow-store` selectors and their exact `--input NAME=PATH` requirements. For
 example, with the original workspace and matching profile provisioned:
