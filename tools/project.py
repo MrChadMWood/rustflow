@@ -7,7 +7,7 @@ The strict delivery seal is for a fresh extraction; ordinary progress may change
 from __future__ import annotations
 
 import argparse
-import csv
+from collections.abc import Collection
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -359,6 +359,98 @@ def run_tests(directory: Path) -> int:
     return 0 if complete else 2
 
 
+WORK_ITEMS = 'contracts/work-items.json'
+ACCEPTANCE = 'contracts/acceptance.json'
+
+
+def static_contract(root: Path, source: str, record_type: str) -> dict:
+    record = json.loads(local_path(root, source).read_text(encoding='utf-8'))
+    if (not isinstance(record, dict) or record.get('schema_version') != 1
+            or record.get('record_type') != record_type):
+        raise ValueError('Invalid maintained contract: ' + source)
+    return record
+
+
+def contract_index(rows: list[dict], field: str) -> dict[str, dict]:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('Missing maintained contract rows: ' + field)
+    index: dict[str, dict] = {}
+    for row in rows:
+        key = row.get(field) if isinstance(row, dict) else None
+        if not isinstance(key, str) or not key.strip() or key in index:
+            raise ValueError('Invalid or duplicate maintained ' + field + ': ' + repr(key))
+        index[key] = row
+    return index
+
+
+def contract_refs(values: list[str], keys: Collection[str], context: str) -> None:
+    if (not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+            or len(set(values)) != len(values) or not set(values).issubset(keys)):
+        raise ValueError('Unknown or duplicate maintained contract reference: ' + context)
+
+
+def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
+    """Look up static contracts only. Historical strings are never opened or executed."""
+    items = static_contract(root, WORK_ITEMS, 'STATIC_WORK_ITEM_CONTRACTS')
+    tasks = contract_index(items['tasks'], 'task_id')
+    if task_id not in tasks:
+        raise ValueError('Unknown maintained task: ' + task_id)
+    authority = items['authority']
+    gates = contract_index(items['scoped_gates'], 'blocker_id')
+    for key in ('required_selected_baseline_tasks', 'required_change_tasks'):
+        contract_refs(items[key], tasks, key)
+    release_selection = {key for key, task in tasks.items()
+                         if task['full_release_selection'] == 'REQUIRED_SELECTED'}
+    if (release_selection != set(items['required_selected_baseline_tasks']) or
+            {key for key in tasks if key.startswith('LF-DX')} != set(items['required_change_tasks'])):
+        raise ValueError('Maintained full-release scope is inconsistent')
+    if items['full_release_gate'] != 'LF-T048' or 'LF-T048' not in tasks:
+        raise ValueError('The inherited full-release gate must be retained')
+
+    pending = {}
+    for key, task in tasks.items():
+        contract_refs(task['depends_on'], tasks, key + ' prerequisites')
+        contract_refs(task['blocked_by'], gates, key + ' scoped gates')
+        contract_refs(task['applicable_authority'], authority, key + ' authority')
+        if 'bounded_contribution' in task:
+            coordinator = task['bounded_contribution']['coordinator']
+            contract_refs([coordinator], tasks.keys() - {key}, key + ' bounded contribution coordinator')
+        contract_refs(task.get('contributes_to_baseline_tasks', []), tasks, key + ' baseline contribution')
+        additions = task.get('effective_change_additions')
+        if additions is not None:
+            contract_refs(additions['change_task_ids'], items['required_change_tasks'], key + ' additive joins')
+        pending[key] = set(task['depends_on'])
+    while pending:
+        ready = [key for key, deps in pending.items() if not deps]
+        if not ready:
+            raise ValueError('Maintained task dependency cycle')
+        for key in ready:
+            del pending[key]
+        for deps in pending.values():
+            deps.difference_update(ready)
+
+    task = tasks[task_id]
+    report = {
+        'scope': 'STATIC_CONTRACT_LOOKUP_ONLY',
+        'contract_source': WORK_ITEMS,
+        'live_status_source': 'todo.md',
+        'contract': task,
+        'applicable_authority': {key: authority[key] for key in task['applicable_authority']},
+        'scoped_gates': [gates[key] for key in task['blocked_by']],
+    }
+    if include_tests:
+        acceptance = static_contract(root, ACCEPTANCE, 'STATIC_ACCEPTANCE_CONTRACTS')
+        cases = contract_index(acceptance['acceptance_cases'], 'acceptance_id')
+        for key, joined_task in tasks.items():
+            contract_refs(joined_task['acceptance_ids'], cases, key + ' acceptance joins')
+            if not joined_task['acceptance_ids']:
+                raise ValueError('Missing maintained acceptance joins: ' + key)
+        selected = set(task['acceptance_ids'])
+        report['acceptance_source'] = ACCEPTANCE
+        report['acceptance_rows'] = [case for key, case in cases.items() if key in selected]
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1],
@@ -394,38 +486,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({'status': 'FAIL', 'errors': errors}, indent=2))
                 return 1
             return run_tests(root / BASELINE / 'validation')
-        tasks = read_tasks(root)
         if args.command == 'task':
-            matches = [task for task in tasks if task['task_id'] == args.task_id]
-            if len(matches) != 1:
-                raise ValueError('Unknown or duplicate effective task: ' + args.task_id)
-            report = {'contract_source': ((CHANGE / 'registry.json').as_posix() if args.task_id.startswith('LF-DX')
-                                           else (BASELINE / 'supporting/work_item_contracts.json').as_posix()),
-                      'live_status_source': 'todo.md', 'contract': matches[0]}
-            direction = 'docs/decisions/RF-SDK-FIRST-002/DECISION.md'
-            if (root / direction).is_file():
-                report['effective_supersession'] = {
-                    'decision': direction,
-                    'scope': 'SDK-first external interaction and explicit trusted ordinary-Python results; retained native semantics and selected support obligations remain.',
-                    'historical_contract_notice': 'Read this decision before interpreting older provider-only prose in any joined contract or acceptance row.',
-                }
-            if matches[0].get('effective_change_additions'):
-                report['additional_contract_source'] = (CHANGE / 'registry.json').as_posix()
-            if args.tests:
-                with (root / BASELINE / 'acceptance_tests_FINAL.csv').open(newline='', encoding='utf-8') as stream:
-                    all_cases = list(csv.DictReader(stream))
-                change = read_change(root)
-                if change is not None:
-                    all_cases.extend(change['acceptance_cases'])
-                id_field = 'acceptance_id'
-                if all_cases and id_field not in all_cases[0]:
-                    raise ValueError('The baseline acceptance register no longer uses the expected acceptance_id field')
-                selected = set(matches[0]['acceptance_ids'])
-                report['acceptance_rows'] = [case for case in all_cases if case[id_field] in selected]
-                if {case[id_field] for case in report['acceptance_rows']} != selected:
-                    raise ValueError('A task has missing acceptance-register joins')
+            report = task_contract_report(root, args.task_id, args.tests)
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return 0
+        tasks = read_tasks(root)
         errors = [] if args.command == 'baseline' else check_progress(root, tasks)
         report = {'scope': 'DEVELOPER_WORKSPACE_STRUCTURE_ONLY', 'errors': errors,
                   'product_qualification': 'NOT_RUN', 'effective_task_count': len(tasks)}

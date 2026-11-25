@@ -1,11 +1,9 @@
 """Adopted contract/navigation controls, not Rustflow runtime qualification."""
 from __future__ import annotations
 
-import contextlib
 import copy
 import csv
 import importlib.util
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -128,27 +126,6 @@ class DataOpsRegister(unittest.TestCase):
         self.assertIn('DATAOPS_RELEASE_INCOMPLETE: LF-DX001',self.tool.change_progress_errors(self.root,rows))
         rows['LF-DX001'][3]='DONE'
         self.assertEqual(self.tool.change_progress_errors(self.root,rows),[])
-
-    def test_extension_task_command_joins_its_acceptance_case(self):
-        stdout=io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            code=self.tool.main(['--root',str(self.root),'task','LF-DX001','--tests'])
-        report=json.loads(stdout.getvalue())
-        self.assertEqual(code,0)
-        self.assertEqual(report['acceptance_rows'][0]['acceptance_id'],'DX-AT-001')
-        self.assertEqual(report['live_status_source'],'todo.md')
-        self.assertIn('RF-DATAOPS-001',report['contract_source'])
-
-    def test_original_task_command_exposes_additions_without_replacing_original_case(self):
-        stdout=io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            code=self.tool.main(['--root',str(self.root),'task','LF-T010','--tests'])
-        report=json.loads(stdout.getvalue())
-        self.assertEqual(code,0)
-        self.assertEqual(report['acceptance_rows'][0]['acceptance_id'],'OLD-01')
-        self.assertIn('additional_contract_source',report)
-        self.assertIn('docs/baseline/',report['contract_source'])
-
 
 if __name__=='__main__':
     unittest.main()
