@@ -22,6 +22,8 @@ use std::{
 pub const SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/sdk_handle.py"),
     "\n",
+    include_str!("../../../python/rustflow_worker/framing.py"),
+    "\n",
     include_str!("../../../python/rustflow_worker/bootstrap.py")
 );
 pub(crate) const AUTHORING_SOURCE: &str = include_str!("../../../python/flow_sdk/authoring.py");

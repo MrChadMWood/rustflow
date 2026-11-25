@@ -210,7 +210,8 @@ assert not any(name=='flow_sdk' or name.startswith('flow_sdk.') for name in __im
             observed=observed,isolated_no_site=True,python_path_absent=True,sdk_modules_removed_after_context=True))
 
     def test_worker_integer_digit_limit_counts_digits_without_charging_the_sign(self):
-        namespace = (ROOT/'python/rustflow_worker/bootstrap.py').read_text()+'\n'+(ROOT/'python/rustflow_worker/values.py').read_text()
+        from worker_source import worker_source
+        namespace = worker_source('framing.py', 'bootstrap.py', 'values.py')
         script = 'namespace={"__name__":"value_boundary_control"}\nexec('+repr(namespace)+',namespace)\n'+'''
 import json
 for sign in ('','-'):
@@ -230,7 +231,8 @@ print(json.dumps({'digits':4096,'both_signs':True,'one_over_refused':True}))
         self.observations.append(dict(case=self.id(),exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
 
     def test_worker_partition_context_requires_the_matching_native_permission_value(self):
-        bootstrap = (ROOT/'python/rustflow_worker/bootstrap.py').read_text()
+        from worker_source import worker_source
+        bootstrap = worker_source('framing.py', 'bootstrap.py')
         values = (ROOT/'python/rustflow_worker/values.py').read_text()
         executor = (ROOT/'python/rustflow_worker/task.py').read_text()
         for mode in ('matching','omitted','substituted','typed_matching','typed_binding_substituted','typed_calendar_substituted'):
@@ -297,7 +299,8 @@ else:
         # Exercise the real worker and native sealed SDK at its byte-admission
         # seam. Native store permission/attestation is tested by the public
         # workflows; this isolated broker cannot itself accept a completion.
-        bootstrap = (ROOT / 'python/rustflow_worker/bootstrap.py').read_text()
+        from worker_source import worker_source
+        bootstrap = worker_source('framing.py', 'bootstrap.py')
         values = (ROOT / 'python/rustflow_worker/values.py').read_text()
         provider = (ROOT / 'python/rustflow_worker/provider_task.py').read_text()
         marker = self.root / 'substituted-artifact-executed'

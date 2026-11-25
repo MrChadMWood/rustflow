@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT/'python/rustflow_worker/bootstrap.py'
+from worker_source import worker_source
 CAPABILITY = 'bootstrap.shutdown.v1'
 BINDING = dict(channel_id='channel:r128:'+'1'*32, incarnation='incarnation:r128:'+'2'*32,
                owner_generation='1', run_id='run:r128:'+'3'*32, attempt_id='attempt:r128:'+'4'*32,
@@ -43,7 +43,7 @@ def accept(capability=CAPABILITY):
 class IsolatedBootstrap(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = (ROOT/'python/rustflow_worker/sdk_handle.py').read_text()+'\n'+SOURCE.read_text()
+        cls.source = worker_source('sdk_handle.py', 'framing.py', 'bootstrap.py')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='bootstrap-',dir=ROOT/'target')

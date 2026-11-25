@@ -8,7 +8,6 @@ sys.dont_write_bytecode = True
 import hashlib
 import ast
 import json
-import socket
 import struct
 import sysconfig
 import time
@@ -19,6 +18,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .framing import _FramedChannel, _unique_json_pairs
     from .sdk_handle import (
         load_sdk_handle,
         receive_sdk_handle,
@@ -51,11 +51,7 @@ def keys(value, expected):
 
 
 def pairs(items):
-    value = {}
-    for key, item in items:
-        require(key not in value)
-        value[key] = item
-    return value
+    return _unique_json_pairs(items, require)
 
 
 def reject_number(_):
@@ -85,31 +81,14 @@ def bounded(value, depth=0, budget=None):
         require(value is None or type(value) is bool)
 
 
-class Channel:
+class Channel(_FramedChannel):
     def __init__(self):
-        self.socket = socket.socket(fileno=0)
-        self.remaining = TOTAL
-
-    def exact(self, count, deadline):
-        data = bytearray()
-        while len(data) < count:
-            left = deadline - time.monotonic()
-            require(left > 0)
-            self.socket.settimeout(left)
-            part = self.socket.recv(count - len(data))
-            require(bool(part))
-            data.extend(part)
-        return data
+        super().__init__(TOTAL)
 
     def receive(self):
         deadline = time.monotonic() + 3
-        require(self.remaining >= 4)
-        self.remaining -= 4
-        (size,) = struct.unpack(">I", self.exact(4, deadline))
-        require(0 < size <= min(FRAME, self.remaining))
-        self.remaining -= size
         value = json.loads(
-            self.exact(size, deadline),
+            self._receive_admitted(FRAME, deadline, require),
             object_pairs_hook=pairs,
             parse_float=reject_number,
             parse_constant=reject_number,
@@ -128,9 +107,7 @@ class Channel:
 
     def send_prepared(self, frame):
         capacity(len(frame) <= self.remaining)
-        self.remaining -= len(frame)
-        self.socket.settimeout(3)
-        self.socket.sendall(frame)
+        self._send_admitted(frame, 3)
 
     def send(self, value):
         self.send_prepared(self.prepare(value))

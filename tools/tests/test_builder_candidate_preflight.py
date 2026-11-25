@@ -7,7 +7,9 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "python/rustflow_worker/builder.py").read_text()
+from worker_source import worker_source
+
+SOURCE = worker_source("framing.py", "builder.py")
 COMMON = """
 def expect(function, kind):
     try: function()

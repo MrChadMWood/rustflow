@@ -155,7 +155,8 @@ with DAG('typed') as workflow:
 
     def sdk_peer(self):
         parent,child=socket.socketpair();self.addCleanup(parent.close)
-        source=(ROOT/'python/rustflow_worker/sdk_handle.py').read_text()+'\n'+(ROOT/'python/rustflow_worker/values.py').read_text()+'\n'+(ROOT/'python/rustflow_worker/builder.py').read_text()
+        from worker_source import worker_source
+        source = worker_source('sdk_handle.py', 'values.py', 'framing.py', 'builder.py')
         interpreter=json.loads((ROOT/'contracts/python-bootstrap-location.json').read_text())['executable']
         process=subprocess.Popen([interpreter,'-I','-S','-c',source],stdin=child,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         child.close()

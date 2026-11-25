@@ -14,13 +14,13 @@ sys.dont_write_bytecode = True
 import base64
 import hashlib
 import json
-import socket
 import struct
 import time
 import unicodedata
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .framing import _FramedChannel, _unique_json_pairs
     from .sdk_handle import (
         receive_sdk_handle,
         receive_source_handle,
@@ -61,11 +61,7 @@ def exact(value, fields):
 
 
 def pairs(items):
-    value = {}
-    for key, item in items:
-        require(key not in value)
-        value[key] = item
-    return value
+    return _unique_json_pairs(items, require)
 
 
 def reject_number(_):
@@ -148,30 +144,13 @@ def message_id(channel, direction, sequence):
     return "message:sha256:" + hashlib.sha256(preimage).hexdigest()
 
 
-class Channel:
+class Channel(_FramedChannel):
     def __init__(self):
-        self.socket = socket.socket(fileno=0)
-        self.remaining = TOTAL
-
-    def exact_bytes(self, count, deadline):
-        result = bytearray()
-        while len(result) < count:
-            remaining = deadline - time.monotonic()
-            require(remaining > 0)
-            self.socket.settimeout(remaining)
-            part = self.socket.recv(count - len(result))
-            require(bool(part))
-            result.extend(part)
-        return result
+        super().__init__(TOTAL)
 
     def receive(self):
         deadline = time.monotonic() + TIMEOUT
-        require(self.remaining >= 4)
-        self.remaining -= 4
-        (length,) = struct.unpack(">I", self.exact_bytes(4, deadline))
-        require(0 < length <= min(FRAME, self.remaining))
-        self.remaining -= length
-        raw = self.exact_bytes(length, deadline)
+        raw = self._receive_admitted(FRAME, deadline, require)
         value = json.loads(
             raw,
             object_pairs_hook=pairs,
@@ -185,9 +164,7 @@ class Channel:
     def send(self, value):
         raw = canonical(value)
         require(0 < len(raw) <= FRAME and len(raw) + 4 <= self.remaining)
-        self.remaining -= len(raw) + 4
-        self.socket.settimeout(TIMEOUT)
-        self.socket.sendall(struct.pack(">I", len(raw)) + raw)
+        self._send_admitted(struct.pack(">I", len(raw)) + raw, TIMEOUT)
 
 
 def parent_frame(channel, expected, sequence, kind):

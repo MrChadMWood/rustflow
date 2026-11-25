@@ -24,6 +24,8 @@ pub const SOURCE: &str = concat!(
     "\n",
     include_str!("../../../python/rustflow_worker/values.py"),
     "\n",
+    include_str!("../../../python/rustflow_worker/framing.py"),
+    "\n",
     include_str!("../../../python/rustflow_worker/builder.py")
 );
 const MODULE: &str = "rustflow_captured";
