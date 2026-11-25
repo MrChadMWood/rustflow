@@ -1,14 +1,14 @@
-# Native metadata workspace — internal candidate
+# Native workspace storage — Linux candidate
 
-LF-T005 implements private initialization, one metadata owner, typed immutable
-definition registration, and passive metadata snapshots. Workflow execution,
-worker takeover, publication of task results and release qualification remain
-separate tasks. This candidate is Linux x86_64 on the observed btrfs family;
-other filesystem families reject rather than inheriting an untested guarantee.
+This guide covers private initialization, one metadata owner, immutable record
+registration, and passive metadata snapshots. Admission, execution, and
+publication are distinct operations. The example selects the exploratory Linux
+x86-64 btrfs storage profile; it does not qualify other filesystems, arbitrary
+recovery, or a production default.
 
 ## Commands
 
-After the explicit dependency preparation documented in `docs/dependencies/`:
+On the prepared host described in the [local quickstart](local-candidate-quickstart.md):
 
 ```sh
 CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli
@@ -45,13 +45,10 @@ inspected, not reopened for a raw sync. SQLite's VFS owns all subsequent databas
 and sidecar descriptor lifetimes. No-follow metadata inspection does not establish
 a qualified concurrent path-replacement-resistant VFS or general platform support.
 
-The LF-DX009 retention held-reader control exposed this pre-existing descriptor
-close defect. Its failed logs and fixture remain retained. Corrected controls
-check actual writer WAL/SHM descriptors against named inodes across another
-reader's open/close, then verify committed data survives writer loss while an
-earlier Snapshot remains cut-bound. Prior packets do not qualify this previously
-unexercised live-writer/reader lifetime interaction; see root `todo.md` for the
-corrected source-bound evidence and its limits.
+The tested interaction holds a snapshot while another reader opens and closes
+against a live writer, then confirms committed data survives writer loss while
+the earlier snapshot stays cut-bound. This is not a power-loss or platform-wide
+durability guarantee.
 
 ## Durable order and ownership
 
@@ -70,13 +67,13 @@ corrected source-bound evidence and its limits.
    to another engine or durability mode.
 5. Commit schema, initial facts, profile/policy records, empty candidate, fresh
    GENESIS acceptance, original intent receipt and versioned projection together.
-6. Install and sync the `lf/1` format descriptor, close SQLite, sync the directory,
+6. Install and sync the `lf/2` format descriptor, close SQLite, sync the directory,
    then return the receipt. A crash between database commit and descriptor
    publication can continue only the matching bootstrap intent.
 
-Initialization uses the approved
-[`genesis-candidate-null-context` correction](../decisions/genesis-candidate-null-context.md):
-empty genesis has null workflow/environment context; ordinary candidates do not.
+Initialization creates an empty genesis with no base acceptance, workflow or
+environment. Ordinary candidates require all three identities. This is the
+genesis-only exception in the [native record shape](../formats/native-record.md).
 
 Mutating sessions advance their generation in a committed acquisition fact.
 The nonserializable store owns the actual lock; an `OwnerStamp` is only an
@@ -118,56 +115,49 @@ and verifies every expected row plus SQLite integrity.
 | Lost init/append reply | Query/retry the same intent. An operational error after commit is not proof that nothing committed. |
 | `INCOMPLETE_WORKSPACE` | Retry only the original valid bootstrap intent where available; preserve unexplained files for investigation. |
 | Unknown schema/header or changed journal mode | Stop. No implicit migration, reinitialization or journal-mode switch occurs. |
-| Corrupt projection/receipt | Preserve facts and source bytes; current build rejects. General projection rebuild is LF-T054. |
+| Corrupt projection/receipt | Preserve facts and source bytes. The current build rejects; it does not implicitly rebuild projections. |
 | Space/WAL cap exhausted | Stop admission; close/resolve the relevant reader and restore capacity, then retry the original request. |
 
 Never manually remove a live WAL/SHM file. Test cleanup waits/reaps its actual
 child processes before removing only their temporary directories.
 
-## Qualification boundary
+## Separate transaction boundaries
 
-### Terminal task completion increment
+### Terminal task completion
 
 The task writer now atomically commits a validated channel-bound completion and
 its observed-quiescence join with local reservation release. Original admission
 receipts remain immutable; the active index excludes only genuinely terminal work.
 Lost replies replay the receipt without imports or an interpreter, and passive
-snapshots expose completed execution at their captured cut. Required output handling
-remains NOT_RUN; no result artifact/publication is implied. The completion table
-and terminal/channel fields change the exact candidate schema without migration.
-See [task completion](../formats/task-completion.md).
+snapshots expose completed execution at their captured cut. Completion alone
+does not establish that a required output artifact exists or that a result has
+been published.
 
-### Single-task admission increment
+### Single-task admission
 
 The writer now atomically records a restricted run's plan, fresh run/attempt/segment,
 resource reservation and closed launch intent after construction, source,
 environment and policy checks. This creates no task process or execution permit.
-The candidate reserves one task slot and retains it across owner loss; release and
-takeover are not implemented. A typed nonsecret-source capture policy now supplies
-the capture prerequisite without claiming secret scanning or redaction. The new
-table/index changes the exact candidate schema without migration. See
-[runtime admission](../formats/runtime-admission.md).
+The restricted single-task path reserves one task slot; owner loss does not
+release an unresolved reservation or permit takeover. Typed nonsecret-source
+capture is a prerequisite, not secret scanning or redaction.
 
-### Grouped construction increment
+### Grouped construction
 
 Trusted construction now reserves its command before launch and atomically commits
 validated definition/map/fingerprint members with its outcome. Local process
 quiescence alone cannot clear an unresolved construction; lost terminal replies
-replay the original group without importing source. The new `constructions` table
-changes the exact candidate schema; old workspaces are not migrated. See
-[construction outcomes](../formats/construction-outcomes.md) for joins and tests.
+replay the original group without importing source.
 
-### Retained source increment
+### Retained source
 
 Source captures now commit a request-bound intent before installing private,
 content-addressed UTF-8 files, and commit source references only after file and
 directory sync. Maps join those bytes to declared byte ranges and semantic pointers.
-The new intent table changes the exact candidate schema digest; existing older
-workspaces are not migrated. Capture policy and compiler truth are still separate
-gates. See [source capture](../formats/source-capture.md) for staging/replay behavior,
-actual process tests and the fault-model limits.
+Capture policy and compiler truth are still separate gates. Committing a source
+reference does not prove its execution succeeded.
 
-### Environment registry increment
+### Environment registry
 
 The native store now also registers immutable environment records and resolves
 them against a caller-observed interpreter identity/digest/ABI and the selected
@@ -175,10 +165,9 @@ profile. Registration and replay use the fenced definition-registration transact
 path, with their own operation and fact kind. Existing environment payloads,
 creation facts and receipts must pass bounded integrity joins before reuse of a
 registration. This supplies metadata for future context joins, not a loaded-closure
-certificate or execution permission. See [environment records](../formats/environment-records.md)
-for the exact scope, errors and executed tests.
+certificate or execution permission.
 
-### LF-T006 launch-store increment
+### Launch ownership and recovery
 
 The internal store API now persists `INTENT → REGISTERED → PERMITTED`, with
 owner-generation checks, request-digest replay/collision detection, bounded
@@ -199,25 +188,20 @@ The trusted supervisor now records local `QUIESCENT` only after observing namesp
 init death through its retained pidfd, reaping the launcher and draining logs.
 Its opaque `ObservedExit` commits against the registered identity; worker messages
 and log output cannot produce that observation. Error/timeout/owner-loss paths
-retain the barrier. Read-only inspection remains available. See
-[native-gate.md](native-gate.md) for executed boundaries and remaining limits.
+retain the barrier. Read-only inspection remains available.
 The original terminal receipt is recoverable by intent/request in an owned store
 session, preserving its original generation and committed sequence. Identical
 terminal observations are idempotent; conflicting observations reject. This
 local receipt does not promise durable log retention, artifacts or external effects.
 
-The new SQL table changes the exact schema digest. Prior candidate workspaces
-reject with `UNSUPPORTED_STORE_SCHEMA`; no migration is implicit. Earlier
-LF-T005/LF-T006 receipts remain evidence only for their recorded sources, not
-this changed schema/build. Native gate execution and actual owner-kill/tree
-boundaries now have development tests; full worker integration, profile
-qualification and LF-T006 task-exit evidence remain outstanding.
+The workspace binds the exact candidate schema. Incompatible schemas reject with
+`UNSUPPORTED_STORE_SCHEMA`; no migration or resealing is implicit. The `lf/2`
+workspace descriptor is distinct from standalone `lf/1` records.
 
 The observed fault model is process death and local filesystem operations on
 the actual development host. These results do not establish sudden-power-loss
 durability, a supported target/default matrix, complete hostile-database CPU/RSS
-containment, or the Linux cross-user permission witness. The latter remain
-Q04/Q27, LF-T036/LF-T043 and the release gates.
+containment, or isolation under a separate Linux user.
 
 Descriptor-relative application file operations retain no-follow checks.
 SQLite's VFS rejects `/proc/self/fd` links under `SQLITE_OPEN_NOFOLLOW`; the

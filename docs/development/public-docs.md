@@ -1,4 +1,4 @@
-# Build and search the public documentation preview
+# Build and search the public documentation site
 
 These are contributor tools, not RustFlow runtime or installation requirements.
 Run from the product checkout with `uv` and an installed CPython 3.13. The
@@ -24,20 +24,16 @@ anchors across all rendered pages and the search index. External reference
 links are not crawled. The build does not rewrite sources, start a service,
 install the SDK, or require Basic Memory, Node, or an LLM.
 
-This preview intentionally includes the native engine boundaries, acceptance
-ADR, and a generated reference for the Python package-level exports. The export
-reference is source-derived, not a claim of installation support. The preview
-does not replace `docs/index.md` or qualify the omitted runbook examples.
+The default build (also selected by `--full`) starts at canonical `docs/index.md`
+and includes only the explicitly listed guides, formats, architecture and ADR.
+The generated Python package export reference is source-derived, not a claim
+of installation support. A clean site build does not qualify a runtime example.
 
-Use the same build command with `--full` to diagnose the canonical landing page
-and its intended guides. That build currently fails strict validation: the
-quickstart and publication/reuse guides lead to private state or qualification;
-the prepared-Python, native-record, storage and reuse pages also lead to
-unconverted supporting formats, decisions, and runbooks. Review the exact
-source/line diagnostics. Convert and explicitly admit maintained public targets,
-or replace dependencies on private material with self-contained public prose.
-Do not stage history, qualification, task state, or packaging evidence to make
-the build succeed. Neither build traverses links to decide what to publish.
+When adding a maintained page, explicitly admit it in `tools/public_docs.py`
+and check its links, including links from its destinations. The builder does
+not traverse links to decide what to publish. Replace dependencies on private
+material with self-contained public prose. Do not stage history, qualification,
+task state, or packaging evidence to make the build succeed.
 
 ## Optional local retrieval
 
@@ -49,7 +45,7 @@ index=$("$out/memory-env/bin/python" -B tools/public_docs.py memory-build \
   --index "$index" 'fenced transaction'
 ```
 
-The isolated Basic Memory project indexes only derived copies of the two
+The isolated Basic Memory project indexes only derived copies of the same
 maintained public Markdown pages. Each copy records its canonical path and
 SHA-256; generated API pages, HTML, private projects, task state, evidence and
 history are not indexed. The wrapper uses local full-text search, not embeddings,

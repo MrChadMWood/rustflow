@@ -17,11 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parent.parent if ROOT.parent.name == "worktrees" else ROOT.parent
 OUTPUT_ROOT = WORKSPACE / ".cache/rs-docs-tools"
 PUBLIC_PAGES = {
+    "Home": "index.md",
     "Native engine boundaries": "architecture/engine.md",
     "Native acceptance decision": "adr/native-acceptance.md",
-}
-# Intended additions, checked on request without following links into mixed docs.
-FULL_PAGES = {
     "Local workflow quickstart": "runbooks/local-candidate-quickstart.md",
     "Native JSON publication": "runbooks/native-publication-candidate.md",
     "Command results": "formats/command-result.md",
@@ -40,11 +38,8 @@ def read_source(root, relative):
     return path.read_bytes()
 
 
-def public_sources(root, *, full=False):
-    pages = [*PUBLIC_PAGES.values()]
-    if full:
-        pages.extend(["index.md", *FULL_PAGES.values()])
-    return {page: read_source(root, f"docs/{page}") for page in pages}
+def public_sources(root):
+    return {page: read_source(root, f"docs/{page}") for page in PUBLIC_PAGES.values()}
 
 
 def source_hashes(sources):
@@ -219,8 +214,8 @@ def external(tool, args, *, cwd, env=None, stdout=None):
     subprocess.run([executable, *args], cwd=cwd, env=env, stdout=stdout, check=True)
 
 
-def build_site(root, run, *, full=False):
-    sources = public_sources(root, full=full)
+def build_site(root, run):
+    sources = public_sources(root)
     staged = run / "pages"
     staged.mkdir()
     for page, data in sources.items():
@@ -228,21 +223,8 @@ def build_site(root, run, *, full=False):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    if not full:
-        (staged / "index.md").write_text(
-            "# RustFlow documentation preview\n\n"
-            "This bounded preview covers the native architecture, acceptance decision, "
-            "and current Python package exports. It does not include the user guides "
-            "or establish release support.\n",
-            encoding="utf-8",
-        )
     (staged / "python-api.md").write_text(sdk_reference(root), encoding="utf-8")
-    nav = {
-        "Home": "index.md",
-        **PUBLIC_PAGES,
-        **(FULL_PAGES if full else {}),
-        "Python SDK exports": "python-api.md",
-    }
+    nav = {**PUBLIC_PAGES, "Python SDK exports": "python-api.md"}
     config = read_source(root, "tools/docs_site/zensical.toml").decode()
     items = ",\n".join(
         f"  {{ {json.dumps(title)} = {json.dumps(page)} }}"
@@ -352,7 +334,7 @@ def main():
     site.add_argument(
         "--full",
         action="store_true",
-        help="check the canonical landing page and intended guides",
+        help="explicitly request the full maintained site (also the default)",
     )
     memory = commands.add_parser("memory-build")
     memory.add_argument("--output", type=Path, required=True)
@@ -368,7 +350,7 @@ def main():
             output.mkdir(parents=True, exist_ok=True)
             run = Path(mkdtemp(prefix=f"{args.command}-", dir=output))
             if args.command == "build":
-                print(build_site(ROOT, run, full=args.full))
+                print(build_site(ROOT, run))
             else:
                 print(build_memory(ROOT, run))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

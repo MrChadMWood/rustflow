@@ -77,8 +77,10 @@ unsupported 3, resource exhaustion 8, I/O 10. With `--json`, the implemented
 outcome separation. The standalone transport and profile policy are implementation details
 to review with frontend parity before public freeze.
 
-Imported identity vectors retain byte parity. Schema provenance is in
-`contracts/provenance.json`; the records schema additionally records the approved
-[empty-genesis correction](../decisions/genesis-candidate-null-context.md).
-`tools/import_contracts.py` applies that deterministic correction and refuses
-unrelated overwrites. The frozen baseline remains immutable.
+Imported identity vectors retain byte parity. Native initialization can create an
+empty genesis candidate before a workflow or interpreter exists. In that case only,
+`base_acceptance_event`, `definition_id` and `environment_id` are null, and
+`result_set` and `check_ids` are empty. Ordinary candidates have a nonnull base and
+require valid definition and environment IDs. The same fields remain required;
+unknown fields still reject. This schema rule does not grant authority to create
+genesis during ordinary publication or restore.

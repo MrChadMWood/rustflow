@@ -1,29 +1,35 @@
 # Run and inspect a local workflow
 
-This is the prepared **Linux development candidate** route, using public commands
-and ordinary workspace initialization. It is not an approved default/support
-profile or an advanced generation/recovery capability-injection recipe. Root
-[todo](../../todo.md) owns current results and blockers.
+This is the prepared **Linux development candidate** route. On the prepared Linux
+development host, ordinary workspace initialization, the two-task run, and
+passive inspection pass with the explicit builder candidate profile and prepared
+CPython 3.13.15. This is not an approved default or platform-support promise.
 
 ## Prerequisites
 
-Use the repository's prepared Rust toolchain/local Cargo cache and
-`.venv-dev/bin/python` (prepared CPython3.13.15 on the development host). See
-[development inputs](../dependencies/development.md) if those are absent; these
-commands do not download or install dependencies. Run the following from the
-repository root in the same shell. An existing compiled `flow` may be selected
-explicitly, but its build/source binding remains its own.
+Use a source checkout on a prepared Linux development host with the Rust
+toolchain pinned in `rust-toolchain.toml`, a local Cargo cache populated for
+`Cargo.lock`, and `.venv-dev/bin/python` (the prepared CPython 3.13.15 on the
+development host). If those inputs are unavailable, stop: these commands do not
+provision a host, download dependencies, or establish that another interpreter
+is compatible. Run from the repository root in the same shell. To use a known
+compatible `flow` build, set `FLOW` to its absolute path first; its behavior is
+bound to its own source cut.
 
 ```sh
-export CARGO_HOME="$PWD/.cargo-home"
-cargo build --locked --offline -p flow-cli --bin flow
-FLOW="$PWD/${CARGO_TARGET_DIR:-target}/debug/flow"
-# If CARGO_TARGET_DIR is absolute, use that absolute directory instead:
-case "${CARGO_TARGET_DIR:-target}" in /*) FLOW="$CARGO_TARGET_DIR/debug/flow" ;; esac
-PYTHON="$PWD/.venv-dev/bin/python"
+if [ -z "${FLOW:-}" ]; then
+  export CARGO_HOME="${CARGO_HOME:-$PWD/.cargo-home}"
+  cargo build --locked --offline -p flow-cli --bin flow
+  case "${CARGO_TARGET_DIR:-target}" in
+    /*) FLOW="$CARGO_TARGET_DIR/debug/flow" ;;
+    *)  FLOW="$PWD/${CARGO_TARGET_DIR:-target}/debug/flow" ;;
+  esac
+fi
+PYTHON="${PYTHON:-$PWD/.venv-dev/bin/python}"
 PROFILE="$PWD/profiles/candidates/builder-linux.json"
-mkdir -p "$PWD/target"
-DEMO=$(mktemp -d "$PWD/target/local-quickstart-XXXXXXXX")
+DEMO_ROOT="${DEMO_ROOT:-$PWD/target}"
+mkdir -p "$DEMO_ROOT"
+DEMO=$(mktemp -d "$DEMO_ROOT/local-quickstart-XXXXXXXX")
 ```
 
 The fresh directory keeps this experiment separate from existing workspaces and
@@ -80,7 +86,7 @@ PY
 ```
 
 The fixed intent IDs are for this fresh demonstration workspace. In your own
-workspace, give each **new logical request** a fresh `command:r128:` ID with32
+workspace, give each **new logical request** a fresh `command:r128:` ID with 32
 lowercase hexadecimal digits. Reusing an intent is receipt replay, not a fresh run;
 changing its material arguments is a collision.
 
@@ -106,14 +112,12 @@ original receipt instead of executing the tasks again. This is distinct from
   Preparation is explicit/offline; execution does not install packages.
 - [Eligible whole-group reuse](workflow-reuse-candidate.md), with its declared purity
   and supported-input restrictions.
-- [Completed-task diagnostic retention](../formats/optional-task-logs-v2.md), with
-  explicit loss/coverage; this is not a live log stream.
+- For optional diagnostics, add `--retain-task-logs` to a new run and use
+  `flow inspect ... --intent COMMAND_ID --task-logs --json`. This reads only
+  retained completed-task diagnostic segments. Limits can drop segments;
+  absence is not proof of no output, and this is not a live log stream.
 
-The current public surface also includes asset declarations, sparse partition
-queries, exact checks, historical publication lookup/pages and source-location
-inspection. Their individual contracts and selected source/profile evidence apply.
-Advanced dependent-generation repeat use remains held at the shared writer's work
-failure; internal capability-injected tests do not enable it here. General repair,
-automation, GC/backup, remote lifecycle and browser inspection are not delivered
-by this quickstart. See the [effort/value assessment](../development/implementation-priorities.md)
-for the planned high-value completion order, and root todo for live state.
+This example does not establish support for advanced dependent-generation repeat
+use: its shared writer path can exhaust the work budget, and internal tests with
+injected capabilities do not enable it on this route. General repair, automation,
+GC/backup, remote lifecycle and browser inspection are outside this quickstart.

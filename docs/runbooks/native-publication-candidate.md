@@ -3,11 +3,11 @@
 This path uses ordinary Python tasks, the native scheduler and one fenced writer.
 It currently publishes **immutable native JSON Result references**. It does not
 make arbitrary Python/provider effects atomic or claim file/provider publication.
-Local native JSON publication has a [clean independently reviewed scoped exit](../../qualification/reviews/LF-DX013/clean-publication-exit-review.md)
-at its recorded source/profile cut. The current checkout includes later changes;
-that exit is not current whole-product, scale, GC, profile or release qualification.
-Root `todo.md` owns current evidence and holds. For initial public workspace/run
-setup, use the [local candidate quickstart](local-candidate-quickstart.md).
+The local Linux candidate can capture a retained native JSON Result, check its
+exact version and explicitly request acceptance. These are separate operations;
+successful execution or a successful check alone does not publish. This path is
+not whole-product, scale, GC, profile or release qualification. For workspace
+setup and prerequisites, use the [local candidate quickstart](local-candidate-quickstart.md).
 
 ## Developer path
 
@@ -290,13 +290,9 @@ budget; sampled successful public paths include 32 publications. This is an
 observed local envelope, not a universal 58-publication guarantee, a full-scale
 profile or performance approval. Larger maps/history and stricter budgets can
 refuse earlier. No automatic budget increase, history deletion or persistent
-"verified" flag is authorized to avoid refusal. Clean scoped evidence and full
-G2/finding closure remain separate from this development measurement.
-
-The [clean publication exit review](../../qualification/reviews/LF-DX013/clean-publication-exit-review.md)
-recommends bounded READY at checkpoint `5d69cee` for the scoped native JSON path,
-including the same observed finite-history limitation. Whole task/G2/profile/
-performance/release qualification is not implied.
+"verified" flag is used to avoid refusal. The default profile, larger histories,
+full-scale performance and general release support are not established by this
+development measurement.
 
 Required membership is explicit. Removing a required leaf alone refuses; the
 operator must independently activate the intended contracted policy, then prepare

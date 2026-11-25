@@ -114,9 +114,14 @@ artifacts, Unicode/future/docstrings, small file outputs, finite forced exits an
 source-free/no-Python replay. Formatting/type policy and commands are recorded in
 `docs/development/python-maintenance.md`. G1 readiness requires clean affected
 qualification and independent review, not this document or a source-level probe.
+
 ## Native dependency successor
 
-Pure `/1` remains supported with its recorded grammar and loading behavior.
-Explicit native dependencies use the separate
-[`/2` Linux/CPython candidate](prepared-native-python-v2-candidate.md); they do not
-silently activate installed site-packages or change the `/1` resource contract.
+The pure `/1` closure does not accept native extensions. Native dependencies use
+the separate `/2` candidate and require explicit `--native-extensions` during
+offline preparation with compatible local hashed wheels. That candidate is
+limited to prepared Linux x86-64 with 4 KiB pages and CPython 3.13.15. It loads only
+declared, compatible extension modules from sealed descriptors after permission;
+it does not activate ambient site-packages, resolve arbitrary ELF dependencies,
+or change `/1` limits. Neither candidate promises general interpreter, wheel,
+platform, or installed-distribution support.

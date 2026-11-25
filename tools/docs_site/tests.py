@@ -40,7 +40,8 @@ class Fixture(unittest.TestCase):
         self.root = self.tmp / "product"
         self.adr = self.root / "docs/adr/native-acceptance.md"
         self.engine = self.root / "docs/architecture/engine.md"
-        for file in (self.adr, self.engine):
+        for relative in public_docs.PUBLIC_PAGES.values():
+            file = self.root / "docs" / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(public_docs.ROOT / file.relative_to(self.root), file)
         self.adr.write_bytes(
@@ -82,8 +83,13 @@ class Site(Fixture):
         entry.write_bytes(
             entry.read_bytes() + b"\nraise RuntimeError('must not execute')\n"
         )
-        canonical_before = {file: file.read_bytes() for file in (self.adr, self.engine)}
+        canonical_before = public_docs.public_sources(self.root)
         site = public_docs.build_site(self.root, self.run_dir("render"))
+        for relative in canonical_before:
+            self.assertTrue((site / Path(relative).with_suffix(".html")).is_file())
+        self.assertIn(
+            b"Run and inspect a local workflow", (site / "index.html").read_bytes()
+        )
         text = (site / "python-api.html").read_text()
         declared = subprocess.run(
             [sys.executable, "-B", "-c", "import flow_sdk; print(flow_sdk.__all__)"],
@@ -96,9 +102,7 @@ class Site(Fixture):
         self.assertEqual(headings, ast.literal_eval(declared.stdout))
         self.assertIn("compile_definition", text)
         self.assertNotIn("must not execute", text)
-        self.assertEqual(
-            canonical_before, {file: file.read_bytes() for file in canonical_before}
-        )
+        self.assertEqual(canonical_before, public_docs.public_sources(self.root))
         for file in site.rglob("*"):
             if file.is_file():
                 self.assertNotIn(PRIVATE, file.read_bytes(), file)
@@ -163,6 +167,7 @@ class Memory(Fixture):
         return json.loads(result.stdout)["results"]
 
     def test_missing_stale_rebuild_and_isolated_full_text_search(self):
+        canonical_before = public_docs.public_sources(self.root)
         before = self.adr.read_bytes()
         run = self.run_dir("memory")
         with self.assertRaisesRegex(ValueError, "missing Basic Memory index"):
@@ -185,9 +190,17 @@ class Memory(Fixture):
             "Canonical source: `docs/adr/native-acceptance.md`", hits[0]["content"]
         )
         hashes = json.loads((run / "sources.json").read_text())
+        self.assertEqual(hashes, public_docs.source_hashes(canonical_before))
+        self.assertEqual(
+            set(hashes),
+            {
+                str(file.relative_to(run / "corpus"))
+                for file in (run / "corpus").rglob("*.md")
+            },
+        )
         self.assertIn(hashes["docs/adr/native-acceptance.md"], hits[0]["content"])
         self.assertEqual(self.search(run, PRIVATE.decode()), [])
-        self.assertEqual(self.adr.read_bytes(), before)
+        self.assertEqual(public_docs.public_sources(self.root), canonical_before)
 
         after = before.replace(PUBLIC, b"rustflowlatestmarker")
         self.adr.write_bytes(after)

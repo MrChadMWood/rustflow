@@ -9,7 +9,8 @@ its results so you can inspect a completed workflow without rerunning it.
   creates a fresh workspace, runs two dependent Python tasks, and inspects the
   retained result. This is a prepared Linux development candidate route, not a
   generally supported release. Use the explicit candidate profile and compatible
-  prepared interpreter described there.
+  prepared CPython interpreter described there. This route does not install RustFlow
+  or provision an interpreter.
 - [Check and publish native JSON](runbooks/native-publication-candidate.md)
   shows how to generate an exact-version check and request explicit publication.
 - [Understand the native engine](architecture/engine.md) explains which component
