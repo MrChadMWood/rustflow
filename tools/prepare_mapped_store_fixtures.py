@@ -131,9 +131,14 @@ def prepare_source(prefix):
 
 
 def prepare_coverage(
-    prefix="partition-invocation-three",
+    prefix,
     profile="profiles/candidates/prepared-python-linux.json",
 ):
+    # A fresh current-CLI run cannot reproduce the archived contract cuts.
+    if prefix not in ("workflow-members-one", "workflow-members-one-dx008"):
+        raise ValueError(
+            "Only the retained workflow-members completeness meters are supported"
+        )
     import test_partition_completeness as coverage_fixture
 
     coverage_fixture.PartitionCompleteness.setUpClass()
@@ -203,24 +208,15 @@ def prepare_coverage(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", choices=("completeness",))
-    parser.add_argument("--window-inputs", action="store_true")
-    parser.add_argument("--future-rules", action="store_true")
-    parser.add_argument("--predecessor-inputs", action="store_true")
     parser.add_argument("--workflow-construction", action="store_true")
     parser.add_argument("--dx008-envelope", action="store_true")
     options = parser.parse_args()
+    if not (options.workflow_construction or options.dx008_envelope):
+        parser.error("select --workflow-construction or --dx008-envelope")
     prefix = (
         "workflow-members-one-dx008"
         if options.dx008_envelope
         else "workflow-members-one"
-        if options.workflow_construction
-        else "partition-predecessors-one"
-        if options.predecessor_inputs
-        else "partition-time-two"
-        if options.future_rules
-        else "required-window-inputs-one"
-        if options.window_inputs or options.future_rules
-        else "partition-invocation-three"
     )
     if (ROOT / "tests/fixtures/store" / f"{prefix}-completeness-meter").exists():
         raise FileExistsError("completeness")
