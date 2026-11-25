@@ -2569,7 +2569,18 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
             Err(Error("CONTEXT_NOT_AT_CUT"))
         );
         drop(old);
+        // The native-output parity and quota matrix is a separate query
+        // family. Run it at the same cut before starting the pinned reader's
+        // lifetime, rather than spending that lifetime on unrelated checks.
+        let (impact_cut, original_impact) = {
+            let reader = Snapshot::open(&path, &p).unwrap();
+            let impact = reader.materialization_impact(id, None).unwrap();
+            assert_eq!(impact["consumers"], object!([]));
+            native_output_impact_controls(&reader, &downstream, &impact);
+            (reader.cut, impact)
+        };
         let snapshot = Snapshot::open(&path, &p).unwrap();
+        assert_eq!(snapshot.cut, impact_cut);
         // A warm read must not let the shared asset registration operation
         // substitute another requested record domain.
         let operation =
@@ -2644,8 +2655,7 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
         }
         assert_eq!(snapshot.materialization_dependencies(id).unwrap(), expected);
         let impact = snapshot.materialization_impact(id, None).unwrap();
-        assert_eq!(impact["consumers"], object!([]));
-        native_output_impact_controls(&snapshot, &downstream, &impact);
+        assert_eq!(impact, original_impact);
         let operation =
             read_operation::Operation::begin(&snapshot.connection, &p, Instant::now()).unwrap();
         let initial = read_operation::remaining_work(&snapshot.connection);
