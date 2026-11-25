@@ -513,7 +513,8 @@ fn captured_bindings_length_uses_real_encoder_ranges_and_small_fallbacks() {
         let (len, debit) = bindings_length(&task, limits, Some(range), bytes.len()).unwrap();
         assert_eq!(len, oracle.len());
         assert_eq!(debit, oracle.len().min(CAPTURED_BINDINGS_LENGTH_WORK));
-        for range in [None, Some(2..1), Some(0..bytes.len() + 1)] {
+        let reversed = std::ops::Range { start: 2, end: 1 };
+        for range in [None, Some(reversed), Some(0..bytes.len() + 1)] {
             assert_eq!(captured_bindings_len(range.as_ref(), bytes.len()), None);
             assert_eq!(
                 bindings_length(&task, limits, range.as_ref(), bytes.len()).unwrap(),

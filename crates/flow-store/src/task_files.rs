@@ -499,10 +499,10 @@ mod retained_count_tests {
         let mut counts = BTreeMap::new();
         stages
             .visit_object(&mut |name, stage| {
-                if let Some(count) = stage.member("retained_byte_count")? {
-                    if !count.is_null() {
-                        counts.insert(name.to_owned(), count);
-                    }
+                if let Some(count) = stage.member("retained_byte_count")?
+                    && !count.is_null()
+                {
+                    counts.insert(name.to_owned(), count);
                 }
                 Ok(())
             })

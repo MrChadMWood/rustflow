@@ -122,7 +122,7 @@ pub(super) fn derive_with_history(
         &loaded
     };
     for id in members {
-        let child = expansion_children::read_child(c, p, &id)?.ok_or(Error("CORRUPT_STORE"))?;
+        let child = expansion_children::read_child(c, p, id)?.ok_or(Error("CORRUPT_STORE"))?;
         let identity = &child["child"];
         if identity["seal_id"] != binding.record["record_id"] {
             if payload["format_version"] == 2 {

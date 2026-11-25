@@ -718,7 +718,7 @@ mod controls {
                     profile,
                     &workflow,
                     cut,
-                    &[history.clone()],
+                    std::slice::from_ref(&history),
                     |dependencies| {
                         let inherited_entry = dependencies.completion(id, cut)?.unwrap();
                         let inherited = inherited_entry.data.shared_read_value(&c)?;
@@ -762,7 +762,7 @@ mod controls {
                     profile,
                     &workflow,
                     cut,
-                    &[history.clone()],
+                    std::slice::from_ref(&history),
                     |dependencies| {
                         let inherited = dependencies.family(path, cut)?.unwrap();
                         assert!(std::ptr::eq(

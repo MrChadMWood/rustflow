@@ -94,15 +94,11 @@ fn validate_graph_inner<'a>(
             .min(profile.limit("inline_value_bytes")?),
         ..profile.limits
     };
-    let mut data = |value: &Value| {
-        if composed {
-            crate::value::validate_with_meter(value, data_limits, charge)
-        } else {
-            crate::value::validate(value, data_limits)
-        }
-    };
-    data(&payload["parameters"])?;
-    drop(data);
+    if composed {
+        crate::value::validate_with_meter(&payload["parameters"], data_limits, charge)?;
+    } else {
+        crate::value::validate(&payload["parameters"], data_limits)?;
+    }
     for task in tasks {
         charge(1)?;
         if composed {

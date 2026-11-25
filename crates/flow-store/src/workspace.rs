@@ -982,7 +982,7 @@ fn insert_record_bytes(
     connection
         .execute(
             "INSERT INTO records VALUES(?1,?2,1,?3,?4,?5)",
-            params![id, domain, bytes, identity::blob_digest(&bytes), sequence],
+            params![id, domain, bytes, identity::blob_digest(bytes), sequence],
         )
         .map_err(db_error)?;
     Ok(true)

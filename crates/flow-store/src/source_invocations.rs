@@ -151,7 +151,7 @@ pub(super) fn verify_child_origin_by(
         }
         Ok(Some(expected))
     } else if present {
-        return Err(Error("CORRUPT_STORE"));
+        Err(Error("CORRUPT_STORE"))
     } else {
         Ok(None)
     }

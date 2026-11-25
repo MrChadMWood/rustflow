@@ -449,7 +449,8 @@ fn role_byte_guards_remove_cast_and_mark_metadata_only_columns() {
             .map(|x| &x.0)
             .collect::<Vec<_>>()
     );
-    for column in [2] {
+    {
+        let column = 2;
         assert!(
             new.iter()
                 .any(|x| x.0 == "Column" && x.1 == column && x.3 == 0xc0)

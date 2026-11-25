@@ -562,12 +562,12 @@ impl AllocationReceipt {
         &self,
         p: &OperationalProfile,
     ) -> Result<read_operation::ReadValue, Error> {
-        Ok(read_operation::ReadValue::with_allocation_encoding(
+        read_operation::ReadValue::with_allocation_encoding(
             self.envelope.to_value(p)?,
             self.byte_count,
             std::sync::Arc::clone(&self.encoding),
         )?
-        .with_allocation_slot_encoding(std::sync::Arc::clone(&self.slot_encoding))?)
+        .with_allocation_slot_encoding(std::sync::Arc::clone(&self.slot_encoding))
     }
     pub(super) fn command(&self) -> Result<String, Error> {
         self.envelope.command(&self.child)
@@ -578,12 +578,8 @@ impl AllocationReceipt {
         p: &OperationalProfile,
     ) -> Result<read_operation::ReadValue, Error> {
         let value = self.envelope.into_value(p)?;
-        Ok(read_operation::ReadValue::with_allocation_encoding(
-            value,
-            self.byte_count,
-            self.encoding,
-        )?
-        .with_allocation_slot_encoding(self.slot_encoding)?)
+        read_operation::ReadValue::with_allocation_encoding(value, self.byte_count, self.encoding)?
+            .with_allocation_slot_encoding(self.slot_encoding)
     }
 }
 
@@ -869,8 +865,8 @@ fn member_commands_with_owner(
     workflow: &str,
     initial: Option<&WorkflowInitialView>,
 ) -> Result<Vec<String>, Error> {
-    if let Some(initial) = initial {
-        if let Some(commands) = expansion_publication::CohortContext::with_membership_commands(
+    if let Some(initial) = initial
+        && let Some(commands) = expansion_publication::CohortContext::with_membership_commands(
             c,
             p,
             initial,
@@ -883,9 +879,9 @@ fn member_commands_with_owner(
                 }
                 Ok(commands)
             },
-        )? {
-            return Ok(commands);
-        }
+        )?
+    {
+        return Ok(commands);
     }
     let count = member_count(c, p, workflow)?;
     if count == 0 {
@@ -1711,12 +1707,11 @@ pub(super) fn with_fresh_task_for_command<'a, T>(
     supplied: Option<&WorkflowInitialView>,
     consume: impl FnOnce(std::borrow::Cow<'a, Value>, &OperationalProfile) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    if let Some(initial) = supplied {
-        if initial.generation_readiness(c, p)?.is_none()
-            || initial["command"]["command_id"] != command["arguments"]["workflow_id"]
-        {
-            return Err(Error("CORRUPT_STORE"));
-        }
+    if let Some(initial) = supplied
+        && (initial.generation_readiness(c, p)?.is_none()
+            || initial["command"]["command_id"] != command["arguments"]["workflow_id"])
+    {
+        return Err(Error("CORRUPT_STORE"));
     }
     let path = command["arguments"]["task_path"]
         .as_str()
@@ -1745,7 +1740,7 @@ pub(super) fn with_fresh_task_for_command<'a, T>(
                             .ok_or(Error("WORKFLOW_NOT_FOUND"))?;
                         &loaded
                     };
-                    expansion_publication::enter_initial_dependency(c, p, &initial)
+                    expansion_publication::enter_initial_dependency(c, p, initial)
                 })
                 .transpose()?;
             let owner = read_operation::cohort_context(c)?
@@ -1807,7 +1802,7 @@ pub(super) fn with_fresh_task_for_command<'a, T>(
             command["command_id"]
                 .as_str()
                 .ok_or(Error("INVALID_COMMAND_INTENT"))?,
-            &initial,
+            initial,
         )?
         .ok_or(Error("CORRUPT_STORE"))?;
         let child = &body["child"];
@@ -1846,7 +1841,7 @@ pub(super) fn with_fresh_task_for_command<'a, T>(
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?,
             ordinal,
-            native.then_some(&initial),
+            native.then_some(initial),
         )?;
         let _scope = verified.enter_context(c, p, root)?;
         let (bound_seal, binding_sequence) =

@@ -245,7 +245,7 @@ pub fn reduce_owned(
     }
     for (context, payload, ordered) in updates {
         b.work(1)?;
-        let key = String::from_utf8(identity::canonical(&context, b.limits)?)
+        let key = String::from_utf8(identity::canonical(context, b.limits)?)
             .map_err(|_| Error("INVALID_OBSERVATION_PROJECTION"))?;
         let candidate = json!({"qualifier":evidence.qualifier,"order":evidence.order,
             "payload":payload,"physical":evidence.physical,"logical":evidence.logical,
@@ -299,31 +299,31 @@ pub fn reduce_owned(
             *alternatives = expanded;
             sort_values(alternatives, b)?;
         }
-        if !evidence.logical_conflict && !evidence.logical.is_null() {
-            if let Some(target) = &evidence.exact_republication {
-                if let Some(group) = alternatives.iter_mut().find(|a| {
-                    a["logical_conflict"] == false
-                        && a["logical"] == evidence.logical
-                        && a["qualifier"] == candidate["qualifier"]
-                        && a["order"] == candidate["order"]
-                        && a["payload"] == candidate["payload"]
-                        && a["payload_digest"] == candidate["payload_digest"]
-                        && a["physical_witnesses"]
-                            .as_array()
-                            .is_some_and(|ws| ws.contains(target))
-                }) {
-                    let witnesses = group["physical_witnesses"]
-                        .as_array_mut()
-                        .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?;
-                    if !witnesses.contains(&evidence.physical) {
-                        witnesses.push(evidence.physical.clone());
-                        sort_values(witnesses, b)?;
-                    }
-                    group["physical"] = witnesses[0].clone();
-                    sort_values(alternatives, b)?;
-                    continue;
-                }
+        if !evidence.logical_conflict
+            && !evidence.logical.is_null()
+            && let Some(target) = &evidence.exact_republication
+            && let Some(group) = alternatives.iter_mut().find(|a| {
+                a["logical_conflict"] == false
+                    && a["logical"] == evidence.logical
+                    && a["qualifier"] == candidate["qualifier"]
+                    && a["order"] == candidate["order"]
+                    && a["payload"] == candidate["payload"]
+                    && a["payload_digest"] == candidate["payload_digest"]
+                    && a["physical_witnesses"]
+                        .as_array()
+                        .is_some_and(|ws| ws.contains(target))
+            })
+        {
+            let witnesses = group["physical_witnesses"]
+                .as_array_mut()
+                .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?;
+            if !witnesses.contains(&evidence.physical) {
+                witnesses.push(evidence.physical.clone());
+                sort_values(witnesses, b)?;
             }
+            group["physical"] = witnesses[0].clone();
+            sort_values(alternatives, b)?;
+            continue;
         }
         // Physical replay is once, including membership inside a logical group.
         if alternatives.iter().any(|a| {

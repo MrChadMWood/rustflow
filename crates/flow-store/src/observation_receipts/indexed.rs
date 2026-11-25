@@ -670,12 +670,11 @@ pub(super) fn validate_native(
             }
             let s = source(c, p, model::text(&d["source_intent"])?, birth, b)?;
             let previous_source = prior(c, p, &d["previous_source_turn"], birth, b)?;
-            if let Some(v) = &previous_source {
-                if data(v)["source_intent"] != d["source_intent"]
-                    || data(v)["catalog_intent"] != d["catalog_intent"]
-                {
-                    return Err(Error("CORRUPT_STORE"));
-                }
+            if let Some(v) = &previous_source
+                && (data(v)["source_intent"] != d["source_intent"]
+                    || data(v)["catalog_intent"] != d["catalog_intent"])
+            {
+                return Err(Error("CORRUPT_STORE"));
             }
             let progress = previous_source
                 .as_ref()
@@ -1585,12 +1584,11 @@ impl Store<'_> {
         require_indexed(&self.connection, self.profile)?;
         let discovery_id = derived_intent("indexed-discovery", intent, b.limits)?;
         let pending = read(&self.connection, self.profile, &discovery_id, b)?;
-        if let Some(prefix) = &pending {
-            if prefix["record"]["payload"]["kind"] != "IDISCOVERY"
-                || data(prefix)["turn_request"]["catalog_intent"] != catalog
-            {
-                return Err(Error("INTENT_COLLISION"));
-            }
+        if let Some(prefix) = &pending
+            && (prefix["record"]["payload"]["kind"] != "IDISCOVERY"
+                || data(prefix)["turn_request"]["catalog_intent"] != catalog)
+        {
+            return Err(Error("INTENT_COLLISION"));
         }
         if let Some(old) = read(&self.connection, self.profile, intent, b)? {
             if old["record"]["payload"]["kind"] != "ITURN"
@@ -1789,7 +1787,7 @@ impl Store<'_> {
             Some(self.indexed_context(intent, catalog, b)?)
         };
         let current = refreshed.as_ref().unwrap_or(context);
-        if turn_request(&current) != turn_request(context) {
+        if turn_request(current) != turn_request(context) {
             return Err(Error("INTENT_COLLISION"));
         }
         let discovery = if let Some(submitted) = discovery {
@@ -1817,7 +1815,7 @@ impl Store<'_> {
         if status == "APPLIED" {
             let selected = selection.ok_or(Error("INVALID_OBSERVATION"))?;
             let disc = discovery.ok_or(Error("INVALID_OBSERVATION"))?;
-            if self.indexed_selection(&current, disc)? != *selected {
+            if self.indexed_selection(current, disc)? != *selected {
                 return Err(Error("INVALID_OBSERVATION_CURSOR"));
             }
             index = model::count(&selected["index"])? as usize;

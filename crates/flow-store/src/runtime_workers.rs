@@ -891,7 +891,7 @@ impl TaskExecutionPermit<'_, '_> {
                 &self.store.connection,
                 profile,
                 &self.admitted["command"],
-                &definition,
+                definition,
                 task,
                 cut,
                 Some(&self.admitted["binding"]),

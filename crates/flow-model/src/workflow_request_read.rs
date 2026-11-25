@@ -113,10 +113,10 @@ fn footprint(command: FieldRead<'_>) -> Result<(), Error> {
     if let Some(scope) = args[3] {
         scope_footprint(scope)?;
     }
-    if let Some(reuse) = args[4] {
-        if !reuse.is_boolean() {
-            return Err(INVALID);
-        }
+    if let Some(reuse) = args[4]
+        && !reuse.is_boolean()
+    {
+        return Err(INVALID);
     }
     if let Some(targets) = args[5] {
         targets.visit_array(&mut |_, target| {

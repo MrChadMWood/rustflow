@@ -769,22 +769,22 @@ fn observer_retained_publication(path: &Path, p: &OperationalProfile, case: &Val
     let operation_id = case["operation_id"].as_str().unwrap();
     let evidence = object!({"local_control":"terminal independent observation"});
     Store::reconcile_external_effect_at(
-        &path,
-        &p,
+        path,
+        p,
         command,
         operation_id,
         flow_model::effects::EffectCertainty::Applied,
         &evidence,
     )
     .unwrap();
-    let before = Snapshot::open(&path, &p)
+    let before = Snapshot::open(path, p)
         .unwrap()
         .deletion_preview(case["managed_input"].as_str().unwrap())
         .unwrap();
     assert!(before.protected_by.contains(&"ACTIVE_ADMISSION".to_owned()));
     let published =
-        Store::recover_retained_task_completion(&path, &p, &case["command"], "scalar").unwrap();
-    let completion = Snapshot::open(&path, &p)
+        Store::recover_retained_task_completion(path, p, &case["command"], "scalar").unwrap();
+    let completion = Snapshot::open(path, p)
         .unwrap()
         .task_completion(command)
         .unwrap()
@@ -792,15 +792,15 @@ fn observer_retained_publication(path: &Path, p: &OperationalProfile, case: &Val
     assert_eq!(published, completion);
     for _ in 0..2 {
         Store::reconcile_external_effect_at(
-            &path,
-            &p,
+            path,
+            p,
             command,
             operation_id,
             flow_model::effects::EffectCertainty::Applied,
             &evidence,
         )
         .unwrap();
-        let snapshot = Snapshot::open(&path, &p).unwrap();
+        let snapshot = Snapshot::open(path, p).unwrap();
         assert_eq!(
             snapshot.task_completion(command).unwrap().unwrap(),
             completion

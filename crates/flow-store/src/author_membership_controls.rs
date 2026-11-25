@@ -127,10 +127,10 @@ fn cohort_memo_bypass_keeps_complete_audit_and_inherited_work() {
                     contextual_membership(&c, &p, &member.command()?)?.unwrap(),
                 ))
             };
-            read_operation::memo_prepared(&c, &key, &load)
+            read_operation::memo_prepared(&c, &key, load)
                 .unwrap()
                 .unwrap();
-            let warm = read_operation::memo_prepared(&c, &key, &load)
+            let warm = read_operation::memo_prepared(&c, &key, load)
                 .unwrap()
                 .unwrap();
             assert_eq!(
@@ -265,7 +265,7 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
         );
     }
     let before = std::sync::Arc::strong_count(&owner);
-    let error = (|| -> Result<(), Error> {
+    let error: Result<(), Error> = {
         let first = membership[0].clone();
         let second = first.clone();
         assert_eq!(std::sync::Arc::strong_count(&owner), before + 2);
@@ -274,7 +274,7 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
             second.allocation_encoding().unwrap()
         ));
         Err(Error("CONTROLLED_MEMBER_DROP"))
-    })();
+    };
     assert_eq!(error, Err(Error("CONTROLLED_MEMBER_DROP")));
     assert_eq!(std::sync::Arc::strong_count(&owner), before);
     drop(owner);
@@ -283,8 +283,8 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
         let mut ids = Vec::new();
         for member in members {
             let id = member["child"]["command_id"].as_str().unwrap();
-            let checked = contextual_allocation(&c, &p, &id)?.unwrap();
-            assert_eq!(contextual_membership(&c, &p, &id)?.unwrap(), checked);
+            let checked = contextual_allocation(&c, &p, id)?.unwrap();
+            assert_eq!(contextual_membership(&c, &p, id)?.unwrap(), checked);
             ids.push(id.to_owned());
         }
         Ok(ids)

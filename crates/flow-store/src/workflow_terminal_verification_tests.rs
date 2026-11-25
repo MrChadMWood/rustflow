@@ -132,10 +132,10 @@ fn logical_read_keeps_original_shape_charge_trace_and_rust_key_order() {
         for key in [None, Some("construction"), Some("missing")] {
             let member = key.map(|key| (key, &replacement));
             let mut composed = candidate.clone();
-            if let (Some((name, value)), Some(map)) = (member, composed.as_object_mut()) {
-                if let Some(slot) = map.get_mut(name) {
-                    *slot = value.clone();
-                }
+            if let (Some((name, value)), Some(map)) = (member, composed.as_object_mut())
+                && let Some(slot) = map.get_mut(name)
+            {
+                *slot = value.clone();
             }
             let logical_bytes = canonical(&composed, &p).unwrap().len();
             for limits in [

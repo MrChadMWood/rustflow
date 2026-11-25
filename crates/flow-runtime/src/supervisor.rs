@@ -901,15 +901,14 @@ impl GatedChild {
                         return Err(Error("RESOURCE_LIMIT"));
                     }
                     // Fixed reservation precedes retention, including terminal tail.
-                    if self.logs.capacity() < self.log_cap {
-                        if self
+                    if self.logs.capacity() < self.log_cap
+                        && self
                             .logs
                             .try_reserve_exact(self.log_cap - self.logs.len())
                             .is_err()
-                        {
-                            buffer.fill(0);
-                            return Err(Error("RESOURCE_LIMIT"));
-                        }
+                    {
+                        buffer.fill(0);
+                        return Err(Error("RESOURCE_LIMIT"));
                     }
                     let result =
                         redactor.push(&buffer[..count], &mut self.logs, redaction_deadline);

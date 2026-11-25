@@ -2303,23 +2303,19 @@ fn audit_seal_namespace(
                 })
                 .and_then(|n| n.checked_add(4 * std::mem::size_of::<usize>()))
                 .is_some_and(|n| p.limit("parser_memory_bytes").is_ok_and(|limit| n <= limit));
-            if fits {
-                if let (Some(owner), Some(contract), Some(payload_bytes)) =
+            if fits
+                && let (Some(owner), Some(contract), Some(payload_bytes)) =
                     (foreign_initial.as_mut(), parsed_contract, payload_bytes)
-                {
-                    if owner["command"]["command_id"]
-                        == record["payload"]["workflow"]["workflow_id"]
-                    {
-                        *owner = owner.clone().with_static_seal(std::sync::Arc::new(
-                            NativeSealContent {
-                                record,
-                                birth,
-                                contract,
-                                payload_bytes,
-                            },
-                        ));
-                    }
-                }
+                && owner["command"]["command_id"] == record["payload"]["workflow"]["workflow_id"]
+            {
+                *owner = owner
+                    .clone()
+                    .with_static_seal(std::sync::Arc::new(NativeSealContent {
+                        record,
+                        birth,
+                        contract,
+                        payload_bytes,
+                    }));
             }
             // Retain only the already allocated ID, not foreign record/initial trees.
             // Admit requested vector growth including simultaneous old/new backing

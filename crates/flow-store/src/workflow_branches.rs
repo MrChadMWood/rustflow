@@ -334,10 +334,10 @@ pub(super) fn decisions(
                 return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
             }
             let path = task["path"].as_str().ok_or(Error("CORRUPT_STORE"))?;
-            if initial["task_commands"].get(path).is_some() {
-                if let Some(body) = read_decision(c, p, initial, path)? {
-                    result.insert(path.to_owned(), body);
-                }
+            if initial["task_commands"].get(path).is_some()
+                && let Some(body) = read_decision(c, p, initial, path)?
+            {
+                result.insert(path.to_owned(), body);
             }
         }
     }
@@ -353,15 +353,13 @@ pub(super) fn decisions(
             command.as_str().ok_or(Error("CORRUPT_STORE"))?,
             SKIP,
             SKIPPED,
-        )? {
-            if !result.values().any(|d| {
-                d["intent_id"] == skip["decision_id"]
-                    && d["skipped"]
-                        .as_array()
-                        .is_some_and(|paths| paths.iter().any(|v| v == path))
-            }) {
-                return Err(Error("CORRUPT_STORE"));
-            }
+        )? && !result.values().any(|d| {
+            d["intent_id"] == skip["decision_id"]
+                && d["skipped"]
+                    .as_array()
+                    .is_some_and(|paths| paths.iter().any(|v| v == path))
+        }) {
+            return Err(Error("CORRUPT_STORE"));
         }
     }
     Ok(result)

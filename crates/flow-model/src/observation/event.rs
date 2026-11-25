@@ -17,10 +17,10 @@ impl Node {
         }
     }
     fn text(&self) -> Result<&str, Error> {
-        if let Self::Text(v) = self {
-            if !v.is_empty() {
-                return Ok(v);
-            }
+        if let Self::Text(v) = self
+            && !v.is_empty()
+        {
+            return Ok(v);
         }
         Err(Error("INVALID_OBSERVATION_EVENT"))
     }

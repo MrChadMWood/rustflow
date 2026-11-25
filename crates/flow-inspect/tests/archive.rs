@@ -44,7 +44,7 @@ fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
     bytes.extend_from_slice(&member);
     bytes.extend_from_slice(b"LFEND1\r\n");
     let hash = identity::blob_digest(&bytes);
-    for pair in hash[7..].as_bytes().chunks_exact(2) {
+    for pair in hash.as_bytes()[7..].as_chunks::<2>().0 {
         bytes.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
     }
     bytes

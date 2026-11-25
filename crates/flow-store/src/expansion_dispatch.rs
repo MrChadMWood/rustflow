@@ -90,7 +90,7 @@ impl Store<'_> {
                 .as_ref()
                 .ok_or(Error("CORRUPT_STORE"))?
                 .iter()
-                .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+                .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(receipt)))
                 .collect()
         };
         workflows::require_task_ready(

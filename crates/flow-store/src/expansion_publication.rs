@@ -223,7 +223,7 @@ fn require_native_seal(
         })
         .and_then(|cohort| cohort["seal_intent"].as_str())
         .ok_or(Error("DECLARED_EXPANSION_BATCH_MISMATCH"))?;
-    cohorts::Namespace::for_contract(c, p, initial, &contract, intent)?;
+    cohorts::Namespace::for_contract(c, p, initial, contract, intent)?;
     Ok(Some(initial.clone()))
 }
 
@@ -276,10 +276,10 @@ pub(super) fn verified_child_with_initial(
     ordinal: u64,
     initial: Option<&WorkflowInitialView>,
 ) -> Result<VerifiedExpansionChild, Error> {
-    if let Some(initial) = initial {
-        if initial.generation_readiness(c, p)?.is_none() {
-            return Err(Error("CORRUPT_STORE"));
-        }
+    if let Some(initial) = initial
+        && initial.generation_readiness(c, p)?.is_none()
+    {
+        return Err(Error("CORRUPT_STORE"));
     }
     read_operation::bind_root(c, p, root)?;
     let mut selected = None;
@@ -818,19 +818,19 @@ fn seal_record_parts(
     if length < 0 || length as u64 > p.limits.bytes as u64 || digest_length != 71 || birth <= 0 {
         return Err(Error("CORRUPT_STORE"));
     }
-    if let Some(initial) = initial {
-        if let Some(content) = initial.static_seal_content(c, p, id)? {
-            if content.birth != birth {
-                return Err(Error("CORRUPT_STORE"));
-            }
-            return Ok((
-                content.record.clone(),
-                birth,
-                None,
-                Some(std::sync::Arc::clone(&content.contract)),
-                content.payload_bytes,
-            ));
+    if let Some(initial) = initial
+        && let Some(content) = initial.static_seal_content(c, p, id)?
+    {
+        if content.birth != birth {
+            return Err(Error("CORRUPT_STORE"));
         }
+        return Ok((
+            content.record.clone(),
+            birth,
+            None,
+            Some(std::sync::Arc::clone(&content.contract)),
+            content.payload_bytes,
+        ));
     }
     let mut admitted_initial = None;
     let mut contract = None;
@@ -2324,17 +2324,16 @@ impl SealReader<'_> {
                 && payload["templates"]
                     .as_array()
                     .is_some_and(|templates| templates.len() == 1)
+                && let Some(digest) = computed_digest.as_deref()
             {
-                if let Some(digest) = computed_digest.as_deref() {
-                    *captured_digest = cohorts::PendingDigest::computed(
-                        definition,
-                        p,
-                        template,
-                        verified.prepared(),
-                        count,
-                        digest,
-                    );
-                }
+                *captured_digest = cohorts::PendingDigest::computed(
+                    definition,
+                    p,
+                    template,
+                    verified.prepared(),
+                    count,
+                    digest,
+                );
             }
             templates.push((admitted_template.into_template(), count));
         }

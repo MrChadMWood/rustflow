@@ -162,10 +162,10 @@ fn schema_check(schema: FieldRead<'_>, budget: &mut Budget, depth: usize) -> Res
             return Err(Error("INVALID_CONFIG_SCHEMA"));
         }
     }
-    if let Some(annotation) = dialect {
-        if !annotation.equals_value(&json!("https://json-schema.org/draft/2020-12/schema"))? {
-            return Err(Error("UNSUPPORTED_CONFIG_SCHEMA"));
-        }
+    if let Some(annotation) = dialect
+        && !annotation.equals_value(&json!("https://json-schema.org/draft/2020-12/schema"))?
+    {
+        return Err(Error("UNSUPPORTED_CONFIG_SCHEMA"));
     }
     let kinds = types_field(kind)?;
     if kinds.iter().any(|s| s.as_ref() == "object") {

@@ -127,12 +127,12 @@ pub(super) fn retain(
             &json!({"command_id":admitted.receipt()["command_id"],"launch_id":admitted.receipt()["launch_intent_id"]}),
         )?;
     }
-    if input["arm_after_pause"] == true {
-        if let Err(error) = store.arm_external_effect(&admitted) {
-            return Ok(
-                json!({"gate":"native_effect_arm","error":error.0,"admission":admitted.receipt()}),
-            );
-        }
+    if input["arm_after_pause"] == true
+        && let Err(error) = store.arm_external_effect(&admitted)
+    {
+        return Ok(
+            json!({"gate":"native_effect_arm","error":error.0,"admission":admitted.receipt()}),
+        );
     }
     let permit = match store.permit_launch(&launch) {
         Ok(permit) => permit,

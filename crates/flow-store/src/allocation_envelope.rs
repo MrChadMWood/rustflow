@@ -485,10 +485,10 @@ impl Envelope {
         // Optional ownership fields retain their old read_fact comparisons;
         // required-field enforcement still occurs at the caller's old gate.
         for (index, expected) in [(1, incarnation), (2, generation.to_string())] {
-            if let Some(range) = &envelope.fields[index] {
-                if !envelope.string_matches(range, &expected)? {
-                    return Err(Error("CORRUPT_STORE"));
-                }
+            if let Some(range) = &envelope.fields[index]
+                && !envelope.string_matches(range, &expected)?
+            {
+                return Err(Error("CORRUPT_STORE"));
             }
         }
         Ok(envelope)

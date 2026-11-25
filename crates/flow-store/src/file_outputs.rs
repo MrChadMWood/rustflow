@@ -141,15 +141,15 @@ fn check_fact_metadata(
     generation: i64,
     incarnation: String,
 ) -> Result<(), Error> {
-    if let Some(owner) = value.member("owner_generation")? {
-        if !owner.equals_value(&Value::String(generation.to_string()))? {
-            return Err(Error("CORRUPT_STORE"));
-        }
+    if let Some(owner) = value.member("owner_generation")?
+        && !owner.equals_value(&Value::String(generation.to_string()))?
+    {
+        return Err(Error("CORRUPT_STORE"));
     }
-    if let Some(actual) = value.member("incarnation")? {
-        if !actual.equals_value(&Value::String(incarnation))? {
-            return Err(Error("CORRUPT_STORE"));
-        }
+    if let Some(actual) = value.member("incarnation")?
+        && !actual.equals_value(&Value::String(incarnation))?
+    {
+        return Err(Error("CORRUPT_STORE"));
     }
     Ok(())
 }

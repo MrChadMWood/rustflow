@@ -1879,10 +1879,9 @@ impl Store<'_> {
             self.profile,
             &digest,
             publication::cut(&self.connection)?,
-        )? {
-            if state.availability != retention_state::BlobAvailability::AvailableVerified {
-                return Err(Error("ARTIFACT_UNAVAILABLE"));
-            }
+        )? && state.availability != retention_state::BlobAvailability::AvailableVerified
+        {
+            return Err(Error("ARTIFACT_UNAVAILABLE"));
         }
         let name = artifacts::object_name(&digest)?;
         let pending = format!("observation-{}.pending", &digest[7..]);

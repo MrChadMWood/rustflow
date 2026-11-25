@@ -255,8 +255,8 @@ fn saved_plan_independent_witnesses_and_sole_historical_root() {
             q.raw_execute().unwrap();
         }
         drop(c);
-        let before = image(&path);
-        let snapshot = Snapshot::open(&path, &p).unwrap();
+        let before = image(path);
+        let snapshot = Snapshot::open(path, &p).unwrap();
         assert_eq!(
             snapshot.saved_workflow_plan(workflow),
             Err(Error("CORRUPT_STORE")),
@@ -276,11 +276,11 @@ fn saved_plan_independent_witnesses_and_sole_historical_root() {
         );
         drop(snapshot);
         assert_eq!(
-            BlobDeletion::confirm(&path, &p, &unprotected, &unprotected.confirmation).err(),
+            BlobDeletion::confirm(path, &p, &unprotected, &unprotected.confirmation).err(),
             Some(Error("CORRUPT_STORE")),
             "{name}: no deletion permit"
         );
-        assert_eq!(image(&path), before, "{name}: table equality");
+        assert_eq!(image(path), before, "{name}: table equality");
         assert_eq!(
             std::fs::read(path.join(format!("blob-{}", &digest[7..]))).unwrap(),
             b"accepted-root-payload"

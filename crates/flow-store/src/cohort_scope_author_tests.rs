@@ -2201,7 +2201,7 @@ fn pure_digest_rows_identity_binds_values_order_count_and_not_page_copies() {
     let first = object!({"key":"one","inputs":{"chunk":{"tag":"text","value":"one"}}});
     let changed = object!({"key":"one","inputs":{"chunk":{"tag":"text","value":"two"}}});
     let second = object!({"key":"two","inputs":{"chunk":{"tag":"text","value":"two"}}});
-    let a = prepare(&[first.clone()]);
+    let a = prepare(std::slice::from_ref(&first));
     let b = prepare(&[changed]);
     assert_eq!(a.summary().key_set_digest, b.summary().key_set_digest);
     assert_eq!(a.summary().order_digest, b.summary().order_digest);

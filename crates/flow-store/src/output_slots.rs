@@ -1964,7 +1964,7 @@ mod completion_leaf_read_tests {
             } else {
                 Error("CORRUPT_STORE")
             };
-            assert_eq!(baseline.0, Err(expected_error.clone()), "{mode}");
+            assert_eq!(baseline.0, Err(expected_error), "{mode}");
             if mode.starts_with("prefix-")
                 || ["native-definition", "native-outputs"].contains(&mode)
             {
@@ -1993,7 +1993,7 @@ mod completion_leaf_read_tests {
                 println!(
                     "BOOTSTRAP_PRIORITY allocation_only={allocation_only} mode={mode} allowance={allowance} old={old:?} new={new:?}"
                 );
-                if old.0 != new.0 && (!allocation_only || old.0 == Err(expected_error.clone())) {
+                if old.0 != new.0 && (!allocation_only || old.0 == Err(expected_error)) {
                     displaced.push((mode, allowance, old.0, new.0));
                 }
                 assert_eq!(
@@ -2001,7 +2001,7 @@ mod completion_leaf_read_tests {
                     Err(if allowance < high {
                         Error("RESOURCE_LIMIT")
                     } else {
-                        expected_error.clone()
+                        expected_error
                     }),
                     "{mode}: original threshold must be exact"
                 );

@@ -143,31 +143,31 @@ pub(super) fn derive_with_readiness_and_identity<'a>(
         }
         _ => None,
     };
-    if let Some(static_plan) = prepared {
-        if let Some(cohorts) = static_plan.static_role_cohorts() {
-            // O(1) direct-view entry/guard inspection, including empty cohorts.
-            // A guard miss instead keeps plan_with_meter's original entry debit.
-            charge(1)?;
-            if static_plan.matches_static_inputs(
-                &owner,
-                &profile_owner,
-                inputs.definition,
-                selected,
+    if let Some(static_plan) = prepared
+        && let Some(cohorts) = static_plan.static_role_cohorts()
+    {
+        // O(1) direct-view entry/guard inspection, including empty cohorts.
+        // A guard miss instead keeps plan_with_meter's original entry debit.
+        charge(1)?;
+        if static_plan.matches_static_inputs(
+            &owner,
+            &profile_owner,
+            inputs.definition,
+            selected,
+            charge,
+        )? {
+            let roles = derive_for_static_roles(
+                p,
+                inputs,
+                cohorts,
+                |path, charge| static_plan.static_role_producer_with_meter(path, charge),
                 charge,
-            )? {
-                let roles = derive_for_static_roles(
-                    p,
-                    inputs,
-                    cohorts,
-                    |path, charge| static_plan.static_role_producer_with_meter(path, charge),
-                    charge,
-                )?;
-                return Ok((roles, Arc::clone(static_plan)));
-            }
-            // A mismatched selection is not a prepared plan for these inputs.
-            // Full admission, rather than broadening the caller's selection.
-            prepared = None;
+            )?;
+            return Ok((roles, Arc::clone(static_plan)));
         }
+        // A mismatched selection is not a prepared plan for these inputs.
+        // Full admission, rather than broadening the caller's selection.
+        prepared = None;
     }
     let borrowed = prepared
         .map(|prepared| prepared.plan_with_meter(charge))

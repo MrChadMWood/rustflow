@@ -269,7 +269,7 @@ fn captured_copy_cleanup(path: &Path, p: &OperationalProfile, workflow: &str) {
     for source in &sources {
         let bytes = std::fs::read(source).unwrap();
         let source_digest = identity::blob_digest(&bytes);
-        let snapshot = Snapshot::open(&path, &p).unwrap();
+        let snapshot = Snapshot::open(path, p).unwrap();
         assert!(
             snapshot
                 .deletion_preview(source.file_name().unwrap().to_str().unwrap())
@@ -280,7 +280,7 @@ fn captured_copy_cleanup(path: &Path, p: &OperationalProfile, workflow: &str) {
             Err(Error("ARTIFACT_UNREGISTERED"))
         );
         drop(snapshot);
-        let installed = install(&path, &p, &bytes);
+        let installed = install(path, p, &bytes);
         assert_eq!(installed, source_digest);
         let blob = path.join(artifacts::object_name(&installed).unwrap());
         use std::os::unix::fs::MetadataExt;
@@ -288,17 +288,17 @@ fn captured_copy_cleanup(path: &Path, p: &OperationalProfile, workflow: &str) {
             std::fs::metadata(source).unwrap().ino(),
             std::fs::metadata(&blob).unwrap().ino()
         );
-        let plan = preview(&path, &p, &installed);
+        let plan = preview(path, p, &installed);
         assert!(plan.protected_by.is_empty());
-        let work = BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).unwrap();
+        let work = BlobDeletion::confirm(path, p, &plan, &plan.confirmation).unwrap();
         work.unlink().unwrap();
         work.finish().unwrap();
         assert_eq!(std::fs::read(source).unwrap(), bytes);
         assert!(!blob.exists());
     }
-    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let snapshot = Snapshot::open(path, p).unwrap();
     let operation = snapshot.read_operation().unwrap();
-    let history = workflows::initial(&snapshot.connection, &p, workflow);
+    let history = workflows::initial(&snapshot.connection, p, workflow);
     operation
         .finish(&snapshot.connection, history)
         .unwrap()

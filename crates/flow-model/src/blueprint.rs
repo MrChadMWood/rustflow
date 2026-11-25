@@ -280,7 +280,9 @@ pub fn registry(source: &str, limits: Limits) -> Result<(Vec<Manifest>, Value), 
     }
     let bytes: Vec<u8> = hex
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let text = std::str::from_utf8(pair).map_err(|_| INVALID)?;
             u8::from_str_radix(text, 16).map_err(|_| INVALID)
@@ -514,10 +516,9 @@ pub fn validate_definition(payload: &Value, limits: Limits) -> Result<Option<Pro
                 task_path,
                 output_name,
             } = input
+                && !output_exists(task_path, output_name)
             {
-                if !output_exists(task_path, output_name) {
-                    return Err(INVALID);
-                }
+                return Err(INVALID);
             }
         }
         for output in instance.exports.values() {

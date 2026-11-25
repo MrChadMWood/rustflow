@@ -981,10 +981,10 @@ fn tables(connection: &Connection) -> Tables {
 
 pub(super) fn before_receipt(connection: &Connection) {
     CONTROL.with_borrow_mut(|control| {
-        if let Some(control) = control.as_mut() {
-            if control.phase == "rollback" {
-                control.before = Some(tables(connection));
-            }
+        if let Some(control) = control.as_mut()
+            && control.phase == "rollback"
+        {
+            control.before = Some(tables(connection));
         }
     });
 }

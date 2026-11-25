@@ -121,7 +121,7 @@ fn digest_bytes(digest: &str) -> Result<[u8; 32], Error> {
         return Err(Error("INVALID_ARCHIVE"));
     }
     let mut result = [0; 32];
-    for (slot, pair) in result.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+    for (slot, pair) in result.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
         let hex = std::str::from_utf8(pair).map_err(|_| Error("INVALID_ARCHIVE"))?;
         *slot = u8::from_str_radix(hex, 16).map_err(|_| Error("INVALID_ARCHIVE"))?;
     }
@@ -655,16 +655,15 @@ fn validate_view(
         match value {
             Value::String(text) => {
                 spend(left, deadline, text.len())?;
-                if let Some((domain, tail)) = text.split_once(':') {
-                    if identity::CONTENT_DOMAINS.contains(&domain)
-                        && domain != "message"
-                        && (tail.starts_with("sha256:")
-                            || (matches!(domain, "run" | "attempt" | "segment" | "acceptance")
-                                && tail.starts_with("r128:")))
-                        && !records.contains_key(text)
-                    {
-                        return Err(Error("ARCHIVE_REFERENCE_UNAVAILABLE"));
-                    }
+                if let Some((domain, tail)) = text.split_once(':')
+                    && identity::CONTENT_DOMAINS.contains(&domain)
+                    && domain != "message"
+                    && (tail.starts_with("sha256:")
+                        || (matches!(domain, "run" | "attempt" | "segment" | "acceptance")
+                            && tail.starts_with("r128:")))
+                    && !records.contains_key(text)
+                {
+                    return Err(Error("ARCHIVE_REFERENCE_UNAVAILABLE"));
                 }
             }
             Value::Array(values) => {

@@ -249,7 +249,9 @@ fn month_closing_boundary_does_not_assume_the_last_interval_offset() {
         .as_str()
         .unwrap()
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect();
     let calendar = PinnedCalendar::from_tzif_with_future_rules(

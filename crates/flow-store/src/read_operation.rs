@@ -2435,7 +2435,7 @@ fn memo_prepared_inner(
                 .bytes
                 .map(Ok)
                 .unwrap_or_else(|| cache_size(&state, value));
-            measured = Some(size.clone());
+            measured = Some(size);
             if let Ok(bytes) = size {
                 value.data.bytes = Some(bytes);
                 let retained_bytes = bytes
@@ -2483,31 +2483,29 @@ fn memo_prepared_inner(
         }
     }
     state.check()?;
-    if !observation {
-        if let Some(value) = &mut result {
-            // Pending/contextual results are not memo candidates but can remain
-            // live during a later observation phase. Measure their actual bounded
-            // borrowed tree with the existing work-metered walker; charging an
-            // independent full document ceiling for each result categorically
-            // excluded ordinary keyed-history retention even with ample capacity.
-            let size = measured.unwrap_or_else(|| {
-                value
-                    .data
-                    .bytes
-                    .map(Ok)
-                    .unwrap_or_else(|| cache_size(&state, value))
-            });
-            match size {
-                Ok(bytes) => native_owned_memory(connection, value.owned_memory_bound(bytes)?)?,
-                Err(_) => {
-                    // Optional cache/response bounds are not native proof bounds.
-                    // Preserve the original native result, but an unmeasured live
-                    // value cannot authorize a later observation memory pool.
-                    state.allowance.note_unmeasured_native_output();
-                }
+    if !observation && let Some(value) = &mut result {
+        // Pending/contextual results are not memo candidates but can remain
+        // live during a later observation phase. Measure their actual bounded
+        // borrowed tree with the existing work-metered walker; charging an
+        // independent full document ceiling for each result categorically
+        // excluded ordinary keyed-history retention even with ample capacity.
+        let size = measured.unwrap_or_else(|| {
+            value
+                .data
+                .bytes
+                .map(Ok)
+                .unwrap_or_else(|| cache_size(&state, value))
+        });
+        match size {
+            Ok(bytes) => native_owned_memory(connection, value.owned_memory_bound(bytes)?)?,
+            Err(_) => {
+                // Optional cache/response bounds are not native proof bounds.
+                // Preserve the original native result, but an unmeasured live
+                // value cannot authorize a later observation memory pool.
+                state.allowance.note_unmeasured_native_output();
             }
-            state.check()?;
         }
+        state.check()?;
     }
     Ok(result)
 }

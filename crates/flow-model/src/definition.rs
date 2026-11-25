@@ -172,10 +172,10 @@ fn check_read_with_meter(
             }
         }
     }
-    if let Some(constant) = schema.get("const") {
-        if !input.equals_value(constant)? {
-            return Err(Error("INVALID_RECORD"));
-        }
+    if let Some(constant) = schema.get("const")
+        && !input.equals_value(constant)?
+    {
+        return Err(Error("INVALID_RECORD"));
     }
     if let Some(items) = schema.get("enum").and_then(Value::as_array) {
         let mut found = false;

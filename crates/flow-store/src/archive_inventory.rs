@@ -123,18 +123,17 @@ fn references(
     match value {
         Value::String(text) => {
             read_operation::step(c, text.len())?;
-            if let Some((domain, tail)) = text.split_once(':') {
-                if identity::CONTENT_DOMAINS.contains(&domain)
-                    && domain != "message"
-                    && (tail.starts_with("sha256:")
-                        || (matches!(domain, "run" | "attempt" | "segment" | "acceptance")
-                            && tail.starts_with("r128:")))
-                {
-                    if !pending.contains(text) && pending.len() >= maximum {
-                        return Err(Error("RESOURCE_LIMIT"));
-                    }
-                    pending.insert(text.clone());
+            if let Some((domain, tail)) = text.split_once(':')
+                && identity::CONTENT_DOMAINS.contains(&domain)
+                && domain != "message"
+                && (tail.starts_with("sha256:")
+                    || (matches!(domain, "run" | "attempt" | "segment" | "acceptance")
+                        && tail.starts_with("r128:")))
+            {
+                if !pending.contains(text) && pending.len() >= maximum {
+                    return Err(Error("RESOURCE_LIMIT"));
                 }
+                pending.insert(text.clone());
             }
         }
         Value::Array(values) => {
@@ -273,7 +272,6 @@ impl<'p> Snapshot<'p> {
         }
         pending.insert(p.profile_id.clone());
         let mut records = BTreeMap::new();
-        drop(retain);
         let mut payloads = Vec::new();
         let mut payload_inventory = Vec::new();
         let mut payload_names = BTreeSet::new();

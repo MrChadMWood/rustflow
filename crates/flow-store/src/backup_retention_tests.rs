@@ -161,7 +161,7 @@ fn backup_retention_real_deletion_guard_and_final_cut_restart() {
     restore::restore(&bundle, &restored, &p).unwrap();
     let added = added.unwrap();
     for id in [&digest, &added] {
-        let bytes = std::fs::read(restored.join(artifacts::object_name(&id).unwrap())).unwrap();
+        let bytes = std::fs::read(restored.join(artifacts::object_name(id).unwrap())).unwrap();
         assert_eq!(&identity::blob_digest(&bytes), id);
     }
     if case.is_some() {

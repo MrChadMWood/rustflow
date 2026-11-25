@@ -476,10 +476,10 @@ pub(super) fn read(
         }
         certainty = parsed.name();
     }
-    if let (Some(unknown), Some(terminal)) = (&unknown, &terminal) {
-        if number(&unknown["committed_sequence"])? >= number(&terminal["committed_sequence"])? {
-            return Err(Error("CORRUPT_STORE"));
-        }
+    if let (Some(unknown), Some(terminal)) = (&unknown, &terminal)
+        && number(&unknown["committed_sequence"])? >= number(&terminal["committed_sequence"])?
+    {
+        return Err(Error("CORRUPT_STORE"));
     }
     Ok(Some(
         object!({"command_id":command,"operation_id":approval["operation_id"],"certainty":certainty,
