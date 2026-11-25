@@ -1,7 +1,6 @@
 """Actual composed VIEW metadata, ordinary prerequisites and unevaluated expressions."""
 
 import copy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import subprocess
 import sys
 
 import test_mixed_declarations as mixed
-from reader_fixtures import use_pre_time_graph_reader
+from reader_fixtures import reader_workspace
 
 ROOT = mixed.ROOT
 
@@ -452,48 +451,13 @@ def consumer(view): return 1
     def test_view_successor_fences_asset_graph_one_reader_and_keeps_portable_view_meaning(
         self,
     ):
-        use_pre_time_graph_reader(self)
-        inventory = json.loads(
-            (
-                ROOT
-                / "qualification/progress/LF-DX007/view-declarations-v1/executable-preflight.json"
-            ).read_bytes()
-        )
-        artifact = next(
-            item
-            for item in inventory["historical"]
-            if item["name"] == "asset-graph-1-reader"
-        )
-        archive = ROOT / artifact["path"]
-        self.assertEqual(
-            hashlib.sha256(archive.read_bytes()).hexdigest(), artifact["sha256"]
-        )
-        previous = self.root / "previous"
-        previous.write_bytes(archive.read_bytes())
-        previous.chmod(0o700)
-        workspace = self.root / "old-workspace"
-        started = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        successor = reader_workspace(self, "pre-time-graph-3", "graph-three-workspace")
+        predecessor = reader_workspace(self, "asset-graph-1", "old-workspace")
+        previous, workspace = predecessor.flow, predecessor.workspace
         old = json.loads((workspace / "format.json").read_bytes()[5:])[
             "record_contracts"
         ]["required_contracts"]
-        new = json.loads((self.workspace / "format.json").read_bytes()[5:])[
+        new = json.loads((successor.workspace / "format.json").read_bytes()[5:])[
             "record_contracts"
         ]["required_contracts"]
         self.assertEqual(old.pop("asset-graph"), 1)
@@ -597,7 +561,7 @@ def consumer(view): return 1
         }
         refusal = subprocess.run(
             [
-                str(self.flow),
+                str(successor.flow),
                 "asset",
                 "resolve",
                 binding["record_id"],
@@ -623,7 +587,7 @@ def consumer(view): return 1
             },
             before,
         )
-        current = self.asset_record(
+        current = successor.asset_record(
             "view",
             dict(
                 key=key["payload"],
@@ -636,7 +600,7 @@ def consumer(view): return 1
         self.assertEqual(current, binding)
         before = {
             path.name: path.read_bytes()
-            for path in self.workspace.iterdir()
+            for path in successor.workspace.iterdir()
             if path.is_file()
         }
         refusal = subprocess.run(
@@ -646,7 +610,7 @@ def consumer(view): return 1
                 "resolve",
                 current["record_id"],
                 "--workspace",
-                str(self.workspace),
+                str(successor.workspace),
                 "--profile",
                 str(self.profile),
                 "--candidate-profile",
@@ -662,7 +626,7 @@ def consumer(view): return 1
         self.assertEqual(
             {
                 path.name: path.read_bytes()
-                for path in self.workspace.iterdir()
+                for path in successor.workspace.iterdir()
                 if path.is_file()
             },
             before,
@@ -689,7 +653,6 @@ def consumer(view): return 1
             dict(
                 case=self.id(),
                 scope="VIEW_MATCHED_SEMANTIC_BOUNDARY",
-                reader=artifact,
                 portable=view,
                 current_binding=current,
                 old_new_refusals_unchanged=True,

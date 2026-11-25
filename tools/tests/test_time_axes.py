@@ -9,7 +9,7 @@ import unittest
 
 import test_asset_registry as registry
 from store_fixtures import database
-from reader_fixtures import owned_pre_time_reader, use_time_binding_reader
+from reader_fixtures import reader_workspace
 
 ROOT = registry.fixture.ROOT
 
@@ -288,31 +288,13 @@ class TimeAxes(unittest.TestCase):
         )
 
     def test_time_successor_is_exact_and_old_portable_label_spaces_keep_identity(self):
-        use_time_binding_reader(self)
-        previous = owned_pre_time_reader(self)
-        workspace = self.root / "pre-time-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
+        successor = reader_workspace(
+            self, "time-binding-invocation-1", "time-binding-workspace"
         )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        predecessor = reader_workspace(self, "pre-time-graph-3", "pre-time-workspace")
+        previous, workspace = predecessor.flow, predecessor.workspace
         old = json.loads((workspace / "format.json").read_bytes()[5:])
-        current = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        current = json.loads((successor.workspace / "format.json").read_bytes()[5:])
         expected = json.loads(json.dumps(current["record_contracts"]))
         self.assertEqual(expected["required_contracts"].pop("partition-time"), 1)
         self.assertEqual(expected, old["record_contracts"])
@@ -342,11 +324,11 @@ class TimeAxes(unittest.TestCase):
         )
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
         original = json.loads(response.stdout)["data"]
-        self.assertEqual(self.seal("partition_space", payload), original)
-        binding = self.register(original)
+        self.assertEqual(successor.seal("partition_space", payload), original)
+        binding = successor.register(original)
         for executable, target_workspace in (
-            (self.flow, workspace),
-            (previous, self.workspace),
+            (successor.flow, workspace),
+            (previous, successor.workspace),
         ):
             before = {
                 path.name: path.read_bytes()

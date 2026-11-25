@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 import test_trusted_builder as fixtures
-from reader_fixtures import owned_reader
+from reader_fixtures import bind_reader, reader_workspace, workflow_driver
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -238,11 +238,10 @@ with DAG('cancel') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0], 1)
 
     def test_cancellation_required_reader_fence_does_not_upgrade_legacy_store(self):
-        previous = owned_reader(
-            self,
-            'qualification/progress/LF-T011/dx008-clean-partition-exit-v1/receipt.json',
-            'pre-cancellation-reader',
+        predecessor = reader_workspace(
+            self, "workflow-members-pre-cancellation", "legacy-cancellation-workspace"
         )
+        previous = predecessor.flow
         header = (self.workspace / 'format.json').read_bytes()
         manifest = json.loads(header[5:])['record_contracts']
         self.assertEqual(manifest['required_contracts']['workflow-unstarted-cancel'], 1)
@@ -254,31 +253,24 @@ with DAG('cancel') as workflow:
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
         self.assertEqual((self.workspace / 'format.json').read_bytes(), header)
-        self.workspace = self.root / 'legacy-cancellation-workspace'
-        initialized = subprocess.run(
-            [str(previous), 'init', '--workspace', str(self.workspace),
-             '--profile', str(PROFILE), '--candidate-profile',
-             '--intent', 'command:r128:' + 'e' * 32, '--json'],
-            capture_output=True, text=True, timeout=20,
-        )
-        self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
-        legacy_header = (self.workspace / 'format.json').read_bytes()
+        legacy = bind_reader(self, self.flow, predecessor.workspace)
+        legacy_header = (legacy.workspace / 'format.json').read_bytes()
         self.assertNotIn('workflow-unstarted-cancel', json.loads(legacy_header[5:])['record_contracts']['required_contracts'])
-        self.construct(source="""from flow_sdk import DAG, task
+        legacy.construct(source="""from flow_sdk import DAG, task
 @task
 def unit():
     return 7
 with DAG('legacy') as workflow:
     unit()
 """)
-        payload = json.loads(self.workflow_input.read_text())
+        payload = json.loads(legacy.workflow_input.read_text())
         payload['task_path'] = 'unit'
-        self.workflow_input.write_text(json.dumps(payload))
-        result = self.run_workflow('cancel-unstarted')
+        legacy.workflow_input.write_text(json.dumps(payload))
+        result = legacy.run_workflow('cancel-unstarted')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', result.stderr)
-        self.assertEqual((self.workspace / 'format.json').read_bytes(), legacy_header)
-        with database(f'file:{self.workspace}/metadata.sqlite?mode=ro', uri=True) as connection:
+        self.assertEqual((legacy.workspace / 'format.json').read_bytes(), legacy_header)
+        with database(f'file:{legacy.workspace}/metadata.sqlite?mode=ro', uri=True) as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0], 0)
 
@@ -396,15 +388,11 @@ with DAG('partial') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'alpha only')
 
     def test_cancellation_outcome_fence_preserves_v1_reader_and_store(self):
-        origin = (
-            "qualification/progress/LF-DX009/cancellation-v1-reader-v1/receipt.json"
+        predecessor = reader_workspace(
+            self, "cancel-v1-flow", "cancellation-v1-workspace"
         )
-        previous = owned_reader(
-            self, origin, "cancel-v1-flow", binary_name="flow-debug"
-        )
-        previous_driver = owned_reader(
-            self, origin, "cancel-v1-driver", binary_name="python_workflow-debug"
-        )
+        previous = predecessor.flow
+        previous_driver = workflow_driver(self, "cancel-v1-driver")
         new_header = json.loads((self.workspace / "format.json").read_bytes()[5:])
         refused = subprocess.run(
             [
@@ -425,28 +413,8 @@ with DAG('partial') as workflow:
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
         )
-        self.workspace = self.root / "cancellation-v1-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(self.workspace),
-                "--profile",
-                str(PROFILE),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "d" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
-        old_bytes = (self.workspace / "format.json").read_bytes()
+        legacy = bind_reader(self, self.flow, predecessor.workspace)
+        old_bytes = (legacy.workspace / "format.json").read_bytes()
         old_header = json.loads(old_bytes[5:])
         new_manifest = new_header["record_contracts"]
         self.assertEqual(
@@ -459,29 +427,33 @@ with DAG('partial') as workflow:
         self.assertEqual(
             new_manifest["required_contracts"].pop("builder-cycle-diagnostic"), 1
         )
+        self.assertNotIn(
+            "blueprint-provenance", old_header["record_contracts"]["required_contracts"]
+        )
+        self.assertEqual(new_manifest["required_contracts"].pop("blueprint-provenance"), 1)
         self.assertEqual(old_header["record_contracts"], new_manifest)
         for field in ("ddl_source_digest", "schema_digest", "schema_version"):
             self.assertEqual(old_header[field], new_header[field])
-        self.construct()
-        payload = json.loads(self.workflow_input.read_text())
+        legacy.construct()
+        payload = json.loads(legacy.workflow_input.read_text())
         payload["task_path"] = "produce"
-        self.workflow_input.write_text(json.dumps(payload))
-        result = self.run_workflow("cancel-finish")
+        legacy.workflow_input.write_text(json.dumps(payload))
+        result = legacy.run_workflow("cancel-finish")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", result.stderr)
-        self.assertEqual((self.workspace / "format.json").read_bytes(), old_bytes)
+        self.assertEqual((legacy.workspace / "format.json").read_bytes(), old_bytes)
         self.assertFalse(self.task_marker.exists())
         payload["interpreter"] = "/nonexistent"
-        self.workflow_input.write_text(json.dumps(payload))
-        inspected = self.run_workflow("read-cancellation")
+        legacy.workflow_input.write_text(json.dumps(payload))
+        inspected = legacy.run_workflow("read-cancellation")
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         old_inspected = subprocess.run(
             [
                 str(previous_driver),
                 "read-cancellation",
-                str(self.workspace),
+                str(legacy.workspace),
                 str(PROFILE),
-                str(self.workflow_input),
+                str(legacy.workflow_input),
             ],
             capture_output=True,
             text=True,
@@ -490,7 +462,7 @@ with DAG('partial') as workflow:
         self.assertEqual(old_inspected.returncode, 0, old_inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), json.loads(old_inspected.stdout))
         with database(
-            f"file:{self.workspace}/metadata.sqlite?mode=ro", uri=True
+            f"file:{legacy.workspace}/metadata.sqlite?mode=ro", uri=True
         ) as connection:
             self.assertEqual(
                 connection.execute(

@@ -1,184 +1,105 @@
-"""Owned executable copies for retained exact semantic-boundary witnesses."""
+"""Explicit, verified inputs for exact compatibility boundaries."""
 
+from copy import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[2]
-PRE_TIME_PACKET = (
-    "qualification/progress/LF-T011/mapping-chain-development-v1/receipt.json"
+MANIFEST = (
+    Path(__file__).resolve().parents[2] / "tests/fixtures/compatibility/readers.json"
 )
 
 
-def owned_reader(case, origin, name, binary_name="flow-release"):
-    packet = json.loads((ROOT / origin).read_bytes())
-    item = next(item for item in packet["binaries"] if item["name"] == binary_name)
-    archive = ROOT / item["path"]
-    case.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), item["sha256"])
-    case.assertEqual(archive.stat().st_size, item["size_bytes"])
-    executable = case.root / name
-    executable.write_bytes(archive.read_bytes())
+def bind_reader(case, executable, workspace):
+    """Reuse scenario methods against another store without rebinding the test."""
+    bound = copy(case)
+    bound.flow = executable
+    bound.workspace = workspace
+    return bound
+
+
+def _verified_copy(case, role):
+    fixture = json.loads(MANIFEST.read_bytes())[role]
+    variable = "RUSTFLOW_COMPAT_" + role.upper().replace("-", "_")
+    selected = os.environ.get(variable)
+    diagnostic = (
+        f"{role}: set {variable} to the absolute path of the reader "
+        f"with SHA-256 {fixture['sha256']} (see {MANIFEST})"
+    )
+    if not selected:
+        case.fail(diagnostic)
+    source = Path(selected)
+    case.assertTrue(source.is_absolute() and source.is_file(), diagnostic)
+    content = source.read_bytes()
+    case.assertEqual(len(content), fixture["size_bytes"], diagnostic)
+    case.assertEqual(hashlib.sha256(content).hexdigest(), fixture["sha256"], diagnostic)
+    executable = case.root / ("compat-" + role)
+    executable.write_bytes(content)
     executable.chmod(0o700)
+    return executable, dict(fixture, role=role, supplied_path=str(source))
+
+
+def reader_workspace(case, role, name):
+    """Verify a CLI and initialize a fresh store with its exact capabilities."""
+    executable, fixture = _verified_copy(case, role)
+    version = subprocess.run(
+        [str(executable), "--version"], capture_output=True, text=True, timeout=20
+    )
+    case.assertEqual(version.returncode, 0, (role, version.stderr))
+    case.assertEqual(version.stdout.strip(), fixture["version"], role)
+    workspace = case.root / name
+    case.assertFalse(workspace.exists(), f"{role}: workspace must be fresh: {workspace}")
+    initialized = subprocess.run(
+        [
+            str(executable),
+            "init",
+            "--workspace",
+            str(workspace),
+            "--profile",
+            str(case.profile),
+            "--candidate-profile",
+            "--intent",
+            "command:r128:" + "e" * 32,
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    case.assertEqual(
+        initialized.returncode, 0, (role, initialized.stdout, initialized.stderr)
+    )
+    header = (workspace / "format.json").read_bytes()
+    case.assertTrue(header.startswith(b"lf/2\n"), role)
+    capabilities = json.loads(header[5:])["record_contracts"]
+    encoded = json.dumps(capabilities, sort_keys=True, separators=(",", ":")).encode()
+    case.assertEqual(
+        hashlib.sha256(encoded).hexdigest(), fixture["record_contracts_sha256"], role
+    )
     case.observations.append(
         dict(
             case=case.id(),
-            scope="OWNED_HISTORICAL_READER",
-            reader=dict(item, origin_receipt=origin),
+            scope="VERIFIED_COMPATIBILITY_READER",
+            reader=fixture,
+            required_contracts=capabilities["required_contracts"],
         )
+    )
+    return bind_reader(case, executable, workspace)
+
+
+def workflow_driver(case, role):
+    """This example has no --version; verify its own bytes and usage response."""
+    executable, fixture = _verified_copy(case, role)
+    usage = subprocess.run([str(executable)], capture_output=True, text=True, timeout=20)
+    case.assertEqual(usage.stdout, "", role)
+    case.assertEqual(
+        dict(exit_code=usage.returncode, stderr=usage.stderr.strip()),
+        fixture["driver_usage"],
+        role,
+    )
+    case.observations.append(
+        dict(case=case.id(), scope="VERIFIED_COMPATIBILITY_DRIVER", reader=fixture)
     )
     return executable
-
-
-def owned_pre_time_reader(case):
-    return owned_reader(case, PRE_TIME_PACKET, "pre-time-graph-reader")
-
-
-def use_time_binding_reader(case):
-    """Preserve the exact TIME-binding successor before invocation revision2."""
-    origin = "qualification/progress/LF-T011/time-axes-development-v1/receipt.json"
-    executable = owned_reader(case, origin, "time-binding-reader")
-    case.flow = executable
-    case.workspace = case.root / "time-binding-boundary-workspace"
-    result = subprocess.run(
-        [
-            str(executable),
-            "init",
-            "--workspace",
-            str(case.workspace),
-            "--profile",
-            str(case.profile),
-            "--candidate-profile",
-            "--intent",
-            "command:r128:" + "e" * 32,
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-    required = json.loads((case.workspace / "format.json").read_bytes()[5:])[
-        "record_contracts"
-    ]["required_contracts"]
-    case.assertEqual(required["partition-invocation"], 1)
-    case.assertEqual(required["partition-time"], 1)
-    case.observations.append(
-        dict(
-            case=case.id(), scope="FROZEN_TIME_BINDING_SUCCESSOR", origin_receipt=origin
-        )
-    )
-
-
-def use_time_invocation_reader(case):
-    """Keep the exact invocation1/2 witness before membership semantics."""
-    origin = (
-        "qualification/progress/LF-T011/time-invocation-development-v1/receipt.json"
-    )
-    executable = owned_reader(case, origin, "time-invocation-reader")
-    case.flow = executable
-    case.workspace = case.root / "time-invocation-boundary-workspace"
-    result = subprocess.run(
-        [
-            str(executable),
-            "init",
-            "--workspace",
-            str(case.workspace),
-            "--profile",
-            str(case.profile),
-            "--candidate-profile",
-            "--intent",
-            "command:r128:" + "e" * 32,
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-    required = json.loads((case.workspace / "format.json").read_bytes()[5:])[
-        "record_contracts"
-    ]["required_contracts"]
-    case.assertEqual(required["partition-invocation"], 2)
-    case.assertNotIn("partition-membership", required)
-    case.observations.append(
-        dict(
-            case=case.id(),
-            scope="FROZEN_INVOCATION_TWO_SUCCESSOR",
-            origin_receipt=origin,
-        )
-    )
-
-
-def use_membership_reader(case):
-    """Retain the exact membership successor before partition publication."""
-    origin = (
-        "qualification/progress/LF-T011/typed-membership-development-v1/receipt.json"
-    )
-    executable = owned_reader(case, origin, "typed-membership-reader")
-    case.flow = executable
-    case.workspace = case.root / "membership-boundary-workspace"
-    result = subprocess.run(
-        [
-            str(executable),
-            "init",
-            "--workspace",
-            str(case.workspace),
-            "--profile",
-            str(case.profile),
-            "--candidate-profile",
-            "--intent",
-            "command:r128:" + "e" * 32,
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-    required = json.loads((case.workspace / "format.json").read_bytes()[5:])[
-        "record_contracts"
-    ]["required_contracts"]
-    case.assertEqual(required["publication"], 1)
-    case.assertEqual(required["partition-membership"], 1)
-    case.observations.append(
-        dict(case=case.id(), scope="FROZEN_MEMBERSHIP_SUCCESSOR", origin_receipt=origin)
-    )
-
-
-def use_pre_time_graph_reader(case):
-    """Keep historical graph comparisons exact; TIME has its own successor test."""
-    executable = owned_pre_time_reader(case)
-    case.flow = executable
-    case.workspace = case.root / "pre-time-graph-workspace"
-    result = subprocess.run(
-        [
-            str(executable),
-            "init",
-            "--workspace",
-            str(case.workspace),
-            "--profile",
-            str(case.profile),
-            "--candidate-profile",
-            "--intent",
-            "command:r128:" + "e" * 32,
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-    required = json.loads((case.workspace / "format.json").read_bytes()[5:])[
-        "record_contracts"
-    ]["required_contracts"]
-    case.assertNotIn("partition-time", required)
-    case.assertEqual(required["asset-graph"], 3)
-    case.observations.append(
-        dict(
-            case=case.id(),
-            scope="FROZEN_PRE_TIME_GRAPH_BOUNDARY",
-            successor_reader_origin=PRE_TIME_PACKET,
-            historical_pair_not_current_time_successor=True,
-        )
-    )

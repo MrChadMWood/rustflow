@@ -1,0 +1,141 @@
+{
+  "pre-asset-graph": {
+    "sha256": "acd090dee3a42e27cfa9f075bd18be2e6c8b1b6d53ebf932307337595a707272",
+    "size_bytes": 10328776,
+    "origin_receipt": "qualification/progress/LF-DX007/mixed-declarations-v1/executable-preflight.json",
+    "origin_binary": "pre-asset-graph-flow-release",
+    "source_receipt": "qualification/tasks/LF-DX006/9746eefa9817/prepared-linux-native-identities/receipt.json",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "93399a001e07aeaf2128d3401985022e98ac21419e9109451bfb76e708e272db"
+  },
+  "asset-graph-1": {
+    "sha256": "d7d2b99b7f8379c19fc58f7b67768518d6cc7e5d9ad23eb99c0765c9ef1ee0ee",
+    "size_bytes": 10628528,
+    "origin_receipt": "qualification/progress/LF-DX007/view-declarations-v1/executable-preflight.json",
+    "origin_binary": "asset-graph-1-reader",
+    "source_receipt": "qualification/progress/LF-T011/mixed-declarations-development-v2/receipt.json",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "4241768bd3e0fa9b76c6ede779ec436200093f6f5d0b0d1b653ed5c55705a2ed"
+  },
+  "asset-graph-2": {
+    "sha256": "15005b6b7d26091b7918c49ba15247fbb2839c3edee740059fc34ed1c7e10e8b",
+    "size_bytes": 10824080,
+    "origin_receipt": "qualification/progress/LF-DX007/registered-targets-v1/executable-preflight.json",
+    "origin_binary": "asset-graph-2-reader",
+    "source_receipt": "qualification/progress/LF-T011/view-declarations-development-v1/receipt.json",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "90e3e72d558970080f04a57d876f4cf92463d3f141559dbdeed2c63cb802f364"
+  },
+  "pre-time-graph-3": {
+    "sha256": "74437d41fc84ad6648abdb42a99854537c81e1645bbd3a7b82f36fedab28b3fe",
+    "size_bytes": 10918192,
+    "origin_receipt": "qualification/progress/LF-T011/mapping-chain-development-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "43795c34af418dad122576b0bebe3a0929e355786352cfcecbbe3900e3479a51"
+  },
+  "time-binding-invocation-1": {
+    "sha256": "5565255e9a8160588cc18ed219262f8420b0588d2c0786f961224956db0b86ea",
+    "size_bytes": 10984992,
+    "origin_receipt": "qualification/progress/LF-T011/time-axes-development-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "c85a21ef16397f6419ffc4124f63383bd103fd536a4075322f5d9dec222938d1"
+  },
+  "time-invocation-2": {
+    "sha256": "864a13e0a1edaa5ded85e6539af8f78560b59b549f9ccf90dc410ee42ee12071",
+    "size_bytes": 11036464,
+    "origin_receipt": "qualification/progress/LF-T011/time-invocation-development-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "f320bc88587960366628b3c0ad001d117cc398cc765d8389e06105676d1f9d82"
+  },
+  "typed-membership-publication-1": {
+    "sha256": "e776d04d97b2fd480407dc791ab780aa5c1aadcbfc577e44223be13825298134",
+    "size_bytes": 11188968,
+    "origin_receipt": "qualification/progress/LF-T011/typed-membership-development-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "e5301691ba55341fbbe096c9853ea4ffc1181e91eef1964d6e90a14cceaa9055"
+  },
+  "time-windows-invocation-2": {
+    "sha256": "7efabcf893cc1192873c492a56548be52842bf4fabb9475eab975f1d8a816728",
+    "size_bytes": 11235976,
+    "origin_receipt": "qualification/progress/LF-T011/time-windows-development-v3/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "3d2fa09215ce2c3f1aa8f5f533996731bdf134c4909639014867fd86396ea7af"
+  },
+  "mapped-pre-window-invocation-3": {
+    "sha256": "ab163fb2488488327f69eabee6c44fcd54e78da72bde2f574fc097d9f2eab05e",
+    "size_bytes": 11509200,
+    "origin_receipt": "qualification/progress/LF-T011/mapped-inputs-development-v2/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "2cb4c285d70137d40e118303f09c6dae4c7c36d059faa6c38bd3ef1e74badb1f"
+  },
+  "required-window-time-1": {
+    "sha256": "fae53fd85c0af2d0ded592e249376c1f69295d947122955780be5a8b0bb238e6",
+    "size_bytes": 11569384,
+    "origin_receipt": "qualification/progress/LF-T011/required-window-inputs-development-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "bee32e892ee5a0774632e81d94e38661f3469e1c3c21ab00d3fbb7df20a7d858"
+  },
+  "required-window-time-2": {
+    "sha256": "d4eb9434bc02184584280d09a9dd080d1c427f236d9b4c28d8a04397665ce67f",
+    "size_bytes": 11594064,
+    "origin_receipt": "qualification/progress/LF-T011/future-calendars-development-v2/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "1f5defd5675da3dfb737c3f6fc1f992d01ca7ae182fa90a6ce4975dffe2780c2"
+  },
+  "partition-predecessors": {
+    "sha256": "25f3cbba6ac70798fce1cec9e0b0ac6054f86746faa1537b18ca6034844bc819",
+    "size_bytes": 11719448,
+    "origin_receipt": "qualification/progress/LF-DX008/predecessor-activation-v1/focused-cut.json",
+    "origin_binary": "flow-release",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "d6eb77010b4a62f0326f9a59a01cda4cf70dbf865201186d607c28167414fbb4"
+  },
+  "workflow-members-pre-cancellation": {
+    "sha256": "661c2d58f1b1e3b50266db3b08c2f04d0d28de11105346d80d8c7bf82bbb2b8b",
+    "size_bytes": 11857064,
+    "origin_receipt": "qualification/progress/LF-T011/dx008-clean-partition-exit-v1/receipt.json",
+    "origin_binary": "flow-release",
+    "source_revision": "80c3b67e9e484707b397bde8e850326dab48657c",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "eb79e5c0976707bde84a990c768135c5d9ec927e315032e659516a8fc6ea4514"
+  },
+  "cancel-v1-flow": {
+    "sha256": "6aa54b6f506c7c6fed7d51313bb0e67c6dcb8c8384d91bbbdb9048dc01db20e1",
+    "size_bytes": 91961672,
+    "origin_receipt": "qualification/progress/LF-DX009/cancellation-v1-reader-v1/receipt.json",
+    "origin_binary": "flow-debug",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "version": "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+    "record_contracts_sha256": "670f9f628306032fb8adbdde90b30d73275eebecedffe47dab39d72c95055d3e"
+  },
+  "cancel-v1-driver": {
+    "sha256": "9b6aedd315dc10f36a9c16658331195777d5d3447091e274719cc0c5af7f54dd",
+    "size_bytes": 80394912,
+    "origin_receipt": "qualification/progress/LF-DX009/cancellation-v1-reader-v1/receipt.json",
+    "origin_binary": "python_workflow-debug",
+    "source_revision": "8e85df0eaf29c774be40232d5a191ea5404fda22",
+    "driver_usage": {
+      "exit_code": 1,
+      "stderr": "ARGUMENTS"
+    }
+  }
+}

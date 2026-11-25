@@ -2,11 +2,10 @@
 
 import copy
 import json
-import subprocess
 import unittest
 
 import test_mapped_execution as mapped
-from reader_fixtures import owned_reader
+from reader_fixtures import bind_reader, reader_workspace
 
 
 class PredecessorReaders(unittest.TestCase):
@@ -22,63 +21,35 @@ class PredecessorReaders(unittest.TestCase):
     def test_populated_readers_differ_only_by_required_predecessor_key(self):
         self.reader_pair(
             "partition-predecessors",
-            "qualification/progress/LF-T011/future-calendars-development-v2/receipt.json",
-            "qualification/progress/LF-DX008/predecessor-activation-v1/focused-cut.json",
+            "required-window-time-2",
+            "partition-predecessors",
         )
 
     def test_populated_readers_differ_only_by_workflow_members_key(self):
         self.reader_pair(
             "workflow-members",
-            "qualification/progress/LF-DX008/predecessor-activation-v1/focused-cut.json",
-            "qualification/progress/LF-T011/dx008-clean-partition-exit-v1/receipt.json",
+            "partition-predecessors",
+            "workflow-members-pre-cancellation",
         )
 
-    def initialize_reader(self, executable, workspace):
-        result = subprocess.run(
-            [
-                str(executable),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def reader_pair(self, key, previous_origin, current_origin=None):
-        current, current_workspace = self.flow, self.workspace
-        if current_origin is not None:
-            current = owned_reader(self, current_origin, "historical-successor")
-            current_workspace = self.root / "historical-successor-workspace"
-            self.initialize_reader(current, current_workspace)
-        previous = owned_reader(
-            self,
-            previous_origin,
-            "historical-predecessor",
-        )
-        old_workspace = self.root / "predecessor-free-workspace"
-        self.initialize_reader(previous, old_workspace)
+    def reader_pair(self, key, previous_role, successor_role):
+        successor = reader_workspace(self, successor_role, "successor-workspace")
+        predecessor = reader_workspace(self, previous_role, "predecessor-workspace")
+        current, current_workspace = successor.flow, successor.workspace
+        previous, old_workspace = predecessor.flow, predecessor.workspace
         for executable, workspace in (
             (previous, old_workspace),
             (current, current_workspace),
         ):
-            self.flow, self.workspace = executable, workspace
-            self.prepare_mapped()
+            bound = bind_reader(self, executable, workspace)
+            bound.prepare_mapped()
             self.assertNotIn("partition_predecessors", self.source.read_text())
-            result = self.call()
+            result = bound.call()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(
                 json.loads(result.stdout)["data"]["workflow"]["execution"], "SUCCEEDED"
             )
-            self.assertEqual(self.call("inspect").returncode, 0)
+            self.assertEqual(bound.call("inspect").returncode, 0)
         old = json.loads((old_workspace / "format.json").read_bytes()[5:])
         new = json.loads((current_workspace / "format.json").read_bytes()[5:])
         first, second = (
@@ -99,8 +70,8 @@ class PredecessorReaders(unittest.TestCase):
                 for path in workspace.iterdir()
                 if path.is_file()
             }
-            self.flow, self.workspace = executable, workspace
-            result = self.call("inspect")
+            bound = bind_reader(self, executable, workspace)
+            result = bound.call("inspect")
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(
                 json.loads(result.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"

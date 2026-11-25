@@ -10,7 +10,7 @@ import subprocess
 import sys
 import test_mixed_declarations as mixed
 from store_fixtures import database
-from reader_fixtures import use_pre_time_graph_reader
+from reader_fixtures import reader_workspace
 
 ROOT = mixed.ROOT
 
@@ -612,50 +612,13 @@ def consumer(metadata):
         )
 
     def test_exact_asset_graph_two_three_reader_boundary_and_portable_binding(self):
-        use_pre_time_graph_reader(self)
-        preflight = json.loads(
-            (
-                ROOT
-                / "qualification/progress/LF-DX007/registered-targets-v1/executable-preflight.json"
-            ).read_bytes()
-        )
-        reader = next(
-            item
-            for item in preflight["historical"]
-            if item["name"] == "asset-graph-2-reader"
-        )
-        archive = ROOT / reader["path"]
-        self.assertEqual(
-            hashlib.sha256(archive.read_bytes()).hexdigest(), reader["sha256"]
-        )
-        previous = self.root / "old-reader"
-        previous.write_bytes(archive.read_bytes())
-        previous.chmod(0o700)
-        workspace = self.root / "old-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "d" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        successor = reader_workspace(self, "pre-time-graph-3", "graph-three-workspace")
+        predecessor = reader_workspace(self, "asset-graph-2", "old-workspace")
+        previous, workspace = predecessor.flow, predecessor.workspace
         old = json.loads((workspace / "format.json").read_bytes()[5:])[
             "record_contracts"
         ]["required_contracts"]
-        current = json.loads((self.workspace / "format.json").read_bytes()[5:])[
+        current = json.loads((successor.workspace / "format.json").read_bytes()[5:])[
             "record_contracts"
         ]["required_contracts"]
         self.assertEqual(old.pop("asset-graph"), 2)
@@ -691,7 +654,7 @@ def consumer(metadata):
         }
         refused = subprocess.run(
             [
-                str(self.flow),
+                str(successor.flow),
                 "asset",
                 "resolve",
                 binding["record_id"],
@@ -717,13 +680,13 @@ def consumer(metadata):
             },
             before,
         )
-        current_binding = self.asset_record("external", self.request(), number=37201)[
+        current_binding = successor.asset_record("external", self.request(), number=37201)[
             "data"
         ]["record"]
         self.assertEqual(current_binding, binding)
         before = {
             path.name: path.read_bytes()
-            for path in self.workspace.iterdir()
+            for path in successor.workspace.iterdir()
             if path.is_file()
         }
         refused = subprocess.run(
@@ -733,7 +696,7 @@ def consumer(metadata):
                 "resolve",
                 binding["record_id"],
                 "--workspace",
-                str(self.workspace),
+                str(successor.workspace),
                 "--profile",
                 str(self.profile),
                 "--candidate-profile",
@@ -749,7 +712,7 @@ def consumer(metadata):
         self.assertEqual(
             {
                 path.name: path.read_bytes()
-                for path in self.workspace.iterdir()
+                for path in successor.workspace.iterdir()
                 if path.is_file()
             },
             before,
@@ -776,7 +739,6 @@ def consumer(metadata):
             dict(
                 case=self.id(),
                 scope="PIN_SEMANTIC_SUCCESSOR_MATCHED_READERS",
-                reader=reader,
                 old_new_unchanged=True,
                 portable=binding,
             )

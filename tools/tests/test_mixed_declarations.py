@@ -1,7 +1,6 @@
 """Common authored nonmaterialized/managed meaning over existing native authority."""
 
 import copy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ import unittest
 import test_asset_authoring as authoring
 import test_asset_registry as registry
 from store_fixtures import database
-from reader_fixtures import use_pre_time_graph_reader
+from reader_fixtures import reader_workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/prepared-python-linux.json"
@@ -521,49 +520,14 @@ producers:
     def test_asset_graph_semantic_successor_has_matched_readers_and_portable_old_asset_records(
         self,
     ):
-        use_pre_time_graph_reader(self)
-        preflight = json.loads(
-            (
-                ROOT
-                / "qualification/progress/LF-DX007/mixed-declarations-v1/executable-preflight.json"
-            ).read_bytes()
-        )
-        artifact = next(
-            item
-            for item in preflight["historical"]
-            if item["name"] == "pre-asset-graph-flow-release"
-        )
-        archived = ROOT / artifact["path"]
-        self.assertEqual(
-            hashlib.sha256(archived.read_bytes()).hexdigest(), artifact["sha256"]
-        )
-        previous = self.root / "previous-reader"
-        previous.write_bytes(archived.read_bytes())
-        previous.chmod(0o700)
-        old_workspace = self.root / "old-workspace"
-        initial = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(old_workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "d" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        successor = reader_workspace(self, "pre-time-graph-3", "graph-three-workspace")
+        predecessor = reader_workspace(self, "pre-asset-graph", "old-workspace")
+        previous, old_workspace = predecessor.flow, predecessor.workspace
         old_manifest = json.loads((old_workspace / "format.json").read_bytes()[5:])[
             "record_contracts"
         ]["required_contracts"]
         current_manifest = json.loads(
-            (self.workspace / "format.json").read_bytes()[5:]
+            (successor.workspace / "format.json").read_bytes()[5:]
         )["record_contracts"]["required_contracts"]
         self.assertNotIn("asset-graph", old_manifest)
         self.assertEqual(current_manifest.pop("asset-graph"), 3)
@@ -632,7 +596,7 @@ producers:
             for path in old_workspace.iterdir()
             if path.is_file()
         }
-        refused = execute(self.flow, old_workspace, "resolve", record["record_id"])
+        refused = execute(successor.flow, old_workspace, "resolve", record["record_id"])
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
         )
@@ -644,21 +608,21 @@ producers:
             },
             before,
         )
-        current = self.asset_record("external", request, number=32401)["data"]["record"]
+        current = successor.asset_record("external", request, number=32401)["data"]["record"]
         self.assertEqual(current, record)
         before = {
             path.name: path.read_bytes()
-            for path in self.workspace.iterdir()
+            for path in successor.workspace.iterdir()
             if path.is_file()
         }
-        refused = execute(previous, self.workspace, "resolve", current["record_id"])
+        refused = execute(previous, successor.workspace, "resolve", current["record_id"])
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
         )
         self.assertEqual(
             {
                 path.name: path.read_bytes()
-                for path in self.workspace.iterdir()
+                for path in successor.workspace.iterdir()
                 if path.is_file()
             },
             before,
@@ -685,7 +649,6 @@ producers:
             dict(
                 case=self.id(),
                 scope="ASSET_GRAPH_MATCHED_READERS",
-                historical_reader=artifact,
                 old_matched_declaration=record,
                 portable_result=json.loads(inspected.stdout),
             )

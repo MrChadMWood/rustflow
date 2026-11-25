@@ -13,7 +13,7 @@ import test_asset_authoring as authoring
 import test_asset_registry as registry
 import test_time_axes as axes
 from store_fixtures import database
-from reader_fixtures import owned_reader
+from reader_fixtures import bind_reader, reader_workspace
 
 
 ROOT = authoring.fixture.ROOT
@@ -402,51 +402,27 @@ with DAG('mapped') as workflow:
     def test_populated_invocation_two_and_three_match_only_their_own_readers(self):
         current = self.flow
         current_workspace = self.workspace
-        previous = owned_reader(
-            self,
-            "qualification/progress/LF-T011/time-windows-development-v3/receipt.json",
-            "invocation-two-reader",
+        predecessor = reader_workspace(
+            self, "time-windows-invocation-2", "invocation-two-workspace"
         )
-        old_workspace = self.root / "invocation-two-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(old_workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "d" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
-        self.flow, self.workspace = previous, old_workspace
-        self.source.write_text("""from flow_sdk import DAG,asset,AssetKey
+        previous, old_workspace = predecessor.flow, predecessor.workspace
+        predecessor.source.write_text("""from flow_sdk import DAG,asset,AssetKey
 @asset(key=AssetKey('demo',['legacy']))
 def legacy(): return 7
 with DAG('legacy') as workflow: legacy()
 """)
-        old_result = self.call()
+        old_result = predecessor.call()
         self.assertEqual(
             old_result.returncode, 0, old_result.stdout + old_result.stderr
         )
         old_data = json.loads(old_result.stdout)["data"]
-        self.source.unlink()
-        old_inspected = self.call("inspect")
+        predecessor.source.unlink()
+        old_inspected = predecessor.call("inspect")
         self.assertEqual(
             old_inspected.returncode, 0, old_inspected.stdout + old_inspected.stderr
         )
         self.assertEqual(json.loads(old_inspected.stdout)["data"], old_data)
 
-        self.flow, self.workspace = current, current_workspace
         self.prepare_mapped()
         new_result = self.call()
         self.assertEqual(
@@ -473,7 +449,11 @@ with DAG('legacy') as workflow: legacy()
         self.assertEqual(second["required_contracts"].pop("partition-time"), 2)
         # Explicit successor requirements, not a wildcard tolerance of unknown
         # contracts. Crossed-reader refusals and physical-header checks remain.
-        for name in ("partition-predecessors", "workflow-members", "workflow-unstarted-cancel", "workflow-cancel-outcome", "keyed-discovery", "workflow-keyed-expansion-seal"):
+        for name in (
+            "partition-predecessors", "workflow-members", "workflow-unstarted-cancel",
+            "workflow-cancel-outcome", "keyed-discovery", "workflow-keyed-expansion-seal",
+            "builder-cycle-diagnostic", "blueprint-provenance",
+        ):
             self.assertNotIn(name, first["required_contracts"])
             self.assertEqual(second["required_contracts"].pop(name), 1)
         self.assertEqual(first, second)
@@ -488,8 +468,7 @@ with DAG('legacy') as workflow: legacy()
                 for path in workspace.iterdir()
                 if path.is_file()
             }
-            self.flow, self.workspace = executable, workspace
-            refused = self.call("inspect")
+            refused = bind_reader(self, executable, workspace).call("inspect")
             self.assertNotEqual(refused.returncode, 0)
             self.assertEqual(
                 json.loads(refused.stdout)["error"]["code"],
@@ -503,7 +482,6 @@ with DAG('legacy') as workflow: legacy()
                 },
                 before,
             )
-        self.flow, self.workspace = current, current_workspace
         self.observations.append(
             dict(
                 case=self.id(),

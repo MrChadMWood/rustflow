@@ -8,7 +8,7 @@ import sys
 import unittest
 
 import test_mapped_execution as mapped
-from reader_fixtures import owned_reader
+from reader_fixtures import bind_reader, reader_workspace
 from store_fixtures import database
 
 ROOT = mapped.ROOT
@@ -322,67 +322,19 @@ def day_total(first, second, *, context: TaskContext):
     def test_populated_window_and_pre_window_invocation_three_readers_refuse_crossed_stores(
         self,
     ):
-        current = owned_reader(
-            self,
-            "qualification/progress/LF-T011/future-calendars-development-v2/receipt.json",
-            "historical-time-two-window-reader",
-        )
-        current_workspace = self.root / "historical-window-workspace"
-        initialized = subprocess.run(
-            [
-                str(current),
-                "init",
-                "--workspace",
-                str(current_workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "f" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
-        previous = owned_reader(
-            self,
-            "qualification/progress/LF-T011/mapped-inputs-development-v2/receipt.json",
-            "pre-window-invocation-three",
-        )
-        old_workspace = self.root / "pre-window-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(old_workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        successor = reader_workspace(self, "required-window-time-2", "successor-workspace")
+        predecessor = reader_workspace(self, "mapped-pre-window-invocation-3", "predecessor-workspace")
+        current, current_workspace = successor.flow, successor.workspace
+        previous, old_workspace = predecessor.flow, predecessor.workspace
         for executable, workspace in (
             (previous, old_workspace),
             (current, current_workspace),
         ):
-            self.flow, self.workspace = executable, workspace
-            self.prepare_mapped()  # Omitted window fields still need matched readers.
-            run = self.call()
+            bound = bind_reader(self, executable, workspace)
+            bound.prepare_mapped()  # Omitted window fields still need matched readers.
+            run = bound.call()
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            inspected = self.call("inspect")
+            inspected = bound.call("inspect")
             self.assertEqual(
                 inspected.returncode, 0, inspected.stdout + inspected.stderr
             )
@@ -416,8 +368,8 @@ def day_total(first, second, *, context: TaskContext):
             before = {
                 p.name: p.read_bytes() for p in workspace.iterdir() if p.is_file()
             }
-            self.flow, self.workspace = executable, workspace
-            refused = self.call("inspect")
+            bound = bind_reader(self, executable, workspace)
+            refused = bound.call("inspect")
             self.assertNotEqual(refused.returncode, 0)
             self.assertEqual(
                 json.loads(refused.stdout)["error"]["code"],

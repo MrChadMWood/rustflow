@@ -9,7 +9,7 @@ import unittest
 import test_asset_authoring as authoring
 import test_time_axes as axes
 from store_fixtures import database
-from reader_fixtures import owned_reader, use_membership_reader
+from reader_fixtures import reader_workspace
 
 ROOT = axes.ROOT
 
@@ -471,35 +471,13 @@ with DAG('membership') as workflow:
     def test_membership_successor_preserves_label_identity_and_exact_reader_boundary(
         self,
     ):
-        use_membership_reader(self)
-        previous = owned_reader(
-            self,
-            "qualification/progress/LF-T011/time-invocation-development-v1/receipt.json",
-            "pre-membership-reader",
+        successor = reader_workspace(
+            self, "typed-membership-publication-1", "typed-membership-workspace"
         )
-        workspace = self.root / "pre-membership-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        predecessor = reader_workspace(self, "time-invocation-2", "pre-membership-workspace")
+        previous, workspace = predecessor.flow, predecessor.workspace
         old = json.loads((workspace / "format.json").read_bytes()[5:])
-        new = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        new = json.loads((successor.workspace / "format.json").read_bytes()[5:])
         expected = json.loads(json.dumps(new["record_contracts"]))
         self.assertEqual(expected["required_contracts"].pop("partition-membership"), 1)
         self.assertEqual(expected, old["record_contracts"])
@@ -527,9 +505,9 @@ with DAG('membership') as workflow:
         )
         self.assertEqual(sealed.returncode, 0, sealed.stdout + sealed.stderr)
         old_record = json.loads(sealed.stdout)["data"]
-        self.assertEqual(self.seal("partition_space", payload), old_record)
-        space = self.register(old_record)
-        for executable, target in ((self.flow, workspace), (previous, self.workspace)):
+        self.assertEqual(successor.seal("partition_space", payload), old_record)
+        space = successor.register(old_record)
+        for executable, target in ((successor.flow, workspace), (previous, successor.workspace)):
             before = {
                 path.name: path.read_bytes()
                 for path in target.iterdir()

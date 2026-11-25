@@ -1,11 +1,12 @@
 """Accepted native sparse partition coverage, not freshness or preview authority."""
 
 import json
+import subprocess
 import os
 from pathlib import Path
 import unittest
 from store_fixtures import database
-from reader_fixtures import owned_reader
+from reader_fixtures import reader_workspace
 
 import test_asset_authoring as authoring
 import test_time_axes as axes
@@ -638,34 +639,10 @@ class PartitionCompleteness(unittest.TestCase):
         )
 
     def test_partition_publication_two_has_exact_required_contract_boundary(self):
-        previous = owned_reader(
-            self,
-            "qualification/progress/LF-T011/typed-membership-development-v1/receipt.json",
-            "publication-one-reader",
+        predecessor = reader_workspace(
+            self, "typed-membership-publication-1", "publication-one-workspace"
         )
-        workspace = self.root / "publication-one-workspace"
-        import subprocess
-
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        previous, workspace = predecessor.flow, predecessor.workspace
         old = json.loads((workspace / "format.json").read_bytes()[5:])
         new = json.loads((self.workspace / "format.json").read_bytes()[5:])
         before = json.loads(json.dumps(old["record_contracts"]))
@@ -691,7 +668,10 @@ class PartitionCompleteness(unittest.TestCase):
         self.assertEqual(after["required_contracts"].pop("workflow-unstarted-cancel"), 1)
         self.assertNotIn("workflow-cancel-outcome", before["required_contracts"])
         self.assertEqual(after["required_contracts"].pop("workflow-cancel-outcome"), 1)
-        for name in ("keyed-discovery", "workflow-keyed-expansion-seal"):
+        for name in (
+            "keyed-discovery", "workflow-keyed-expansion-seal",
+            "builder-cycle-diagnostic", "blueprint-provenance",
+        ):
             self.assertNotIn(name, before["required_contracts"])
             self.assertEqual(after["required_contracts"].pop(name), 1)
         self.assertEqual(before, after)

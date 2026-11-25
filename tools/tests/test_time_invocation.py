@@ -13,7 +13,7 @@ import unittest
 import test_asset_authoring as authoring
 import test_time_axes as axes
 import test_partition_execution as partition_fixture
-from reader_fixtures import owned_reader, use_time_invocation_reader
+from reader_fixtures import reader_workspace
 from store_fixtures import database
 
 ROOT = axes.ROOT
@@ -449,35 +449,11 @@ with DAG('eligible') as workflow:
         )
 
     def test_partition_invocation_two_has_a_matched_time_binding_predecessor(self):
-        use_time_invocation_reader(self)
-        previous = owned_reader(
-            self,
-            "qualification/progress/LF-T011/time-axes-development-v1/receipt.json",
-            "invocation-one-reader",
-        )
-        old_workspace = self.root / "invocation-one-workspace"
-        initialized = subprocess.run(
-            [
-                str(previous),
-                "init",
-                "--workspace",
-                str(old_workspace),
-                "--profile",
-                str(self.profile),
-                "--candidate-profile",
-                "--intent",
-                "command:r128:" + "e" * 32,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(
-            initialized.returncode, 0, initialized.stdout + initialized.stderr
-        )
+        successor = reader_workspace(self, "time-invocation-2", "invocation-two-workspace")
+        predecessor = reader_workspace(self, "time-binding-invocation-1", "old-workspace")
+        previous, old_workspace = predecessor.flow, predecessor.workspace
         old = json.loads((old_workspace / "format.json").read_bytes()[5:])
-        new = json.loads((self.workspace / "format.json").read_bytes()[5:])
+        new = json.loads((successor.workspace / "format.json").read_bytes()[5:])
         first = copy.deepcopy(old["record_contracts"])
         second = copy.deepcopy(new["record_contracts"])
         self.assertEqual(first["required_contracts"].pop("partition-invocation"), 1)
@@ -485,10 +461,10 @@ with DAG('eligible') as workflow:
         self.assertEqual(first, second)
         for key in ("ddl_source_digest", "schema_digest", "schema_version"):
             self.assertEqual(old[key], new[key])
-        space, _ = self.space([(400, "a")])
+        space, _ = successor.space([(400, "a")])
         for executable, workspace in (
-            (self.flow, old_workspace),
-            (previous, self.workspace),
+            (successor.flow, old_workspace),
+            (previous, successor.workspace),
         ):
             before = {
                 path.name: path.read_bytes()
