@@ -1964,9 +1964,9 @@
       "applicable_authority": [],
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
-        "scope": "EXPECTED_REFUSAL",
+        "scope": "CURRENT_COMPONENT_CHECK",
         "command": "python3 -B tools/project.py test-tools --case test_frontend_cli.FrontendCli.test_public_yaml_validation_is_native_passive_and_creates_no_workspace",
-        "covers": "Public native static YAML validation is passive and creates no workspace; not a full plan-mode network trace."
+        "covers": "Valid static YAML succeeds through native validation without creating a workspace; not a plan-mode task/effect or network trace."
       }
     },
     {
@@ -5813,8 +5813,9 @@
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_JOURNEY",
-        "command": "python3 -B tools/project.py test-tools --case test_exact_output_schema.ExactOutputSchema.test_backup_restores_schema_evidence_inactive",
-        "covers": "Native backup restores schema evidence inactive; no running/deferred/uncertain continuation claim."
+        "command": "python3 -B tools/project.py test-tools --case test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore",
+        "covers": "Online backup captures a live permitted launch, restores it inactive and inspects without a second task execution; a main-file-only copy and run against inactive restores refuse. Does not test deferred or uncertain effects, stale approvals, or explicit continuation.",
+        "inputs": "Requires the portable backup harness (ebe778f8), the current native flow executable, the candidate .venv-dev interpreter and umask 077 for copied fixtures. See contracts/work-items-and-acceptance.md for build and scratch setup."
       }
     },
     {
@@ -6372,7 +6373,12 @@
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [],
-      "current_binding": {"status": "NO_CURRENT_BINDING"}
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_evidence_cli.EvidenceChecker.test_complete_selected_fixture_requires_every_active_case_and_refuses_excluded_receipts --case test_evidence_cli.EvidenceChecker.test_empty_pass_unknown_case_and_wrong_requirement_join_reject",
+        "covers": "Native evidence-tool aid: synthetic E0 selected requirement/case joins report missing and inactive entries; empty observations and wrong case/requirement joins refuse. Not a join of actual product evidence or a release applicability decision."
+      }
     },
     {
       "acceptance_id": "VT-VER-002",
@@ -6662,7 +6668,12 @@
       "contract_disposition": "RETAINED",
       "execution_mapping": "PROPOSED_ROUTE_NOT_DISPATCHED",
       "applicable_authority": [],
-      "current_binding": {"status": "NO_CURRENT_BINDING"}
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_evidence_cli.EvidenceChecker.test_empty_pass_unknown_case_and_wrong_requirement_join_reject --case test_evidence_cli.EvidenceChecker.test_null_or_mismatched_identity_and_stale_schema_reject --case test_evidence_cli.EvidenceChecker.test_missing_tampered_traversal_and_symlink_raw_artifacts_reject --case test_evidence_cli.EvidenceChecker.test_e0_fixture_cannot_be_presented_as_product_evidence",
+        "covers": "Native evidence-tool negative controls reject malformed identity/time data, empty observations, wrong joins, missing/tampered/unsafe raw artifacts and synthetic product submissions. They do not establish the sufficiency of actual observations or independent review."
+      }
     },
     {
       "acceptance_id": "VT-VER-012",
@@ -8608,7 +8619,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_JOURNEY",
         "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions",
-        "covers": "Current reuse and changed-input control compare with full recomputation without synthesizing completions; not performance qualification."
+        "covers": "Current reuse and changed-input control check fixed expected scalars and physical execution counts without invented completions; no independent recomputation or performance qualification."
       }
     },
     {
@@ -9539,7 +9550,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_JOURNEY",
         "command": "python3 -B tools/project.py test-tools --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions --case test_workflow_reuse.WorkflowReuse.test_corrupt_most_recent_origin_declines_without_older_fallback_and_recovers",
-        "covers": "Focused native reuse versus independent full recomputation and corrupt-newest-origin refusal without older fallback."
+        "covers": "Native reuse and changed-input control check fixed expected scalars, execution counts and origin provenance; corrupt newest origin declines without older fallback. The test does not provide an independent recomputation oracle."
       }
     },
     {
@@ -10527,7 +10538,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_JOURNEY",
         "command": "python3 -B tools/project.py test-tools --case test_native_checks.NativeChecks.test_check_existing_data_independently_records_pass_fail_and_replays_same_clock --case test_workflow_reuse.WorkflowReuse.test_initial_reuse_and_changed_input_match_full_recomputation_without_fake_completions",
-        "covers": "Independent checks can read retained data, and focused native reuse compares changed-input outcomes with recomputation; no code promotion qualification."
+        "covers": "Independent checks can read retained data, and focused native reuse checks fixed outputs and execution counts for unchanged and changed input; no code promotion qualification."
       }
     },
     {

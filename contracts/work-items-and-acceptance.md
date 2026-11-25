@@ -51,6 +51,9 @@ it is the **test** that should pass, not the rejected product operation.
 product qualification. `EXACT_COMPATIBILITY` exercises the maintained
 [predecessor-reader selection](../tests/fixtures/compatibility/README.md), not
 every released format. No scope denotes integrated or full qualification.
+The native evidence-tool bindings for `VT-VER-001` and `VT-VER-011` use
+synthetic inputs to check joins and refusals. They do not establish the
+quality of real observations, reviewer independence, or release eligibility.
 
 For example, `VT-AUT-015` binds the finite local Python scalar chain and
 source-free inspection; `VT-YAM-004` binds focused parser budget checks;
@@ -67,7 +70,25 @@ locked Cargo inputs available offline in `.cargo-home` (some fixtures set
 `CARGO_HOME` there). Create `target/` for fixture staging and use an absolute,
 private `CARGO_TARGET_DIR` for build output. Individual checks can require
 their supplied candidate profile, helper binaries or prepared-environment
-inputs.
+inputs. For the `VT-OPS-011` live-running cut, use the portable backup
+harness with the prebuilt current native binary and the candidate interpreter
+at `.venv-dev/bin/python`. Stage fixture output privately; the file-copy
+controls need an owner-only umask to reach the inactive-workspace check:
+
+```sh
+(
+  umask 077
+  export CARGO_HOME="$PWD/.cargo-home"
+  export CARGO_TARGET_DIR="$PWD/target/acceptance-backup"
+  export RUSTFLOW_BACKUP_TEST_OUTPUT="$CARGO_TARGET_DIR/fixtures"
+  export FLOW_BINARY="$CARGO_TARGET_DIR/debug/flow"
+  mkdir -p "$RUSTFLOW_BACKUP_TEST_OUTPUT"
+  cargo build --locked --offline -p flow-cli --bin flow &&
+    python3 -B tools/project.py test-tools \
+      --case test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore
+)
+```
+
 A missing prerequisite, unresolved method, empty selection or skipped test
 is not a passing run. `test-tools` reports `product_qualification: NOT_RUN`
 even on a successful focused selection. There is no approved default release
@@ -78,7 +99,8 @@ Check the map without building or importing the product test modules:
 ```sh
 python3 -B tools/project.py test-tools \
   --case test_acceptance_bindings.AcceptanceBindings.test_one_binding_per_case_and_original_task_join \
-  --case test_acceptance_bindings.AcceptanceBindings.test_binding_status_scope_inputs_and_exact_selectors
+  --case test_acceptance_bindings.AcceptanceBindings.test_binding_status_scope_inputs_and_exact_selectors \
+  --case test_acceptance_bindings.AcceptanceBindings.test_reviewed_bindings_distinguish_passivity_and_evidence_aids
 ```
 
 This verifies structure and declared test names, not whether each selected

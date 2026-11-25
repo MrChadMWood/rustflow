@@ -97,3 +97,29 @@ class AcceptanceBindings(unittest.TestCase):
                 definitions = [node for node in names[0].body
                                if isinstance(node, ast.FunctionDef) and node.name == method_name]
                 self.assertEqual(len(definitions), 1)
+
+    def test_reviewed_bindings_distinguish_passivity_and_evidence_aids(self):
+        bindings = {row['acceptance_id']: row['current_binding'] for row in self.rows}
+        plan = bindings['VT-PLN-013']
+        self.assertEqual(plan['scope'], 'CURRENT_COMPONENT_CHECK')
+        self.assertIn('test_public_yaml_validation_is_native_passive_and_creates_no_workspace',
+                      plan['command'])
+
+        restore = bindings['VT-OPS-011']
+        self.assertEqual(restore['scope'], 'CURRENT_JOURNEY')
+        self.assertIn('test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore',
+                      restore['command'])
+        self.assertIn('portable backup harness', restore['inputs'])
+
+        for case, method in (
+            ('VT-VER-001', 'test_complete_selected_fixture_requires_every_active_case_and_refuses_excluded_receipts'),
+            ('VT-VER-011', 'test_missing_tampered_traversal_and_symlink_raw_artifacts_reject'),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(bindings[case]['scope'], 'STRUCTURAL_ONLY')
+                self.assertIn(f'--case test_evidence_cli.EvidenceChecker.{method}',
+                              bindings[case]['command'])
+
+        reuse = bindings['DX-AT-010']['covers']
+        self.assertIn('fixed expected scalars, execution counts', reuse)
+        self.assertIn('does not provide an independent recomputation oracle', reuse)
