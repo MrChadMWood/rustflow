@@ -54,6 +54,7 @@ fd=os.memfd_create('slot',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
 try:
     channel=session();remaining=channel.remaining
     frame,raw=prepare_candidate(channel,candidate,(fd,limits))
+    assert isinstance(raw,memoryview) and raw.readonly
     assert os.fstat(fd).st_size==0 and channel.remaining==remaining and channel.socket.frames==[]
     response=json.loads(frame[4:]);assert response['kind']=='CANDIDATE_PAYLOAD_V1'
     assert response['payload']==dict(sha256='sha256:'+hashlib.sha256(raw).hexdigest(),size_bytes=len(raw))
@@ -119,6 +120,7 @@ with candidate_output(channel,None) as slot:assert slot is None
 assert channel.remaining==0 and channel.socket.frames==[]
 fd=os.memfd_create('short-write',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING);original=os.pwrite;calls=[0]
 def short_write(target,raw,offset):
+    assert isinstance(raw,memoryview) and raw.readonly
     calls[0]+=1
     if calls[0]==1:raise InterruptedError()
     return original(target,raw[:2],offset)
@@ -312,7 +314,8 @@ class NativeCandidateSlot(unittest.TestCase):
 
     def test_completed_slot_size_must_match_bound_description(self):
         self.integrity_refusal(
-            "os.pwrite(fd,raw+b' ',0)\nfcntl.fcntl(fd,1033,15)",
+            "assert os.pwrite(fd,raw,0)==len(raw)\n"
+            "assert os.pwrite(fd,b' ',len(raw))==1\nfcntl.fcntl(fd,1033,15)",
             "INVALID_CANDIDATE_SLOT",
         )
 

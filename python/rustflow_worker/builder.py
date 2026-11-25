@@ -207,7 +207,7 @@ def payload_bytes(value, limits):
         part = text.encode("utf-8")
         capacity(len(part) <= limits["bytes"] - len(raw))
         raw.extend(part)
-    return bytes(raw)
+    return memoryview(raw).toreadonly()
 
 
 def prepare_candidate(channel, candidate, slot):
@@ -234,6 +234,7 @@ def prepare_candidate(channel, candidate, slot):
 
 
 def write_candidate(fd, raw):
+    raw = memoryview(raw)
     offset = 0
     while offset < len(raw):
         try:
@@ -566,6 +567,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
         return
     if raw is not None:
         write_candidate(slot[0], raw)
+        del raw
     channel.send_prepared(frame)
     channel.socket.close()
 

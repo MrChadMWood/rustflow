@@ -29,12 +29,14 @@ construction-exception paths. There is no reverse descriptor transfer or new
 native ancillary receiver.
 
 Small candidates retain the existing inline CANDIDATE response. On its pure
-capacity refusal, the worker prepares bounded immutable JSON containing exactly
+capacity refusal, the worker prepares bounded JSON containing exactly
 `definition` and `source_map`, hashes it, and prepares the small
 CANDIDATE_PAYLOAD_V1 response before writing the slot. The response keeps existing
 binding/source/environment fields and carries only payload SHA256/positive size.
-The worker uses bounded positional writes, retries interrupted/short writes,
-applies SEAL/WRITE/GROW/SHRINK seals, then sends the prepared control frame.
+The worker hashes and writes through a read-only view of its encoding buffer,
+without copying the whole payload or each write slice. It uses bounded
+positional writes, retries interrupted/short writes, applies
+SEAL/WRITE/GROW/SHRINK seals, releases the buffer, then sends the prepared frame.
 Write, seal and actual-send failures cannot become qualified authoring refusals.
 
 Native validates exact response fields and subjects before reading its own known
