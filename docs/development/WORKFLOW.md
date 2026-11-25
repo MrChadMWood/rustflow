@@ -21,6 +21,14 @@ interfaces, required checks, result location, and return condition. Keep mutable
 build and fixture output separate. Reviewers may share an immutable source cut
 and do not need a private working copy or ledger.
 
+Keep assigned worktrees under the coordinator's source-worktree root, never in
+`target/`, a cache, or temporary build output. Use those disposable locations
+for builds and fixture copies, not the only copy of a contribution. Before
+moving or retiring a worktree, reconcile jobs that use it and verify recovery
+of its refs, index and unique working files. Use Git-aware operations and
+check the resulting registration; leave an exclusively locked checkout alone
+until its lock owner releases it.
+
 Check the actual dependency frontier before waiting: look for implementation,
 enabling repairs, completed results ready to integrate, and useful preparation
 that will not conflict. Do not invent work to occupy a slot. When no useful
