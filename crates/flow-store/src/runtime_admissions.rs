@@ -867,10 +867,10 @@ impl CurrentAdmission<RawAdmissionData> {
             c,
             p,
             id,
-            None,
-            Some(launch),
-            None,
-            None,
+            AdmissionReadInputs {
+                launch: Some(launch),
+                ..Default::default()
+            },
             &mut None,
             finish_raw,
         )?
@@ -945,10 +945,12 @@ fn load_complete(
         connection,
         profile,
         id,
-        workflow,
-        launch,
-        initial_hint,
-        alternate,
+        AdmissionReadInputs {
+            workflow,
+            launch,
+            initial_hint,
+            alternate,
+        },
         &mut None,
         finish_owned,
     )
@@ -977,8 +979,20 @@ pub(super) fn load_raw_with_pure_inputs(
     loan: &mut Option<expansion_publication::PureCompletionLoan>,
 ) -> Result<Option<RawAdmissionData>, Error> {
     valid_intent(id)?;
-    load_complete_with(c, p, id, None, launch, hint, alternate, loan, finish_raw)
-        .map(|loaded| loaded.map(|(admission, _, _)| admission))
+    load_complete_with(
+        c,
+        p,
+        id,
+        AdmissionReadInputs {
+            launch,
+            initial_hint: hint,
+            alternate,
+            ..Default::default()
+        },
+        loan,
+        finish_raw,
+    )
+    .map(|loaded| loaded.map(|(admission, _, _)| admission))
 }
 
 fn finish_owned(
@@ -1016,19 +1030,31 @@ fn finish_raw(
     RawAdmissionData::from_verified_read(bytes, source_limits, binding)
 }
 
+/// Existing native selection inputs; grouping them does not validate a hint.
+#[derive(Default)]
+struct AdmissionReadInputs<'a> {
+    workflow: Option<&'a workflows::WorkflowInitialView>,
+    launch: Option<&'a launch::CurrentLaunch>,
+    initial_hint: Option<&'a workflows::WorkflowInitialView>,
+    alternate: Option<&'a workflows::WorkflowInitialView>,
+}
+
 /// The sole native admission validation kernel. The private static finish
 /// functions select representation only, after every original native gate.
 fn load_complete_with<T>(
     connection: &Connection,
     profile: &OperationalProfile,
     id: &str,
-    workflow: Option<&workflows::WorkflowInitialView>,
-    launch: Option<&launch::CurrentLaunch>,
-    initial_hint: Option<&workflows::WorkflowInitialView>,
-    alternate: Option<&workflows::WorkflowInitialView>,
+    inputs: AdmissionReadInputs<'_>,
     loan: &mut Option<expansion_publication::PureCompletionLoan>,
     finish: impl FnOnce(Vec<u8>, flow_model::Limits, Binding, Option<Value>) -> Result<T, Error>,
 ) -> Result<Option<(T, read_operation::ReadValue, String)>, Error> {
+    let AdmissionReadInputs {
+        workflow,
+        launch,
+        initial_hint,
+        alternate,
+    } = inputs;
     #[cfg(test)]
     read_operation::completed_owner_witness::admission(connection, id, false);
     #[cfg(test)]
