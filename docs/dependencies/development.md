@@ -1,47 +1,32 @@
-# Bootstrap development inputs
+# Prepare development dependencies
 
-Authorization: [dependency-preparation](../decisions/dependency-preparation.md).
-Scope: LF-T001 development validation and LF-T002 preparation, not runtime or
-distribution qualification.
+RustFlow's native workspace uses the locked Cargo dependency graph and the
+compiler pinned in `rust-toolchain.toml`. Make the selected toolchain and Cargo
+registry available explicitly. Use `--offline` for checks that must not resolve
+or download dependencies. The dependency cache and build output can be outside
+the checkout; set `CARGO_HOME` and `CARGO_TARGET_DIR` to those locations.
 
-The installed Rust 1.98.1 toolchain is pinned in `rust-toolchain.toml`; actual
-compiler source is `48a229ceaefd4985c50990b14116b6d856af0985` and Cargo source
-is `797e8a9bca276c1c9f9f738d2a20f484fa4eea9d`. The bootstrap xtask uses only
-the standard library, has no Cargo third-party dependencies/build scripts and
-is not distributed. Its generated lockfile contains its real local package.
-Rust runtime and release-toolchain provenance remain subject to LF-T002/Q31.
-
-The system CPython 3.14.7 lacks pip/jsonschema. The installed uv CLI 0.12.17
-resolved the explicitly requested development schema suite from public PyPI.
-`uv venv --no-python-downloads --python python3 .venv-dev` selected the already
-available CPython **3.13.15** (not system `python3`'s 3.14.7); no interpreter was
-downloaded. Reproduction should select `.venv-dev/bin/python` explicitly.
-
-| Development package | Resolved version | PyPI license | Version-specific PyPI advisories |
-|---|---|---|---|
-| attrs | 26.1.0 | MIT | empty on 2026-10-16 |
-| jsonschema | 4.26.0 | MIT | empty on 2026-10-16 |
-| jsonschema-specifications | 2025.9.1 | MIT | empty on 2026-10-16 |
-| referencing | 0.37.0 | MIT | empty on 2026-10-16 |
-| rpds-py | 2026.9.1 | MIT | empty on 2026-10-16 |
-
-These fields were inspected via `https://pypi.org/pypi/NAME/VERSION/json` before
-installation. Empty advisory responses mean no entries reported by this source,
-not universal security clearance. Exact artifact hashes are in
-`tools/requirements-dev.lock`. Only prebuilt wheels were admitted with
-`--only-binary :all: --require-hashes`; no package build script ran. rpds-py
-contains a native extension; this is development-only, not evidence of a
-memory-safe runtime dependency graph. Installed packages retain their notices.
-
-Preparation commands actually run, with cache/environment confined to the repo:
+The standard-library contract and task-state commands need only Python. The
+broader Python developer suite also uses the dependencies with exact hashes in
+`tools/requirements-dev.lock`. Prepare a separate CPython 3.13 environment with
+prebuilt wheels. The following example uses uv as a contributor convenience;
+it does not select or authorize an interpreter for product execution.
 
 ```sh
-UV_CACHE_DIR="$PWD/.cache/uv" uv pip compile --index-url https://pypi.org/simple --generate-hashes tools/requirements-dev.in -o tools/requirements-dev.lock
-UV_CACHE_DIR="$PWD/.cache/uv" uv venv --no-python-downloads --python python3 .venv-dev
-UV_CACHE_DIR="$PWD/.cache/uv" uv pip sync --python .venv-dev/bin/python --index-url https://pypi.org/simple --only-binary :all: --require-hashes tools/requirements-dev.lock
-.venv-dev/bin/python -B tools/project.py test-baseline
+python_environment=.venv-dev
+uv venv --no-python-downloads --python 3.13 "$python_environment"
+uv pip sync --python "$python_environment/bin/python" \
+  --only-binary :all: --require-hashes tools/requirements-dev.lock
+"$python_environment/bin/python" -B tools/project.py check-contracts
+"$python_environment/bin/python" -B tools/project.py test-tools --list
 ```
 
-Offline repeat after preparation can use `uv pip sync --offline` with the same
-lock/environment and repository cache. Runtime prepared Python support will be
-implemented independently of uv in LF-T008/LF-T049.
+For a prepared offline environment, use `uv pip sync --offline` with that lock
+and pre-provisioned wheels. Some tests additionally require the candidate
+interpreter, explicitly built native example binaries, or the exact predecessor
+artifacts. Listing a case does not exercise its prerequisites. See the
+[build and test guide](../development/build-and-test.md) for current selections
+and separate compatibility coverage.
+
+The [optional docs and retrieval tools](../development/public-docs.md) use their
+own contributor lock groups. They are not runtime requirements.
