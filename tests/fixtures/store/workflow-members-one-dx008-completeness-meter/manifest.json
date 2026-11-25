@@ -1,16 +1,16 @@
 {
   "files": {
     "format.json": {
-      "sha256": "c418236d2b848fd78470dee075274a2c31980e405016368fddf4a90692ff75ff",
-      "size_bytes": 1239
+      "sha256": "f73b322955fd16aba16009362f39b0580606bf74b608f314deeeca24f4c851a4",
+      "size_bytes": 1405
     },
     "init-request.json": {
-      "sha256": "23534f2a0e94620eb6f2b10d664c58c8ab2312ccd70005f97a0d9951b3158087",
-      "size_bytes": 1221
+      "sha256": "010dcaa408e18f2144c5dcaa2f49b3e35eb2bcfaf64c90b346e92debc5a990fe",
+      "size_bytes": 1387
     },
     "metadata.sqlite": {
-      "sha256": "30acd3ac9efbdad0e80ee1d49edb4769def809ac7f33c192b44230248fa5401c",
-      "size_bytes": 1527808
+      "sha256": "e0b4b9615a7da7170102ef10bd40744dc0af147ec9c57b3a7529e053e96e4d9a",
+      "size_bytes": 1544192
     },
     "owner.lock": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -37,9 +37,12 @@
       "asset-authoring": 1,
       "asset-graph": 3,
       "asset-records": 2,
+      "blueprint-provenance": 1,
+      "builder-cycle-diagnostic": 1,
       "builder-rejection": 1,
       "construction-members": 1,
       "core-records": 1,
+      "keyed-discovery": 1,
       "native-bootstrap": 2,
       "native-checks": 3,
       "output-slots": 1,
@@ -58,13 +61,16 @@
       "stage-set": 1,
       "task-completion": 3,
       "task-context": 3,
+      "workflow-cancel-outcome": 1,
+      "workflow-keyed-expansion-seal": 1,
       "workflow-members": 1,
       "workflow-reuse": 1,
-      "workflow-selection": 1
+      "workflow-selection": 1,
+      "workflow-unstarted-cancel": 1
     }
   },
   "scope": "CONTROLLED_NATIVE_INVOCATION_THREE_COVERAGE_FIXTURE",
-  "executed_binary_sha256": "95b215ded2a90a9cd391ca65d56c67bb87d6dbac0bbc04d16c60d2b2b307d4cf",
+  "executed_binary_sha256": "a03ad2819609fdbb49fcc7e2fb11273dcad0c758a44f86873b7cecb62b789b7a",
   "requests": {
     "first": {
       "expected_space_revision_id": "partition_space:sha256:8d5ce0b024a9684b966052f56dbf4e6b2a12d746a846e4cac6a78ec24e88fd2b",
@@ -76,7 +82,7 @@
         ],
         "resource_scope": "local"
       },
-      "acceptance_event_id": "acceptance:r128:8ea1e852dbeb585ba94a2d783177c5e8"
+      "acceptance_event_id": "acceptance:r128:39ba8ce333e48d577b78b432fde90db9"
     },
     "stale": {
       "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
@@ -88,7 +94,7 @@
         ],
         "resource_scope": "local"
       },
-      "acceptance_event_id": "acceptance:r128:8ea1e852dbeb585ba94a2d783177c5e8"
+      "acceptance_event_id": "acceptance:r128:39ba8ce333e48d577b78b432fde90db9"
     },
     "complete": {
       "expected_space_revision_id": "partition_space:sha256:40040432390ca8e3d30256dbd625ddd0b4e763343f243cc94365259a2ac67815",
@@ -100,21 +106,21 @@
         ],
         "resource_scope": "local"
       },
-      "acceptance_event_id": "acceptance:r128:a588a990fa87e64430de0bc7f07b4d32"
+      "acceptance_event_id": "acceptance:r128:27081bce8d7ee867d41cb07c2bc939da"
     }
   },
   "expected": {
     "first": {
       "status": "COMPLETE",
-      "assessment_id": "fingerprint:sha256:7c677a00f925c35b085bcf2e7c53eab5ce10013135c6f972feee87b8bc8596e9"
+      "assessment_id": "fingerprint:sha256:f645e9caf0a3609f759473740608217e197313b98d61d3ec8060119bea670700"
     },
     "stale": {
       "status": "INCOMPLETE",
-      "assessment_id": "fingerprint:sha256:237440955d8cf791b78d1f2fe747010f6879df09add906e76c7882b077b357a1"
+      "assessment_id": "fingerprint:sha256:29c38d3a72bbc426c6598a90a18166c905819d397b79a3c47acc32e0cc3bbcb3"
     },
     "complete": {
       "status": "COMPLETE",
-      "assessment_id": "fingerprint:sha256:1b7d744eb4fb1f53533de1082c5da9dc286c598a00867f5f887e956bf756ea14"
+      "assessment_id": "fingerprint:sha256:9e8c937f782e32bda0814e96a13dc9156aeae0e2f3d7d19da181bc206c1ed5c2"
     }
   }
 }
