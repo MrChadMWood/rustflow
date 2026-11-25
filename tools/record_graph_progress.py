@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Source-bound LF-T011 graph construction progress, never a task/release exit."""
 import argparse
+import ast
 from datetime import datetime,timezone
 import hashlib
 import json
@@ -13,11 +14,11 @@ import tempfile
 import time
 from pathlib import Path
 from dependencies import ROOT,sha
-from project import local_path
+from project import compatibility_cases, historical_case, historical_selectors, local_path
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 from input_scopes import capture as capture_scopes
-from record_support import clean_git_tree, git_identity, run_command
+from record_support import clean_git_tree, git_identity, run_command, suite_passes, tool_command
 
 NAMED_OUTPUT_CASES = frozenset({
     'test_named_scalar_port_binds_and_commits_selected_name_end_to_end',
@@ -345,8 +346,55 @@ def current_graph_command(command):
     options = command[9:-1]
     if len(options) % 2 or any(option != '-k' for option in options[::2]):
         raise ValueError('Unrecognized Python cohort options: ' + repr(command))
-    return command[:2] + ['tools/project.py', 'test-tools', '--module', command[8]] + [
-        arg for value in options[1::2] for arg in ('--match', value)]
+    return tool_command('test-tools', '--module', command[8], *(
+        arg for value in options[1::2] for arg in ('--match', value)), python=command[0])
+
+
+def current_graph_oracles(root, rows, required):
+    """Resolve legacy recipe labels to owned methods in the selected modules.
+
+    A native packet cannot supply a pass for a different method or batch; nor
+    can the aggregate suite's pass repair a missing targeted observation.
+    """
+    owners = {name: set() for name in required}
+    witnessed = set()
+    modules = {}
+    for row in rows:
+        argv = row['argv']
+        if argv[2:5] != ['tools/project.py', 'test-tools', '--module']:
+            continue
+        filename = argv[5]
+        if filename not in modules:
+            module = Path(filename).stem
+            source = ast.parse(local_path(root, 'tools/tests/' + filename).read_text())
+            modules[filename] = set()
+            for cls in (node for node in source.body if isinstance(node, ast.ClassDef)):
+                for method in (node for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                    if method.name in owners:
+                        case = f'{module}.{cls.name}.{method.name}'
+                        owners[method.name].add(case)
+                        modules[filename].add(case)
+        passes = suite_passes(row, 'CURRENT_DEVELOPER_MODULE') & modules[filename]
+        for key in ('group_observations', 'sdk_transport_observations'):
+            for item in row.get(key, {}).get('observations', []):
+                case = item.get('case', item.get('test'))
+                if isinstance(case, str) and case in passes:
+                    witnessed.add(case)
+    replay = historical_selectors(root)
+    compatibility = set(compatibility_cases(root))
+    errors, separate = [], []
+    for name, ids in sorted(owners.items()):
+        if len(ids) > 1:
+            errors.append('AMBIGUOUS_NATIVE_GROUP_ORACLE:' + name)
+        elif not ids:
+            errors.append('UNRESOLVED_NATIVE_GROUP_ORACLE:' + name)
+        else:
+            case, = ids
+            if case in compatibility or historical_case(case, replay):
+                separate.append(case)
+            elif case not in witnessed:
+                errors.append('MISSING_NATIVE_GROUP_ORACLE:' + case)
+    return errors, separate
 
 
 def graph_input_drift(before, after, git_before, git_after, *, qualification):
@@ -1243,7 +1291,6 @@ def main():
         if selected_mode=='qualification' and not clean_git_tree(ROOT):
             errors.append('SOURCE_NOT_CLEAN_AT_EXIT')
         toolchain=subprocess.check_output(['rustc','--version','--verbose'],env=env,text=True)
-        cases={item.get('case',item.get('test','')).rsplit('.',1)[-1] for row in rows for key in ('group_observations','sdk_transport_observations') for item in row.get(key,{}).get('observations',[])}
         required={'test_groups_reuse_short_names_as_distinct_visible_native_tasks_without_bodies','test_cross_group_control_edge_does_not_create_an_input_value','test_grouped_tasks_run_in_native_workers_then_replay_without_source_or_python','test_grouped_file_data_retains_native_managed_contract_and_full_paths'}
         if args.algorithm_tradeoffs:
             required={'test_multisubject_write_skew_membership_removal_and_release_groups',
@@ -1548,7 +1595,10 @@ def main():
         if args.contracts:required={'test_opaque_python_data_link_is_explicitly_unchecked_despite_annotations','test_file_codec_and_int_annotation_do_not_fabricate_an_input_type_contract','test_control_only_edges_are_not_reported_as_typed_data_bindings','test_literal_runtime_bindings_are_unchecked_without_echoing_values_or_secret_labels','test_passive_source_free_replay_recomputes_same_report_without_writing_facts','test_reports_use_native_full_group_paths_in_stable_binding_order'}
         if args.sequences:required={'test_right_shift_list_fanout_and_fanin_form_native_control_diamond','test_delivered_control_diamond_fixture_compiles_to_four_visible_tasks','test_tuple_fanout_fanin_preserves_original_container_and_target_identity','test_empty_list_and_tuple_are_explicit_zero_edge_expansions','test_mixed_invalid_target_rejects_before_any_control_edge_is_appended','test_invalid_fanin_rejects_before_any_control_edge_is_appended','test_oversized_sequence_preserves_graph_after_resource_refusal','test_generator_is_refused_without_iteration_or_hidden_side_effect','test_nested_sequences_are_not_silently_flattened_or_partially_applied','test_foreign_dag_reference_refuses_whole_sequence','test_native_duplicate_and_cycle_gates_still_reject_sequence_edges','test_installed_sdk_uses_same_atomic_sequence_factory_as_verified_bridge','test_public_release_diamond_runs_workers_then_replays_without_source_or_python'}
         if args.optional_outputs:required={'test_optional_absence_commits_explicit_slot_without_result_or_scalar_projection','test_optional_null_is_present_and_has_a_real_result','test_absence_null_and_zero_byte_file_remain_three_different_states','test_absent_data_blocks_consumer_without_admitting_or_running_it','test_control_success_after_optional_absence_does_not_require_data','test_required_output_cannot_use_absence_marker_as_a_successful_result','test_optional_failure_is_not_rewritten_into_successful_absence','test_native_parent_rejects_forged_absence_for_required_contract','test_absence_replay_without_source_or_python_preserves_committed_slot','test_present_optional_null_still_satisfies_data_binding','test_optional_success_without_explicit_presence_is_rejected_natively','test_optional_flag_is_boolean_for_scalar_and_file_outputs'}
-        if args.named_outputs:required=NAMED_OUTPUT_CASES;errors+=['MISSING_FOCUSED_NAMED_ORACLE:'+name for name in missing_named_cases(rows)]
+        if args.named_outputs:
+            required=NAMED_OUTPUT_CASES
+            if args.historical_replay:
+                errors+=['MISSING_FOCUSED_NAMED_ORACLE:'+name for name in missing_named_cases(rows)]
         if args.sdk_bundle:required={'test_native_package_loads_all_shipped_modules_without_project_lookup_or_python_path','test_wrong_mutable_or_extra_handles_refuse_with_observed_descriptor_cleanup','test_withheld_descriptor_hits_existing_finite_timeout_without_loading_code','test_public_builder_and_fresh_task_use_complete_installed_sdk_and_replay_bound_package'}
         if args.output_sets:required={'test_one_computation_commits_equal_outputs_by_independent_ports_and_binds_both_inputs',
             'test_partial_absence_preserves_present_null_and_blocks_only_absent_data','test_zero_output_effect_has_explicit_task_only_plan_and_control_acknowledgement',
@@ -1698,7 +1748,17 @@ def main():
             'test_actual_unused_selected_and_executor_changes_preserve_exact_dependency_boundaries',
             'test_revision_two_and_populated_revision_one_require_their_matched_readers',
         }
-        errors+=['MISSING_NATIVE_GROUP_ORACLE:'+name for name in sorted(required-cases)]
+        separate_oracles = []
+        if args.historical_replay:
+            cases={item.get('case',item.get('test','')).rsplit('.',1)[-1] for row in rows
+                   for key in ('group_observations','sdk_transport_observations')
+                   for item in row.get(key,{}).get('observations',[])}
+            errors+=['MISSING_NATIVE_GROUP_ORACLE:'+name for name in sorted(required-cases)]
+        else:
+            oracle_errors, separate_oracles = current_graph_oracles(ROOT, rows, required)
+            errors.extend(oracle_errors)
+            if selected_mode == 'qualification' and separate_oracles:
+                errors.append('QUALIFICATION_HISTORICAL_ORACLES_NOT_RUN')
         if args.mixed_declarations:
             streams='\n'.join(row['stdout']+'\n'+row['stderr'] for row in rows)
             for marker in ('view_declaration_mode=proposal cached_work=', 'view_declaration_mode=replay cached_work=', 'view_declaration_mode=inspection cached_work='):
@@ -1721,6 +1781,7 @@ def main():
     receipt.update(manifests=manifests,provenance=args.provenance,diagnostics=args.diagnostics,cycles=args.cycles,contracts=args.contracts,sequences=args.sequences,optional_outputs=args.optional_outputs,named_outputs=args.named_outputs,sdk_bundle=args.sdk_bundle,output_sets=args.output_sets)
     receipt['developer_suite_timeout_seconds']=args.developer_suite_timeout
     receipt.update(historical_replay=args.historical_replay,
+                   historical_oracles_not_run=separate_oracles,
                    inventory_input=dict(path=args.inventory,sha256=inventory_sha256))
     if args.mixed_declarations:
         receipt.update(mixed_declarations=True,whole_LF_DX007_qualified=False,

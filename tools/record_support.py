@@ -1,7 +1,9 @@
 """Shared execution and Git identity mechanics, without proof policy."""
 
 import hashlib
+import json
 import subprocess
+import sys
 
 
 def git_bytes(root, *args):
@@ -26,6 +28,40 @@ def clean_git_tree(root):
 
 def source_changed(root, identity, snapshot, before):
     return git_identity(root) != identity or snapshot() != before
+
+
+def tool_command(*args, python=sys.executable):
+    return [python, '-B', 'tools/project.py', *args]
+
+
+def suite_passes(row, scope):
+    """Validate a maintained result, not merely the planned ID list."""
+    if row.get('exit_code') != 0 or row.get('timeout'):
+        return set()
+    try:
+        report = json.loads(row['stdout'])
+        cases = report['cases']
+        outcomes = report['case_outcomes']
+        passed = {entry['case'] for entry in outcomes if entry['status'] == 'PASS'}
+        if (report['scope'] == scope and report['status'] == 'PASS' and cases
+                and all(isinstance(case, str) for case in cases)
+                and len(passed) == len(cases) == len(outcomes) == report['tests_run']
+                and passed == set(cases) and not report['fixture_outcomes']
+                and all(report[key] == 0 for key in ('cases_not_run', 'errors', 'failures', 'skips'))):
+            return passed
+    except (ValueError, KeyError, TypeError):
+        pass
+    return set()
+
+
+def historical_exit(task):
+    """Do not turn a structural current check into an old exit oracle."""
+    print(json.dumps(dict(task_id=task, scope='TASK_EXIT_READINESS_ONLY', status='BLOCKED',
+                          task_exit_recorded=False, product_qualification=False,
+                          input_errors=['HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT'],
+                          reason='The historical reference and evidence checks are not maintained commands. '
+                                 'Use the source cut and prerequisites recorded with the original recipe.'), indent=2))
+    return 4
 
 
 def run_command(argv, *, cwd, env=None, timeout, retain_timeout=False):

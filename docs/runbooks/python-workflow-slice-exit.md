@@ -1,5 +1,10 @@
 # LF-T008 local Python workflow slice exit
 
+This is a historical recipe. On the maintained checkout `--task-exit` returns
+4/BLOCKED; the commands below describe the recorded source cut with its exact
+prepared inputs. Current authoring progress uses maintained Python selection
+and structural contract checks, which do not replace the historical exit.
+
 The implemented candidate is native public source compile/run plus a thin client,
 finite all_success json/file DATA, typed context, fresh qualified prepared workers,
 durable output/command outcomes and passive inspection. It is not the full release,

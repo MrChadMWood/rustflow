@@ -9,6 +9,7 @@ import subprocess
 import platform
 from dependencies import ROOT,sha
 from project import local_path
+from record_support import suite_passes, tool_command
 import frontend_corpus as adapt
 
 PROFILE='profiles/candidates/builder-linux.json'
@@ -29,6 +30,7 @@ PACKETS={'native-frontends':'frontend_observations','native-lifecycle':'frontend
 
 
 def batches(python=sys.executable):
+    """Recorded historical batch identities; do not dispatch in current tooling."""
     unit=lambda name:[python,'-B','-m','unittest','discover','-s','tools/tests','-p',name,'-v']
     return [('dependency-policy',[python,'-B','tools/dependencies.py','check',INVENTORY,'--manifest','Cargo.toml','--policy','docs/dependencies/native-policy.json']),
         ('external-source-controls',unit('test_external_sources.py')),('native-frontends',unit('test_frontend_cli.py')),
@@ -39,6 +41,19 @@ def batches(python=sys.executable):
         ('clippy',['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings']),
         ('rust-workspace',['cargo','test','--workspace','--locked','--offline']),
         *[(name,[python,'-B','tools/project.py',command]) for name,command in [('developer-native','test-tools'),('baseline-reference','test-baseline'),('check-progress','check-progress'),('verify','verify')]]]
+
+
+def current_batches(python=sys.executable):
+    result = []
+    omitted = {'exit-admission-controls', 'baseline-reference', 'check-progress', 'verify'}
+    for name, argv in batches(python):
+        if name in omitted:
+            continue
+        if 'unittest' in argv:
+            argv = tool_command('test-tools', '--module', argv[argv.index('-p')+1], python=python)
+        result.append((name, argv))
+    result.append(('static-contracts', tool_command('check-contracts', python=python)))
+    return result
 
 
 def recipe(revision):
@@ -74,9 +89,9 @@ def readiness(revision,entries,root=ROOT):
     return result
 
 
-def identify(row):
+def identify(row, planned=None):
     argv=row.get('argv',[])
-    for name,expected in batches():
+    for name,expected in (batches() if planned is None else planned):
         if argv==expected:return name
         if expected[0]!='cargo' and isinstance(argv,list) and len(argv)==len(expected) and argv[1:]==expected[1:]:
             try:
@@ -115,11 +130,11 @@ def cleanup_ok(report):
     except (KeyError,TypeError):return False
 
 
-def _packet_errors(rows,root=ROOT):
+def _packet_errors(rows,root=ROOT,planned=None):
     """Validate actual retained packet semantics, separately from clean-source exit."""
     errors=[];selected={}
     for row in rows:
-        name=identify(row)
+        name=identify(row,planned)
         if name in PACKETS:
             if name in selected:errors.append('DUPLICATE_PACKET_BATCH:'+name)
             selected[name]=row
@@ -238,18 +253,18 @@ def _packet_errors(rows,root=ROOT):
     return sorted(set(errors))
 
 
-def packet_errors(rows,root=ROOT):
-    try:return _packet_errors(rows,root)
+def packet_errors(rows,root=ROOT,planned=None):
+    try:return _packet_errors(rows,root,planned)
     except (KeyError,ValueError,TypeError,AttributeError,IndexError):return ['NATIVE_PACKET_MALFORMED']
 
 
-def _completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,require_clean=True):
-    errors=packet_errors(rows,root)
+def _completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,require_clean=True,planned=None):
+    errors=packet_errors(rows,root,planned)
     if require_clean and initial_entries:errors.append('INITIAL_SOURCE_NOT_CLEAN')
     if require_clean and final_entries:errors.append('FINAL_SOURCE_NOT_CLEAN')
     found={}
     for row in rows:
-        name=identify(row)
+        name=identify(row,planned)
         if name is None:errors.append('UNAPPROVED_COMMAND');continue
         if row.get('batch_id')!=name:errors.append('BATCH_ID_COMMAND_MISMATCH')
         if name in found:errors.append('DUPLICATE_COMMAND_BATCH:'+name)
@@ -265,12 +280,14 @@ def _completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,requi
                     images=[entry for entry in report.get('execs',[]) if entry.get('role') in {'ROOT','HELPER'}]
                     if not images or any(entry.get('device')!=binding.get('device') or entry.get('inode')!=binding.get('inode') for entry in images):errors.append('RUNTIME_IMAGE_BINDING_CHANGED:'+name)
         argv=row.get('argv',[])
+        if planned is not None and '--module' in argv and not suite_passes(row,'CURRENT_DEVELOPER_MODULE'):
+            errors.append('NAMED_SUITE_NOT_COMPLETE:'+name)
         if 'unittest' in argv:
             test_name=argv[argv.index('-p')+1]
             names={node.name for node in ast.walk(ast.parse(local_path(root,'tools/tests/'+test_name).read_text())) if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name.startswith('test_')}
             log=row.get('stderr','')
             if not names or any(not re.search(r'^'+re.escape(case)+r' \([^\n]+\) \.\.\. ok$',log,re.M) for case in names) or not re.search(r'Ran '+str(len(names))+r' tests? in ',log):errors.append('NAMED_SUITE_NOT_COMPLETE:'+name)
-    for name,_ in batches():
+    for name,_ in (batches() if planned is None else planned):
         if name not in found:errors.append('MANDATORY_BATCH_MISSING:'+name)
     for name in ('rust-frontends','rust-workspace'):
         text=found.get(name,{}).get('stdout','');matches=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;',text)
@@ -278,7 +295,9 @@ def _completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,requi
         required={'rust-frontends':('published_raw_scalar_corpus_uses_original_per_scalar_budgets','large_integer_float_dominance_is_exact_bounded_and_sign_correct','local_pointer_buffers_cannot_escape_the_remaining_retained_allowance','hostile_count_is_rejected_before_any_item_exists'),
             'rust-workspace':('cleanup_cannot_refill_the_incoming_byte_allowance','partial_receive_retains_its_byte_charge_when_the_deadline_expires')}
         if any(case+' ... ok' not in text for case in required[name]):errors.append('NAMED_RUST_ORACLE_MISSING:'+name)
-    for name in ('developer-native','baseline-reference'):
+    if planned is not None and not suite_passes(found.get('developer-native',{}),'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS'):
+        errors.append('SUITE_NOT_COMPLETE:developer-native')
+    for name in (() if planned is not None else ('developer-native','baseline-reference')):
         try:
             summary=json.loads(found[name]['stdout'])
             if summary.get('status')!='PASS' or type(summary.get('tests_run')) is not int or summary['tests_run']<=0 or any(type(summary.get(key)) is not int or summary[key]!=0 for key in ('failures','errors','skips')):raise ValueError()
@@ -287,8 +306,8 @@ def _completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,requi
     return sorted(set(errors))
 
 
-def completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,require_clean=True):
-    try:return _completion_errors(rows,binary,initial_entries,final_entries,root,require_clean)
+def completion_errors(rows,binary,initial_entries,final_entries,root=ROOT,require_clean=True,planned=None):
+    try:return _completion_errors(rows,binary,initial_entries,final_entries,root,require_clean,planned)
     except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError,SyntaxError):return ['EXIT_BATCH_MALFORMED']
 
 

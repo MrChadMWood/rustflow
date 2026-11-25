@@ -128,7 +128,8 @@ publication or external-effect ACK/reconciliation procedures.
 `tools/record_gate_progress.py --out <new qualification/progress/LF-T006 directory>`
 records an explicitly dirty development snapshot, a fresh locked offline build,
 raw native observations and retained binaries. It never marks the slice complete
-and does not relax `tools/record_slice.py`'s clean-checkpoint requirement.
+and preserves a failed receipt if a batch times out. Its static contract check
+does not replace the historical reference suite or slice exit.
 
 ## Slice review additions
 
@@ -197,19 +198,16 @@ These are intrinsic error/physical-cleanup controls, not latency budgets or a
 full Q20/platform qualification. See the
 [literal-task frame self-review](../../qualification/reviews/LF-T006/literal-task-frame-review.md).
 
-## Exact task-exit readiness
+## Historical task-exit recipe
 
 ```sh
 .venv-dev/bin/python -B tools/record_slice.py LF-T006 --task-exit --plan
 ```
 
-This read-only plan binds current inputs/commands and returns exit 4/BLOCKED when
-source checkpoint or input gates are unmet. It never runs tests or writes a
-receipt. The new explicit --task-exit execution mode requires a clean source
-checkpoint and writes the actual qualification/tasks/LF-T006/<revision>/
-literal-task-linux-candidate receipt only after fresh checks, native packet/
-oracle admission and binary retention. Its clean-checkpoint execution is NOT_RUN
-in the current mixed staged/unstaged tree; the denial path is exercised.
+On the maintained checkout this returns exit 4/BLOCKED without replaying
+historical commands or writing a receipt. Use the exact recorded source cut
+and inputs for the old recipe; its clean-source, reference, native packet and
+binary-retention requirements still apply there.
 
 The old LF-T006 invocation without --task-exit remains historical partial IPC/
 containment progress. The dirty development recorder does not bypass either

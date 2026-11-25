@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, run_command, source_changed
+from record_support import git_identity, historical_exit, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -111,8 +111,9 @@ def main():
     required=REQUIRED | (WORKER_REQUIRED if args.scope!='construction' else set()) | (SCALAR_REQUIRED if args.scope in ('scalar-result','scalar-data') or workflow_scope else set()) | (DATA_REQUIRED if args.scope=='scalar-data' or workflow_scope else set())
     out=local_path(ROOT,args.out)
     if args.task_exit and args.scope!='source':raise SystemExit('Task exit requires the complete source scope')
+    if args.task_exit:return historical_exit('LF-T008')
     if args.identity_audit and args.scope!='source':raise SystemExit('Identity audit requires source scope')
-    prefix=ROOT/('qualification/tasks/LF-T008' if args.task_exit else 'qualification/progress/LF-T008')
+    prefix=ROOT/'qualification/progress/LF-T008'
     if out.exists() or not out.is_relative_to(prefix):raise SystemExit('Use a new LF-T008 evidence directory')
     identity=git_identity(ROOT);source=snapshot();revision=identity['revision'];dirty=git('status','--porcelain','--untracked-files=all')
     initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
@@ -120,22 +121,17 @@ def main():
     if args.identity_audit:
         from authoring_exit import readiness
         plan=readiness(revision,initial_entries,args.allow_untracked_loop_state)
-    if args.task_exit:
-        from authoring_exit import readiness
-        plan=readiness(revision,initial_entries,args.allow_untracked_loop_state)
-        if plan['status']!='READY_TO_EXECUTE_CHECKS' or out!=ROOT/plan['out_path']:
-            print(json.dumps(plan,indent=2));return 4
     digest=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest();errors=[];rows=[];binaries=[]
     commands=[[sys.executable,'-B','tools/dependencies.py','check','qualification/candidates/native-startup/workspace-inventory.json','--manifest','Cargo.toml','--policy','docs/dependencies/native-policy.json'],
         ['cargo','fmt','--all','--','--check'],['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
         ['cargo','test','--workspace','--locked','--offline'],
-        [sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_trusted_builder.py','-v'],
-        [sys.executable,'-B','tools/project.py','test-tools'],[sys.executable,'-B','tools/project.py','test-baseline'],[sys.executable,'-B','tools/project.py','verify']]
-    if workflow_scope:commands.insert(5,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_python_workflow.py','-v'])
-    if context_scope:commands.insert(6,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_python_context.py','-v'])
-    if file_scope:commands.insert(7,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_python_file.py','-v'])
-    if file_data_scope:commands.insert(8,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_python_file_workflow.py','-v'])
-    if args.scope=='source':commands.insert(9,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_source_cli.py','-v'])
+        tool_command('test-tools','--module','test_trusted_builder.py'),
+        tool_command('test-tools'),tool_command('check-contracts')]
+    if workflow_scope:commands.insert(5,tool_command('test-tools','--module','test_python_workflow.py'))
+    if context_scope:commands.insert(6,tool_command('test-tools','--module','test_python_context.py'))
+    if file_scope:commands.insert(7,tool_command('test-tools','--module','test_python_file.py'))
+    if file_data_scope:commands.insert(8,tool_command('test-tools','--module','test_python_file_workflow.py'))
+    if args.scope=='source':commands.insert(9,tool_command('test-tools','--module','test_source_cli.py'))
     prepare_target(ROOT)
     with tempfile.TemporaryDirectory(prefix='authoring-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),
@@ -199,9 +195,6 @@ def main():
         rustc=subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
     if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
-    if args.task_exit:
-        from authoring_exit import completion_errors
-        errors.extend(completion_errors(rows,binaries,initial_entries,final_entries,args.allow_untracked_loop_state))
     passed=not errors and all(row['exit_code']==0 for row in rows);out.mkdir(parents=True);raw=[]
     def write(name,value,role):
         path=out/name;path.write_text(json.dumps(value,indent=2)+'\n');ref={'path':name,'sha256':sha(path),'size_bytes':path.stat().st_size,'role':role};raw.append(ref);return ref
@@ -233,18 +226,18 @@ def main():
         'network_helper_contract':'contracts/namespace-helper.json' if offline_scope else None},'profile_manifest')
     if plan is not None:write('task-exit-readiness.json',plan,'supplement')
     review=ROOT/'qualification/reviews/LF-T008'/({'construction':'authoring-construction-review.md','decorated-worker':'decorated-worker-review.md','scalar-result':'scalar-result-review.md','scalar-data':'scalar-data-review.md','workflow':'native-workflow-review.md','offline-workflow':'offline-workflow-review.md','typed-context':'typed-context-review.md','managed-file':'decorated-file-review.md','file-data':'file-data-review.md','source':'public-source-review.md'}[args.scope]);data=review.read_bytes()
-    if args.task_exit or args.identity_audit:
-        review=ROOT/'qualification/reviews/LF-T008'/('task-exit-audit.md' if args.task_exit else 'identity-readiness-review.md');data=review.read_bytes()
+    if args.identity_audit:
+        review=ROOT/'qualification/reviews/LF-T008'/'identity-readiness-review.md';data=review.read_bytes()
     if source.get(str(review.relative_to(ROOT)))!=hashlib.sha256(data).hexdigest():passed=False;errors.append('REVIEW_SOURCE_CHANGED')
     (out/review.name).write_bytes(data);raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':len(data),'role':'supplement'})
     write('receipt.json',{'task_id':'LF-T008','source_revision':revision,'source_sha256':digest,'executed_at':datetime.now(timezone.utc).isoformat(),
-        'checks_passed':passed,'slice_complete':bool(args.task_exit and passed),'scope':{'construction':'NATIVE_ORDINARY_AUTHORING_CONSTRUCTION_ONLY','decorated-worker':'NATIVE_DECORATED_LITERAL_WORKER_COMPONENT','scalar-result':'NATIVE_DECORATED_SCALAR_RESULT_COMMIT','scalar-data':'NATIVE_EXPLICIT_SCALAR_DATA_MATERIALIZATION','workflow':'NATIVE_SCALAR_DAG_SHARED_RUN','offline-workflow':'NATIVE_SCALAR_DAG_NETWORK_DENIED_TEST_HOST','typed-context':'NATIVE_RESTRICTED_TYPED_TASK_CONTEXT','managed-file':'NATIVE_DECORATED_MANAGED_FILE_OUTPUT','file-data':'NATIVE_SHARED_RUN_MANAGED_FILE_DATA','source':'PUBLIC_NATIVE_SOURCE_FRONTEND_AND_THIN_CLIENT'}[args.scope],'evidence_level':'E2',
+        'checks_passed':passed,'slice_complete':False,'historical_exit':'NOT_RUN_REQUIRES_RECORDED_CUT','scope':{'construction':'NATIVE_ORDINARY_AUTHORING_CONSTRUCTION_ONLY','decorated-worker':'NATIVE_DECORATED_LITERAL_WORKER_COMPONENT','scalar-result':'NATIVE_DECORATED_SCALAR_RESULT_COMMIT','scalar-data':'NATIVE_EXPLICIT_SCALAR_DATA_MATERIALIZATION','workflow':'NATIVE_SCALAR_DAG_SHARED_RUN','offline-workflow':'NATIVE_SCALAR_DAG_NETWORK_DENIED_TEST_HOST','typed-context':'NATIVE_RESTRICTED_TYPED_TASK_CONTEXT','managed-file':'NATIVE_DECORATED_MANAGED_FILE_OUTPUT','file-data':'NATIVE_SHARED_RUN_MANAGED_FILE_DATA','source':'PUBLIC_NATIVE_SOURCE_FRONTEND_AND_THIN_CLIENT'}[args.scope],'evidence_level':'E2',
         'raw_evidence':list(raw),'reviewer':'OpenCode implementation agent; self-review only','product_qualification':'PARTIAL_COMPONENT_ONLY',
         'limitations':['Finite all_success builtin json/file DAG subset only; source compile/run client does not implement saved-plan apply',
             'General triggers/continuations/log/secret/effect capabilities and retained-stage recovery not integrated',
             'Network denial is a test-host observation, not a production sandbox capability',
             'No full Q07/Q10/Q12/frontend parity/environment closure or release qualification']},'supplement')
-    print(json.dumps({'receipt':str(out.relative_to(ROOT)/'receipt.json'),'checks_passed':passed,'slice_complete':bool(args.task_exit and passed)}));return 0 if passed else 1
+    print(json.dumps({'receipt':str(out.relative_to(ROOT)/'receipt.json'),'checks_passed':passed,'slice_complete':False}));return 0 if passed else 1
 
 
 if __name__=='__main__':raise SystemExit(main())
