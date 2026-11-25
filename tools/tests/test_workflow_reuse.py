@@ -109,6 +109,8 @@ with DAG('reuse_oracle') as workflow:
         self.assertEqual(original["reuse"]["action"], "EXECUTE")
         self.assertEqual(reused["reuse"]["action"], "REUSE")
         self.assertEqual(reused["reuse"]["origin_workflow_id"], original["workflow_id"])
+        self.assertNotEqual(reused["workflow_id"], original["workflow_id"])
+        self.assertNotEqual(reused["committed_sequence"], original["committed_sequence"])
         self.assertEqual(
             {unit["action"] for unit in reused["plan"]["payload"]["units"]}, {"REUSE"}
         )
@@ -121,6 +123,7 @@ with DAG('reuse_oracle') as workflow:
             self.assertEqual(
                 task["origin_attempt_id"], original["tasks"][path]["attempt_id"]
             )
+            self.assertEqual(task["outputs"], original["tasks"][path]["outputs"])
             self.assertNotIn("attempt_id", task)
             self.assertNotIn("process_receipt", task)
         self.source.unlink()
@@ -278,10 +281,16 @@ with DAG('optional') as workflow:
                         self.cwd_override.mkdir()
                 result = self.call(intent="command:r128:" + f"{1310 + index:032x}")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(
-                    json.loads(result.stdout)["data"]["workflow"]["reuse"]["action"],
-                    expected,
-                )
+                workflow = json.loads(result.stdout)["data"]["workflow"]
+                self.assertEqual(workflow["reuse"]["action"], expected)
+                if dimension == "coordinate":
+                    self.assertEqual(
+                        {
+                            unit["partition_key"]
+                            for unit in workflow["plan"]["payload"]["selected_units"]
+                        },
+                        {f"{space['record_id']}#{self.partition[1]}"},
+                    )
         # A reused task has no current worker execution to materialize. Refusal
         # must leave the workspace usable for a fresh explicitly executed run.
         request = dict(

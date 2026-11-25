@@ -285,3 +285,67 @@ pub fn compose_with_meter(
     )?;
     Ok(result.finish())
 }
+/// Stable partition rejection codes in SOURCE terminal receipts. These are
+/// deterministic selection failures, not authority to retire a SOURCE.
+pub fn source_partition_rejection(code: &str) -> Option<Error> {
+    Some(Error(match code {
+        "UNKNOWN_TASK_PARTITION_PATH" => "UNKNOWN_TASK_PARTITION_PATH",
+        "PARTITION_NOT_IN_SPACE" => "PARTITION_NOT_IN_SPACE",
+        "PARTITION_SPACE_REVISION_MISMATCH" => "PARTITION_SPACE_REVISION_MISMATCH",
+        "PARTITION_MAPPING_PAIR_EXCLUDED" => "PARTITION_MAPPING_PAIR_EXCLUDED",
+        "PARTITION_MAPPING_REQUIRES_SELECTION" => "PARTITION_MAPPING_REQUIRES_SELECTION",
+        "TIME_AXIS_SELECTION_MISMATCH" => "TIME_AXIS_SELECTION_MISMATCH",
+        "INPUT_WINDOW_SPACE_MISMATCH" => "INPUT_WINDOW_SPACE_MISMATCH",
+        "INPUT_WINDOW_TIME_MISMATCH" => "INPUT_WINDOW_TIME_MISMATCH",
+        "INPUT_WINDOW_MEMBER_SET_MISMATCH" => "INPUT_WINDOW_MEMBER_SET_MISMATCH",
+        "CALENDAR_HORIZON_UNPROVEN" => "CALENDAR_HORIZON_UNPROVEN",
+        "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT" => "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT",
+        _ => return predecessor::declaration_rejection(code),
+    }))
+}
+
+/// Classify a live preparation failure, using the durable spelling for a
+/// reference that was unavailable at the original SOURCE cut.
+pub fn source_partition_preparation_rejection(code: &str) -> Option<Error> {
+    match code {
+        "PARTITION_REFERENCE_UNAVAILABLE_AT_CUT" => {
+            Some(Error("PARTITION_REFERENCE_NOT_AT_SOURCE_CUT"))
+        }
+        "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT" => None,
+        _ => source_partition_rejection(code),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn source_partition_rejection_keeps_live_and_durable_cut_codes_distinct() {
+    let live = "PARTITION_REFERENCE_UNAVAILABLE_AT_CUT";
+    let durable = "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT";
+    assert_eq!(
+        source_partition_preparation_rejection(live),
+        Some(Error(durable))
+    );
+    assert_eq!(source_partition_preparation_rejection(durable), None);
+    assert_eq!(source_partition_rejection(live), None);
+    assert_eq!(source_partition_rejection(durable), Some(Error(durable)));
+    for code in [
+        "PARTITION_MAPPING_PAIR_EXCLUDED",
+        "MISSING_PREDECESSOR_STATE",
+    ] {
+        assert_eq!(
+            source_partition_preparation_rejection(code),
+            Some(Error(code))
+        );
+        assert_eq!(source_partition_rejection(code), Some(Error(code)));
+    }
+    for code in [
+        "RESOURCE_LIMIT",
+        "CORRUPT_STORE",
+        "ARTIFACT_DEADLINE",
+        "UNKNOWN",
+        "PARTITION_MAPPING_PAIR_EXCLUDED_OTHER",
+    ] {
+        assert_eq!(source_partition_preparation_rejection(code), None);
+        assert_eq!(source_partition_rejection(code), None);
+    }
+}

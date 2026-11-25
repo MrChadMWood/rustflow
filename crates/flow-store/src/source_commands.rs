@@ -1316,27 +1316,6 @@ enum SelectionRejection {
     Partition,
 }
 
-/// Only deterministic declaration failures may terminalize an unstarted SOURCE.
-/// Corruption, deadlines and failed/uncertain physical activity are not selection
-/// rejections and must retain their separate recovery obligations.
-fn partition_selection_failure(code: &str) -> bool {
-    flow_core::partition::predecessor::declaration_rejection(code).is_some()
-        || matches!(
-            code,
-            "UNKNOWN_TASK_PARTITION_PATH"
-                | "PARTITION_NOT_IN_SPACE"
-                | "PARTITION_SPACE_REVISION_MISMATCH"
-                | "PARTITION_MAPPING_PAIR_EXCLUDED"
-                | "PARTITION_MAPPING_REQUIRES_SELECTION"
-                | "TIME_AXIS_SELECTION_MISMATCH"
-                | "INPUT_WINDOW_SPACE_MISMATCH"
-                | "INPUT_WINDOW_TIME_MISMATCH"
-                | "INPUT_WINDOW_MEMBER_SET_MISMATCH"
-                | "CALENDAR_HORIZON_UNPROVEN"
-                | "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT"
-        )
-}
-
 struct SelectionRejectionProof<'a> {
     construction_id: &'a str,
     construction: read_operation::ReadValue,
@@ -1414,11 +1393,12 @@ fn selection_rejection_proof<'a>(
                 &start["command"],
                 &construction["definition"],
             ) {
-                Err(Error("PARTITION_REFERENCE_UNAVAILABLE_AT_CUT")) => {
-                    "PARTITION_REFERENCE_NOT_AT_SOURCE_CUT"
+                Err(error) => {
+                    flow_core::partition::source_partition_preparation_rejection(error.0)
+                        .or_else(|| flow_core::partition::source_partition_rejection(error.0))
+                        .ok_or(error)?
+                        .0
                 }
-                Err(error) if partition_selection_failure(error.0) => error.0,
-                Err(error) => return Err(error),
                 Ok(_) => return Err(Error("SOURCE_REJECTION_NOT_DETERMINISTIC")),
             }
         }
@@ -1558,7 +1538,7 @@ fn validate_rejected_terminal(
         Some("WORKFLOW_TARGET_NOT_FOUND") => SelectionRejection::MissingTarget,
         Some(code)
             if terminal["refusal_stage"] == "ORIGINAL_SOURCE_PARTITION_SELECTION"
-                && partition_selection_failure(code) =>
+                && flow_core::partition::source_partition_rejection(code).is_some() =>
         {
             SelectionRejection::Partition
         }

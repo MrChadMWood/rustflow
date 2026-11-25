@@ -289,7 +289,8 @@ with DAG('mapped') as workflow:
             )
         )
         self.source.write_text(original.replace(self.relation, excluded))
-        refused = self.call(intent="command:r128:" + "c" * 32)
+        rejected_intent = "command:r128:" + "c" * 32
+        refused = self.call(intent=rejected_intent)
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"],
@@ -318,6 +319,13 @@ with DAG('mapped') as workflow:
         )
         self.source.unlink()
         self.assertEqual(json.loads(self.call("inspect").stdout)["data"], data)
+        for operation in ("run", "inspect"):
+            replay = self.call(operation, intent=rejected_intent)
+            self.assertNotEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+            self.assertEqual(
+                json.loads(replay.stdout)["error"]["code"],
+                "PARTITION_MAPPING_PAIR_EXCLUDED",
+            )
         self.observations.append(dict(case=self.id(), completed=True))
 
     def test_failed_hour_is_not_replaced_by_equal_result_from_other_hour(self):

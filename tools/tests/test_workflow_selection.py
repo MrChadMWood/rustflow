@@ -373,12 +373,14 @@ with DAG('reuse_oracle') as workflow:
 """
         results = []
         attempts = set()
+        runs = []
         for index, seed in enumerate((7, 7, 9)):
             self.source.write_text(source.replace("producer(7)", f"producer({seed})"))
             result = self.call(intent="command:r128:" + f"{950 + index:032x}")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = json.loads(result.stdout)["data"]
             tasks = data["workflow"]["tasks"]
+            runs.append(tasks)
             self.assertEqual(set(tasks), {"producer", "consumer"})
             self.assertTrue(
                 all(
@@ -399,6 +401,14 @@ with DAG('reuse_oracle') as workflow:
             ],
         )
         self.assertEqual(len(attempts), 6)
+        for path in ("producer", "consumer"):
+            original, repeat = (run[path] for run in runs[:2])
+            for field in ("command_id", "run_id", "attempt_id", "committed_sequence"):
+                self.assertNotEqual(original[field], repeat[field], field)
+            self.assertEqual(
+                original["outputs"]["result"]["result"],
+                repeat["outputs"]["result"]["result"],
+            )
         with database(self.workspace / "metadata.sqlite") as connection:
             self.assertEqual(
                 connection.execute("SELECT count(*) FROM task_completions").fetchone()[

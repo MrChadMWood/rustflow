@@ -399,20 +399,7 @@ fn execute_with_enrollments<'p>(
         let mut workflow = match preparation {
             Ok(workflow) => workflow,
             Err(error)
-                if matches!(
-                    error.0,
-                    "UNKNOWN_TASK_PARTITION_PATH"
-                        | "PARTITION_NOT_IN_SPACE"
-                        | "PARTITION_SPACE_REVISION_MISMATCH"
-                        | "PARTITION_MAPPING_PAIR_EXCLUDED"
-                        | "PARTITION_MAPPING_REQUIRES_SELECTION"
-                        | "TIME_AXIS_SELECTION_MISMATCH"
-                        | "INPUT_WINDOW_SPACE_MISMATCH"
-                        | "INPUT_WINDOW_TIME_MISMATCH"
-                        | "INPUT_WINDOW_MEMBER_SET_MISMATCH"
-                        | "CALENDAR_HORIZON_UNPROVEN"
-                        | "PARTITION_REFERENCE_UNAVAILABLE_AT_CUT"
-                ) || flow_core::partition::predecessor::declaration_rejection(error.0)
+                if flow_core::partition::source_partition_preparation_rejection(error.0)
                     .is_some() =>
             {
                 drop(preparation);
@@ -458,29 +445,11 @@ pub fn rejection_response(value: Value) -> Result<Value, Error> {
     if value["rejection_stage"] == "BUILDER_VALIDATION" {
         return Ok(json!({"validation_error":value["diagnostic"],"workflow":null}));
     }
-    if let Some(error) = value["rejection_code"]
-        .as_str()
-        .and_then(flow_core::partition::predecessor::declaration_rejection)
-    {
-        return Err(error);
-    }
     Err(match value["rejection_code"].as_str() {
         Some("RESOURCE_LIMIT") => Error("RESOURCE_LIMIT"),
         Some("WORKFLOW_TARGET_NOT_FOUND") => Error("WORKFLOW_TARGET_NOT_FOUND"),
-        Some("UNKNOWN_TASK_PARTITION_PATH") => Error("UNKNOWN_TASK_PARTITION_PATH"),
-        Some("PARTITION_NOT_IN_SPACE") => Error("PARTITION_NOT_IN_SPACE"),
-        Some("PARTITION_SPACE_REVISION_MISMATCH") => Error("PARTITION_SPACE_REVISION_MISMATCH"),
-        Some("PARTITION_MAPPING_PAIR_EXCLUDED") => Error("PARTITION_MAPPING_PAIR_EXCLUDED"),
-        Some("PARTITION_MAPPING_REQUIRES_SELECTION") => {
-            Error("PARTITION_MAPPING_REQUIRES_SELECTION")
-        }
-        Some("TIME_AXIS_SELECTION_MISMATCH") => Error("TIME_AXIS_SELECTION_MISMATCH"),
-        Some("INPUT_WINDOW_SPACE_MISMATCH") => Error("INPUT_WINDOW_SPACE_MISMATCH"),
-        Some("INPUT_WINDOW_TIME_MISMATCH") => Error("INPUT_WINDOW_TIME_MISMATCH"),
-        Some("INPUT_WINDOW_MEMBER_SET_MISMATCH") => Error("INPUT_WINDOW_MEMBER_SET_MISMATCH"),
-        Some("CALENDAR_HORIZON_UNPROVEN") => Error("CALENDAR_HORIZON_UNPROVEN"),
-        Some("PARTITION_REFERENCE_NOT_AT_SOURCE_CUT") => {
-            Error("PARTITION_REFERENCE_NOT_AT_SOURCE_CUT")
+        Some(code) => {
+            flow_core::partition::source_partition_rejection(code).unwrap_or(Error("CORRUPT_STORE"))
         }
         _ => Error("CORRUPT_STORE"),
     })
