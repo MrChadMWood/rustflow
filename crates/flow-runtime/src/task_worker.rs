@@ -121,7 +121,10 @@ impl RunningTask {
     }
 }
 
-fn bind_sdk(mut inputs: Value, sdk_description: Option<&Value>) -> Result<Value, Error> {
+fn bind_executor_and_check_sdk(
+    inputs: &mut Value,
+    sdk_description: Option<&Value>,
+) -> Result<(), Error> {
     let executor = inputs
         .as_object_mut()
         .ok_or(Error("INVALID_TASK_INPUT"))?
@@ -145,11 +148,41 @@ fn bind_sdk(mut inputs: Value, sdk_description: Option<&Value>) -> Result<Value,
         if digest != description["sha256"] {
             return Err(Error("SDK_BINDING_MISMATCH"));
         }
-        inputs["authoring"] = description.clone();
     } else if sdk_description.is_some() {
         return Err(Error("SDK_BINDING_MISMATCH"));
     }
+    Ok(())
+}
+
+fn bind_sdk(mut inputs: Value, sdk_description: Option<&Value>) -> Result<Value, Error> {
+    bind_executor_and_check_sdk(&mut inputs, sdk_description)?;
+    if let Some(description) = sdk_description {
+        inputs["authoring"] = description.clone();
+    }
     Ok(inputs)
+}
+
+fn require_fresh_inputs(expected: &Value, mut fresh: Value) -> Result<(), Error> {
+    let sdk = expected.get("authoring");
+    bind_executor_and_check_sdk(&mut fresh, sdk)?;
+    crate::source_handle::detach_description(&mut fresh)?;
+    // Binding would overwrite authoring with the exact description that is
+    // already in expected. Compare the remaining fields without copying it.
+    let matches = if sdk.is_some() {
+        let actual = fresh.as_object_mut().ok_or(Error("INVALID_TASK_INPUT"))?;
+        actual.remove("authoring");
+        let expected = expected.as_object().ok_or(Error("INVALID_TASK_INPUT"))?;
+        expected.len() == actual.len() + 1
+            && actual
+                .iter()
+                .all(|(key, value)| key != "authoring" && expected.get(key) == Some(value))
+    } else {
+        expected == &fresh
+    };
+    if !matches {
+        return Err(Error("PERMIT_BINDING_MISMATCH"));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -598,13 +631,7 @@ impl TaskSession {
         self.deadline = self.deadline.min(permit.deadline()?);
         // The immutable handshake inputs captured the exact native description;
         // the fresh permit supplies the digest to compare, never that description.
-        let mut checked_inputs = bind_sdk(permit.prepare_inputs()?, self.inputs.get("authoring"))?;
-        crate::source_handle::detach_description(&mut checked_inputs)?;
-        if self.inputs != checked_inputs {
-            return Err(Error("PERMIT_BINDING_MISMATCH"));
-        }
-        // The comparison reply is not needed for authorization or private delivery.
-        drop(checked_inputs);
+        require_fresh_inputs(&self.inputs, permit.prepare_inputs()?)?;
         let reporting = flow_model::result_reporting::ResultReporting::parse(
             self.inputs.get("result_reporting"),
         )?;
@@ -998,6 +1025,7 @@ mod executor_binding_tests {
         let permit = object!({
             "executor_digest": identity::blob_digest(python_worker::TASK_SOURCE.as_bytes()),
             "sdk_bundle_digest": package.description()["sha256"],
+            "source_utf8": "# ordinary source\n",
         });
         let captured = bind_sdk(permit.clone(), Some(package.description())).unwrap();
         assert_eq!(&captured["authoring"], package.description());
@@ -1005,6 +1033,15 @@ mod executor_binding_tests {
 
         let description = captured.get("authoring");
         assert_eq!(bind_sdk(permit.clone(), description), Ok(captured.clone()));
+        assert_eq!(require_fresh_inputs(&captured, permit.clone()), Ok(()));
+        let mut with_field = permit.clone();
+        with_field["authoring"] = Value::Null;
+        assert_eq!(require_fresh_inputs(&captured, with_field.clone()), Ok(()));
+        with_field["unrelated"] = Value::Null;
+        assert_eq!(
+            require_fresh_inputs(&captured, with_field),
+            Err(Error("PERMIT_BINDING_MISMATCH"))
+        );
         assert_eq!(
             bind_sdk(permit.clone(), None),
             Err(Error("SDK_BINDING_MISMATCH"))
@@ -1018,6 +1055,11 @@ mod executor_binding_tests {
         fresh["sdk_bundle_digest"] = identity::blob_digest(b"different SDK").into();
         assert_eq!(
             bind_sdk(fresh.clone(), description),
+            Err(Error("SDK_BINDING_MISMATCH"))
+        );
+        fresh["source_utf8"] = Value::Null;
+        assert_eq!(
+            require_fresh_inputs(&captured, fresh.clone()),
             Err(Error("SDK_BINDING_MISMATCH"))
         );
         fresh["executor_digest"] =
