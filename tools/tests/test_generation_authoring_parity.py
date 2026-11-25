@@ -21,7 +21,7 @@ import test_source_cli as source_cli
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = Path(os.environ["CARGO_TARGET_DIR"])
+BUILD = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 PROFILE = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
 MODULE = """from flow_sdk import task, TaskContext
 @task(codec='file', max_bytes=1024)

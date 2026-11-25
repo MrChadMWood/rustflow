@@ -13,7 +13,7 @@ from store_fixtures import database
 from test_source_finalization_repeat import SourceFinalizationRepeat
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = Path(os.environ['FOUNDATION_BUILD'])
+BUILD = ROOT / os.environ.get('FOUNDATION_BUILD', os.environ.get('CARGO_TARGET_DIR', 'target'))
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 POLICY = dict(version=2, clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
               recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',

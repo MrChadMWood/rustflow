@@ -11,7 +11,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-FLOW = Path(os.environ["FLOW_BINARY"])
+FLOW = Path(os.environ.get("FLOW_BINARY", ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/flow"))
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
 
@@ -33,8 +33,8 @@ def wrapper_variants(restored, parent):
 
 class NativeBackup(unittest.TestCase):
     def setUp(self):
-        parent = ROOT / "ownlogs/management-20261111/backup-restore01"
-        self.directory = Path(tempfile.mkdtemp(prefix="native-", dir=parent))
+        parent = os.environ.get("RUSTFLOW_BACKUP_TEST_OUTPUT")
+        self.directory = Path(tempfile.mkdtemp(prefix="rustflow-native-backup-", dir=parent))
         self.transcript = []
 
     def command(self, *args):

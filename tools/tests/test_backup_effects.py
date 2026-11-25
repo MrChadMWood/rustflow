@@ -10,19 +10,19 @@ import subprocess
 import tempfile
 import unittest
 
-from test_native_controls import NativeControls
+import test_native_controls
 from test_native_backup import wrapper_variants, file_state
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
 
 class BackupEffects(unittest.TestCase):
     def setUp(self):
-        parent = ROOT / "ownlogs/management-20261111/backup-restore01"
-        self.root = Path(tempfile.mkdtemp(prefix="effects-", dir=parent))
-        native = NativeControls()
+        parent = os.environ.get("RUSTFLOW_BACKUP_TEST_OUTPUT")
+        self.root = Path(tempfile.mkdtemp(prefix="rustflow-backup-effects-", dir=parent))
+        native = test_native_controls.NativeControls()
         self.native = native
         native.root = self.root
         native.workspace = self.root / "workspace"

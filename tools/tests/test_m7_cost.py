@@ -15,7 +15,7 @@ import test_m7_generations as generations
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = Path(os.environ['CARGO_TARGET_DIR'])
+BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
 
 
 class ColdNativePrefix(unittest.TestCase):

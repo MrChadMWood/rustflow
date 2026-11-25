@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-FLOW = Path(os.environ.get("FLOW_BINARY", "/tmp/opencode/warchive-build/debug/flow"))
+FLOW = Path(os.environ.get("FLOW_BINARY", ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/flow"))
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 
 

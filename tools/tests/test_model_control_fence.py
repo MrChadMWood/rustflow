@@ -13,7 +13,7 @@ import test_trusted_builder as builder
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = Path(os.environ['CARGO_TARGET_DIR'])
+BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 
 SOURCE = '''from pathlib import Path

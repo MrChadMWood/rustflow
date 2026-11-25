@@ -7,6 +7,7 @@ The strict delivery seal is for a fresh extraction; ordinary progress may change
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from collections.abc import Collection
 import hashlib
 import json
@@ -15,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.dont_write_bytecode = True
@@ -364,6 +366,51 @@ def run_tests(directory: Path) -> int:
     return run_suite(suite, scope)
 
 
+@contextmanager
+def tool_import_paths(root: Path):
+    paths = sys.path.copy()
+    sys.path[:0] = [str(root / subdir) for subdir in ('.', 'tools/tests', 'tests/fake_service', 'python')]
+    try:
+        yield
+    finally:
+        sys.path[:] = paths
+
+
+class OwnedTestLoader(unittest.TestLoader):
+    def loadTestsFromModule(self, module, *, pattern=None):
+        # Test modules sometimes import another test class to borrow a fixture.
+        # That import is not an instruction to execute its complete suite twice.
+        local = {'__name__': module.__name__}
+        for name, value in vars(module).items():
+            if name == 'load_tests' or (isinstance(value, type) and value.__module__ == module.__name__):
+                local[name] = value
+        return super().loadTestsFromModule(SimpleNamespace(**local), pattern=pattern)
+
+
+def test_ids(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from test_ids(test)
+        else:
+            yield test.id()
+
+
+def run_discovered_tools(root: Path, list_only: bool) -> int:
+    with tool_import_paths(root):
+        loader = OwnedTestLoader()
+        suite = loader.discover(str(root / 'tools/tests'))
+        if loader.errors:
+            raise ValueError('Developer suite discovery failed:\n' + '\n'.join(loader.errors))
+        ids = list(test_ids(suite))
+        if len(ids) != len(set(ids)):
+            raise ValueError('Developer suite discovery returned duplicate test IDs')
+        scope = 'DEVELOPER_AND_NATIVE_BOUNDARY_TESTS'
+        if list_only:
+            print(json.dumps({'scope': scope, 'cases': ids, 'product_qualification': 'NOT_RUN'}, indent=2))
+            return 0
+        return run_suite(suite, scope)
+
+
 def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool, list_only: bool) -> int:
     """Accept exact method names; never expand into implicit historical or duplicate cases."""
     manifest = root / 'tests/fixtures/compatibility/cases.txt'
@@ -378,17 +425,13 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
     if list_only:
         print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
         return 0
-    paths = sys.path.copy()
-    sys.path.insert(0, str(root / 'tools/tests'))
-    try:
+    with tool_import_paths(root):
         loader = unittest.TestLoader()
         selected = [loader.loadTestsFromName(name) for name in names]
         if loader.errors or any(s.countTestCases() != 1 for s in selected):
             raise ValueError('Selected test lookup failed: ' + '\n'.join(loader.errors))
         print(json.dumps({'scope': scope, 'cases': names}, indent=2), flush=True)
         return run_suite(unittest.TestSuite(selected), scope)
-    finally:
-        sys.path[:] = paths
 
 
 WORK_ITEMS = 'contracts/work-items.json'
@@ -513,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     selection = tools.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
     selection.add_argument('--compatibility', action='store_true', help='select the separate compatibility manifest')
-    tools.add_argument('--list', action='store_true', help='list the explicit selection without importing tests')
+    tools.add_argument('--list', action='store_true', help='list test IDs without executing tests')
     commands.add_parser('doctor', help='report local paths and tool availability; no installs or qualification claims')
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -528,9 +571,9 @@ def main(argv: list[str] | None = None) -> int:
             }, indent=2))
             return 0
         if args.command == 'test-tools':
-            if args.case or args.compatibility or args.list:
+            if args.case or args.compatibility:
                 return run_selected_tools(root, args.case, args.compatibility, args.list)
-            return run_tests(root / 'tools/tests')
+            return run_discovered_tools(root, args.list)
         if args.command == 'test-baseline':
             errors = baseline_errors(root)
             if errors:
