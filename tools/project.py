@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from collections.abc import Collection
+from fnmatch import fnmatchcase
+import importlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.case import _SubTest
 
 sys.dont_write_bytecode = True
 
@@ -32,15 +36,92 @@ def local_path(root: Path, relative: str) -> Path:
     return target
 
 
-def run_suite(suite: unittest.TestSuite, scope: str) -> int:
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+class CaseResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cases = {}
+        self.fixtures = []
+        self.issues = {}
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.cases[test.id()] = 'STARTED_INCOMPLETE'
+
+    def outcome(self, test, status, reason=None):
+        case = (test.test_case if isinstance(test, _SubTest) else test).id()
+        detail = {'subject': test.id(), 'status': status}
+        if reason is not None:
+            detail['reason'] = reason
+        if case not in self.cases:
+            self.fixtures.append(detail)
+        else:
+            previous = self.cases[case]
+            if previous == 'STARTED_INCOMPLETE' or status == 'ERROR' or (
+                    status == 'FAIL' and previous != 'ERROR'):
+                self.cases[case] = status
+            if status != 'PASS':
+                self.issues.setdefault(case, []).append(detail)
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.outcome(test, 'PASS')
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.outcome(test, 'FAIL')
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self.outcome(test, 'ERROR')
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.outcome(test, 'SKIP', reason)
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.outcome(test, 'EXPECTED_FAILURE')
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self.outcome(test, 'UNEXPECTED_SUCCESS')
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self.outcome(subtest, 'FAIL' if issubclass(err[0], test.failureException) else 'ERROR')
+
+    def case_outcomes(self, names):
+        for name in names:
+            status = self.cases.get(name, 'NOT_RUN')
+            details = self.issues.get(name, [])
+            if status == 'NOT_RUN':
+                module, cls, _ = name.split('.', 2)
+                setup_ids = {f'setUpModule ({module})', f'setUpClass ({module}.{cls})'}
+                details = [item for item in self.fixtures if item['subject'] in setup_ids]
+            yield dict(case=name, status=status, details=details)
+
+
+def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_binding=None) -> int:
+    selected = [test.id() for test in iter_tests(suite)]
+    with redirect_stdout(sys.stderr):
+        result = unittest.TextTestRunner(verbosity=2, resultclass=CaseResult).run(suite)
+    outcomes = list(result.case_outcomes(selected))
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
-                not result.expectedFailures and not result.unexpectedSuccesses)
+                all(item['status'] == 'PASS' for item in outcomes))
+    binding = source_binding() if source_binding else {}
+    complete = complete and binding.get('source_stable', True)
     print(json.dumps({
+        **(selection or {}),
+        **binding,
         'scope': scope,
         'status': 'PASS' if complete else 'INCOMPLETE_OR_FAILED',
         'tests_run': result.testsRun, 'failures': len(result.failures),
         'errors': len(result.errors), 'skips': len(result.skipped),
+        'cases_not_run': sum(item['status'] == 'NOT_RUN' for item in outcomes),
+        'case_outcomes': outcomes, 'fixture_outcomes': result.fixtures,
+        'expected_failures': len(result.expectedFailures),
+        'unexpected_successes': len(result.unexpectedSuccesses),
         'product_qualification': 'NOT_RUN',
     }, indent=2))
     return 0 if complete else 2
@@ -88,38 +169,113 @@ def iter_tests(suite):
             yield test
 
 
-def run_discovered_tools(root: Path, list_only: bool) -> int:
+def case_selection(root: Path):
+    discovered = []
+    for directory in ('tools/tests', 'tests/fake_service'):
+        loader = OwnedTestLoader()
+        suite = loader.discover(str(root / directory))
+        if loader.errors:
+            raise ValueError('Developer suite discovery failed:\n' + '\n'.join(loader.errors))
+        discovered.extend(iter_tests(suite))
+    ids = {test.id() for test in discovered}
+    if len(ids) != len(discovered):
+        raise ValueError('Developer suite discovery returned duplicate test IDs')
+    compatibility = set(compatibility_cases(root))
+    if not compatibility <= ids:
+        raise ValueError('Compatibility selection no longer joins the discovered test methods')
+    historical = set()
+    for selector in historical_selectors(root):
+        matched = {name for name in ids if historical_case(name, (selector,))}
+        if not matched or matched & (compatibility | historical):
+            raise ValueError('Historical replay selection is stale or overlaps: ' + selector)
+        historical.update(matched)
+    return discovered, compatibility, historical
+
+
+def historical_selectors(root: Path):
+    path = root / 'tools/historical-test-cases.txt'
+    selectors = [line for line in path.read_text(encoding='utf-8').splitlines()
+                 if line and not line.startswith('#')]
+    if (len(selectors) != len(set(selectors)) or
+            any(not re.fullmatch(r'test_\w+\.\w+(?:\.test_\w+)?', name) for name in selectors)):
+        raise ValueError('Invalid historical replay selector manifest')
+    return selectors
+
+
+def historical_case(name, selectors):
+    return any(name == selector or name.rsplit('.', 1)[0] == selector for selector in selectors)
+
+
+def report_selection(suite, scope, list_only, *, source_binding=None, **omitted):
+    selection = {'cases': [test.id() for test in iter_tests(suite)], **omitted}
+    if list_only:
+        print(json.dumps(dict(selection, scope=scope, product_qualification='NOT_RUN'), indent=2))
+        return 0
+    print(json.dumps(dict(selection, scope=scope)), file=sys.stderr, flush=True)
+    return run_suite(suite, scope, selection=selection, source_binding=source_binding)
+
+
+def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) -> int:
     with tool_import_paths(root):
-        discovered = []
-        for directory in ('tools/tests', 'tests/fake_service'):
-            loader = OwnedTestLoader()
-            suite = loader.discover(str(root / directory))
-            if loader.errors:
-                raise ValueError('Developer suite discovery failed:\n' + '\n'.join(loader.errors))
-            discovered.extend(iter_tests(suite))
-        ids = [test.id() for test in discovered]
-        if len(ids) != len(set(ids)):
-            raise ValueError('Developer suite discovery returned duplicate test IDs')
+        discovered, compatibility, replay = case_selection(root)
+        if historical:
+            return report_selection(unittest.TestSuite(test for test in discovered if test.id() in replay),
+                                    'HISTORICAL_REPLAY_CASES', list_only)
+        return report_selection(unittest.TestSuite(test for test in discovered if test.id() not in compatibility | replay),
+                                'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS', list_only,
+                                separate_compatibility_cases=sorted(compatibility),
+                                separate_historical_cases=sorted(replay))
+
+
+def run_tool_module(root, filename, matches, list_only):
+    """Run a current graph cohort without importing unrelated test modules."""
+    if not re.fullmatch(r'test_\w+\.py', filename) or not (root / 'tools/tests' / filename).is_file():
+        raise ValueError('Select one owned tools/tests/test_*.py module')
+    with tool_import_paths(root):
+        module = importlib.import_module(filename.removesuffix('.py'))
+        if test_module_source(root, module.__name__) != root / 'tools/tests' / filename:
+            raise ValueError('Developer module origin does not match the selected path: ' + filename)
+        loader = OwnedTestLoader()
+        candidates = list(iter_tests(loader.loadTestsFromModule(module)))
+        if loader.errors or not candidates:
+            raise ValueError('Developer module lookup failed: ' + filename)
         compatibility = set(compatibility_cases(root))
-        if not compatibility <= set(ids):
-            raise ValueError('Compatibility selection no longer joins the discovered test methods')
-        selected = [test for test in discovered if test.id() not in compatibility]
-        scope = 'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS'
-        if list_only:
-            print(json.dumps({'scope': scope, 'cases': [test.id() for test in selected],
-                              'separate_compatibility_cases': sorted(compatibility),
-                              'product_qualification': 'NOT_RUN'}, indent=2))
-            return 0
-        print(json.dumps({'scope': scope, 'selected_count': len(selected),
-                          'separate_compatibility_cases': sorted(compatibility)}, indent=2), flush=True)
-        return run_suite(unittest.TestSuite(selected), scope)
+        replay = historical_selectors(root)
+        selected, excluded_compat, excluded_history, excluded_match = [], [], [], []
+        ids = set()
+        for test in candidates:
+            name = test.id()
+            if name in ids:
+                raise ValueError('Duplicate developer test: ' + name)
+            ids.add(name)
+            if matches and not any(fnmatchcase(name, match) if '*' in match else match in name
+                                   for match in matches):
+                excluded_match.append(name)
+            elif name in compatibility:
+                excluded_compat.append(name)
+            elif historical_case(name, replay):
+                excluded_history.append(name)
+            else:
+                selected.append(test)
+        return report_selection(unittest.TestSuite(selected), 'CURRENT_DEVELOPER_MODULE', list_only,
+                                separate_compatibility_cases=excluded_compat,
+                                separate_historical_cases=excluded_history, omitted_by_match=excluded_match)
 
 
 def compatibility_cases(root: Path) -> list[str]:
     return (root / 'tests/fixtures/compatibility/cases.txt').read_text(encoding='utf-8').splitlines()
 
 
-def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool, list_only: bool) -> int:
+def test_module_source(root, module_name):
+    origin = getattr(sys.modules.get(module_name), '__file__', None)
+    owned = {root / folder / (module_name + '.py') for folder in ('tools/tests', 'tests/fake_service')}
+    if not origin or Path(origin).resolve() not in owned:
+        raise ValueError('Selected test module is not from the developer checkout: ' + module_name)
+    return Path(origin).resolve()
+
+
+def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool, list_only: bool,
+                       historical: bool = False, source_binding=None) -> int:
     """Accept exact method names; never expand into implicit historical or duplicate cases."""
     compatibility_names = compatibility_cases(root)
     names = compatibility_names if compatibility else (names or [])
@@ -128,7 +284,8 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
         raise ValueError('Select exact unique tests as module.Class.test_method')
     if not compatibility and set(names).intersection(compatibility_names):
         raise ValueError('Historical reader cases require --compatibility')
-    scope = 'EXPLICIT_COMPATIBILITY_CASES' if compatibility else 'EXPLICIT_CURRENT_CASES'
+    scope = ('EXPLICIT_COMPATIBILITY_CASES' if compatibility else
+             'HISTORICAL_REPLAY_CASES' if historical else 'EXPLICIT_CURRENT_CASES')
     if compatibility and list_only:
         print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
         return 0
@@ -138,19 +295,44 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
         if loader.errors or any([test.id() for test in iter_tests(suite)] != [name]
                                 for name, suite in zip(names, selected)):
             raise ValueError('Selected test lookup failed: ' + '\n'.join(loader.errors))
-        if not compatibility:
-            # Legacy explicit inherited selectors still work, except when they
-            # would bypass the separate compatibility selection.
-            for test in iter_tests(unittest.TestSuite(selected)):
-                method = test.id().rsplit('.', 1)[1]
-                owner = next(cls for cls in type(test).__mro__ if method in vars(cls))
-                if f'{owner.__module__}.{owner.__qualname__}.{method}' in compatibility_names:
-                    raise ValueError('Historical reader cases require --compatibility')
-        if list_only:
-            print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
-            return 0
-        print(json.dumps({'scope': scope, 'cases': names}, indent=2), flush=True)
-        return run_suite(unittest.TestSuite(selected), scope)
+        suite = unittest.TestSuite(selected)
+        replay = historical_selectors(root)
+        # Explicit inherited selectors remain valid but cannot bypass either opt-in.
+        seen = set()
+        for test in iter_tests(suite):
+            method = test.id().rsplit('.', 1)[1]
+            owner = next(cls for cls in type(test).__mro__ if method in vars(cls))
+            test_module_source(root, type(test).__module__)
+            test_module_source(root, owner.__module__)
+            defining = f'{owner.__module__}.{owner.__qualname__}.{method}'
+            if defining in seen:
+                raise ValueError('Inherited selectors duplicate the same defining case: ' + defining)
+            seen.add(defining)
+            if not compatibility and defining in compatibility_names:
+                raise ValueError('Historical reader cases require --compatibility')
+            if any(historical_case(name, replay) for name in (test.id(), defining)) != historical:
+                raise ValueError('Archive-dependent cases require --historical; current cases must omit it')
+        return report_selection(suite, scope, list_only, source_binding=source_binding)
+
+
+def committed_source_binding(root, argv):
+    from record_support import git_bytes, git_identity
+
+    def clean():
+        flags = git_bytes(root, 'ls-files', '-v', '-z').split(b'\0')
+        return (not any(entry.startswith(b'S ') or entry[:1].islower() for entry in flags)
+                and not git_bytes(root, 'status', '--porcelain', '-z', '--untracked-files=all'))
+
+    identity = git_identity(root)
+    if not clean():
+        raise ValueError('--bind-source requires a clean committed checkout')
+
+    def result():
+        return dict(source=identity, project_root=str(root), argv=argv, python=sys.version,
+                    source_stable=clean() and git_identity(root) == identity,
+                    source_scope='COMMITTED_REPOSITORY_ONLY')
+
+    return result
 
 
 WORK_ITEMS = 'contracts/work-items.json'
@@ -272,6 +454,10 @@ def main(argv: list[str] | None = None) -> int:
     selection = tools.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
     selection.add_argument('--compatibility', action='store_true', help='select the separate compatibility manifest')
+    selection.add_argument('--module', help='current owned cases in one tools/tests/test_*.py module')
+    tools.add_argument('--match', action='append', help='optional module case substring or glob; repeat to match any')
+    tools.add_argument('--historical', action='store_true', help='opt in to archived recipes and evidence cases')
+    tools.add_argument('--bind-source', action='store_true', help='include clean committed source identity for exact current cases')
     tools.add_argument('--list', action='store_true', help='list test IDs without executing tests')
     native = commands.add_parser('test-native', help='run exact fixture-dependent flow-store controls')
     native.add_argument('--case', action='append', help='exact Rust test selector; repeat for shared inputs')
@@ -294,9 +480,24 @@ def main(argv: list[str] | None = None) -> int:
             }, indent=2))
             return 0
         if args.command == 'test-tools':
+            if args.match and not args.module:
+                raise ValueError('--match requires --module')
+            if args.module:
+                if args.historical or args.bind_source:
+                    raise ValueError('--module selects current cases without --historical or --bind-source')
+                return run_tool_module(root, args.module, args.match, args.list)
+            if args.historical and (args.compatibility or not (args.list or args.case)):
+                raise ValueError('--historical requires --list or an exact --case, not --compatibility')
+            binding = None
+            if args.bind_source:
+                if (not args.case or args.historical or args.list
+                        or root != Path(__file__).resolve().parents[1]):
+                    raise ValueError('--bind-source requires exact current execution in the tool checkout')
+                binding = committed_source_binding(root, sys.orig_argv if argv is None else
+                                                   [sys.executable, str(Path(__file__).resolve()), *argv])
             if args.case or args.compatibility:
-                return run_selected_tools(root, args.case, args.compatibility, args.list)
-            return run_discovered_tools(root, args.list)
+                return run_selected_tools(root, args.case, args.compatibility, args.list, args.historical, binding)
+            return run_discovered_tools(root, args.list, args.historical)
         if args.command == 'test-native':
             from native_test_cases import run_native_cases
             return run_native_cases(root, args)
@@ -319,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
                               'tasks': len(items['tasks']), 'cases': len(acceptance['acceptance_cases']),
                               'product_qualification': 'NOT_RUN'}, indent=2))
             return 0
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(json.dumps({'status': 'FAIL', 'error': str(exc)}, indent=2), file=sys.stderr)
         return 2
 
