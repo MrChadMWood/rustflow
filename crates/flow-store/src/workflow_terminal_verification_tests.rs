@@ -1493,12 +1493,12 @@ fn reused_terminal_fact_admission_shares_inherited_memory_before_fetch() {
         let reader = Snapshot::open(&path, &p).unwrap();
         let c = &reader.connection;
         let before = state(c).unwrap();
-        let (seq, len): (i64, usize) = c.query_row(
+        let (seq, len): (i64, i64) = c.query_row(
             "SELECT sequence,length(canonical_body) FROM facts WHERE entity_id=?1 AND kind='WORKFLOW_COMPLETED'",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
-        let envelope = len * 128 + 4096;
+        let envelope = usize::try_from(len).unwrap() * 128 + 4096;
         let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
         let held_initial = initial(c, &p, id).unwrap().unwrap();
         let mut budget = read_operation::observation_budget(c, &p).unwrap();
