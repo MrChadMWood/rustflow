@@ -160,6 +160,7 @@ pub(super) const DIGEST_ROW_WORK: usize = 16;
 /// overhead or RSS. Weak backing cells can outlive strong payloads; those
 /// payloads cannot. The multiplier covers pending/positive/offered copies and
 /// synchronous forwarding/error/drop frames; no size depends on rows or trees.
+#[cfg(test)]
 pub(super) fn digest_loan_fixed_bytes() -> usize {
     8 * std::mem::size_of::<Option<PendingDigest>>()
         + 8 * std::mem::size_of::<Option<PureCompletionLoan>>()
@@ -2723,6 +2724,7 @@ struct ContextEvidence<'a> {
     candidates: &'a [std::sync::Arc<NativeCandidate>],
 }
 
+#[cfg(test)]
 fn make_context(
     c: &Connection,
     p: &OperationalProfile,

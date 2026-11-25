@@ -2215,6 +2215,7 @@ fn terminal_tasks_bytes(
     Ok(bytes)
 }
 
+#[cfg(test)]
 fn record_encoded_bytes(
     c: &Connection,
     record: &Value,

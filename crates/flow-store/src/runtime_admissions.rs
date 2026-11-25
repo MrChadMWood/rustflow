@@ -297,6 +297,7 @@ fn compact_scope(c: &Connection, stored: &mut Value) -> Result<Vec<(&'static str
     Ok(moved)
 }
 
+#[cfg(test)]
 fn compact_bytes(
     c: &Connection,
     p: &OperationalProfile,
@@ -311,6 +312,7 @@ fn compact_bytes(
     encoded
 }
 
+#[cfg(test)]
 fn validate_shared_records(body: &Value) -> Result<(), Error> {
     if !body["context"]["workflow_scope"].is_null() {
         for field in SHARED_WORKFLOW_RECORDS {
@@ -432,6 +434,7 @@ pub(super) fn ensure_free_with_verified(
 
 /// Reconstruct complete child membership from the immutable workflow, never a
 /// mutable ADMITTED/TERMINAL filter. A missing completion keeps its reservation.
+#[cfg(test)]
 pub(super) fn workflow_reservations(
     connection: &Connection,
     profile: &OperationalProfile,

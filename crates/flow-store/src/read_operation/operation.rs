@@ -297,6 +297,7 @@ impl PureInvocationGuard {
             .map(|state| Arc::downgrade(&state.profile))
     }
 
+    #[cfg(test)]
     pub(in crate::workspace) const fn fixed_backing_bytes() -> usize {
         std::mem::size_of::<State>() + 2 * std::mem::size_of::<usize>()
     }

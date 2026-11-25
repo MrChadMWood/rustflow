@@ -1076,6 +1076,7 @@ pub(super) fn task_view_for_command_view<'a>(
     task_proof(c, p, TaskCommand::Legacy(command), definition)
 }
 
+#[cfg(test)]
 pub(super) fn task_view_for_raw_command<'a>(
     c: &Connection,
     p: &OperationalProfile,
@@ -1302,6 +1303,7 @@ pub(super) fn take_fresh_command_key_probe() -> (usize, Vec<String>) {
 }
 
 /// Formats computation identity only; native task selection and proof stay separate.
+#[cfg(test)]
 pub(super) fn task_cache_key(
     c: &Connection,
     p: &OperationalProfile,

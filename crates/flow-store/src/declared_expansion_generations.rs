@@ -103,6 +103,7 @@ pub(super) fn derive<'a>(
     derive_for_plan(p, inputs, &plan, charge)
 }
 
+#[cfg(test)]
 pub(super) fn derive_with_readiness<'a>(
     p: &'a OperationalProfile,
     inputs: Inputs<'a>,
