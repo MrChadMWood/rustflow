@@ -244,8 +244,8 @@ impl TaskSession {
                 + usize::from(prepared)
                 + usize::from(prepared && inputs.get("driver_authorization").is_none());
             crate::source_handle::admit_payloads(source, handles, profile)?;
-            let archive_file = crate::source_handle::archive_handle(&mut inputs)?;
-            let source_file = crate::source_handle::detach(&mut inputs)?;
+            let [source_file, archive_file] =
+                crate::source_handle::prepare_handles(&mut inputs, None)?;
             let executor_file = Some(crate::source_handle::seal(
                 if inputs.get("driver_authorization").is_some() {
                     python_worker::PROVIDER_TASK_SOURCE
