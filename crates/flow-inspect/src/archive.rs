@@ -280,6 +280,11 @@ pub fn write_with_final_check(
     Ok(expected)
 }
 
+fn member_size(entry: &Value) -> Result<usize, Error> {
+    let text = entry["size"].as_str().ok_or(Error("INVALID_ARCHIVE"))?;
+    usize::try_from(crate::query::counter(text)?).map_err(|_| Error("RESOURCE_LIMIT"))
+}
+
 /// Streaming verification without extraction, source imports, or database access.
 /// Only report metadata is retained. Blob/source members are hashed and discarded.
 pub fn read(
@@ -382,10 +387,7 @@ pub fn read(
         if !safe_path(path) || !names.insert(path) {
             return Err(Error("INVALID_ARCHIVE_PATH"));
         }
-        let size = usize::try_from(crate::query::counter(
-            entry["size"].as_str().ok_or(Error("INVALID_ARCHIVE"))?,
-        )?)
-        .map_err(|_| Error("RESOURCE_LIMIT"))?;
+        let size = member_size(entry)?;
         digest_bytes(entry["digest"].as_str().ok_or(Error("INVALID_ARCHIVE"))?)?;
         expected = expected
             .checked_add(8)
@@ -402,7 +404,9 @@ pub fn read(
     let mut buffer = [0u8; 65536];
     for (index, entry) in entries.iter().enumerate() {
         let size = meter.length(&mut input)?;
-        if entry["size"] != size.to_string() {
+        // Header validation has already required canonical decimal text. Compare
+        // its numeric value without allocating a string or retaining a size table.
+        if size != member_size(entry)? {
             return Err(Error("INVALID_ARCHIVE"));
         }
         let mut hash = identity::BlobHasher::default();

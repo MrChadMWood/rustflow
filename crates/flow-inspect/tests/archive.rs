@@ -7,6 +7,24 @@ use std::io::{self, Write};
 
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/archive/native-ordinary.lfar");
 
+#[test]
+fn mismatched_frame_size_refuses_before_member_validation() {
+    let p = profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    let (header, view) = fixture_parts();
+    assert!(!view.is_empty());
+    let mut fixture = FIXTURE.to_vec();
+    let offset = 16 + header.len();
+    fixture[offset..offset + 8].fill(0);
+    assert_eq!(
+        archive::read(&fixture[..], &p, BudgetPolicy::Development20261116),
+        Err(Error("INVALID_ARCHIVE"))
+    );
+}
+
 fn fixture_parts() -> (&'static [u8], &'static [u8]) {
     let header_len = u64::from_be_bytes(FIXTURE[8..16].try_into().unwrap()) as usize;
     let offset = 16 + header_len;
