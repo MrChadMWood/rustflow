@@ -12,6 +12,7 @@ use std::{
 };
 
 pub const LOADER: &str = include_str!("../../../python/flow_sdk/_bundle.py");
+pub(crate) const AUTHORING_SOURCE: &str = include_str!("../../../python/flow_sdk/authoring.py");
 pub const BUDGET_SOURCE: &str = include_str!("../../../contracts/sdk-bundle-budget.json");
 pub const RECEIVER: &str = include_str!("../../../python/rustflow_worker/sdk_handle.py");
 const SOURCES: &[(&str, &[u8])] = &[
@@ -25,6 +26,10 @@ const SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../../../python/flow_sdk/_locations.py"),
     ),
     (
+        "flow_sdk/_manifest.py",
+        include_bytes!("../../../python/flow_sdk/_manifest.py"),
+    ),
+    (
         "flow_sdk/_native.py",
         include_bytes!("../../../python/flow_sdk/_native.py"),
     ),
@@ -32,10 +37,7 @@ const SOURCES: &[(&str, &[u8])] = &[
         "flow_sdk/_prepared.py",
         include_bytes!("../../../python/flow_sdk/_prepared.py"),
     ),
-    (
-        "flow_sdk/authoring.py",
-        include_bytes!("../../../python/flow_sdk/authoring.py"),
-    ),
+    ("flow_sdk/authoring.py", AUTHORING_SOURCE.as_bytes()),
     (
         "flow_sdk/blueprint.py",
         include_bytes!("../../../python/flow_sdk/blueprint.py"),

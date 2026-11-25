@@ -27,7 +27,6 @@ pub const SOURCE: &str = concat!(
     "\n",
     include_str!("../../../python/rustflow_worker/bootstrap.py")
 );
-pub(crate) const AUTHORING_SOURCE: &str = include_str!("../../../python/flow_sdk/authoring.py");
 pub(crate) const TASK_SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/values.py"),
     "\n",
