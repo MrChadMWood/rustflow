@@ -152,6 +152,51 @@ class Page(HTMLParser):
                 self.anchors.add(value)
 
 
+def check_public_source_references(sources):
+    """The retrieval corpus follows the same admitted Markdown page boundary.
+
+    External citations are not fetched; raw HTML is checked in rendered output
+    for publishing, and is not an active page or asset in the retrieval index.
+    """
+    inline = re.compile(r"!?\[[^\n\]]*\]\(\s*<?([^\s>)]+)")
+    definition = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")
+    for path, data in sources.items():
+        fence = None
+        for line_number, line in enumerate(data.decode().splitlines(), 1):
+            delimiter = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+            if delimiter:
+                mark = delimiter[1]
+                if fence is None:
+                    fence = mark
+                elif mark[0] == fence[0] and len(mark) >= len(fence):
+                    fence = None
+                continue
+            if fence is not None:
+                continue
+            links = inline.findall(line)
+            if match := definition.match(line):
+                links.append(match[1])
+            for link in links:
+                target = urlsplit(link)
+                if target.scheme in {"https", "http", "mailto"}:
+                    continue
+                if not target.path and not target.netloc and not target.scheme:
+                    continue
+                relative = unquote(target.path)
+                base = Path("/")
+                dest = (base / path).parent / relative
+                if (
+                    target.scheme
+                    or target.netloc
+                    or relative.startswith("/")
+                    or "\\" in relative
+                    or os.path.normpath(dest).removeprefix("/") not in sources
+                ):
+                    raise ValueError(
+                        f"{path}:{line_number}: reference outside public sources: {link}"
+                    )
+
+
 def check_site(site):
     """Check every rendered page, including links in raw HTML and deep pages."""
     files = set()
@@ -216,6 +261,7 @@ def external(tool, args, *, cwd, env=None, stdout=None):
 
 def build_site(root, run):
     sources = public_sources(root)
+    check_public_source_references(sources)
     staged = run / "pages"
     staged.mkdir()
     for page, data in sources.items():
@@ -257,6 +303,7 @@ def memory_command(run, args, *, stdout=None):
 
 def build_memory(root, run):
     sources = public_sources(root)
+    check_public_source_references(sources)
     hashes = source_hashes(sources)
     for page, data in sources.items():
         canonical = f"docs/{page}"

@@ -67,6 +67,17 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+class SourceReferences(Fixture):
+    def test_nested_private_markdown_asset_refuses_before_index(self):
+        self.engine.write_bytes(
+            self.engine.read_bytes() + b"\n![private](../../qualification/result.md)\n"
+        )
+        run = self.run_dir("private-asset")
+        with self.assertRaisesRegex(ValueError, "reference outside public sources"):
+            public_docs.build_memory(self.root, run)
+        self.assertEqual(list(run.iterdir()), [])
+
+
 class Site(Fixture):
     def setUp(self):
         super().setUp()
@@ -130,7 +141,7 @@ class Site(Fixture):
         with self.engine.open("ab") as file:
             file.write(b"\n[Private](../../qualification/result.md)\n")
         run = self.run_dir("strict-refusal")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(ValueError, "reference outside public sources"):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 
