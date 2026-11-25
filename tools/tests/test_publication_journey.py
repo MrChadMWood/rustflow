@@ -139,6 +139,7 @@ class PublicationJourney(unittest.TestCase):
         args = [
             sys.executable,
             "-I",
+            "-B",
             "-S",
             "-c",
             "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",

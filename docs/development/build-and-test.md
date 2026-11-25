@@ -62,6 +62,9 @@ reuse select the release build; the SOURCE and publication harnesses select
 debug, including the publication API example. For these journeys, set
 `FLOW_NATIVE_TEST_FIXTURE_ROOT` to an existing scratch directory if the checkout
 has no local `target` directory.
+Keep harness-only development dependencies outside the relocated interpreter
+tree. The journey preparation helpers pass `-B` explicitly so their isolated
+Python invocations do not add bytecode to the admitted runtime tree.
 The frontend corpus test verifies its immutable manifest against the five
 exact oracle sources retained under `tests/fixtures/yaml/oracles`. The v1
 manifest's historical locators are provenance, not required paths.
