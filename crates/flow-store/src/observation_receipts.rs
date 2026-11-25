@@ -1464,6 +1464,16 @@ fn append_known(
     Ok(result)
 }
 
+/// Submitted scan outcome; the store still authenticates the scan and candidate.
+pub struct ObservationOutcomeInput<'a> {
+    pub scan: &'a str,
+    pub candidate: &'a str,
+    pub status: &'a str,
+    pub receipts: &'a [Value],
+    pub index: usize,
+    pub empty_list: Option<&'a model::CompletedList>,
+}
+
 impl Store<'_> {
     pub fn observation_invocation<T>(
         &mut self,
@@ -1633,14 +1643,17 @@ impl Store<'_> {
     pub fn observation_outcome(
         &mut self,
         intent: &str,
-        scan: &str,
-        candidate: &str,
-        status: &str,
-        receipts: &[Value],
-        index: usize,
-        empty_list: Option<&model::CompletedList>,
+        input: ObservationOutcomeInput<'_>,
         b: &mut Budget,
     ) -> Result<Value, Error> {
+        let ObservationOutcomeInput {
+            scan,
+            candidate,
+            status,
+            receipts,
+            index,
+            empty_list,
+        } = input;
         read_operation::check_observation_budget(&self.connection, b)?;
         let scan_record = read(&self.connection, self.profile, scan, b)?
             .ok_or(Error("INVALID_OBSERVATION_CURSOR"))?;

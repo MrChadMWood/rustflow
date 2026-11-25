@@ -3,7 +3,7 @@ use flow_model::{
     Error, identity,
     observation::{self as model, Registration},
 };
-use flow_store::Store;
+use flow_store::{ObservationOutcomeInput, Store};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -387,12 +387,14 @@ fn replay_admitted(
             };
             store.observation_outcome(
                 request.intent,
-                request.scan_intent,
-                name,
-                status,
-                &[],
-                request.index,
-                None,
+                ObservationOutcomeInput {
+                    scan: request.scan_intent,
+                    candidate: name,
+                    status,
+                    receipts: &[],
+                    index: request.index,
+                    empty_list: None,
+                },
                 budget,
             )?;
             Err(failure(status))
@@ -504,12 +506,14 @@ fn capture_candidate(
         list_file.check(&scope)?;
         store.observation_outcome(
             request.intent,
-            request.scan_intent,
-            name,
-            "INGESTED_LIST",
-            &receipts,
-            request.index,
-            Some(&list),
+            ObservationOutcomeInput {
+                scan: request.scan_intent,
+                candidate: name,
+                status: "INGESTED_LIST",
+                receipts: &receipts,
+                index: request.index,
+                empty_list: Some(&list),
+            },
             budget,
         )?;
     }

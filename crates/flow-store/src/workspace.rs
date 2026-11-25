@@ -59,7 +59,8 @@ mod discovery_publication;
 #[path = "observation_receipts.rs"]
 mod observation_receipts;
 pub use observation_receipts::{
-    derived_intent as observation_intent, physical_key as observation_physical_key,
+    ObservationOutcomeInput, derived_intent as observation_intent,
+    physical_key as observation_physical_key,
 };
 #[path = "expansion_template.rs"]
 mod expansion_template;
