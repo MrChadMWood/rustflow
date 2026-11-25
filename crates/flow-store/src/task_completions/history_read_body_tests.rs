@@ -101,25 +101,26 @@ fn raw_completion_data_requires_the_actual_validated_immutable_backing() {
     body.insert("committed_sequence".to_owned(), object!("7"));
     let body = Value::Object(body);
     let bytes = std::sync::Arc::new(canonical(&body, &p).unwrap());
-    let candidate = StructuralRoot::inspect(&bytes, p.limits)
-        .unwrap()
-        .close()
-        .unwrap()
-        .canonical()
-        .unwrap();
-    assert_eq!(
-        candidate
-            .retain_backing(&c, std::sync::Arc::new((**bytes).to_vec()))
-            .unwrap_err()
-            .0,
-        "CORRUPT_STORE"
-    );
-    let data = candidate.retain_backing(&c, bytes.clone()).unwrap();
+    let data = {
+        let candidate = StructuralRoot::inspect(&bytes, p.limits)
+            .unwrap()
+            .close()
+            .unwrap()
+            .canonical()
+            .unwrap();
+        assert_eq!(
+            candidate
+                .retain_backing(&c, std::sync::Arc::new((**bytes).to_vec()))
+                .unwrap_err()
+                .0,
+            "CORRUPT_STORE"
+        );
+        candidate.retain_backing(&c, bytes.clone()).unwrap()
+    };
     assert!(!data.is_hydrated());
     assert_eq!(data.sequence(), 7);
     assert!(data.view().equals_value(&body).unwrap());
     assert!(data.retained_bytes().unwrap() > bytes.capacity());
-    drop(candidate);
     drop(bytes);
     let first = data.shared_read_value(&c).unwrap();
     let second = data.clone().shared_read_value(&c).unwrap();

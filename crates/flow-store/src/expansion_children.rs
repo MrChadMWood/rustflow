@@ -1544,20 +1544,6 @@ pub(super) fn template_for_task_command(
         .ok_or(Error("CORRUPT_STORE"))
 }
 
-pub(super) fn require_allocated_before(
-    c: &Connection,
-    p: &OperationalProfile,
-    command: &Value,
-    cut: i64,
-) -> Result<(), Error> {
-    require_allocated_before_task_command(
-        c,
-        p,
-        TaskCommand::Legacy(runtime_admissions::CommandView::Raw(command)),
-        cut,
-    )
-}
-
 pub(super) fn require_allocated_before_task_command(
     c: &Connection,
     p: &OperationalProfile,
