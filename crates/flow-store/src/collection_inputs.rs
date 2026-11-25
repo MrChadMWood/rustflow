@@ -299,6 +299,13 @@ fn wrapped(
     Ok((bytes, shape))
 }
 
+/// The named input and the caller's proposed collection proof, not yet verified.
+pub(super) struct CollectionInput<'a> {
+    pub name: &'a str,
+    pub binding: &'a Value,
+    pub candidate: &'a Value,
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
@@ -312,7 +319,17 @@ pub(super) fn prepare(
     cut: i64,
 ) -> Result<PreparedCollection, Error> {
     prepare_with_history(
-        c, p, command, definition, name, binding, candidate, cut, None,
+        c,
+        p,
+        command,
+        definition,
+        CollectionInput {
+            name,
+            binding,
+            candidate,
+        },
+        cut,
+        None,
     )
 }
 
@@ -321,12 +338,15 @@ pub(super) fn prepare_with_history(
     p: &OperationalProfile,
     command: &Value,
     definition: &Value,
-    name: &str,
-    binding: &Value,
-    candidate: &Value,
+    input: CollectionInput<'_>,
     cut: i64,
     history: Option<&workflows::ValidatedHistory>,
 ) -> Result<PreparedCollection, Error> {
+    let CollectionInput {
+        name,
+        binding,
+        candidate,
+    } = input;
     if !expansion_families::capability(c, p, crate::storage_format::EXPANSION_COLLECTION_DATA)? {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }

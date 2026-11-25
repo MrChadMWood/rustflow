@@ -523,7 +523,16 @@ fn resolve_inner_with_history(
                 Some(entry) => entry,
                 None => (
                     collection_inputs::prepare_with_history(
-                        connection, profile, command, definition, name, binding, candidate, cut,
+                        connection,
+                        profile,
+                        command,
+                        definition,
+                        collection_inputs::CollectionInput {
+                            name,
+                            binding,
+                            candidate,
+                        },
+                        cut,
                         history,
                     )?,
                     false,
