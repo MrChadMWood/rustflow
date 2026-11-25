@@ -11,6 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
+from record_support import git_identity, run_command, source_changed
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -118,7 +119,7 @@ def main():
     out=local_path(ROOT,args.out)
     prefix=ROOT/('qualification/tasks/LF-T009' if args.task_exit else 'qualification/progress/LF-T009')
     if out.exists() or not out.is_relative_to(prefix):raise SystemExit('Use a new LF-T009 evidence directory')
-    revision=git('rev-parse','HEAD').strip();initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry];plan=None
+    identity=git_identity(ROOT);revision=identity['revision'];initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry];plan=None
     if args.task_exit:
         from config_exit import readiness
         plan=readiness(revision,initial_entries)
@@ -147,11 +148,9 @@ def main():
             # product/profile and individual process deadlines are unchanged.
             packet=temporary/f'{index}-config.json';binding_packet=temporary/f'{index}-binding.json';parameter_packet=temporary/f'{index}-parameter.json';context_packet=temporary/f'{index}-context.json';secret_packet=temporary/f'{index}-secret.json';layered_packet=temporary/f'{index}-layered.json';limit=1200 if command[-1]=='test-tools' and args.secrets else 900 if command[-1]=='test-tools' else 180
             default_packet=temporary/f'{index}-defaults.json';default_worker_packet=temporary/f'{index}-default-worker.json'
-            try:result=subprocess.run(command,cwd=ROOT,env=dict(env,RUSTFLOW_CONFIG_EVIDENCE=str(packet),RUSTFLOW_BINDING_EVIDENCE=str(binding_packet),RUSTFLOW_PARAMETER_EVIDENCE=str(parameter_packet),RUSTFLOW_RUNTIME_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_SECRET_EVIDENCE=str(secret_packet),RUSTFLOW_LAYERED_CONFIG_EVIDENCE=str(layered_packet),RUSTFLOW_CONFIG_DEFAULT_EVIDENCE=str(default_packet),RUSTFLOW_DEFAULT_WORKER_EVIDENCE=str(default_worker_packet)),capture_output=True,text=True,timeout=limit)
-            except subprocess.TimeoutExpired as error:
-                def text(value):return value.decode('utf-8',errors='replace') if isinstance(value,bytes) else value or ''
-                result=subprocess.CompletedProcess(command,None,text(error.stdout),text(error.stderr));errors.append('COMMAND_TIMED_OUT:'+str(index))
-            row={'argv':command,'timeout_seconds':limit,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}
+            row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_CONFIG_EVIDENCE=str(packet),RUSTFLOW_BINDING_EVIDENCE=str(binding_packet),RUSTFLOW_PARAMETER_EVIDENCE=str(parameter_packet),RUSTFLOW_RUNTIME_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_SECRET_EVIDENCE=str(secret_packet),RUSTFLOW_LAYERED_CONFIG_EVIDENCE=str(layered_packet),RUSTFLOW_CONFIG_DEFAULT_EVIDENCE=str(default_packet),RUSTFLOW_DEFAULT_WORKER_EVIDENCE=str(default_worker_packet)),timeout=limit,retain_timeout=True)
+            if row.pop('timeout',False):errors.append('COMMAND_TIMED_OUT:'+str(index))
+            row['timeout_seconds']=limit
             if packet.is_file():
                 data=json.loads(packet.read_text());row['config_controls']=data
                 cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
@@ -171,7 +170,7 @@ def main():
                     errors.extend('MISSING_NATIVE_CONTEXT_ORACLE:'+name for name in sorted(CONTEXT_REQUIRED-cases))
                 elif 'test_runtime_context_worker.py' in command or command[-1]=='test-tools':errors.append('RUNTIME_CONTEXT_OBSERVATIONS_MISSING')
             if command[-1] in ('test-tools','test-baseline'):
-                try:summary=json.loads(result.stdout)
+                try:summary=json.loads(row['stdout'])
                 except ValueError:summary={}
                 if summary.get('status')!='PASS' or type(summary.get('tests_run')) is not int or summary['tests_run']<=0 or any(type(summary.get(k)) is not int or summary[k]!=0 for k in ('failures','errors','skips')):errors.append('SUITE_NOT_COMPLETE:'+command[-1])
             if args.secrets:
@@ -201,7 +200,7 @@ def main():
             if binary.is_file():binaries.append(dict(archive_binary(binary,name),name=name))
             else:errors.append('NATIVE_BINARY_MISSING:'+name)
         rustc=subprocess.check_output(['rustc','--version','--verbose'],env=env,cwd=ROOT,text=True)
-    if snapshot()!=source or git('rev-parse','HEAD').strip()!=revision:errors.append('SOURCE_CHANGED_DURING_CHECKS')
+    if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
     if args.task_exit:
         from config_exit import completion_errors

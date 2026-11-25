@@ -10,8 +10,9 @@ import argparse
 import json
 from pathlib import Path, PurePosixPath
 import re
-import subprocess
 import tomllib
+
+from record_support import source_names
 
 VERSION = 3
 POLICY = 'CONSERVATIVE_UNKNOWN_WITH_PROVENANCE_BOUND_ARTIFACT_DATA_STATIC_CARGO_AND_ARCHIVE_MODULE_GUARD_V3'
@@ -265,8 +266,7 @@ def cargo_code_roots(root, files, paths, groups=None):
 def capture(root, names=None):
     root = Path(root).resolve(strict=True)
     if names is None:
-        raw = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=root)
-        names = set(raw.decode().split('\0')) - {''}
+        names = source_names(root)
     names = sorted(set(names))
     files, paths = {}, {}
     groups = {scope: set() for scope in SCOPES}

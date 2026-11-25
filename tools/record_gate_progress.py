@@ -18,6 +18,7 @@ import tempfile
 
 from dependencies import sha
 from project import local_path
+from record_support import git_identity, run_command, source_changed, source_names
 from record_slice import archive_binary, gate_packet_errors, GATE_PACKETS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,9 +29,8 @@ def git(*args):
 
 
 def snapshot():
-    files = git('ls-files', '--cached', '--others', '--exclude-standard', '-z').split('\0')
-    return {name: sha(local_path(ROOT, name)) for name in sorted(set(files))
-            if name and not name.startswith('.opencode/opencode-loop/')}
+    return {name: sha(local_path(ROOT, name)) for name in source_names(ROOT)
+            if not name.startswith('.opencode/opencode-loop/')}
 
 
 def main():
@@ -40,7 +40,8 @@ def main():
     out = local_path(ROOT, args.out)
     if not out.is_relative_to(ROOT/'qualification/progress/LF-T006') or out.exists():
         raise SystemExit('Use a new LF-T006 progress directory, never a task receipt path')
-    revision = git('rev-parse', 'HEAD').strip()
+    identity = git_identity(ROOT)
+    revision = identity['revision']
     dirty = git('status', '--porcelain', '--untracked-files=all')
     source = snapshot()
     source_digest = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
@@ -68,12 +69,11 @@ def main():
             source_packet = temporary/f'{index}-source.json'
             builder_packet = temporary/f'{index}-builder.json'
             policy_packet = temporary/f'{index}-policy.json'
-            result = subprocess.run(command,cwd=ROOT,env=dict(env,RUSTFLOW_GATE_EVIDENCE=str(gate_packet),
+            observed = run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_GATE_EVIDENCE=str(gate_packet),
                 RUSTFLOW_TEST_EVIDENCE=str(store_packet),RUSTFLOW_ENVIRONMENT_EVIDENCE=str(environment_packet),
                 RUSTFLOW_PLAN_EVIDENCE=str(plan_packet),RUSTFLOW_SOURCE_EVIDENCE=str(source_packet),
-                RUSTFLOW_BUILDER_EVIDENCE=str(builder_packet),RUSTFLOW_POLICY_EVIDENCE=str(policy_packet)),capture_output=True,text=True,
+                RUSTFLOW_BUILDER_EVIDENCE=str(builder_packet),RUSTFLOW_POLICY_EVIDENCE=str(policy_packet)),
                 timeout=300 if command[-1]=='test-tools' else 180)
-            observed = {'argv':command,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}
             if gate_packet.exists(): observed['gate_boundaries'] = json.loads(gate_packet.read_text())
             if store_packet.exists(): observed['store_boundaries'] = json.loads(store_packet.read_text())
             if environment_packet.exists(): observed['environment_metadata_boundaries'] = json.loads(environment_packet.read_text())
@@ -84,7 +84,7 @@ def main():
             if command[-1] == 'test-tools' and not (gate_packet.exists() and store_packet.exists() and environment_packet.exists() and plan_packet.exists() and source_packet.exists() and builder_packet.exists() and policy_packet.exists()):
                 errors.append('NATIVE_BOUNDARY_OBSERVATIONS_MISSING')
             if command[-1]=='test-tools':
-                try:suite=json.loads(result.stdout)
+                try:suite=json.loads(observed['stdout'])
                 except ValueError:suite=None
                 admission=gate_packet_errors({name:observed[name] for name in GATE_PACKETS if name in observed},suite)
                 errors.extend('TASK_EXIT_EVIDENCE:'+error for error in admission)
@@ -124,15 +124,14 @@ def main():
         else: errors.append('RUNTIME_ADMISSION_TEST_BINARY_MISSING_OR_AMBIGUOUS')
         toolchain = subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
         readiness_command=[sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit','--plan']
-        readiness_result=subprocess.run(readiness_command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
-        readiness={'argv':readiness_command,'exit_code':readiness_result.returncode,'stdout':readiness_result.stdout,'stderr':readiness_result.stderr}
+        readiness=run_command(readiness_command,cwd=ROOT,env=env,timeout=30)
         try:
-            readiness_data=json.loads(readiness_result.stdout)
-            if (readiness_result.returncode not in (0,4) or readiness_data.get('scope')!='TASK_EXIT_READINESS_ONLY'
+            readiness_data=json.loads(readiness['stdout'])
+            if (readiness['exit_code'] not in (0,4) or readiness_data.get('scope')!='TASK_EXIT_READINESS_ONLY'
                 or readiness_data.get('task_exit_recorded') is not False or readiness_data.get('input_errors')!=[]):
                 errors.append('TASK_EXIT_READINESS_UNEXPECTED')
         except ValueError:errors.append('TASK_EXIT_READINESS_UNREADABLE')
-    if snapshot() != source or git('rev-parse','HEAD').strip() != revision:
+    if source_changed(ROOT, identity, snapshot, source):
         errors.append('SOURCE_CHANGED_DURING_CHECKS')
     passed = not errors and all(row['exit_code'] == 0 for row in observations)
     out.mkdir(parents=True)

@@ -17,6 +17,7 @@ from project import local_path
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 from input_scopes import capture as capture_scopes
+from record_support import clean_git_tree, git_identity, run_command
 
 NAMED_OUTPUT_CASES = frozenset({
     'test_named_scalar_port_binds_and_commits_selected_name_end_to_end',
@@ -330,12 +331,35 @@ def run_mode(requested, focused, dirty):
     mode = requested or ('developer' if focused else 'integration')
     if focused and mode != 'developer':
         raise ValueError('FOCUSED_RUN_REQUIRES_DEVELOPER_MODE')
-    if mode == 'qualification' and any(
-        line and not line[3:].startswith('.opencode/opencode-loop/')
-        for line in dirty.splitlines()
-    ):
+    if mode == 'qualification' and dirty:
         raise ValueError('QUALIFICATION_REQUIRES_CLEAN_GIT_SOURCE')
     return mode
+
+
+def current_graph_command(command):
+    """Translate the campaign's module recipes into maintained selection."""
+    if command[2:7] != ['-m', 'unittest', 'discover', '-s', 'tools/tests']:
+        return command
+    if command[7:8] != ['-p'] or len(command) < 10 or command[-1] != '-v':
+        raise ValueError('Unrecognized Python cohort: ' + repr(command))
+    options = command[9:-1]
+    if len(options) % 2 or any(option != '-k' for option in options[::2]):
+        raise ValueError('Unrecognized Python cohort options: ' + repr(command))
+    return command[:2] + ['tools/project.py', 'test-tools', '--module', command[8]] + [
+        arg for value in options[1::2] for arg in ('--match', value)]
+
+
+def graph_input_drift(before, after, git_before, git_after, *, qualification):
+    scopes = {scope: before[scope]['sha256'] != after[scope]['sha256']
+              for scope in ('product', 'verification', 'control')}
+    metadata = {key: git_before[key] != git_after[key] for key in git_before}
+    errors = ['INPUT_SCOPE_CHANGED:' + scope for scope in ('product', 'verification') if scopes[scope]]
+    if qualification:
+        if scopes['control']:
+            errors.append('QUALIFICATION_CONTROL_SCOPE_CHANGED')
+        if any(metadata.values()):
+            errors.append('QUALIFICATION_GIT_IDENTITY_CHANGED')
+    return dict(scopes=scopes, git_metadata=metadata), errors
 
 
 def missing_named_cases(rows):
@@ -406,7 +430,10 @@ def unix_socket_path_errors(root):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--out',required=True);parser.add_argument('--focused',action='store_true');parser.add_argument('--input-scopes',action='store_true');parser.add_argument('--run-mode',choices=('developer','integration','qualification'));parser.add_argument('--inventory',default='qualification/candidates/sdk-bundle/workspace-inventory-v1.json');parser.add_argument('--developer-suite-timeout',type=suite_timeout,default=1200);mode=parser.add_mutually_exclusive_group();mode.add_argument('--provenance',action='store_true');mode.add_argument('--diagnostics',action='store_true');mode.add_argument('--cycles',action='store_true');mode.add_argument('--contracts',action='store_true');mode.add_argument('--sequences',action='store_true');mode.add_argument('--optional-outputs',action='store_true');mode.add_argument('--named-outputs',action='store_true');mode.add_argument('--sdk-bundle',action='store_true');mode.add_argument('--output-sets',action='store_true')
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--out',required=True);parser.add_argument('--focused',action='store_true');parser.add_argument('--input-scopes',action='store_true');parser.add_argument('--run-mode',choices=('developer','integration','qualification'));parser.add_argument('--inventory');parser.add_argument('--developer-suite-timeout',type=suite_timeout,default=1200);mode=parser.add_mutually_exclusive_group();mode.add_argument('--provenance',action='store_true');mode.add_argument('--diagnostics',action='store_true');mode.add_argument('--cycles',action='store_true');mode.add_argument('--contracts',action='store_true');mode.add_argument('--sequences',action='store_true');mode.add_argument('--optional-outputs',action='store_true');mode.add_argument('--named-outputs',action='store_true');mode.add_argument('--sdk-bundle',action='store_true');mode.add_argument('--output-sets',action='store_true')
+    parser.add_argument('--plan', action='store_true', help='print the selected commands without executing or writing evidence')
+    parser.add_argument('--historical-replay', action='store_true',
+                        help='explicitly permit archive-dependent component recipes; use the original cut for full replay')
     mode.add_argument('--credential-contracts',action='store_true')
     mode.add_argument('--native-checks',action='store_true')
     mode.add_argument('--mixed-declarations', action='store_true')
@@ -467,6 +494,18 @@ def main():
     if args.time_axes:args.registered_targets=True
     if args.registered_targets:args.view_declarations=True
     if args.view_declarations:args.mixed_declarations=True
+    if not args.historical_replay:
+        archived_modes = ('mixed_declarations', 'ordinary_external_operations', 'provider_frontend_mechanism',
+                          'construction_members', 'prepared_native', 'frontier_scaling',
+                          'algorithm_tradeoffs', 'rf_a02_closure')
+        archived = [arg for arg in archived_modes if getattr(args, arg)]
+        if archived:
+            parser.error('Archive-dependent graph recipe; use the original cut or explicitly request --historical-replay')
+        args.input_scopes = True
+        if args.inventory is None:
+            parser.error('Current graph recipes require an explicit prepared --inventory')
+    elif args.inventory is None:
+        args.inventory = 'qualification/candidates/sdk-bundle/workspace-inventory-v1.json'
     if args.mixed_declarations and not args.input_scopes:
         raise SystemExit('Mixed declaration evidence requires versioned input scopes')
     if args.rf_a02_closure:
@@ -517,9 +556,12 @@ def main():
     if out.exists() or not out.is_relative_to(ROOT/'qualification/progress/LF-T011'):raise SystemExit('Select new LF-T011 progress path')
     initial_status=git('status','--porcelain','--untracked-files=all')
     selected_mode=run_mode(args.run_mode,args.focused,initial_status)
+    if selected_mode == 'qualification' and not clean_git_tree(ROOT):
+        parser.error('QUALIFICATION_REQUIRES_CLEAN_GIT_SOURCE')
+    if args.historical_replay and selected_mode == 'qualification':
+        parser.error('Historical qualification must use the recorded source cut and exact prerequisites')
     args.focused=selected_mode=='developer'
     source_snapshot=(lambda:capture_scopes(ROOT)) if args.input_scopes else snapshot
-    source=source_snapshot();revision=git('rev-parse','HEAD').strip();index=hashlib.sha256(subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)).hexdigest()
     pattern='test_authoring_provenance.py' if args.provenance else 'test_task_groups.py'
     if args.diagnostics:pattern='test_authoring_diagnostics.py'
     if args.cycles:pattern='test_graph_diagnostics.py'
@@ -845,7 +887,7 @@ def main():
     if args.input_scopes:
         commands += [[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p',name,'-v']
                      for name in ('test_input_scopes.py','test_graph_recorder.py','test_project.py','test_dataops_registry.py')]
-    if not args.focused:commands += [['cargo','fmt','--all','--','--check'],['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],['cargo','test','--workspace','--locked','--offline'],[sys.executable,'-B','tools/project.py','test-tools'],[sys.executable,'-B','tools/project.py','test-baseline'],[sys.executable,'-B','tools/project.py','check-progress'],[sys.executable,'-B','tools/project.py','verify']]
+    if not args.focused:commands += [['cargo','fmt','--all','--','--check'],['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],['cargo','test','--workspace','--locked','--offline'],[sys.executable,'-B','tools/project.py','test-tools'],[sys.executable,'-B','tools/project.py','check-contracts']]
     if args.g1_recovery:
         commands += [[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-p', name, '-v']
                      for name in ('test_prepared_projects.py', 'test_storage_populated_history.py',
@@ -909,9 +951,21 @@ def main():
             commands = window_commands(commands)
         if args.future_calendars:
             commands = future_commands(commands)
-        if selected_mode == 'qualification':
-            commands += [[sys.executable, '-B', 'tools/project.py', action]
-                         for action in ('test-baseline', 'check-progress', 'verify')]
+    if not args.historical_replay:
+        # The retired dataops register was archive-specific, not a current
+        # structural or native check. Do not silently substitute another suite.
+        commands = [current_graph_command(command) for command in commands
+                    if 'test_dataops_registry.py' not in command]
+    if args.plan:
+        print(json.dumps(dict(scope='GRAPH_COMMAND_PLAN_ONLY', run_mode=selected_mode,
+                              historical_replay=args.historical_replay, commands=commands,
+                              product_qualification='NOT_RUN'), indent=2))
+        return 0
+    identity=git_identity(ROOT);source=source_snapshot()
+    revision=identity['revision'];index=identity['index_sha256']
+    inventory = Path(args.inventory)
+    inventory = inventory if inventory.is_absolute() else ROOT / inventory
+    inventory_sha256 = sha(inventory)
     socket_errors = unix_socket_path_errors(ROOT)
     if socket_errors:
         raise SystemExit('\n'.join(socket_errors))
@@ -931,7 +985,7 @@ def main():
             packet=temporary/f'{len(rows)}-groups.json'
             transport_packet=temporary/f'{len(rows)}-sdk-transport.json'
             started=time.monotonic()
-            try:
+            def command_environment():
                 evidence_variable='RUSTFLOW_PROVENANCE_EVIDENCE' if args.provenance else 'RUSTFLOW_GROUP_EVIDENCE'
                 if args.diagnostics:evidence_variable='RUSTFLOW_AUTHORING_DIAGNOSTIC_EVIDENCE'
                 if args.cycles:evidence_variable='RUSTFLOW_GRAPH_DIAGNOSTIC_EVIDENCE'
@@ -1019,11 +1073,9 @@ def main():
                 if 'test_trusted_python_results.py' in command:run_env['RUSTFLOW_SECRET_EVIDENCE']=str(packet)
                 if 'test_sdk_transport.py' in command:run_env['RUSTFLOW_SDK_TRANSPORT_EVIDENCE']=str(transport_packet)
                 if args.sdk_bundle:run_env['RUSTFLOW_SDK_TRANSPORT_EVIDENCE']=str(transport_packet)
-                command_timeout = args.developer_suite_timeout if command[-1]=='test-tools' or (args.mixed_declarations and command[0]=='cargo') or any(name in command for name in ('test_publication_journey.py','test_trusted_builder.py')) else 180
-                result=subprocess.run(command,cwd=ROOT,env=run_env,capture_output=True,text=True,timeout=command_timeout)
-                row=dict(argv=command,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr)
-            except subprocess.TimeoutExpired as failure:
-                row=dict(argv=command,exit_code=None,stdout=(failure.stdout or b'').decode(),stderr=(failure.stderr or b'').decode(),timeout=True)
+                return run_env
+            command_timeout = args.developer_suite_timeout if command[-1]=='test-tools' or (args.mixed_declarations and command[0]=='cargo') or any(name in command for name in ('test_publication_journey.py','test_trusted_builder.py')) else 180
+            row=run_command(command,cwd=ROOT,env=command_environment(),timeout=command_timeout,retain_timeout=True)
             if packet.exists():
                 attach_observations(packet,row,'group_observations',errors)
             if transport_packet.exists():attach_observations(transport_packet,row,'sdk_transport_observations',errors)
@@ -1177,12 +1229,19 @@ def main():
             artifacts.append(dict(prior,name='previous-flow-release'))
             required_artifacts.add('previous-flow-release')
         errors += required_binary_errors(required_artifacts, artifacts)
-        if source_snapshot()!=source or git('rev-parse','HEAD').strip()!=revision:errors.append('SOURCE_CHANGED')
-        if hashlib.sha256(subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)).hexdigest()!=index:errors.append('INDEX_CHANGED')
+        final_identity=git_identity(ROOT);final_source=source_snapshot()
+        if not inventory.is_file() or sha(inventory)!=inventory_sha256:errors.append('INVENTORY_INPUT_CHANGED')
+        source_drift = None
+        if args.input_scopes:
+            source_drift, drift_errors = graph_input_drift(source, final_source, identity, final_identity,
+                                                          qualification=selected_mode=='qualification')
+            errors.extend(drift_errors)
+        else:
+            if final_source!=source or final_identity['revision']!=revision:errors.append('SOURCE_CHANGED')
+            if final_identity['index_sha256']!=index:errors.append('INDEX_CHANGED')
         final_status=git('status','--porcelain','--untracked-files=all')
-        if selected_mode=='qualification':
-            try:run_mode(selected_mode,False,final_status)
-            except ValueError:errors.append('SOURCE_NOT_CLEAN_AT_EXIT')
+        if selected_mode=='qualification' and not clean_git_tree(ROOT):
+            errors.append('SOURCE_NOT_CLEAN_AT_EXIT')
         toolchain=subprocess.check_output(['rustc','--version','--verbose'],env=env,text=True)
         cases={item.get('case',item.get('test','')).rsplit('.',1)[-1] for row in rows for key in ('group_observations','sdk_transport_observations') for item in row.get(key,{}).get('observations',[])}
         required={'test_groups_reuse_short_names_as_distinct_visible_native_tasks_without_bodies','test_cross_group_control_edge_does_not_create_an_input_value','test_grouped_tasks_run_in_native_workers_then_replay_without_source_or_python','test_grouped_file_data_retains_native_managed_contract_and_full_paths'}
@@ -1661,6 +1720,8 @@ def main():
     receipt=dict(task_id='LF-T011',scope='DIRTY_SOURCE_NATIVE_GRAPH_PROGRESS',checks_passed=passed,slice_complete=False,whole_Q07_qualified=False,executed_at=datetime.now(timezone.utc).isoformat(),source_revision=revision,source_sha256=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),source_files=len(source),index_sha256=index,toolchain=toolchain,python=sys.version,platform=platform.platform(),raw=raw,binaries=artifacts,authoring_source_bytes=(ROOT/'python/flow_sdk/authoring.py').stat().st_size,sdk_transport='SEALED_BUNDLE_V1',unchanged_control_frame_ceiling=16384,errors=errors,focused=args.focused,limitations=['Implementing-agent self-review only','One exploratory profile; full familiar graph/output/branch/provenance/parity/registry and release remain open'])
     receipt.update(manifests=manifests,provenance=args.provenance,diagnostics=args.diagnostics,cycles=args.cycles,contracts=args.contracts,sequences=args.sequences,optional_outputs=args.optional_outputs,named_outputs=args.named_outputs,sdk_bundle=args.sdk_bundle,output_sets=args.output_sets)
     receipt['developer_suite_timeout_seconds']=args.developer_suite_timeout
+    receipt.update(historical_replay=args.historical_replay,
+                   inventory_input=dict(path=args.inventory,sha256=inventory_sha256))
     if args.mixed_declarations:
         receipt.update(mixed_declarations=True,whole_LF_DX007_qualified=False,
             executable_preflight='qualification/progress/LF-DX007/mixed-declarations-v1/executable-preflight-v2.json')
@@ -1941,6 +2002,7 @@ def main():
         receipt.update(schema_version=2,input_scopes_version=source['schema_version'],run_mode=selected_mode,
             source_files=len(set().union(*(source[scope]['files'] for scope in ('product','verification','control')))),
             input_scope_sha256={scope:source[scope]['sha256'] for scope in ('product','verification','control')},
+            source_drift=source_drift, final_git_identity=final_identity,
             clean_build_directory=selected_mode!='developer',cargo_incremental=selected_mode=='developer',
             initial_source_status=initial_status,final_source_status=final_status,
             clean_git_qualification=selected_mode=='qualification' and passed)

@@ -45,8 +45,40 @@ The focused example below verifies test bindings, not workflow execution:
 ```sh
 .venv-dev/bin/python -B tools/project.py test-tools --list
 .venv-dev/bin/python -B tools/project.py test-tools \
+  --bind-source \
   --case test_acceptance_bindings.AcceptanceBindings.test_binding_status_scope_inputs_and_exact_selectors
 ```
+
+For a longer campaign, first run an exact representative case like this one.
+The runner reports exact cases and omissions for discovery, and emits the
+result as JSON on stdout (test progress and diagnostics go to stderr). The
+report separates selected IDs, actual per-case results and fixture-level
+outcomes. Cases blocked by class or module setup are `NOT_RUN`, not skips
+counted as executions. An inherited method can be explicitly selected once;
+selecting multiple aliases of the same defining method is refused. Empty,
+failed, skipped or expected-failure selections are nonzero. `--bind-source`
+is optional, for exact current execution on a clean committed cut. It checks
+Git identity and cleanliness before and after; save stdout and stderr outside
+the checkout if needed. This binds only repository source, not ignored inputs,
+the interpreter environment, separately built executables, fixtures or
+profiles. Record those separately for native proof. No product qualification
+is implied. For dirty development cuts, `python3 -B tools/input_scopes.py
+--manifest` inventories source scopes; compare product, verification and
+control separately, and keep the manifest with the run that consumed it. An
+inventory is not a run result or build attestation.
+
+To inspect a graph recorder's current campaign without building or writing
+evidence, use `python3 -B tools/record_graph_progress.py --plan --focused
+--inventory /absolute/path/to/prepared-inventory.json --out
+qualification/progress/LF-T011/new-run`. Its Python cohorts go through the
+same owned-case selector (`test-tools --module test_name.py`, optionally with
+`--match`). Historical and compatibility omissions are reported; a required
+oracle that was not run is still missing. Current graph checks do not run
+retired baseline or verification commands; `check-contracts` is only a
+structural check. Graph development and integration record control-only and
+Git-metadata drift separately from product and verification drift. Clean
+qualification still requires a stable clean Git cut; it is not a product or
+release claim. The prepared inventory is an explicit, separately hashed input.
 
 Native integration checks need the prepared test interpreter and dependencies
 (including `jsonschema` where used), locked Cargo inputs, and each test's named
@@ -96,6 +128,21 @@ List the separate predecessor-reader selection with
 the exact inputs and digests; the command without `--list` requires those
 inputs. They are not bundled, and a supported acquisition route is not yet
 established. Never substitute a current reader or count listing as verification.
+
+#### Private historical replay
+
+`test-tools --historical --list` lists the additional historical cases omitted
+from current discovery. Run one with `test-tools --historical --case
+module.Class.test_method` in a private, explicitly provisioned checkout. This
+selection includes old evidence and archived reader checks, fixture setup
+that needs old local inputs, and historical slice-exit admission checks. Keep
+their original paths, hashes, tools and prerequisites; a missing input is not
+a skip or a reason to substitute another build. The current source checkout
+does not ship these private inputs or acquire them. When replaying old
+`record_*` recipes that refer to retired commands, use the recorded source cut
+and its matching inputs. These recipes and old receipts are not a default
+developer suite, and their E1/E2 or exit meanings do not transfer to current
+focused runs.
 
 ### Fixture-dependent native controls
 

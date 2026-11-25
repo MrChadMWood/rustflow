@@ -25,6 +25,9 @@ Run an exact current Python test with `python3 -B tools/project.py test-tools
 separate compatibility selection. Supply the exact reader artifacts described
 in [the compatibility inputs](tests/fixtures/compatibility/README.md); missing
 artifacts fail by name, not by substituting the current executable.
+Private archive replays use a separate `--historical --list` selection and are
+not part of current discovery. For clean-source results and replay boundaries,
+see the [build and test guide](docs/development/build-and-test.md#select-tests).
 
 Use `python3 -B tools/project.py test-native --list` for exact fixture-dependent
 Rust controls. The [build and test guide](docs/development/build-and-test.md#fixture-dependent-native-controls)
@@ -33,6 +36,10 @@ explains which artifacts to supply and how each case gets a disposable copy.
 [Public docs tooling](docs/development/public-docs.md) builds and checks a strict
 static preview. The rendering and Basic Memory tools are optional contributor
 extras and are not required by RustFlow itself.
+
+With an explicitly supplied state file, run `python3 -B tools/project.py
+check-progress --state /absolute/path/to/state.json`. This checks state, not the
+product; it is not required in an independent checkout.
 
 The [local native artifact smoke](docs/development/native-package-smoke.md)
 checks a committed cut outside the checkout. It is not a distribution or release
