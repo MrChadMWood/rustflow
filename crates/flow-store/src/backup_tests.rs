@@ -2,20 +2,38 @@ use super::*;
 
 #[path = "backup_registration_tests.rs"]
 mod registration;
-use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{fs, ops::Deref, os::unix::fs::DirBuilderExt, path::PathBuf};
 
-fn fixture() -> (PathBuf, OperationalProfile) {
+struct Scratch(PathBuf);
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("backup test scratch retained at {}", self.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn fixture() -> (Scratch, OperationalProfile) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
         true,
     )
     .unwrap();
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/management-20261111/backup-restore01")
-        .canonicalize()
-        .unwrap()
-        .join(event_id("command").unwrap());
-    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let tmp = std::env::temp_dir().canonicalize().unwrap();
+    let path = tmp.join(format!("rustflow-backup-{}", event_id("command").unwrap()));
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let base = Scratch(path);
     initialize(&base.join("source"), &event_id("command").unwrap(), &p).unwrap();
     (base, p)
 }
@@ -353,7 +371,7 @@ fn online_restart_uses_final_cut_holds_guard_and_restores_inactive_history() {
 }
 
 fn clone_private(from: &Path, to: &Path) {
-    fs::create_dir(to).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let target = to.join(entry.file_name());
