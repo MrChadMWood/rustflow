@@ -14,6 +14,17 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 
 
+def write_builder_observations(observations):
+    destination = os.environ.get('RUSTFLOW_BUILDER_EVIDENCE')
+    if destination:
+        path = Path(destination)
+        if not path.resolve().is_relative_to(ROOT / 'target'):
+            raise AssertionError('Evidence path')
+        with path.open('x') as stream:
+            json.dump({'scope': 'TRUSTED_BUILDER_CANDIDATE', 'observations': observations}, stream, indent=2)
+            stream.write('\n')
+
+
 class TrustedBuilderFixture:
     """Fixture methods only; concrete TestCases own their assertions."""
 
@@ -95,6 +106,15 @@ def build_definition(c):
         return {'schema_version':1,'command_id':'command:r128:'+'9'*32,'workspace':workspace,'operation':'run',
             'arguments':{'construction_id':receipt['intent_id'],'construction_request_digest':receipt['request_digest'],'task_path':task},
             'profile_id':json.loads(self.profile.read_text())['profile_id'],'trust_grants':[],'expected_incarnation':incarnation}
+
+    def runtime_task_setup(self, source=None):
+        if source is not None:
+            self.source.write_text(source)
+        built = self.call()
+        self.assertEqual(built.returncode, 0, built.stderr)
+        receipt = json.loads(built.stdout)['receipt']
+        self.import_marker.unlink(missing_ok=True)
+        return self.task_command(receipt)
 
     def task_context(self, command, mode='review', interpreter=None):
         path = self.root/'task-command.json'

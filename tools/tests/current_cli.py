@@ -27,8 +27,8 @@ def build_current_cli(root: Path, *, release: bool = False) -> Path:
     return _build_executable(root, 'flow-cli', 'bin', 'flow', release=release)
 
 
-def build_current_example(root: Path, package: str, name: str) -> Path:
-    return _build_executable(root, package, 'example', name)
+def build_current_example(root: Path, package: str, name: str, *, release: bool = False) -> Path:
+    return _build_executable(root, package, 'example', name, release=release)
 
 
 @cache  # One Cargo invocation per executable/profile in this test process.

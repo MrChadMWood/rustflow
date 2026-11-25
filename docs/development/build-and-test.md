@@ -71,8 +71,10 @@ To reuse an explicitly built current `flow`, supply its absolute path as
 SHA-256 as the matching `*_SHA256` variable. Record the source and build profile
 when producing the digest. The selector verifies the bytes and rejects pinned
 compatibility binaries; the digest alone does not establish source provenance.
-This override applies only to harnesses using the shared selector, not to
-examples or suites with their own named artifact inputs. For these journeys, set
+This override applies only to harnesses using the shared selector. Companion
+examples are selected from their own Cargo reports, not from beside the CLI;
+the parallel-workflow harness selects both its CLI and example in release mode.
+Suites with their own named artifact inputs retain those paths. For these journeys, set
 `FLOW_NATIVE_TEST_FIXTURE_ROOT` to an existing scratch directory if the checkout
 has no local `target` directory.
 Keep harness-only development dependencies outside the relocated interpreter

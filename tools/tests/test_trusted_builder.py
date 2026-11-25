@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 from store_fixtures import database
-from trusted_builder_fixture import TrustedBuilderFixture
+from trusted_builder_fixture import TrustedBuilderFixture, write_builder_observations
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT/'profiles/candidates/builder-linux.json'
@@ -18,11 +18,7 @@ PROFILE = ROOT/'profiles/candidates/builder-linux.json'
 class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
-        destination = os.environ.get('RUSTFLOW_BUILDER_EVIDENCE')
-        if destination:
-            if not Path(destination).resolve().is_relative_to(ROOT/'target'): raise AssertionError('Evidence path')
-            with Path(destination).open('x') as stream:
-                json.dump({'scope':'TRUSTED_BUILDER_CANDIDATE','observations':cls.observations},stream,indent=2); stream.write('\n')
+        write_builder_observations(cls.observations)
 
     def test_explicit_trust_is_required_before_any_source_import(self):
         result = self.call(trust=False)
@@ -591,13 +587,6 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_ADMITTED'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT record_count FROM workspace_header').fetchone()[0],count)
         self.assertFalse(self.task_marker.exists())
-
-    def runtime_task_setup(self, source=None):
-        if source is not None: self.source.write_text(source)
-        built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
-        receipt=json.loads(built.stdout)['receipt']
-        self.import_marker.unlink(missing_ok=True)
-        return self.task_command(receipt)
 
     def decorated_runtime_setup(self,extra=''):
         self.authoring_source('''import json,os

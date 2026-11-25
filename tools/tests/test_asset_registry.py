@@ -10,6 +10,7 @@ import unittest
 from jsonschema import Draft202012Validator
 
 import source_journey as fixture
+from current_cli import build_current_example
 from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 from test_environment_store import content_id
@@ -19,25 +20,7 @@ class AssetRegistry(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_journey_cli(cls)
-        result = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-store",
-                "--example",
-                "asset_materialization_api",
-            ],
-            cwd=fixture.ROOT,
-            env=dict(os.environ, CARGO_HOME=str(fixture.ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            raise AssertionError(result.stderr)
-        cls.asset_api = cls.flow.parent / "examples/asset_materialization_api"
+        cls.asset_api = build_current_example(fixture.ROOT, "flow-store", "asset_materialization_api")
 
     call = call_source
     argv = source_argv

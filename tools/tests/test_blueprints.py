@@ -16,7 +16,8 @@ from flow_sdk.authoring import AuthoringError
 from flow_sdk.blueprint import Registry
 from flow_sdk.prepare import prepare, prepare_yaml
 import test_source_cli as native
-from source_journey import build_journey_cli, call_source, source_argv
+from current_cli import build_current_example
+from source_journey import ROOT, build_journey_cli, call_source, source_argv
 from test_environment_store import content_id
 from store_fixtures import database
 
@@ -132,24 +133,7 @@ class NativeBlueprints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_journey_cli(cls)
-        built = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-runtime",
-                "--example",
-                "task_context",
-            ],
-            cwd=native.ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode:
-            raise AssertionError(built.stderr)
-        cls.task_driver = cls.flow.parent / "examples" / "task_context"
+        cls.task_driver = build_current_example(ROOT, "flow-runtime", "task_context")
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
         args = source_argv(self, operation, intent, trust, interpreter)

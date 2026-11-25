@@ -12,6 +12,7 @@ import time
 import unittest
 
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
+from current_cli import build_current_example
 from test_environment_store import content_id
 from store_fixtures import database
 
@@ -19,32 +20,8 @@ from store_fixtures import database
 class ParallelWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build_journey_cli(cls)
-        result = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--offline",
-                "-p",
-                "flow-cli",
-                "--bin",
-                "flow",
-                "-p",
-                "flow-runtime",
-                "--example",
-                "python_workflow",
-            ],
-            cwd=ROOT,
-            env=dict(os.environ, CARGO_HOME=str(ROOT / ".cargo-home")),
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            raise AssertionError(result.stderr)
-        cls.flow = cls.flow.parent.parent / "release/flow"
-        cls.admission_driver = cls.flow.parent / 'examples/python_workflow'
+        build_journey_cli(cls, release=True)
+        cls.admission_driver = build_current_example(ROOT, 'flow-runtime', 'python_workflow', release=True)
 
     setUp = setup_workspace
     argv = source_argv
