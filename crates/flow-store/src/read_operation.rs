@@ -55,14 +55,15 @@ pub(super) struct ReadValue {
     generation_readiness: Option<Arc<GenerationDependency>>,
 }
 
-/// Plain immutable DATA only, not a candidate or producer authority. Native
-/// completion roots have no typed sidecars; retain their Arc and checked bound
-/// without retaining the general-purpose read shell.
+/// Control for plain immutable DATA ownership and capacity, not a candidate or
+/// producer authority. Retains the Arc and checked bound without the read shell.
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct CompactPlainReadData {
     value: Arc<Value>,
     bytes: usize,
 }
+#[cfg(test)]
 impl CompactPlainReadData {
     pub(super) fn from_read_value(read: ReadValue) -> Result<Self, Error> {
         // Exhaustive destructuring makes a future sidecar require an explicit
