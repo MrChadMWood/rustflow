@@ -22,7 +22,10 @@ class PreparePerformanceProtocol(unittest.TestCase):
         cls.files = {Path('Decisions.md'), Path('benchmarks/protocols/analysis-v9.json')}
         manifests = [prepare.native(ROOT, cls.binary, 'performance', 'analysis-identity')]
         for command in prepare.FIXTURE_COMMANDS.values():
-            manifests.append(prepare.native(ROOT, cls.binary, 'performance-fixture', command))
+            manifest = prepare.native(ROOT, cls.binary, 'performance-fixture', command)
+            manifests.append(manifest)
+            if command == 'startup-identity':
+                cls.startup_manifest = manifest
         for manifest in manifests:
             cls.files.update(Path(row['path']) for row in manifest['source_files'])
             if 'artifact_path' in manifest:
@@ -95,7 +98,7 @@ class PreparePerformanceProtocol(unittest.TestCase):
         self.assert_no_proposal()
 
     def test_stale_fixture_artifact_and_compiled_source_refuse(self):
-        path = self.root / 'benchmarks/fixtures/startup-v14.json'
+        path = self.root / self.startup_manifest['artifact_path']
         original = path.read_bytes()
         path.write_text('{}')
         with self.assertRaisesRegex(ValueError, 'startup fixture differs'):

@@ -1,6 +1,6 @@
 //! Command composition; no scheduling or persistent mutation authority.
-mod asset;
 mod archive;
+mod asset;
 mod backup;
 mod check;
 mod cleanup;
@@ -8,11 +8,11 @@ mod config;
 mod frontend;
 mod init;
 mod observation;
+mod plan;
 mod publication;
-mod source;
 #[cfg(target_os = "linux")]
 mod serve;
-mod plan;
+mod source;
 use flow_model::{Error, command, identity, json, value};
 use serde_json::{Value, json as object};
 use std::{ffi::OsString, fs::File, path::PathBuf};
