@@ -341,7 +341,11 @@ mod tests {
     };
 
     fn base() -> PathBuf {
-        let path = PathBuf::from("/tmp/opencode").join(format!(
+        base_under(&std::env::temp_dir().canonicalize().unwrap())
+    }
+
+    fn base_under(parent: &Path) -> PathBuf {
+        let path = parent.join(format!(
             "archive-private-{}",
             crate::workspace::event_id("command").unwrap()
         ));
@@ -628,7 +632,8 @@ mod tests {
 
     #[test]
     fn missing_anchor_symlink_and_source_containment_refuse_before_mutation() {
-        let output = PathBuf::from("/tmp/opencode").join(format!(
+        // Private configured scratch ancestors would make this a positive.
+        let output = Path::new("/tmp").join(format!(
             "archive-no-anchor-{}",
             crate::workspace::event_id("command").unwrap()
         ));
@@ -663,7 +668,8 @@ mod tests {
 
     #[test]
     fn extended_default_acl_and_unqualified_filesystem_refuse_before_staging() {
-        let base = base();
+        // No private ancestor may serve as a fallback after the ACL refusal.
+        let base = base_under(Path::new("/tmp"));
         let anchor = open_directory(&base).unwrap();
         // Linux POSIX default ACL: owner rwx, named other UID rwx, group ---,
         // mask rwx, other ---. Mode stays 0700; the ACL check must still refuse.
