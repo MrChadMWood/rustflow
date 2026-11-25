@@ -47,6 +47,9 @@ def displace(db, intent, prefix):
 
 class Corrections(unittest.TestCase):
     def test_mixed_keyed_history_observation_retention_and_plan_admission(self):
+        interpreter = os.environ.get("OBSERVATION_PYTHON")
+        if not interpreter:
+            self.fail("Set OBSERVATION_PYTHON to the interpreter for mixed observation retention")
         fixture = fixtures.LocalObservation()
         fixture.setUp()
         fixture.publish("a")
@@ -83,8 +86,7 @@ class Corrections(unittest.TestCase):
             recovery="QUIESCENT_NEVER_ADMITTED:1", maximum_segments="3",
             overall_deadline_ms="30000", segment_deadline_ms="9000")))
         result = subprocess.run([fixture.flow, "run", str(source), "--workspace", str(fixture.workspace),
-            "--profile", str(profile), "--candidate-profile", "--interpreter",
-            os.environ.get("OBSERVATION_PYTHON", "/home/developer/Projects/RustFlow/rustflow/.venv-dev/bin/python"),
+            "--profile", str(profile), "--candidate-profile", "--interpreter", interpreter,
             "--trust-project", "--invocation-policy-file", str(policy),
             "--intent", fixture.intent(), "--json"], capture_output=True, timeout=60)
         (fixture.root / "keyed-run.json").write_bytes(result.stdout)
@@ -96,8 +98,7 @@ class Corrections(unittest.TestCase):
             '@task\ndef useful():\n    return 3\n'
             'with DAG("saved_retention") as graph:\n    useful()\n')
         saved = subprocess.run([fixture.flow, "plan", str(saved_source), "--workspace", str(fixture.workspace),
-            "--profile", str(profile), "--candidate-profile", "--interpreter",
-            os.environ.get("OBSERVATION_PYTHON", "/home/developer/Projects/RustFlow/rustflow/.venv-dev/bin/python"),
+            "--profile", str(profile), "--candidate-profile", "--interpreter", interpreter,
             "--trust-project", "--intent", fixture.intent(), "--plan-intent", fixture.intent(),
             "--save-intent", fixture.intent(), "--json"], capture_output=True, timeout=60)
         (fixture.root / "saved-plan.json").write_bytes(saved.stdout)

@@ -6,15 +6,16 @@ plugin, worker, scheduler or writer is started by serving or querying it.
 
 ## Operator journey
 
-Use an existing native workspace and its exact candidate profile. Create a private
-directory **outside the workspace** for the new capability file, then run:
+Use an existing native workspace and its exact candidate profile. Choose a
+temporary parent **outside the workspace** for a fresh private directory. Do not
+pre-create the capability file; `flow serve` must create it exclusively.
 
 ```sh
-mkdir -m 700 /tmp/opencode/my-inspection-session
+session_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/flow-inspection.XXXXXXXX") || exit 1
 flow serve --workspace /absolute/workspace \
   --profile profiles/candidates/builder-linux.json --candidate-profile \
   --bind 127.0.0.1:8765 \
-  --session-cap-file /tmp/opencode/my-inspection-session/capability.json \
+  --session-cap-file "$session_dir/capability.json" \
   --session-ms 600000 --request-ms 2500 --cursor-ms 60000 --max-requests 1000
 ```
 

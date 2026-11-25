@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 from dependencies import ROOT,sha
+from native_extension_fixture import PROVENANCE_ENV, WHEEL_ENV, load_native_fixture
 from project import compatibility_cases, historical_case, historical_selectors, local_path
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
@@ -685,9 +686,9 @@ def main():
                      ['cargo','fmt','--all','--','--check'],
                      ['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
                      [str(ROOT/'.venv-quality/bin/ruff'),'format','--check','python/flow_sdk','python/rustflow_worker/values.py',
-                      'tools/tests/test_prepared_native.py','tools/tests/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
+                      'tools/tests/test_prepared_native.py','tools/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
                      [str(ROOT/'.venv-quality/bin/ruff'),'check','python/flow_sdk','python/rustflow_worker/values.py',
-                      'tools/tests/test_prepared_native.py','tools/tests/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
+                      'tools/tests/test_prepared_native.py','tools/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
                      [str(ROOT/'.venv-quality/bin/mypy'),'--config-file','mypy.ini']]
     if args.typed_frontier:
         commands += [[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p',name,'-v']
@@ -1016,6 +1017,11 @@ def main():
                               if args.workflow_reuse and not args.historical_replay else [],
                               product_qualification='NOT_RUN'), indent=2))
         return 0
+    if args.prepared_native:
+        try:
+            native_wheel, native_provenance, _ = load_native_fixture(os.environ)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     identity=git_identity(ROOT);source=source_snapshot()
     revision=identity['revision'];index=identity['index_sha256']
     inventory = Path(args.inventory)
@@ -1059,7 +1065,9 @@ def main():
                 if 'test_prepared_projects.py' in command:run_env['RUSTFLOW_PREPARED_PROJECT_EVIDENCE']=str(packet)
                 if 'test_required_window_execution.py' in command:run_env['RUSTFLOW_REQUIRED_WINDOW_EVIDENCE']=str(packet)
                 if 'test_future_calendars.py' in command:run_env['RUSTFLOW_FUTURE_CALENDAR_EVIDENCE']=str(packet)
-                if 'test_prepared_native.py' in command:run_env['RUSTFLOW_PREPARED_NATIVE_EVIDENCE']=str(packet)
+                if 'test_prepared_native.py' in command:
+                    run_env.update({WHEEL_ENV: str(native_wheel), PROVENANCE_ENV: str(native_provenance),
+                                    'RUSTFLOW_PREPARED_NATIVE_EVIDENCE': str(packet)})
                 if 'test_environment_store.py' in command:run_env['RUSTFLOW_ENVIRONMENT_EVIDENCE']=str(packet)
                 if 'test_storage_populated_history.py' in command:run_env['RUSTFLOW_POPULATED_STORAGE_EVIDENCE']=str(packet)
                 if 'test_asset_registry.py' in command:run_env['RUSTFLOW_ASSET_EVIDENCE']=str(packet)
@@ -2018,10 +2026,9 @@ def main():
             'Closure requires independent review of the finite transition inventory, public wire/reason/outcome witnesses and predecessor capacity evidence; helper PASS alone is insufficient',
             'rf-a02-capacity-v2 compares 16 finite public configurations plus fixed-input work and a local parser boundary, not general usable capacity/profile/performance qualification']
     if args.prepared_native:
-        fixture=ROOT/'qualification/raw/native-wheels/d8d45dcce026b21af800228fed75a595d6a28c1cf150eea32d463f0e676b4899'
         receipt.update(prepared_native=True,scope='RF_A06_PREPARED_NATIVE_DEVELOPMENT_CANDIDATE',
-            native_fixture=[dict(path=str(path.relative_to(ROOT)),sha256=sha(path),size_bytes=path.stat().st_size)
-                            for path in (fixture/'markupsafe-3.0.3-cp313-cp313-manylinux_2_17_x86_64.whl',fixture/'provenance.json')],
+            native_fixture=[dict(path=str(path),sha256=sha(path),size_bytes=path.stat().st_size)
+                            for path in (native_wheel, native_provenance)],
             limitations=['Prepared Linux/x86-64 4KiB-page CPython dependency-module subset; source/member/default ceilings unchanged, explicit candidate source profile recorded by native suite',
                          'Native controller admits metadata/count/digests/descriptors; post-permission Python checks runtime ELF mappings and standard loading, not arbitrary native-code safety',
                          'Local derivative wheel from RECORD-verified third-party bytes is not the upstream ZIP, production dependency pin or distribution clearance',

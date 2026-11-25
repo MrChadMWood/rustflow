@@ -93,6 +93,22 @@ reconstructed deterministically from exact RECORD-verified local expanded-wheel
 files including original metadata/license. It is not represented as the upstream
 wheel ZIP, a new production dependency pin or redistribution clearance.
 
+To run the historical `PreparedNative` tests, set both
+`RUSTFLOW_PREPARED_NATIVE_WHEEL` and `RUSTFLOW_PREPARED_NATIVE_PROVENANCE` to
+local files you are authorized to use. The wheel must retain the filename
+`markupsafe-3.0.3-cp313-cp313-manylinux_2_17_x86_64.whl` and SHA-256
+`d8d45dcce026b21af800228fed75a595d6a28c1cf150eea32d463f0e676b4899`.
+Use the original `provenance.json` bytes (SHA-256
+`89b4338160b4593d659401d4f7938c997d0d537dc6c6faacbf10b7479fc25981`,
+classification `LOCAL_DERIVATIVE_WHEEL_NOT_ORIGINAL_UPSTREAM_ZIP`). Its
+embedded historical source and wheel paths are evidence, not lookup paths.
+The tests do not discover, reconstruct or download the pair.
+
+The graph recorder's `--historical-replay --prepared-native --input-scopes`
+recipe uses the same two inputs and records their selected paths and digests.
+Supplying the pair does not provision the recorder's other historical inputs
+or qualify the replay on a different runtime.
+
 Useful native execution must directly call `_speedups`, check a builtin function,
 standard loader and sealed backing, and additionally verify the public escape
 result. MarkupSafe's Python fallback cannot satisfy this positive. Witnesses cover

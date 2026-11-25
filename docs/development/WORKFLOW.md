@@ -59,6 +59,12 @@ reach the intended gate. Test current behavior with the current executable;
 request historical compatibility executables separately. Do not substitute a
 raised diagnostic limit or an earlier PASS for the original-profile result.
 
+The mixed observation-retention case in `observation_corrections_development.py`
+requires `OBSERVATION_PYTHON` before it creates a fixture. Supply an interpreter
+admitted by the runtime for both the keyed run and the saved plan. Set
+`OBSERVATION_PROFILE=builder-linux-dx008.json` so the observation commands use
+the same existing candidate profile as the mixed workspace.
+
 Use the existing [strict public docs build](public-docs.md#build-and-preview)
 for affected public pages, and `python3 -B tools/project.py check-contracts`
 when changing the maintained task or acceptance catalogs. Verify changed examples

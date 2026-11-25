@@ -13,7 +13,7 @@ import unittest
 
 import test_prepared_projects as prepared
 import test_secret_worker as secrets
-from native_extension_fixture import prepare_wheel
+from tools.native_extension_fixture import load_native_fixture
 from store_fixtures import database
 from test_environment_store import content_id
 
@@ -23,6 +23,7 @@ ROOT = prepared.fixture.fixtures.ROOT
 class PreparedNative(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.native_wheel, _, cls.provenance = load_native_fixture(os.environ)
         prepared.PreparedProjects.setUpClass.__func__(cls)
         installer = Path(shutil.which("uv"))
         version = subprocess.run(
@@ -64,7 +65,7 @@ class PreparedNative(unittest.TestCase):
     def setUp(self):
         prepared.PreparedProjects.setUp(self)
         self.grants = []
-        self.wheel, self.provenance = prepare_wheel()
+        self.wheel = self.native_wheel
         profile = json.loads(self.profile.read_bytes())
         profile.pop("profile_id")
         profile["limits"]["source_bytes"] = "524288"
