@@ -195,9 +195,10 @@ fn historical_completion_bootstrap_requires_native_checked_historical_scope() {
                 children: &children,
                 candidates: &candidates,
             },
-            &[],
-            current.memberships.as_ref(),
-            None,
+            ContextHistory {
+                memberships: current.memberships.as_ref(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(historical.is_historical());
@@ -300,9 +301,7 @@ fn historical_completion_bootstrap_requires_native_checked_historical_scope() {
                             children: &without_checked,
                             candidates: &without_candidate,
                         },
-                        &[],
-                        current.memberships.as_ref(),
-                        None,
+                        ContextHistory { memberships: current.memberships.as_ref(), ..Default::default() },
                     )?;
                     read_operation::with_cohort_context(&c, raw_only, || {
                         assert!(contextual_membership(&c, p, &command)?.is_some());

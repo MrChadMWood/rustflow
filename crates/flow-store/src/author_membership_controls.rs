@@ -309,9 +309,10 @@ fn complete_membership_is_not_candidate_or_cross_interval_authority() {
             children: &[],
             candidates: &[],
         },
-        &[],
-        held.memberships.as_ref(),
-        None,
+        ContextHistory {
+            memberships: held.memberships.as_ref(),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert!(std::sync::Arc::ptr_eq(
@@ -411,9 +412,10 @@ fn repeated_historical_membership_shares_one_graph_and_latches_work() {
             children: &[],
             candidates: &[],
         },
-        &[],
-        held.memberships.as_ref(),
-        None,
+        ContextHistory {
+            memberships: held.memberships.as_ref(),
+            ..Default::default()
+        },
     )
     .unwrap();
     let mut reads = 0;

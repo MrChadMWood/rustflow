@@ -50,9 +50,10 @@ fn raw_history_inventory_hydrates_only_owned_consumers() {
             children: &[],
             candidates: &[],
         },
-        &[],
-        Some(&raw),
-        None,
+        ContextHistory {
+            memberships: Some(&raw),
+            ..Default::default()
+        },
     )
     .unwrap();
     let hydrated = || {

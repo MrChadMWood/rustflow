@@ -2760,7 +2760,14 @@ fn make_context(
     initial: &WorkflowInitialView,
     evidence: ContextEvidence<'_>,
 ) -> Result<std::sync::Arc<CohortContext>, Error> {
-    make_context_with_history(c, p, root, initial, evidence, &[], None, None)
+    make_context_with_history(c, p, root, initial, evidence, ContextHistory::default())
+}
+
+#[derive(Default)]
+struct ContextHistory<'a> {
+    histories: &'a [std::sync::Arc<workflows::ValidatedHistory>],
+    memberships: Option<&'a std::sync::Arc<Vec<Membership>>>,
+    foreign_initial: Option<WorkflowInitialView>,
 }
 
 fn make_context_with_history(
@@ -2769,10 +2776,13 @@ fn make_context_with_history(
     root: &Root,
     initial: &WorkflowInitialView,
     evidence: ContextEvidence<'_>,
-    histories: &[std::sync::Arc<workflows::ValidatedHistory>],
-    memberships: Option<&std::sync::Arc<Vec<Membership>>>,
-    foreign_initial: Option<WorkflowInitialView>,
+    history: ContextHistory<'_>,
 ) -> Result<std::sync::Arc<CohortContext>, Error> {
+    let ContextHistory {
+        histories,
+        memberships,
+        foreign_initial,
+    } = history;
     let ContextEvidence {
         operation_cut,
         evidence_cut,
@@ -3173,9 +3183,11 @@ fn validate_bound_prefix_with_pure(
                 children: &checked,
                 candidates: &candidates,
             },
-            &histories,
-            Some(&memberships),
-            None,
+            ContextHistory {
+                histories: &histories,
+                memberships: Some(&memberships),
+                foreign_initial: None,
+            },
         )?;
         let mut current_checked = Vec::new();
         let current = read_operation::with_cohort_context(c, historical, || {
@@ -3390,9 +3402,11 @@ fn validate_bound_prefix_with_pure(
             children: &checked,
             candidates: &candidates,
         },
-        &histories,
-        Some(&memberships),
-        foreign_initial,
+        ContextHistory {
+            histories: &histories,
+            memberships: Some(&memberships),
+            foreign_initial,
+        },
     )?;
     for child in &checked {
         expansion_children::remember_verified_candidate(c, child)?;
