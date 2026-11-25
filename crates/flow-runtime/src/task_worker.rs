@@ -603,6 +603,8 @@ impl TaskSession {
         if self.inputs != checked_inputs {
             return Err(Error("PERMIT_BINDING_MISMATCH"));
         }
+        // The comparison reply is not needed for authorization or private delivery.
+        drop(checked_inputs);
         let reporting = flow_model::result_reporting::ResultReporting::parse(
             self.inputs.get("result_reporting"),
         )?;
