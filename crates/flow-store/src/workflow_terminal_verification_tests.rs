@@ -1916,6 +1916,39 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
                     "case={case} warm={warm} native={native}"
                 );
                 assert_eq!(reader.connection.total_changes(), writes);
+                if case == late_case && !warm {
+                    // Re-enter cold scopes over the same fact. Measure work to
+                    // semantic refusal, then check the exact and one-short
+                    // inherited allowances without changing the profile.
+                    let operation =
+                        read_operation::Operation::begin(&reader.connection, p, Instant::now())
+                            .unwrap();
+                    let available = read_operation::remaining_work(&reader.connection);
+                    let result = query(&reader, id, native);
+                    let cost = available - read_operation::remaining_work(&reader.connection);
+                    assert_eq!(
+                        operation.finish(&reader.connection, result),
+                        Err(Error("CORRUPT_STORE"))
+                    );
+                    assert!(cost > 1 && cost < available);
+                    for (allowance, expected) in [
+                        (cost, Error("CORRUPT_STORE")),
+                        (cost - 1, Error("RESOURCE_LIMIT")),
+                    ] {
+                        let operation =
+                            read_operation::Operation::begin(&reader.connection, p, Instant::now())
+                                .unwrap();
+                        let available = read_operation::remaining_work(&reader.connection);
+                        read_operation::step(&reader.connection, available - allowance).unwrap();
+                        let result = query(&reader, id, native);
+                        assert_eq!(
+                            operation.finish(&reader.connection, result),
+                            Err(expected),
+                            "late-header case native={native} allowance={allowance} cost={cost}"
+                        );
+                        assert_eq!(reader.connection.total_changes(), writes);
+                    }
+                }
                 if case == late_case {
                     // The malformed fact is admitted above. With no inherited
                     // work left the same caller must refuse at the resource
