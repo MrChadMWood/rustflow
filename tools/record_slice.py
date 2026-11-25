@@ -14,6 +14,7 @@ import tempfile
 
 from dependencies import sha
 from project import local_path
+from record_support import historical_exit
 
 ROOT = Path(__file__).resolve().parents[1]
 SLICE_TESTS = {'LF-T003': 'test_identity_cli.py', 'LF-T004': 'test_history_cli.py', 'LF-T005': 'test_store_cli.py',
@@ -133,29 +134,11 @@ def main():
     if args.task=='LF-T009' and not args.task_exit:parser.error('LF-T009 requires --task-exit')
     if args.task=='LF-T009' and args.allow_untracked_loop_state:parser.error('LF-T009 requires a fully clean source including untracked harness state')
     if args.task=='LF-T010' and (not args.task_exit or args.allow_untracked_loop_state):parser.error('LF-T010 requires --task-exit and fully clean source, including harness state')
+    if args.task in ('LF-T006', 'LF-T008', 'LF-T009', 'LF-T010'):
+        return historical_exit(args.task)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     entries = subprocess.check_output(['git', 'status', '--porcelain', '-z', '--untracked-files=all'], cwd=ROOT).decode().split('\0')
     entries = [entry for entry in entries if entry]
-    if args.task=='LF-T010':
-        from frontend_exit import readiness
-        plan=readiness(revision,entries)
-        if args.plan or plan['status']=='BLOCKED':
-            print(json.dumps(plan,indent=2));return 4 if plan['status']=='BLOCKED' else 0
-        return subprocess.run([str(ROOT/'.venv-dev/bin/python'),'-B','tools/record_frontend_progress.py','--task-exit','--out',plan['out_path']],cwd=ROOT).returncode
-    if args.task=='LF-T009':
-        from config_exit import readiness
-        plan=readiness(revision,entries)
-        if args.plan or plan['status']=='BLOCKED':
-            print(json.dumps(plan,indent=2));return 4 if plan['status']=='BLOCKED' else 0
-        return subprocess.run([sys.executable,'-B','tools/record_config_progress.py','--bindings','--runtime-context','--secrets','--layered-config','--schema-defaults','--task-exit','--out',plan['out_path']],cwd=ROOT).returncode
-    if args.task=='LF-T008':
-        from authoring_exit import readiness
-        plan=readiness(revision,entries,args.allow_untracked_loop_state)
-        if args.plan or plan['status']=='BLOCKED':
-            print(json.dumps(plan,indent=2));return 4 if plan['status']=='BLOCKED' else 0
-        command=[sys.executable,'-B','tools/record_authoring_progress.py','--scope','source','--task-exit','--out',plan['out_path']]
-        if args.allow_untracked_loop_state:command.append('--allow-untracked-loop-state')
-        return subprocess.run(command,cwd=ROOT).returncode
     if args.task=='LF-T007':
         from artifact_exit import readiness,execute
         if args.plan:

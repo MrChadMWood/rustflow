@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, run_command, source_changed
+from record_support import git_identity, historical_exit, run_command, source_changed, tool_command
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -116,28 +116,24 @@ def main():
     if args.layered_config and not args.secrets:raise SystemExit('Layered config requires the preceding binding/context/secret scopes')
     if args.schema_defaults and not args.layered_config:raise SystemExit('Schema defaults require layered config and preceding scopes')
     if args.task_exit and not args.schema_defaults:raise SystemExit('Task exit requires every configuration/binding scope')
+    if args.task_exit:return historical_exit('LF-T009')
     out=local_path(ROOT,args.out)
-    prefix=ROOT/('qualification/tasks/LF-T009' if args.task_exit else 'qualification/progress/LF-T009')
+    prefix=ROOT/'qualification/progress/LF-T009'
     if out.exists() or not out.is_relative_to(prefix):raise SystemExit('Use a new LF-T009 evidence directory')
-    identity=git_identity(ROOT);revision=identity['revision'];initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry];plan=None
-    if args.task_exit:
-        from config_exit import readiness
-        plan=readiness(revision,initial_entries)
-        if plan['status']!='READY_TO_EXECUTE_CHECKS':print(json.dumps(plan,indent=2));return 4
-        if out!=ROOT/plan['out_path']:raise SystemExit('Use the exact source/build/profile task-exit path')
+    identity=git_identity(ROOT);revision=identity['revision'];initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
     source=snapshot();dirty=git('status','--porcelain','--untracked-files=all')
     source_sha=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest();errors=[];rows=[]
     commands=[[sys.executable,'-B','tools/dependencies.py','check','qualification/candidates/task-config/workspace-inventory.json','--manifest','Cargo.toml','--policy','docs/dependencies/native-policy.json'],
         ['cargo','fmt','--all','--','--check'],['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
         ['cargo','test','--workspace','--locked','--offline'],
-        [sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_config_cli.py','-v'],
-        [sys.executable,'-B','tools/project.py','test-tools'],[sys.executable,'-B','tools/project.py','test-baseline'],[sys.executable,'-B','tools/project.py','verify']]
+        tool_command('test-tools','--module','test_config_cli.py'),
+        tool_command('test-tools'),tool_command('check-contracts')]
     if args.bindings:
-        commands[5:5]=[[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p',pattern,'-v'] for pattern in ('test_binding_cli.py','test_parameter_worker.py')]
-    if args.runtime_context:commands.insert(7,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_runtime_context_worker.py','-v'])
-    if args.secrets:commands.insert(8,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_secret_worker.py','-v'])
-    if args.layered_config:commands.insert(9,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_layered_config_worker.py','-v'])
-    if args.schema_defaults:commands.insert(10,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_config_defaults.py','-v'])
+        commands[5:5]=[tool_command('test-tools','--module',name) for name in ('test_binding_cli.py','test_parameter_worker.py')]
+    if args.runtime_context:commands.insert(7,tool_command('test-tools','--module','test_runtime_context_worker.py'))
+    if args.secrets:commands.insert(8,tool_command('test-tools','--module','test_secret_worker.py'))
+    if args.layered_config:commands.insert(9,tool_command('test-tools','--module','test_layered_config_worker.py'))
+    if args.schema_defaults:commands.insert(10,tool_command('test-tools','--module','test_config_defaults.py'))
     prepare_target(ROOT)
     with tempfile.TemporaryDirectory(prefix='config-progress-',dir=ROOT/'target') as temporary:
         temporary=Path(temporary);env={'PATH':os.environ['PATH'],'HOME':os.environ['HOME'],'CARGO_HOME':str(ROOT/'.cargo-home'),
@@ -169,7 +165,7 @@ def main():
                     cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
                     errors.extend('MISSING_NATIVE_CONTEXT_ORACLE:'+name for name in sorted(CONTEXT_REQUIRED-cases))
                 elif 'test_runtime_context_worker.py' in command or command[-1]=='test-tools':errors.append('RUNTIME_CONTEXT_OBSERVATIONS_MISSING')
-            if command[-1] in ('test-tools','test-baseline'):
+            if command[-1]=='test-tools':
                 try:summary=json.loads(row['stdout'])
                 except ValueError:summary={}
                 if summary.get('status')!='PASS' or type(summary.get('tests_run')) is not int or summary['tests_run']<=0 or any(type(summary.get(k)) is not int or summary[k]!=0 for k in ('failures','errors','skips')):errors.append('SUITE_NOT_COMPLETE:'+command[-1])
@@ -193,18 +189,13 @@ def main():
                         errors.extend('MISSING_NATIVE_SCHEMA_DEFAULT_ORACLE:'+name for name in sorted(required-cases))
                     elif 'test_config_defaults.py' in command or command[-1]=='test-tools':errors.append('SCHEMA_DEFAULT_OBSERVATIONS_MISSING:'+key)
             rows.append(row)
-        from config_exit import BINARIES
         binaries=[]
-        for name in BINARIES if args.task_exit else ('flow',):
-            binary=Path(env['CARGO_TARGET_DIR'])/'debug'/('flow' if name=='flow' else 'examples/'+name)
-            if binary.is_file():binaries.append(dict(archive_binary(binary,name),name=name))
-            else:errors.append('NATIVE_BINARY_MISSING:'+name)
+        binary=Path(env['CARGO_TARGET_DIR'])/'debug/flow'
+        if binary.is_file():binaries.append(dict(archive_binary(binary,'flow'),name='flow'))
+        else:errors.append('NATIVE_BINARY_MISSING:flow')
         rustc=subprocess.check_output(['rustc','--version','--verbose'],env=env,cwd=ROOT,text=True)
     if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
-    if args.task_exit:
-        from config_exit import completion_errors
-        errors.extend(completion_errors(rows,binaries,initial_entries,final_entries))
     passed=not errors and all(row['exit_code']==0 for row in rows);out.mkdir(parents=True);raw=[]
     def write(name,value,role):
         path=out/name;path.write_text(json.dumps(value,indent=2)+'\n');raw.append({'path':name,'sha256':sha(path),'size_bytes':path.stat().st_size,'role':role})
@@ -231,18 +222,17 @@ def main():
         'schema':'schemas/config-request.schema.json','worker_execution':'NATIVE_DEFINITION_PARAMETERS_OBSERVED' if args.bindings else 'NOT_CLAIMED_BY_CFG1_COMPONENT'},'fixture_manifest')
     write('profile-manifest.json',{'path':'profiles/candidates/builder-linux.json','sha256':sha(ROOT/'profiles/candidates/builder-linux.json'),
         'status':'CANDIDATE_UNQUALIFIED','core_limits':'query_bytes/value limits/schema_work; no physical RSS qualification'},'profile_manifest')
-    if plan is not None:write('task-exit-readiness.json',plan,'supplement')
-    review=ROOT/'qualification/reviews/LF-T009'/('task-exit-audit.md' if args.task_exit else 'schema-default-review.md' if args.schema_defaults else 'layered-worker-review.md' if args.layered_config else 'secret-worker-review.md' if args.secrets else 'runtime-context-review.md' if args.runtime_context else 'binding-phase-review.md' if args.bindings else 'literal-config-review.md')
+    review=ROOT/'qualification/reviews/LF-T009'/('schema-default-review.md' if args.schema_defaults else 'layered-worker-review.md' if args.layered_config else 'secret-worker-review.md' if args.secrets else 'runtime-context-review.md' if args.runtime_context else 'binding-phase-review.md' if args.bindings else 'literal-config-review.md')
     if source.get(str(review.relative_to(ROOT)))!=sha(review):raise SystemExit('Review source changed')
     (out/review.name).write_bytes(review.read_bytes());raw.append({'path':review.name,'sha256':sha(out/review.name),'size_bytes':review.stat().st_size,'role':'supplement'})
     write('receipt.json',{'task_id':'LF-T009','source_revision':revision,'source_sha256':source_sha,'executed_at':datetime.now(timezone.utc).isoformat(),
-        'checks_passed':passed,'slice_complete':bool(args.task_exit and passed),'scope':'NATIVE_CFG1_TYPED_BINDINGS_SLICE_EXIT' if args.task_exit else 'EXPLICIT_SCHEMA_DEFAULT_LOWERING_COMPONENT' if args.schema_defaults else 'NATIVE_LAYERED_TASK_CONFIGURATION_COMPONENT' if args.layered_config else 'SCOPED_EPHEMERAL_SECRET_WORKER_COMPONENT' if args.secrets else 'FENCED_NATIVE_RUNTIME_CONTEXT_COMPONENT' if args.runtime_context else 'NATIVE_TYPED_BINDING_PHASE_AND_PARAMETER_COMPONENT' if args.bindings else 'NATIVE_LITERAL_CFG1_COMPONENT','evidence_level':'E2','raw_evidence':list(raw),
+        'checks_passed':passed,'slice_complete':False,'historical_exit':'NOT_RUN_REQUIRES_RECORDED_CUT','scope':'EXPLICIT_SCHEMA_DEFAULT_LOWERING_COMPONENT' if args.schema_defaults else 'NATIVE_LAYERED_TASK_CONFIGURATION_COMPONENT' if args.layered_config else 'SCOPED_EPHEMERAL_SECRET_WORKER_COMPONENT' if args.secrets else 'FENCED_NATIVE_RUNTIME_CONTEXT_COMPONENT' if args.runtime_context else 'NATIVE_TYPED_BINDING_PHASE_AND_PARAMETER_COMPONENT' if args.bindings else 'NATIVE_LITERAL_CFG1_COMPONENT','evidence_level':'E2','raw_evidence':list(raw),
         'reviewer':'OpenCode implementing agent; self-review only','product_qualification':'PARTIAL_COMPONENT_ONLY',
         'limitations':['Structural schema subset; explicit defaults support safe structural JSON only, full portable constraints/numeric annotation transport remain incomplete' if args.schema_defaults else 'Structural schema subset only; JSON Schema annotations/default compilation/constraints remain incomplete',
             'Scheduled/partitioned context and registered configuration-layer selection remain incomplete' if args.layered_config else 'Scheduled/partitioned runtime context and effective layered config consumption remain incomplete',
             'Secrets: scoped UTF-8 environment candidate only; null outputs/log dropping, no observed remote account, universal erasure or full streaming redaction qualification' if args.secrets else 'Authorized secret-reference delivery remains incomplete for this component',
-            'Bounded task exit only; no whole joined VT/frontend parity/reuse/secret/support/release qualification' if args.task_exit else 'No full LF-T009 exit, frontend parity, reuse/secret/support/release qualification']},'supplement')
-    print(json.dumps({'receipt':str(out.relative_to(ROOT)/'receipt.json'),'checks_passed':passed,'slice_complete':bool(args.task_exit and passed)}));return 0 if passed else 1
+            'No full LF-T009 exit, frontend parity, reuse/secret/support/release qualification']},'supplement')
+    print(json.dumps({'receipt':str(out.relative_to(ROOT)/'receipt.json'),'checks_passed':passed,'slice_complete':False}));return 0 if passed else 1
 
 
 if __name__=='__main__':raise SystemExit(main())

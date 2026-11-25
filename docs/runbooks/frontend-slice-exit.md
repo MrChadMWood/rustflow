@@ -1,5 +1,11 @@
 # LF-T010 bounded native frontend slice exit
 
+This is a historical recipe. On the maintained checkout `--task-exit` returns
+4/BLOCKED; the commands below describe the recorded source cut with its exact
+prepared inputs. Current frontend progress does not read workspace state or old
+exit packets. If needed, check a supplied state separately with
+`python3 -B tools/project.py check-progress --state /absolute/path/to/state.json`.
+
 Run read-only admission from the selected repository root:
 
 ```sh

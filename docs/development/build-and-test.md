@@ -72,8 +72,10 @@ evidence, use `python3 -B tools/record_graph_progress.py --plan --focused
 --inventory /absolute/path/to/prepared-inventory.json --out
 qualification/progress/LF-T011/new-run`. Its Python cohorts go through the
 same owned-case selector (`test-tools --module test_name.py`, optionally with
-`--match`). Historical and compatibility omissions are reported; a required
-oracle that was not run is still missing. Current graph checks do not run
+`--match`). A current oracle needs its exact full-ID pass and its observation
+in the same targeted batch. Historical and compatibility requirements are
+reported as separate, unrun oracles; they cannot satisfy qualification. A
+required current oracle that did not run is still missing. Current graph checks do not run
 retired baseline or verification commands; `check-contracts` is only a
 structural check. Graph development and integration record control-only and
 Git-metadata drift separately from product and verification drift. Clean

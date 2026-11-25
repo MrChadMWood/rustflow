@@ -18,8 +18,8 @@ import tempfile
 
 from dependencies import sha
 from project import local_path
-from record_support import git_identity, run_command, source_changed, source_names
-from record_slice import archive_binary, gate_packet_errors, GATE_PACKETS
+from record_support import git_identity, run_command, source_changed, source_names, tool_command
+from record_slice import archive_binary, gate_packet_errors, prepare_target, GATE_PACKETS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +46,7 @@ def main():
     source = snapshot()
     source_digest = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
     observations, artifacts, errors = [], [], []
-    with tempfile.TemporaryDirectory(prefix='gate-progress-', dir=ROOT/'target') as temporary:
+    with tempfile.TemporaryDirectory(prefix='gate-progress-', dir=prepare_target(ROOT)) as temporary:
         temporary = Path(temporary)
         env = {'PATH':os.environ['PATH'], 'HOME':os.environ['HOME'],
                'CARGO_HOME':str(ROOT/'.cargo-home'), 'CARGO_TARGET_DIR':str(temporary/'clean-build'),
@@ -56,10 +56,9 @@ def main():
             ['cargo','fmt','--all','--','--check'],
             ['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
             ['cargo','test','--workspace','--locked','--offline'],
-            [sys.executable,'-B','tools/project.py','test-tools'],
-            [sys.executable,'-B','tools/project.py','test-baseline'],
-            ['python3','-B','tools/project.py','doctor'],
-            [sys.executable,'-B','tools/project.py','verify'],
+            tool_command('test-tools'),
+            tool_command('doctor'),
+            tool_command('check-contracts'),
         ]
         for index, command in enumerate(commands):
             gate_packet = temporary/f'{index}-gate.json'
@@ -73,15 +72,15 @@ def main():
                 RUSTFLOW_TEST_EVIDENCE=str(store_packet),RUSTFLOW_ENVIRONMENT_EVIDENCE=str(environment_packet),
                 RUSTFLOW_PLAN_EVIDENCE=str(plan_packet),RUSTFLOW_SOURCE_EVIDENCE=str(source_packet),
                 RUSTFLOW_BUILDER_EVIDENCE=str(builder_packet),RUSTFLOW_POLICY_EVIDENCE=str(policy_packet)),
-                timeout=300 if command[-1]=='test-tools' else 180)
-            if gate_packet.exists(): observed['gate_boundaries'] = json.loads(gate_packet.read_text())
-            if store_packet.exists(): observed['store_boundaries'] = json.loads(store_packet.read_text())
-            if environment_packet.exists(): observed['environment_metadata_boundaries'] = json.loads(environment_packet.read_text())
-            if plan_packet.exists(): observed['plan_context_boundaries'] = json.loads(plan_packet.read_text())
-            if source_packet.exists(): observed['source_capture_boundaries'] = json.loads(source_packet.read_text())
-            if builder_packet.exists(): observed['trusted_builder_boundaries'] = json.loads(builder_packet.read_text())
-            if policy_packet.exists(): observed['execution_policy_boundaries'] = json.loads(policy_packet.read_text())
-            if command[-1] == 'test-tools' and not (gate_packet.exists() and store_packet.exists() and environment_packet.exists() and plan_packet.exists() and source_packet.exists() and builder_packet.exists() and policy_packet.exists()):
+                timeout=300 if command[-1]=='test-tools' else 180,retain_timeout=True)
+            if observed.get('timeout'):
+                errors.append('COMMAND_TIMED_OUT:'+str(index))
+            for field, path in zip(GATE_PACKETS, (gate_packet, store_packet, environment_packet,
+                                                  plan_packet, source_packet, builder_packet, policy_packet)):
+                if path.is_file():
+                    try:observed[field] = json.loads(path.read_bytes())
+                    except (OSError, ValueError):errors.append('UNREADABLE_NATIVE_PACKET:'+field)
+            if command[-1] == 'test-tools' and not all(field in observed for field in GATE_PACKETS):
                 errors.append('NATIVE_BOUNDARY_OBSERVATIONS_MISSING')
             if command[-1]=='test-tools':
                 try:suite=json.loads(observed['stdout'])
@@ -124,11 +123,12 @@ def main():
         else: errors.append('RUNTIME_ADMISSION_TEST_BINARY_MISSING_OR_AMBIGUOUS')
         toolchain = subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
         readiness_command=[sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit','--plan']
-        readiness=run_command(readiness_command,cwd=ROOT,env=env,timeout=30)
+        readiness=run_command(readiness_command,cwd=ROOT,env=env,timeout=30,retain_timeout=True)
         try:
             readiness_data=json.loads(readiness['stdout'])
             if (readiness['exit_code'] not in (0,4) or readiness_data.get('scope')!='TASK_EXIT_READINESS_ONLY'
-                or readiness_data.get('task_exit_recorded') is not False or readiness_data.get('input_errors')!=[]):
+                or readiness_data.get('task_exit_recorded') is not False
+                or readiness_data.get('input_errors')!=['HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT']):
                 errors.append('TASK_EXIT_READINESS_UNEXPECTED')
         except ValueError:errors.append('TASK_EXIT_READINESS_UNREADABLE')
     if source_changed(ROOT, identity, snapshot, source):

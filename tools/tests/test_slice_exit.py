@@ -73,7 +73,8 @@ class SliceExit(unittest.TestCase):
             return
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit'],
             cwd=ROOT,capture_output=True,text=True,timeout=15)
-        self.assertNotEqual(result.returncode,0);self.assertIn('Commit product source first',result.stderr)
+        self.assertEqual(result.returncode,4)
+        self.assertIn('HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT',json.loads(result.stdout)['input_errors'])
 
     def test_task_exit_switch_cannot_redirect_unrelated_task_receipts(self):
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T005','--task-exit','--plan'],
