@@ -45,6 +45,16 @@ fn builtin_dependencies(profile: &OperationalProfile) -> Result<Value, Error> {
 fn dependencies_for_source(profile: &OperationalProfile, source: &str) -> Result<Value, Error> {
     let mut dependencies = builtin_dependencies(profile)?;
     if let Some(project) = flow_model::prepared_project::parse(source, profile.limits)? {
+        if let Some(semantic) =
+            flow_model::prepared_identity::layout_environment(source, profile.limits)?
+        {
+            let bytes = identity::canonical(&semantic, profile.limits)?;
+            dependencies.as_array_mut().ok_or(Error("INVALID_RECORD"))?.push(object!({
+                "path":"prepared:semantic-module-layout-v2", "digest":identity::blob_digest(&bytes),
+                "size_bytes":bytes.len().to_string(), "role":"PREPARED_PYTHON_SEMANTIC_CLOSURE_V2"
+            }));
+            return Ok(dependencies);
+        }
         dependencies
             .as_array_mut()
             .ok_or(Error("INVALID_RECORD"))?
@@ -75,14 +85,21 @@ pub fn environment_for_source(
         if project["python"] != expected {
             return Err(Error("PREPARED_INTERPRETER_MISMATCH"));
         }
+        let semantic = flow_model::prepared_identity::layout_environment(source, profile.limits)?;
         let digest = identity::blob_digest(&identity::canonical(
-            &project,
+            semantic.as_ref().unwrap_or(&project),
             Limits {
                 bytes: flow_model::prepared_project::MAX_BYTES,
                 ..profile.limits
             },
         )?);
-        record["payload"]["preparation"] = object!({"tag":"map","entries":{"prepared_project_digest":{"tag":"text","value":digest}}});
+        let key = if semantic.is_some() {
+            "prepared_module_layout_v2_digest"
+        } else {
+            "prepared_project_digest"
+        };
+        record["payload"]["preparation"] =
+            object!({"tag":"map","entries":{key:{"tag":"text","value":digest}}});
     }
     record["record_id"] =
         identity::content_id("environment", &record["payload"], profile.limits)?.into();

@@ -3,14 +3,14 @@ use super::*;
 use std::collections::BTreeMap;
 
 enum Node {
-    Object(BTreeMap<String, Node>),
+    Object(BTreeMap<String, Node>, std::ops::Range<usize>),
     Array(Vec<Node>),
     Text(String),
     Atom,
 }
 impl Node {
     fn object(&self) -> Result<&BTreeMap<String, Node>, Error> {
-        if let Self::Object(v) = self {
+        if let Self::Object(v, _) = self {
             Ok(v)
         } else {
             Err(Error("INVALID_OBSERVATION_EVENT"))
@@ -77,6 +77,7 @@ impl Parser<'_> {
         }
         Ok(match self.bytes.get(self.at) {
             Some(b'{') => {
+                let start = self.at;
                 self.at += 1;
                 self.whitespace();
                 let mut fields = BTreeMap::new();
@@ -97,7 +98,7 @@ impl Parser<'_> {
                     }
                 }
                 self.take(b'}')?;
-                Node::Object(fields)
+                Node::Object(fields, start..self.at)
             }
             Some(b'[') => {
                 self.at += 1;
@@ -194,6 +195,90 @@ fn shape(m: &BTreeMap<String, Node>, required: &[&str], optional: &[&str]) -> Re
         return Err(Error("INVALID_OBSERVATION_EVENT"));
     }
     Ok(())
+}
+
+/// Pinned interpretation for the explicit indexed successor only. Unknown
+/// optional facets remain exact UTF-8 slices, including RFC JSON number tokens.
+/// Callers retain raw captures; this summary is derived data, not native IDs.
+pub struct ValidatedEvent<'a> {
+    bytes: &'a [u8],
+    root: Node,
+}
+impl ValidatedEvent<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes
+    }
+    pub fn indexed_summary(&self, budget: &mut Budget) -> Result<Value, Error> {
+        let bytes = self.bytes;
+        // One bounded traversal/copy, not a second syntax tree or schema parse.
+        // Admit the summary and facet/context copies before constructing them.
+        budget.bytes(bytes.len(), 4)?;
+        budget.memory(
+            bytes
+                .len()
+                .checked_mul(128)
+                .and_then(|n| n.checked_add(4096))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        let m = self.root.object()?;
+        let job = field(m, "job")?.object()?;
+        let run = field(m, "run")?.object()?;
+        let mut result = Vec::new();
+        let mut collect = |node: &Node, context: Value, group: &str| -> Result<(), Error> {
+            for (name, facet) in node.object()? {
+                let Node::Object(map, span) = facet else {
+                    return Err(Error("INVALID_OBSERVATION_EVENT"));
+                };
+                let known = name == "rfStringFields"
+                    && field(map, "_schemaURL")?.text()? == indexed::FACET_SCHEMA;
+                if known {
+                    shape(map, &["_producer", "_schemaURL", "fields"], &[])?;
+                    for value in field(map, "fields")?.object()?.values() {
+                        value.text()?;
+                    }
+                }
+                result.push(object!({"context":context,"group":group,"name":name,"schema_url":field(map,"_schemaURL")?.text()?,
+                "support":if known {"QUALIFIED"} else {"UNKNOWN"},
+                "raw":std::str::from_utf8(&bytes[span.clone()]).map_err(|_| Error("INVALID_OBSERVATION_EVENT"))?}));
+            }
+            Ok(())
+        };
+        let job_context = object!([
+            field(job, "namespace")?.text()?,
+            field(job, "name")?.text()?
+        ]);
+        if let Some(f) = job.get("facets") {
+            collect(f, object!(["job", job_context]), "facets")?;
+        }
+        if let Some(f) = run.get("facets") {
+            collect(
+                f,
+                object!(["run", job_context, field(run, "runId")?.text()?]),
+                "facets",
+            )?;
+        }
+        for direction in ["inputs", "outputs"] {
+            if let Some(Node::Array(items)) = m.get(direction) {
+                for item in items {
+                    let d = item.object()?;
+                    let context = object!([
+                        "dataset",
+                        field(d, "namespace")?.text()?,
+                        field(d, "name")?.text()?
+                    ]);
+                    for group in ["facets", "inputFacets", "outputFacets"] {
+                        if let Some(f) = d.get(group) {
+                            collect(f, context.clone(), group)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(
+            object!({"job":job_context,"run":field(run,"runId")?.text()?,
+        "event_type":field(m,"eventType")?.text()?,"event_time":field(m,"eventTime")?.text()?,"facets":result}),
+        )
+    }
 }
 fn facets(value: &Node) -> Result<(), Error> {
     for facet in value.object()?.values() {
@@ -293,6 +378,10 @@ fn timestamp(s: &str) -> bool {
         && number(at + 4, at + 6).is_some_and(|n| n <= 59)
 }
 pub fn validate(bytes: &[u8], budget: &mut Budget) -> Result<(), Error> {
+    parse(bytes, budget).map(|_| ())
+}
+
+pub fn parse<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<ValidatedEvent<'a>, Error> {
     if bytes.len() > budget.object_bytes || bytes.is_empty() {
         return Err(Error("RESOURCE_LIMIT"));
     }
@@ -372,5 +461,26 @@ pub fn validate(bytes: &[u8], budget: &mut Budget) -> Result<(), Error> {
             }
         }
     }
-    Ok(())
+    Ok(ValidatedEvent { bytes, root })
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_view_preserves_opaque_numbers_without_reparsing_the_event() {
+    let p = crate::profile::parse(
+        include_bytes!("../../../../profiles/candidates/prepared-python-linux-dx008.json"),
+        true,
+    )
+    .unwrap();
+    let mut b = Budget::new(&p).unwrap();
+    let raw=br#"{"eventType":"COMPLETE","eventTime":"2026-11-18T00:00:00Z","run":{"runId":"00000000-0000-0000-0000-000000000001","facets":{"opaque":{"_producer":"urn:p","_schemaURL":"https://passive.invalid/schema","number":1e999}}},"job":{"namespace":"n","name":"j"},"producer":"urn:p","schemaURL":"urn:rustflow:openlineage:run-event-dev:1"}"#;
+    let event = parse(raw, &mut b).unwrap();
+    assert_eq!(event.bytes(), raw);
+    let view = event.indexed_summary(&mut b).unwrap();
+    assert_eq!(view["facets"][0]["support"], "UNKNOWN");
+    assert!(view["facets"][0]["raw"].as_str().unwrap().contains("1e999"));
+    assert_eq!(
+        view["facets"][0]["schema_url"],
+        "https://passive.invalid/schema"
+    );
 }

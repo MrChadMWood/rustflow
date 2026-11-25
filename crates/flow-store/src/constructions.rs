@@ -1,6 +1,93 @@
 //! Grouped trusted-construction outcomes. Pending work never implies safe retry.
 use super::*;
 
+fn require_layout_descriptor(
+    c: &Connection,
+    p: &OperationalProfile,
+    descriptor: &Value,
+) -> Result<(), Error> {
+    if descriptor["kind"] == flow_model::prepared_identity::LAYOUT_KIND
+        && !expansion_families::capability(c, p, flow_model::prepared_identity::LAYOUT_CAPABILITY)?
+    {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+pub(super) fn require_layout_environment(
+    c: &Connection,
+    p: &OperationalProfile,
+    record: &Value,
+) -> Result<(), Error> {
+    let semantic = record["payload"]["preparation"]["entries"]
+        .get("prepared_module_layout_v2_digest")
+        .is_some()
+        || record["payload"]["dependency_files"]
+            .as_array()
+            .is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| file["role"] == "PREPARED_PYTHON_SEMANTIC_CLOSURE_V2")
+            });
+    if semantic
+        && !expansion_families::capability(c, p, flow_model::prepared_identity::LAYOUT_CAPABILITY)?
+    {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+/// Reuse only a completed pure proof within the existing read operation. Every
+/// caller has just authenticated the captured bytes. The key also hashes the
+/// actual descriptor, so a changed alleged fingerprint cannot borrow a proof.
+/// Physical source validation, capability checks and permission remain outside
+/// this memo and are never skipped. Errors and pending work are never retained.
+pub(super) fn verify_prepared_capture(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    capture: &flow_model::source::CapturedSource,
+    descriptor: &Value,
+) -> Result<(), Error> {
+    let source =
+        std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
+    if descriptor["kind"] != flow_model::prepared_identity::LAYOUT_KIND {
+        return flow_model::prepared_identity::verify(source, descriptor, profile.limits);
+    }
+    let encoded = read_operation::native_phase(connection, || {
+        identity::CanonicalValue::new_with_meter(descriptor, profile.limits, &mut |units| {
+            read_operation::step(connection, units)?;
+            // Covers escaped output/Vec capacity, scalar envelopes and sorting
+            // scratch before growth. This is a conservative owned-byte envelope,
+            // not allocator/RSS equality. It uses the existing operation pool.
+            read_operation::native_owned_memory(
+                connection,
+                units.checked_mul(32).ok_or(Error("RESOURCE_LIMIT"))?,
+            )
+        })
+    })?;
+    read_operation::step(connection, encoded.as_bytes().len())?;
+    let fingerprint = encoded.content_id("fingerprint")?;
+    drop(encoded);
+    let key = format!(
+        "prepared-layout-v2:{}:{fingerprint}",
+        capture.record()["record_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?
+    );
+    let proof = read_operation::memo(connection, &key, || {
+        read_operation::step(
+            connection,
+            flow_model::prepared_identity::layout_verification_work(source)?,
+        )?;
+        flow_model::prepared_identity::verify(source, descriptor, profile.limits)?;
+        Ok(Some(Value::Bool(true)))
+    })?;
+    if proof != Some(Value::Bool(true)) {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    Ok(())
+}
+
 #[path = "constructions/read_body.rs"]
 mod read_body;
 
@@ -663,7 +750,8 @@ fn verify_outputs_with_identity(
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?;
     let descriptor = &receipt["implementation_descriptor"];
-    if descriptor["kind"] == flow_model::prepared_identity::KIND {
+    if flow_model::prepared_identity::is_semantic(descriptor) {
+        require_layout_descriptor(connection, profile, descriptor)?;
         if !expansion_families::capability(
             connection,
             profile,
@@ -762,7 +850,7 @@ fn verify_outputs_with_identity(
             .ok_or(Error("CORRUPT_STORE"))?,
         context_records::Kind::SourceSnapshot,
     )?;
-    if descriptor["kind"] == flow_model::prepared_identity::KIND {
+    if flow_model::prepared_identity::is_semantic(descriptor) {
         let retained_root = if root.is_none() {
             Some(read_operation::operation_root(connection)?)
         } else {
@@ -777,11 +865,7 @@ fn verify_outputs_with_identity(
             profile,
             source_capture_budget(profile)?,
         )?;
-        flow_model::prepared_identity::verify(
-            std::str::from_utf8(capture.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
-            descriptor,
-            profile.limits,
-        )?;
+        verify_prepared_capture(connection, profile, &capture, descriptor)?;
     }
     let process = &receipt["process_receipt"];
     launch::verify_terminal(connection, profile, process)?;
@@ -1125,7 +1209,12 @@ impl Store<'_> {
             self.profile,
             &proposal["definition"]["payload"],
         )?;
-        if proposal["implementation_descriptor"]["kind"] == flow_model::prepared_identity::KIND {
+        if flow_model::prepared_identity::is_semantic(&proposal["implementation_descriptor"]) {
+            require_layout_descriptor(
+                &self.connection,
+                self.profile,
+                &proposal["implementation_descriptor"],
+            )?;
             if !expansion_families::capability(
                 &self.connection,
                 self.profile,
@@ -1137,8 +1226,18 @@ impl Store<'_> {
                 .iter()
                 .find(|capture| capture.record()["record_id"] == outcome["bindings"]["source_id"])
                 .ok_or(Error("IMPLEMENTATION_BINDING_MISMATCH"))?;
+            let source =
+                std::str::from_utf8(root.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
+            if proposal["implementation_descriptor"]["kind"]
+                == flow_model::prepared_identity::LAYOUT_KIND
+            {
+                read_operation::step(
+                    &self.connection,
+                    flow_model::prepared_identity::layout_verification_work(source)?,
+                )?;
+            }
             flow_model::prepared_identity::verify(
-                std::str::from_utf8(root.bytes()).map_err(|_| Error("INVALID_SOURCE_ENCODING"))?,
+                source,
                 &proposal["implementation_descriptor"],
                 self.profile.limits,
             )?;

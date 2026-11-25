@@ -6,6 +6,10 @@ use super::*;
 mod monthly_definition_tests;
 
 #[cfg(test)]
+#[path = "callable_layout_tests.rs"]
+mod callable_layout_tests;
+
+#[cfg(test)]
 thread_local! {
     // Disabled until a control arms it inside an existing operation.
     static COLD_ASSET_ADMISSION: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
@@ -466,15 +470,17 @@ fn read_uncached(
                     &record["payload"],
                 )
             }
-            Kind::Environment => flow_model::environment::validate(&record, profile.limits),
+            Kind::Environment => {
+                flow_model::environment::validate(&record, profile.limits)?;
+                constructions::require_layout_environment(connection, profile, &record)
+            }
             Kind::SourceSnapshot => flow_model::source::validate_snapshot(&record, profile.limits),
             Kind::SourceMap => flow_model::source::validate_map(&record, profile.limits),
             Kind::ExecutionPolicy => flow_model::execution_policy::validate(&record, profile),
             Kind::CapturePolicy => flow_model::capture_policy::validate(&record, profile),
             Kind::Asset(_) => flow_model::asset::parse_record(&record, profile.limits).map(|_| ()),
-            Kind::CheckContract | Kind::CheckEvidence => {
-                flow_model::check::validate_record(&record, profile.limits)
-            }
+            Kind::CheckContract => checks::validate_contract(connection, profile, &record),
+            Kind::CheckEvidence => flow_model::check::validate_record(&record, profile.limits),
             Kind::PublicationPolicy => {
                 flow_model::publication_policy::parse_record(&record, profile.limits).map(|_| ())
             }

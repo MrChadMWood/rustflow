@@ -60,11 +60,17 @@ fn bounded(length: i64, maximum: usize) -> Result<(), Error> {
 #[cfg(test)]
 thread_local! {
     static FACT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FACT_FETCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(super) fn take_fact_parse_count() -> usize {
     FACT_PARSES.with(std::cell::Cell::take)
+}
+
+#[cfg(test)]
+pub(super) fn take_fact_fetch_count() -> usize {
+    FACT_FETCHES.with(std::cell::Cell::take)
 }
 
 pub(super) fn read_fact(
@@ -161,8 +167,42 @@ pub(super) fn read_fact_bytes(
     kind: &str,
     id: &str,
 ) -> Result<(Vec<u8>, i64, String), Error> {
+    read_fact_bytes_inner(connection, sequence, kind, id, 0..=cap(profile))
+}
+
+/// A narrower fact bound must cover the same SQL snapshot as its body fetch.
+pub(super) fn read_bounded_fact_bytes(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    sequence: i64,
+    kind: &str,
+    id: &str,
+    maximum: usize,
+) -> Result<(Vec<u8>, i64, String), Error> {
+    if connection.is_autocommit() {
+        return Err(Error("INVALID_READ_OPERATION"));
+    }
+    read_fact_bytes_inner(
+        connection,
+        sequence,
+        kind,
+        id,
+        1..=maximum.min(cap(profile)),
+    )
+}
+
+fn read_fact_bytes_inner(
+    connection: &Connection,
+    sequence: i64,
+    kind: &str,
+    id: &str,
+    sizes: std::ops::RangeInclusive<usize>,
+) -> Result<(Vec<u8>, i64, String), Error> {
     let (length,digest_length):(i64,i64)=connection.query_row("SELECT length(canonical_body),length(CAST(body_digest AS BLOB)) FROM facts WHERE sequence=?1 AND kind=?2 AND entity_id=?3",params![sequence,kind,id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
-    bounded(length, cap(profile))?;
+    let length = usize::try_from(length).map_err(|_| Error("RESOURCE_LIMIT"))?;
+    if !sizes.contains(&length) {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
     if digest_length != 71 {
         return Err(Error("CORRUPT_STORE"));
     }
@@ -170,11 +210,13 @@ pub(super) fn read_fact_bytes(
     // join any later observation invocation before either can allocate more.
     read_operation::native_owned_memory(
         connection,
-        (length as usize)
+        length
             .checked_mul(128)
             .and_then(|n| n.checked_add(4096))
             .ok_or(Error("RESOURCE_LIMIT"))?,
     )?;
+    #[cfg(test)]
+    FACT_FETCHES.with(|count| count.set(count.get() + 1));
     let (raw,digest,generation,incarnation):(Vec<u8>,String,i64,String)=connection.query_row("SELECT f.canonical_body,f.body_digest,f.owner_generation,f.incarnation FROM facts f JOIN workspace_header w ON w.singleton=1 WHERE f.sequence=?1 AND f.incarnation=w.incarnation AND length(CAST(f.incarnation AS BLOB))<=256 AND f.owner_generation BETWEEN 1 AND w.generation",[sequence],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?;
     if read_operation::native_phase(connection, || Ok(identity::blob_digest(&raw)))? != digest {
         return Err(Error("CORRUPT_STORE"));

@@ -79,7 +79,8 @@ or the full task-level bound-field mutation matrix has passed.
 Use the prepared interpreter and an explicitly selected candidate profile on
 each command. Initialize a fresh workspace with `flow init --bound-plans`, then
 `flow plan SOURCE --interpreter PYTHON --trust-project --plan-intent COMMAND_ID
---save-intent SAVE_ID`. Inspect with `flow plan-inspect COMMAND_ID`; apply with
+--save-intent SAVE_ID --intent COMPILE_ID`. Inspect with
+`flow plan-inspect COMMAND_ID`; apply with
 `flow apply COMMAND_ID --interpreter PYTHON --trust-project`. All commands also
 take `--workspace DIR --profile PROFILE --candidate-profile --json`.
 Prepared YAML/blueprint input additionally uses `--prepared-project` at planning.
@@ -90,6 +91,20 @@ and explicit `--trusted-python-results` selection at plan and apply. The secret
 need only exist for execution. A mismatched grant or result policy refuses.
 Plan compilation may run trusted construction/custom-validator code; it does not
 dispatch workflow tasks. Inspection runs neither.
+
+If planning fails with `ARTIFACT_DEADLINE`, first inspect both durable stages:
+`flow inspect --intent COMPILE_ID` checks the source compilation, and
+`flow plan-inspect COMMAND_ID` checks whether the reviewed plan was saved. Use
+the same workspace and profile for both. If inspection confirms a successful
+`compile_source` outcome with a Definition reference but `plan-inspect` returns
+`SAVED_PLAN_NOT_FOUND`, an operator can reissue the **exact original planning
+request**: same compile,
+plan, and save IDs, source locator, bound working directory, and options. The
+retained compilation can supply the Definition without compiling it again. Cold
+inspect the resulting saved plan before any separate apply decision. This path
+does not guarantee first-attempt success, authorize automatic retries, change a
+profile limit, or recover an unfinished compilation or workflow. If the first
+inspection is incomplete or corrupt, do not assume this is the same case.
 
 After a committed terminal outcome, reapply returns that original outcome.
 After owner loss with an outstanding native workflow intent, reapply refuses

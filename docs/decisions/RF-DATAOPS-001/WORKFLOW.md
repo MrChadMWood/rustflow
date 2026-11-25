@@ -59,6 +59,18 @@ review still govern completion; effort alone does not justify unnecessary machin
 This updates selection priority, not task scope, budgets, public activation or Git
 permissions. Root todo owns the active outcome and job state.
 
+The owner further directs that unmet RESOURCE_LIMIT quotas alone must not hold
+back downstream development when the exposed API and functionality are otherwise
+established as correct and reliable. Keep the resource work open on its owning
+task/profile and proceed against that stable interface. Distinguish observed
+quota refusal from correctness, authority, rollback, recovery or compatibility
+defects; those still block affected consumers. A path stopped before its required
+semantics were exercised is not established correct merely because its error is
+RESOURCE_LIMIT. Reuse applicable semantic evidence, including explicitly authorized
+diagnostics, at its actual scope. This direction does not itself enlarge limits,
+enable held capabilities, or qualify a task/profile/release; resource obligations
+remain due at their applicable supported-path and exit gates.
+
 Apply sufficient precision to the changed behavior and affected guarantees. Retain authority, compatibility, recovery, rollback, finite shared budgets, pre-growth protection, and original error priority wherever applicable. Reuse shared semantics and existing types; justify new machinery against the simpler existing route. A sound conservative compositional argument is sufficient unless the contract intentionally requires exact accounting. Extra proof granularity or a preferred design is not a new acceptance gate. A newly blocking issue needs an applicable contract/owner decision or concrete counterexample, its actual affected scope, and the evidence or decision that resolves it.
 
 Run focused checks while editing, including relevant negative and recovery paths. Use the actual target journey early and after composed changes that could alter its result, through existing prepared runners with honest source/profile bindings. Avoid rerunning an unchanged known failure just to refresh its date. At a stable consequential boundary, run complete affected integration and the required independent review; group ordinary adjacent corrections into that boundary. A small change to authority or persistence may still be consequential. Reuse still-applicable evidence; qualification of changed code requires its applicable evidence. Full task/profile/release campaigns belong at their actual exits or a concrete earlier dependency, not automatically after every helper.
@@ -140,10 +152,15 @@ must have a retained job identity, immutable input cut, owned output/result path
 last verified state and next reconciliation action in the current handoff. A file
 appearing or notification arriving is not necessarily final completion. On a
 wake/restart, reconcile the recorded job once before deciding what to do next.
-While it runs, do genuinely independent work if available; otherwise use the
-harness wait mechanism. Do not busy-poll, fabricate activity, or duplicate a live
-job. Freeze every input of running qualification and use separate build/fixture
-paths for concurrent work.
+Before every wait, check for safe, high-value work that can be completed in
+parallel. Repeat the check after dispatching a subagent or completing independent
+work if about to wait again; a previous check does not count. Skip this check
+only when all five concurrent subagent slots are occupied. If suitable work is
+ready, do it or delegate it within the five-slot limit; otherwise use the harness
+wait mechanism. Do not busy-poll, fabricate activity, or duplicate a live job.
+Freeze every input of running qualification and use separate worktrees, build
+paths and fixtures for concurrent work. The coordinator independently validates
+and selectively integrates completed work while preserving the mixed index.
 
 The owner controls `/loop` duration. Add no sentinel, `--until`, task-end halt,
 fixed-failure stop or routine approval checkpoint. Do not pause/reset loop state

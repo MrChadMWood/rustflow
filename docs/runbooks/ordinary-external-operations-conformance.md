@@ -62,6 +62,9 @@ known raw-leak/cleanup controls and diagnostic privacy remain applicable.
 
 ## Evidence boundary
 
+For a separate journey from a pinned SQLite fixture to an exact native check
+and accepted Result, see [checked local SQLite](checked-local-sql.md).
+
 RF-A10 asks for distinct ordinary operations through unchanged generic code and a
 provider-free pure model. These witnesses and the existing architecture guards
 target precisely that criterion; no product code change is needed. Selected

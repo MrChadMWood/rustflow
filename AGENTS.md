@@ -26,6 +26,18 @@ them; a link alone does not load instructions. The workflow owns procedure, task
 contracts own required outcomes, and todo alone owns live state. Historical
 handoffs/reports are evidence at their original scope, not a competing action queue.
 
+## Recoverable engineering communication
+Write handoffs, documentation and delegated tasks in standard engineering language.
+Compression must not change or hide meaning: name the component, operation, relevant
+source version, precondition and expected result. Introduce project-specific terms
+before using them; commit IDs, test counts and labels are references, not explanations.
+Agent assignments must state their objective, allowed changes, dependencies, checks
+and return condition without requiring access to arbitrary earlier conversation.
+Keep the current handoff concise and current; preserve superseded detail as clearly
+labelled history. Distinguish implementation progress, observed tests, independent
+review, integration authority and release qualification. If context is uncertain,
+consult the named contract or evidence rather than repeating ambiguous shorthand.
+
 ## Product boundary
 Build the full finite local-first native task/data engine. Native assets, exact
 data versions, checks, partitions, repair, reuse and useful inspection matter.

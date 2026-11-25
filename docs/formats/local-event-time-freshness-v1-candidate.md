@@ -1,0 +1,107 @@
+# One local source-prefix grant (LF-DX021 candidate)
+
+This is an opt-in local candidate, not task or release qualification. It adds
+neither a required check nor a persistent health value. Default initialization,
+`asset completeness`, ordinary Results and the observation projection retain
+their existing meanings.
+
+The workspace format is standalone: the exact default contract set plus the
+freshness capability and grant. Both initialization and cold format admission
+refuse combinations with other optional capabilities (including bound plans,
+semantic module identity/layout, observation replay, monthly windows and V3
+output-schema checks). This does not change those capabilities in non-freshness
+workspaces. The candidate JSON schema is partial: tuple cells constrain the tag,
+while native admission validates the corresponding typed contents and bounds.
+
+## Operator and producer
+
+Use the normal prepared Python workflow. Obtain the exact code snapshot ID
+from `run`/`inspect` (`definition_ref.source_id`) and the producer binding ID from
+`asset capture` in a disposable discovery workspace. Verify the intended source,
+environment, definition and slot before authorizing them. A producer binding ID
+covers the exact Definition, environment, deployment scope and output mapping;
+the grant also names the particular task path and output name. The discovery
+execution does not qualify as testimony for any other workspace.
+
+Create a separate operator-controlled JSON grant (see
+[`local-event-time-freshness-v1.schema.json`](../../schemas/local-event-time-freshness-v1.schema.json))
+with the exact asset coordinate (asset key, deployment scope, partition-space
+revision, typed tuple), those producer pins, the intended public *source command
+intent* for the actual production, and the SHA-256 of the immutable data snapshot.
+Select `PINNED_SOURCE_PREFIX_V1`, one absolute `required_complete_before` boundary
+and one absolute `expires_at`. Pass the reviewed grant explicitly to
+`flow init --workspace WORKSPACE --profile PROFILE --candidate-profile --intent INIT --event-time-freshness-grant GRANT.json --json`.
+This uses the existing local workspace initializer authority, not a project trust
+flag or a new access-control mechanism. Grant data is bounded to 1536 canonical
+bytes. Do not include secrets.
+
+The manifest and initialization fact bind the grant to the new workspace and
+incarnation at sequence 1, before any producer. The reader authenticates the
+genesis fact's workspace entity and generation-1 stamp, and compares its body
+workspace and incarnation to the opened workspace. There is no grant update command;
+initialization cannot change a populated workspace's grant, and an older reader
+does not understand this manifest. The freshness assessment joins the grant's
+source intent to the authenticated source-intention fact and matches the actual
+completion's workflow and construction commands. It authenticates the selected
+task admission and exact retained Python capture, validates the prepared package
+from those bytes, and requires the ordinary Python executor rather than a provider
+driver. A loose Python source can still run and be accepted but does not qualify
+for freshness, even when it supplies a matching marker. The read also checks the
+exact accepted coordinate, producer binding, slot and attempt. Equal Result bytes from another
+invocation do not transport the grant. The native application owner is trusted;
+this does not protect against an operator running a different native binary or
+code already trusted to alter the workspace outside the supported commands.
+
+In the named output, the approved Python producer returns ordinary JSON. For
+example, after verifying the immutable local source snapshot and parsing its
+affirmative completeness declaration:
+
+```python
+return {
+    "rows": snapshot["rows"],  # [] is a valid data partition
+    "event_time_completeness": {
+        "kind": "SOURCE_PREFIX_COMPLETE_V1",
+        "source_snapshot_id": snapshot_sha256,
+        "coordinate_id": exact_asset_coordinate_id,
+        "observed_at": snapshot["observed_at"],
+        "complete_before": snapshot["complete_before"],
+    },
+}
+```
+
+The claim means: in this immutable source snapshot, for this coordinate, the
+authorized producer attests to all expected source events with event time
+strictly less than `complete_before`. It is producer testimony, not independent
+proof of upstream behavior. Do not infer it from maximum row event time, execution
+success, observation replay, external reference timestamps, or an empty result.
+Run once with the selected source intent; capture and explicitly accept with the
+normal publication commands. No assertion or freshness outcome affects acceptance.
+
+## Passive assessment
+
+`flow asset freshness READ.json --workspace WORKSPACE --profile PROFILE --candidate-profile --json`
+takes the existing completeness request nested as `coverage`, zero-based
+`member_index` of that exact space, and integer `evaluated_at`. All clocks are
+non-negative whole Unix seconds through `9999-12-31T23:59:59Z`. The evaluation
+clock is against the testimony, not a historical wall-clock selection of the store.
+Read the existing coverage, then the per-member status:
+
+- `UNKNOWN`: no compatible testimony, including missing accepted member,
+  missing grant/marker, mismatched source/producer/coordinate/invocation, or a
+  claim not observable by `evaluated_at`. `observed_at` is inclusive; a claim
+  observed at or after expiry cannot support freshness. A malformed marker
+  cannot change acceptance and is reported as `UNKNOWN` with a reason.
+- `SHORT`: authorized and unexpired, but `complete_before` is below the pinned
+  boundary. Equality at the exclusive boundary is sufficient.
+- `FRESH`: authorized, observable, unexpired, and reaching the pinned
+  boundary. This is a fixed-horizon assessment, not a rolling SLA.
+- `EXPIRED`: otherwise qualified testimony evaluated at or after `expires_at`;
+  `reaches_horizon` still shows whether it satisfied the fixed boundary.
+
+The operation authenticates accepted coverage before interpreting any marker;
+integrity and resource refusals propagate. Historical acceptance is selected
+explicitly, not inferred from the latest run. Availability is not separately
+assessed and refresh is not selected by this command. Use `flow inspect` with an
+explicit source intent to examine a selected refresh, independently of this
+read. Inactive restores do not assess a grant. No provider, second scheduler,
+historical wall-clock cut lookup or rolling multi-source policy is introduced.

@@ -944,10 +944,11 @@ impl TaskExecutionPermit<'_, '_> {
         }
         let source_text =
             std::str::from_utf8(capture.bytes()).map_err(|_| Error("CORRUPT_SOURCE_BYTES"))?;
-        flow_model::prepared_identity::verify(
-            source_text,
+        constructions::verify_prepared_capture(
+            &self.store.connection,
+            profile,
+            &capture,
             &context["implementation_descriptor"],
-            profile.limits,
         )?;
         flow_model::prepared_identity::verify_callable(
             &context["implementation_descriptor"],

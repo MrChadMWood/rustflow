@@ -7,6 +7,8 @@ const KIND: &str = "OBSERVATION_V1";
 const INDEX: &str = "observation-v1";
 const LOOKUP: &str = "observation-key-v2";
 const KEY_FACT: &str = "OBSERVATION_KEY_V2";
+#[path = "observation_receipts/indexed.rs"]
+pub(super) mod indexed;
 
 #[cfg(test)]
 #[path = "observation_receipts/crash_tests.rs"]
@@ -141,6 +143,9 @@ fn validate_data(kind: Option<&str>, d: &Value, p: &OperationalProfile) -> Resul
                 return Err(Error("CORRUPT_STORE"));
             }
             root_witness(&d["root"])?;
+        }
+        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "ITURN") => {
+            indexed::validate_data(kind, d, p)?;
         }
         Some("SCAN") => {
             model::fields(
@@ -392,6 +397,31 @@ fn read(
         .map(|value| owned_proof(c, value, b))
         .transpose()
 }
+
+/// Historical presentation after the caller authenticates the complete journal.
+/// Eligibility is bounded before loading a selected record; this does not replace
+/// global corruption/absence authority with a cut-filtered inventory.
+fn read_at_cut(
+    c: &Connection,
+    p: &OperationalProfile,
+    intent: &str,
+    cut: i64,
+    b: &mut Budget,
+) -> Result<Option<Value>, Error> {
+    valid_intent(intent)?;
+    let visible: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1 AND committed_sequence<=?2)",
+            params![intent, cut],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if visible {
+        read(c, p, intent, b)
+    } else {
+        Ok(None)
+    }
+}
 fn owned_proof(
     c: &Connection,
     value: read_operation::ReadValue,
@@ -412,19 +442,35 @@ fn read_shared(
     b: &mut Budget,
 ) -> Result<Option<read_operation::ReadValue>, Error> {
     valid_intent(intent)?;
-    let name = format!(
+    let name = observation_memo_key(c, intent)?;
+    read_operation::observation_memo_sized(c, &name, || {
+        let value = read_uncached(c, p, intent, b).map_err(|error| match error.0 {
+            "RESOURCE_LIMIT" | "ARTIFACT_DEADLINE" | "STORAGE_IO" | "INTENT_COLLISION"
+            | "CORRUPT_STORE" => error,
+            _ => Error("CORRUPT_STORE"),
+        })?;
+        value
+            .map(|value| {
+                let bound = if indexed::is_kind(&value["record"]["payload"]["kind"]) {
+                    let bytes = identity::canonical_size(&value, p.limits)?;
+                    native_bytes(c, bytes, 1)?;
+                    Some(bytes)
+                } else {
+                    None
+                };
+                Ok((value, bound))
+            })
+            .transpose()
+    })
+}
+
+fn observation_memo_key(c: &Connection, intent: &str) -> Result<String, Error> {
+    Ok(format!(
         "observation:{}:{}:{}",
         publication::cut(c)?,
         c.total_changes(),
         intent
-    );
-    read_operation::observation_memo(c, &name, || {
-        read_uncached(c, p, intent, b).map_err(|error| match error.0 {
-            "RESOURCE_LIMIT" | "ARTIFACT_DEADLINE" | "STORAGE_IO" | "INTENT_COLLISION"
-            | "CORRUPT_STORE" => error,
-            _ => Error("CORRUPT_STORE"),
-        })
-    })
+    ))
 }
 fn read_uncached(
     c: &Connection,
@@ -519,7 +565,12 @@ fn read_uncached(
     // Native record hashing/parsing/copies and SQLite VM instructions share the
     // existing single operation meter. Source parsing retains its distinct
     // observation allowance; owned memory remains on the invocation budget.
-    native_bytes(c, length as usize, 12)?;
+    // Reuse one canonical encoding for byte equality and domain identity. The
+    // removed second encoder/output copy accounts for two of the former twelve
+    // byte-visits; hashing, parsing, validation and owned views remain covered.
+    // Nine visits precede materializing the response. Legacy reads reserve the
+    // tenth payload copy below; indexed reads move their validated payload.
+    native_bytes(c, length as usize, 9)?;
     b.memory(
         (length as usize)
             .checked_mul(128)
@@ -537,13 +588,19 @@ fn read_uncached(
         return Err(Error("CORRUPT_STORE"));
     }
     let payload = json::parse(&raw, p.limits)?;
-    if canonical(&payload, p)? != raw
-        || identity::content_id("observation", &payload, p.limits)? != id
+    let canonical_payload = identity::CanonicalValue::new(&payload, p.limits)?;
+    if canonical_payload.as_bytes() != raw
+        || canonical_payload.content_id("observation")? != id
         || payload["intent_id"] != intent
     {
         return Err(Error("CORRUPT_STORE"));
     }
     validate_payload(&payload, p)?;
+    let indexed_views = if indexed::is_kind(&payload["kind"]) {
+        indexed::validate_native(c, p, &payload, sequence, b)?
+    } else {
+        indexed::NativeViews::default()
+    };
     if payload["kind"] == "SCAN" {
         validate_scan_bindings(c, p, intent, &payload["data"], sequence, b)?;
     }
@@ -602,7 +659,21 @@ fn read_uncached(
             }
         }
     }
-    let mut result = object!({"record":{"schema_version":1,"record_type":"observation","record_id":id,"payload":payload},"receipt":receipt});
+    let indexed_record = indexed::is_kind(&payload["kind"]);
+    let mut result = if indexed_record {
+        // Delay transferring payload/receipt until all independent key proofs
+        // complete. json!'s borrowed adapter would deep-clone the capture tree.
+        object!({"record":{"schema_version":1,"record_type":"observation","record_id":id}})
+    } else {
+        native_bytes(c, length as usize, 1)?;
+        object!({"record":{"schema_version":1,"record_type":"observation","record_id":id,"payload":payload},"receipt":receipt})
+    };
+    if let Some(projection) = indexed_views.projection {
+        result["projection_view"] = projection;
+    }
+    if let Some(discovery) = indexed_views.discovery {
+        result["discovery_chain"] = discovery;
+    }
     if payload["kind"] == "RECEIPT" {
         let stage_intent = model::text(&payload["data"]["stage_intent"])?;
         if stage_intent != derived_intent("stage", intent, p.limits)? {
@@ -757,7 +828,13 @@ fn read_uncached(
             return Err(Error("CORRUPT_STORE"));
         }
         if fact_body
-            != object!({"birth":sequence.to_string(),"intent_id":intent,"record_id":id,"key":key})
+            != key_receipt_body(
+                indexed::is_kind(&payload["kind"]),
+                sequence,
+                intent,
+                id,
+                &key,
+            )
         {
             return Err(Error("CORRUPT_STORE"));
         }
@@ -767,6 +844,10 @@ fn read_uncached(
             return Err(Error("CORRUPT_STORE"));
         }
     }
+    if indexed_record {
+        result["record"]["payload"] = payload;
+        result["receipt"] = receipt;
+    }
     Ok(Some(result))
 }
 // Keys encode explicit typed native lookup subjects, without hashing arbitrary
@@ -775,6 +856,20 @@ fn read_uncached(
 // journal_structure authenticates every native subject before selection.
 fn lookup_key(parts: Value, p: &OperationalProfile) -> Result<String, Error> {
     String::from_utf8(canonical(&parts, p)?).map_err(|_| Error("CORRUPT_STORE"))
+}
+
+fn key_receipt_body(indexed: bool, birth: i64, intent: &str, record: &str, key: &str) -> Value {
+    if indexed {
+        // Capability4: entity_id/causal_sequence/owner in the physical key fact
+        // already bind the exact key and primary receipt. Complete H1 traversal
+        // derives every expected key from that authenticated primary payload and
+        // checks both independent physical lanes. Do not duplicate the primary's
+        // intent/record identity and the key string inside this body as well.
+        object!({"birth":birth.to_string()})
+    } else {
+        // FILES_COMPAT v2 retains its original exact field set and interpretation.
+        object!({"birth":birth.to_string(),"intent_id":intent,"record_id":record,"key":key})
+    }
 }
 fn lookup_keys(
     payload: &Value,
@@ -810,6 +905,7 @@ fn lookup_keys(
             }
             keys
         }
+        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "ITURN") => indexed::keys(payload, p)?,
         _ => Vec::new(),
     };
     values.into_iter().map(|v| lookup_key(v, p)).collect()
@@ -1198,9 +1294,13 @@ fn append_known(
     } else {
         None
     };
-    let raw = canonical(&payload, store.profile)?;
-    native_bytes(&store.connection, raw.len(), 6)?;
-    let id = identity::content_id("observation", &payload, store.profile.limits)?;
+    let canonical_payload = identity::CanonicalValue::new(&payload, store.profile.limits)?;
+    let raw = canonical_payload.as_bytes();
+    // One admitted encoding now serves identity and record insertion too.
+    // Encoding, both hashes and SQL byte binding retain four byte-visits;
+    // neither of the former repeated encodings/output copies is executed.
+    native_bytes(&store.connection, raw.len(), 4)?;
+    let id = canonical_payload.content_id("observation")?;
     // The original intent is independently checked even when a targeted key
     // query returned no candidates. An orphan cannot become a duplicate insert.
     if let Some(old) = all.iter().find(|v| v["receipt"]["intent_id"] == intent) {
@@ -1218,7 +1318,7 @@ fn append_known(
     let keys = lookup_keys(&payload, stage.as_ref(), store.profile)?;
     admit_write(&store.root, &store.connection, store.profile)?;
     #[cfg(test)]
-    if kind == "RECEIPT" {
+    if kind == "RECEIPT" || kind == "ITURN" {
         crash_tests::before_receipt(&store.connection);
     }
     let tx = store
@@ -1250,7 +1350,7 @@ fn append_known(
         .iter()
         .map(|key| {
             identity::CanonicalValue::new(
-                &object!({"birth":next.to_string(),"intent_id":intent,"record_id":id,"key":key}),
+                &key_receipt_body(indexed::is_kind(&payload["kind"]), next, intent, &id, key),
                 write_limits(store.profile)?,
             )
         })
@@ -1286,11 +1386,18 @@ fn append_known(
         return Err(Error("RESOURCE_LIMIT"));
     }
     // `required` is the aggregate simultaneously retained transaction encoding,
-    // not another traversal of every payload. The six writer passes above cover
+    // not another traversal of every payload. The four writer passes above cover
     // encoding/hash/binding; SQL work remains on the enclosing native meter.
     b.memory(required)?;
     native_bytes(&tx, key_bytes, 2)?;
-    insert_record(&tx, &id, "observation", &payload, next, store.profile)?;
+    insert_record_prepared(
+        &tx,
+        &id,
+        "observation",
+        &canonical_payload,
+        next,
+        store.profile,
+    )?;
     fact(
         &tx,
         next,
@@ -1333,15 +1440,19 @@ fn append_known(
         )
         .map_err(db_error)?;
     }
+    #[cfg(test)]
+    if kind == "ITURN" {
+        crash_tests::boundary("cursor")?;
+    }
     tx.execute("UPDATE workspace_header SET last_sequence=?1,record_count=record_count+1 WHERE singleton=1",[last]).map_err(db_error)?;
     projection(&tx, "workspace", last, &current, store.profile)?;
     #[cfg(test)]
-    if kind == "RECEIPT" {
+    if kind == "RECEIPT" || kind == "ITURN" {
         crash_tests::boundary("precommit")?;
     }
     tx.commit().map_err(db_error)?;
     #[cfg(test)]
-    if kind == "RECEIPT" {
+    if kind == "RECEIPT" || kind == "ITURN" {
         crash_tests::boundary("postcommit")?;
     }
     let mut result = object!({"record":{"schema_version":1,"record_type":"observation","record_id":id,"payload":payload},"receipt":receipt});
@@ -1945,8 +2056,14 @@ impl Snapshot<'_> {
         let result = (|| {
             let mut budget = read_operation::observation_budget(&self.connection, self.profile)?;
             journal_structure(&self.connection, self.profile, &mut budget)?;
-            let value = read(&self.connection, self.profile, intent, &mut budget)?
-                .ok_or(Error("OBSERVATION_INTENT_MISSING"))?;
+            let value = read_at_cut(
+                &self.connection,
+                self.profile,
+                intent,
+                self.cut,
+                &mut budget,
+            )?
+            .ok_or(Error("OBSERVATION_INTENT_MISSING"))?;
             read_operation::response(self.profile, &value)?;
             Ok(value)
         })();

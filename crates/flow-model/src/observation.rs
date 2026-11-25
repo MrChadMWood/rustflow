@@ -3,6 +3,7 @@ use crate::{Error, Limits, identity, json, profile::OperationalProfile, value, w
 use serde_json::{Value, json as object};
 
 pub mod event;
+pub mod indexed;
 pub const WIRE: &str = "rf-local-files-single-event-dev/1";
 pub const CAPABILITY: &str = "observation-files-compat-single-event";
 pub const CAPABILITY_VERSION: u64 = 2;

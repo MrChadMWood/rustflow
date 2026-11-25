@@ -7,6 +7,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "PYTHON_PREPARED_MODULE_CLOSURE_V1";
+pub const LAYOUT_KIND: &str = "PYTHON_PREPARED_MODULE_LAYOUT_V2";
+pub const LAYOUT_CAPABILITY: &str = "prepared-module-layout-identity";
+
+pub fn is_semantic(descriptor: &Value) -> bool {
+    descriptor["kind"] == KIND || descriptor["kind"] == LAYOUT_KIND
+}
 
 #[derive(Debug, PartialEq)]
 enum Token<'a> {
@@ -19,11 +25,16 @@ enum Token<'a> {
 struct Line<'a> {
     indent: usize,
     tokens: Vec<Token<'a>>,
+    spellings: Vec<&'a str>,
 }
 
 // No continuations, string prefixes, non-ASCII identifiers, tabs or multiline
 // literals. Escapes inside ordinary strings are opaque data, never executable.
 fn lines(source: &str, limit: usize) -> Option<Vec<Line<'_>>> {
+    lexical_lines(source, limit, false)
+}
+
+fn lexical_lines(source: &str, limit: usize, retain_spellings: bool) -> Option<Vec<Line<'_>>> {
     let mut result = Vec::new();
     let mut remaining = limit;
     for line in source.split('\n') {
@@ -31,6 +42,7 @@ fn lines(source: &str, limit: usize) -> Option<Vec<Line<'_>>> {
         let indent = bytes.iter().take_while(|b| **b == b' ').count();
         let mut i = indent;
         let mut tokens = Vec::new();
+        let mut spellings = Vec::new();
         while i < bytes.len() {
             let start = i;
             let byte = bytes[i];
@@ -80,10 +92,17 @@ fn lines(source: &str, limit: usize) -> Option<Vec<Line<'_>>> {
                 _ => return None,
             };
             remaining = remaining.checked_sub(1)?;
+            if retain_spellings {
+                spellings.push(&line[start..i]);
+            }
             tokens.push(token);
         }
         if !tokens.is_empty() {
-            result.push(Line { indent, tokens });
+            result.push(Line {
+                indent,
+                tokens,
+                spellings,
+            });
         }
     }
     Some(result)
@@ -374,15 +393,49 @@ fn entry_is_yaml_lowering(source: &str, limit: usize) -> bool {
             .all(|(a, b)| a.indent == b.indent && a.tokens == b.tokens)
 }
 
+/// Byte-source decoders can interpret encoding cookies before Python sees
+/// comments. Do not erase these inputs from V2 identity. Deliberately bind more
+/// conservatively than PEP 263: cookie-like comments on *any* physical line are
+/// ineligible, including after offsets where a decoder might ignore them.
+/// This borrowed, allocation-free scan is covered by the existing verification
+/// prepayment and precedes lexical/member/projection growth. V1 is unchanged.
+fn has_encoding_declaration(source: &str) -> bool {
+    source.split(['\r', '\n']).any(|line| {
+        let comment = line.trim_start_matches([' ', '\t', '\x0c', '\u{feff}']);
+        comment.starts_with('#') && (comment.contains("coding:") || comment.contains("coding="))
+    })
+}
+
 /// Derive only from native-checked retained bytes. `None` selects the unchanged
 /// legacy descriptor rather than rejecting an otherwise supported project.
 pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Option<Value>, Error> {
+    let layout = source
+        .splitn(3, '\n')
+        .nth(2)
+        .is_some_and(|entry| entry.starts_with("# rustflow-semantic-module-layout/2\n"));
     if !source
         .splitn(3, '\n')
         .nth(2)
         .is_some_and(|entry| entry.starts_with("# rustflow-semantic-module-identity/1\n"))
+        && !layout
     {
         return Ok(None);
+    }
+    if layout && layout_verification_work(source)? > limits.nodes {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    if layout
+        && !interpreter.as_str().is_some_and(|id| {
+            id.strip_prefix("fingerprint:sha256:")
+                .is_some_and(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+        })
+    {
+        return Err(Error("IMPLEMENTATION_BINDING_MISMATCH"));
     }
     let Some(manifest) = prepared_project::parse(source, limits)? else {
         return Ok(None);
@@ -399,6 +452,44 @@ pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Optio
     }
     let mut modules = BTreeMap::new();
     let mut callables = Vec::new();
+    if layout {
+        // Admit the entire closure before collecting members or lexical trees.
+        // Every subsequent finite scan is bounded by this same admitted input;
+        // there is no allowance reset for each module.
+        let mut bytes = 0usize;
+        let members = manifest["modules"]
+            .as_array()
+            .ok_or(Error("INVALID_PREPARED_PROJECT"))?;
+        for module in members {
+            let source = module["source"]
+                .as_str()
+                .ok_or(Error("INVALID_PREPARED_MODULE"))?;
+            if has_encoding_declaration(source) {
+                return Ok(None);
+            }
+            bytes = bytes
+                .checked_add(source.len())
+                .ok_or(Error("RESOURCE_LIMIT"))?;
+        }
+        let entry = source
+            .splitn(3, '\n')
+            .nth(2)
+            .ok_or(Error("INVALID_PREPARED_PROJECT"))?;
+        let nodes = bytes
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(entry.len()))
+            .and_then(|n| n.checked_add(members.len().checked_mul(16)?))
+            .and_then(|n| n.checked_add(32))
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        let encoded = bytes
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(members.len().checked_mul(128)?))
+            .and_then(|n| n.checked_add(128))
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        if nodes > limits.nodes || encoded > limits.bytes {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+    }
     for module in manifest["modules"]
         .as_array()
         .ok_or(Error("INVALID_PREPARED_PROJECT"))?
@@ -433,7 +524,7 @@ pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Optio
         return Ok(None);
     }
     Ok(Some(
-        json!({"kind":KIND,"version":1,"interpreter_identity":interpreter,"closure_digest":identity::blob_digest(&identity::canonical(&manifest, limits)?),"callables":callables}),
+        json!({"kind":if layout { LAYOUT_KIND } else { KIND },"version":if layout { 2 } else { 1 },"interpreter_identity":interpreter,"closure_digest":identity::blob_digest(&identity::canonical(&if layout { layout_manifest(&manifest, limits)? } else { manifest }, limits)?),"callables":callables}),
     ))
 }
 
@@ -441,7 +532,7 @@ pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Optio
 /// never fall back to legacy. Call before accepting a new descriptor and again
 /// against retained captures before worker permission.
 pub fn verify(source: &str, descriptor: &Value, limits: Limits) -> Result<(), Error> {
-    if descriptor["kind"] != KIND {
+    if !is_semantic(descriptor) {
         return Ok(());
     }
     let expected = derive(source, &descriptor["interpreter_identity"], limits)?;
@@ -452,7 +543,7 @@ pub fn verify(source: &str, descriptor: &Value, limits: Limits) -> Result<(), Er
 }
 
 pub fn verify_callable(descriptor: &Value, callable: &Value) -> Result<(), Error> {
-    if descriptor["kind"] == KIND
+    if is_semantic(descriptor)
         && !descriptor["callables"]
             .as_array()
             .is_some_and(|items| items.contains(callable))
@@ -460,6 +551,74 @@ pub fn verify_callable(descriptor: &Value, callable: &Value) -> Result<(), Error
         return Err(Error("IMPLEMENTATION_BINDING_MISMATCH"));
     }
     Ok(())
+}
+
+/// The layout successor has a deliberately finite lexical interpretation, not
+/// general Python AST equivalence. Literal spellings (including docstrings),
+/// statement order and indentation remain identity-bearing. Only token spacing,
+/// empty lines and comments disappear. Call only after exact manifest validation.
+/// A single pre-growth byte allowance covers all module scans and token vectors;
+/// each source byte admits at most one token and at most one nonempty line.
+fn layout_manifest(manifest: &Value, limits: Limits) -> Result<Value, Error> {
+    let mut remaining = limits.nodes;
+    let mut modules = Vec::new();
+    for module in manifest["modules"]
+        .as_array()
+        .ok_or(Error("INVALID_PREPARED_PROJECT"))?
+    {
+        let source = module["source"]
+            .as_str()
+            .ok_or(Error("INVALID_PREPARED_MODULE"))?;
+        remaining = remaining
+            .checked_sub(source.len())
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        let parsed = lexical_lines(source, source.len(), true)
+            .ok_or(Error("IMPLEMENTATION_BINDING_MISMATCH"))?;
+        let semantic: Vec<Value> = parsed
+            .iter()
+            .map(|line| json!([line.indent, line.spellings]))
+            .collect();
+        modules.push(json!({"name":module["name"],"package":module["package"],"lines":semantic}));
+    }
+    Ok(json!({"schema_version":2,"python":manifest["python"],"modules":modules}))
+}
+
+/// V2 environments bind the finite semantic closure. Exact archives, module
+/// digests and byte counts remain authenticated by the SourceSnapshot, not
+/// relabelled as semantic module files. None preserves the exact legacy path.
+pub fn layout_environment(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
+    if !source
+        .splitn(3, '\n')
+        .nth(2)
+        .is_some_and(|entry| entry.starts_with("# rustflow-semantic-module-layout/2\n"))
+    {
+        return Ok(None);
+    }
+    // Eligibility does not depend on the interpreter value. The public descriptor
+    // constructor nevertheless validates its typed identity rather than accepting
+    // null/primitive IDs, including when called outside runtime.
+    let placeholder = Value::String(format!("fingerprint:sha256:{}", "0".repeat(64)));
+    let Some(descriptor) = derive(source, &placeholder, limits)? else {
+        return Ok(None);
+    };
+    if descriptor["kind"] != LAYOUT_KIND {
+        return Ok(None);
+    }
+    let manifest =
+        prepared_project::parse(source, limits)?.ok_or(Error("INVALID_PREPARED_PROJECT"))?;
+    Ok(Some(layout_manifest(&manifest, limits)?))
+}
+
+/// Conservative prepayment for a V2 native verification. The exact retained
+/// wrapper bounds manifest scanning/decoding, lexical scans, membership trees,
+/// projection construction and canonicalization. This is charged to the owning
+/// operation before calling the derivation, not a fresh per-module allowance.
+pub fn layout_verification_work(source: &str) -> Result<usize, Error> {
+    source
+        .len()
+        .checked_mul(32)
+        .and_then(|n| n.checked_add(512))
+        .ok_or(Error("RESOURCE_LIMIT"))
 }
 
 #[cfg(test)]

@@ -24,16 +24,51 @@ clears that field after connecting and keeps the capability only in page memory.
 It never puts the capability in a URL, cookie, storage, access log or history.
 Do not save/share the private file as evidence.
 
-Read the workspace summary, or enter an ID from an existing run receipt. The
-workflow command ID selects task completions, initial plan/construction, terminal
-history, retained records and capture inventory. Each row has a keyboard-reachable
-detail button and a text representation. Read source command outcomes, provenance,
+Read the workspace summary, or enter a workflow command ID from an existing run
+receipt. In **Task plan and observed disposition**, activate **Read first page**
+to move focus to the results heading. Tab to a named task detail button and press
+Enter to move to its detail heading. **Return to selected row** puts focus back
+on that task's button. **Next page**, after the last row, moves focus to the new
+results heading; use **Read first page** to restart. Editing the workflow, section
+or row limit discards the previous page and its selection. A rejected or expired
+page shows the error and asks you to restart rather than mixing cuts.
+
+Detail separates the initial plan's action and eligibility from the observed
+completion or an explicit terminal block. It shows the workflow, task command
+and plan IDs, and the attempt ID and sequence when there is a receipt. No recorded
+completion or terminal block at the cut is an evidence gap, not a verdict about
+execution. Raw selected-row detail is also available. The legacy task-completion,
+initial plan/construction, terminal history, retained-record, and capture-inventory
+sections remain available. Read source command outcomes, provenance,
 retained logs, deletion previews and blob availability using the dedicated views.
 For captured bytes, supply the selected workflow ID, native file-result or
 source-snapshot record ID and exact blob digest from its retained record. Bytes
 are delivered as an octet-stream attachment, never an application-origin document.
 Only attachment responses use `sandbox; default-src 'none'`; the public app and
 JSON retain the existing application CSP, including same-origin scripts/connects.
+
+Under **Accepted publication bindings**, activate **Read first publication page**
+to focus the results heading. Read the acceptance head, read cut, root and policy
+IDs, and the selected binding's asset coordinate (asset key, deployment scope
+and partition), binding ID, materialization ID and result ID. The page shows
+accepted references, not result contents or a current verdict. **Current health**
+is `NOT_EVALUATED`. Tab to **Next publication page** and activate it to replace
+the displayed binding. A stale acceptance pin clears the old page and reports
+`STALE_CURSOR`; only an explicit first-page action starts another read.
+
+On a visible accepted binding, activate **Read direct consumed inputs**. This
+focuses the lineage heading and reads that exact materialization, even if the
+acceptance head has advanced. The text identifies the materialization's producing
+task, command and named output, and the retained proofs keyed by input name.
+For a scalar input the proof includes the original producer command, attempt,
+output port and result ID. Identical result bytes do not identify a port or
+attempt. The dependency read cut is separate from the publication page's cut.
+The view covers the whole producing task's direct data inputs; it does not
+resolve today's inputs, assert upstream publication or health, or show
+transitive lineage. No recorded inputs, unsupported reads and exhausted budgets
+are distinct messages. **Return to accepted binding** restores focus to the
+read button. Changing the publication page or forgetting the capability retires
+an outstanding lineage response.
 
 Press Enter in the native terminal, close its stdin, or allow the finite session
 to expire. The listener closes, request-local readers drop, the in-memory cursor
@@ -66,7 +101,10 @@ guarded artifact downloads use the supported ordinary-workflow reader instead.
 
 Paging is presentation over an already bounded, proved native inventory, not a
 scalable database page. No silent truncation: totals and next cursor are explicit,
-and an inventory over the native aggregate cap refuses. One opaque cursor at a
+and an inventory over the native aggregate cap refuses. The `task-dispositions`
+section projects only the selected task paths and their plan units and observed
+evidence from this inventory; opening a detail makes no additional request.
+The `tasks` section still returns only completion receipts. One opaque cursor at a
 time stores only the query, offset, native workspace/incarnation/cut/profile and
 expiry. No content guard lives between HTTP requests. Continuations reopen a
 native Snapshot and require the exact context; concurrent changes return
@@ -74,6 +112,29 @@ native Snapshot and require the exact context; concurrent changes return
 explicit `--cursor-ms`, without renewal and no longer than the session. This is
 only an opaque continuation lifetime; each request's native Snapshot still has
 the unchanged profile `reader_lifetime_ms`. Read the first page again after expiry.
+
+Publication paging instead uses `Snapshot::publication_page` as exposed by
+`flow asset published --limit …`. First request:
+`{"query":"publication-page","limit":1,"after":null,"head":null}`.
+Next request uses the native `next_after` coordinate and `head_acceptance` in
+`after` and `head`. The browser requests one row at a time, with no prefetch.
+The selector admits only the current map, optionally pinned to its exact head;
+there is no browser historical or full-map mode. A continuation compares the
+acceptance event, not just the root, so even a policy-only successor is stale.
+Each response names its own read cut; reads with the same pinned acceptance can
+have different workspace cuts if unrelated workspace activity occurred. No
+workflow cursor slot is used. Row bounds include native `map_keys`, `query_rows`
+and listener `ui_rows`; the existing byte and reader budgets still apply. Transfer
+and display are bounded, but every successful native page still validates the
+acceptance chain and whole map under that read's budget. This is not sublinear
+inspection, and even small pages can refuse on native resource limits.
+
+The on-demand request is `{"query":"materialization-dependencies","id":"<materialization ID>"}`.
+It uses the same snapshot dependency reader and response as `flow asset dependencies`
+(without the CLI envelope). It takes no head selector and opens no catalog; the
+request validates retained input proofs, not just matching result IDs. The native
+work, row, byte and lifetime limits apply, plus the listener's `ui_rows` bound on
+named inputs. This is an all-or-refuse response, not a partial list or cursor.
 
 Artifact selection uses only native record/digest identities. The native handle
 opens the selected bytes under its content guard; the response is admitted against
@@ -140,6 +201,19 @@ With an explicitly prepared Playwright/Chromium path it also drives the real pag
 keyboard authentication/detail, stored-script text rendering, download and rejected
 cross-origin fetch. It installs nothing. Without prepared automation it records a
 precise NOT_RUN prerequisite; TCP never substitutes for browser qualification.
+
+`tests/browser/views/publication_navigation.py` uses the same prepared browser
+and native listener. It checks two one-row pages against native capture,
+acceptance and CLI page receipts, exercises a policy-only successor and explicit
+restart, and verifies ordinary selector and missing-capability refusals. Use a
+private, owned `FLOW_PUBLICATION_FIXTURES` directory for its fresh fixtures.
+
+`tests/browser/views/publication_lineage.py` prepares an accepted consumer of
+one named output from a two-output producer. In real Chromium it compares
+explicit reads to the native CLI, exercises a genuine empty input set, checks
+keyboard return, and releases genuine pending responses after changing page
+or forgetting the capability. It supports separate `prepare DIR` and
+`browser DIR` phases for the prepared isolated runner.
 
 These developer checks do not close LF-T037, LF-T038, Q29, AT-F04 or AT-X15.
 Independent security review before integration, all selected browsers/platforms,

@@ -58,6 +58,27 @@ asset/scope, exact acceptance/root and derivation kind. It excludes incidental r
 cut/wall clock. It is not a registered observation, reusable certificate or authorization:
 future consumers must rederive native coverage from the immutable inputs.
 
+## Diagnose a failed refresh without losing the accepted view
+
+1. Run `flow asset published` and note the accepted head. Use a known accepted
+   **data** event for the coverage request above; a policy-only head is not
+   a data acceptance.
+2. Run `flow inspect --intent COMMAND_ID` for the specific source run you
+   want to diagnose. Use the same workspace and profile flags. That intent
+   identifies the selected run; it does not establish the latest refresh for
+   the partition. Inspection can read the retained outcome without the source
+   files or interpreter.
+3. Read the coverage and run outcome separately. A failed run can coexist with
+   an older accepted binding and `COMPLETE` coverage. An accepted Result with an
+   empty list still covers its expected tuple. This is different from
+   `EMPTY_EXPECTED_MEMBERSHIP`, where there are no expected tuples at all.
+
+These commands are separate reads, not a single snapshot. Use the coverage
+response's `acceptance_event_id`, `evidence_cut`, and `read_cut` to identify what
+was assessed. Neither a recent successful run nor a retained empty Result
+proves that the source was complete through any event-time boundary. The
+coverage response still reports `freshness: NOT_EVALUATED`.
+
 ## Compatibility and finite verification
 
 Required publication:2 explicitly fences partition-publication support; physical SQL,

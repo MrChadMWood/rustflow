@@ -1,5 +1,9 @@
 # Prepared module identity v1 — opt-in candidate
 
+V1 remains exact-closure identity. The separately requested
+[layout-v2 candidate](prepared-module-layout-v2-candidate.md) addresses the finite
+callable-layout vector without changing V1 descriptors or saved hashes.
+
 Consumer: LF-T013 ordinary prepared Python/YAML tasks with identical exact
 dependency closure and native environment. Existing task/SDK code cannot repair
 this alone: native normalization binds code references, Store persists them, and

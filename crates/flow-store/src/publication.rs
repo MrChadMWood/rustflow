@@ -546,9 +546,15 @@ fn budget(p: &OperationalProfile) -> Result<MapBudget, Error> {
 /// Backup preserves every historical/candidate root, not only the accepted head.
 /// Nodes stay in SQLite; verify their existing journal births and radix shape
 /// without exporting or expanding a legacy whole-result map.
-pub(super) fn verify_backup_roots(c: &Connection, p: &OperationalProfile, at: i64) -> Result<(), Error> {
+pub(super) fn verify_backup_roots(
+    c: &Connection,
+    p: &OperationalProfile,
+    at: i64,
+) -> Result<(), Error> {
     head(c, p, at)?;
-    let mut statement = c.prepare("SELECT record_id FROM records WHERE domain='publication_root' ORDER BY record_id").map_err(db_error)?;
+    let mut statement = c
+        .prepare("SELECT record_id FROM records WHERE domain='publication_root' ORDER BY record_id")
+        .map_err(db_error)?;
     let mut rows = statement.query([]).map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         read_operation::step(c, 1)?;
@@ -556,7 +562,12 @@ pub(super) fn verify_backup_roots(c: &Connection, p: &OperationalProfile, at: i6
         let (record, born) = stored(c, p, &id, "publication_root", at, false)?;
         validate_group_birth(c, p, &id, born, at)?;
         let root = flow_model::release::parse_root(&record, p.limits)?;
-        let mut nodes = Nodes { c, p, at, overlay: BTreeMap::new() };
+        let mut nodes = Nodes {
+            c,
+            p,
+            at,
+            overlay: BTreeMap::new(),
+        };
         publication_map::verify(&root, budget(p)?, &mut nodes)?;
     }
     Ok(())
@@ -914,16 +925,8 @@ pub(super) fn validate_policy_references(
         }
     }
     for requirement in &policy.requirements {
-        let record = context_records::read(
-            c,
-            p,
-            owner,
-            at,
-            &requirement.contract_id,
-            context_records::Kind::CheckContract,
-        )?;
-        let contract = flow_model::check::CheckContract::parse(&record["payload"], p.limits)?;
-        if requirement.subjects.keys().ne(contract.subjects.iter()) {
+        let contract = checks::contract(c, p, owner, at, &requirement.contract_id)?;
+        if requirement.subjects.keys().ne(contract.subjects()) {
             return Err(Error("CHECK_SUBJECT_MISMATCH"));
         }
     }
@@ -1406,17 +1409,9 @@ impl Store<'_> {
                 at,
                 materialization_id,
             )?;
-            let record = context_records::read(
-                &self.connection,
-                self.profile,
-                &self.stamp,
-                at,
-                contract_id,
-                context_records::Kind::CheckContract,
-            )?;
             let contract =
-                flow_model::check::CheckContract::parse(&record["payload"], self.profile.limits)?;
-            if contract.subjects.len() != 1 {
+                checks::contract(&self.connection, self.profile, &self.stamp, at, contract_id)?;
+            if contract.subjects().len() != 1 {
                 return Err(Error("EXPLICIT_PUBLICATION_ROLES_REQUIRED"));
             }
             let coordinate = binding(&materialized, materialization_id).coordinate;
@@ -1434,7 +1429,7 @@ impl Store<'_> {
                     name: "quality".to_owned(),
                     contract_id: contract_id.to_owned(),
                     applies_to: vec![id.clone()],
-                    subjects: BTreeMap::from([(contract.subjects[0].clone(), id)]),
+                    subjects: BTreeMap::from([(contract.subjects()[0].clone(), id)]),
                 }],
                 release_groups: vec![],
             })
@@ -1710,6 +1705,7 @@ impl Store<'_> {
         let mut evaluations = Vec::new();
         let mut check_ids = Vec::new();
         let mut verdict = Verdict::Pass;
+        let evaluator = checks::EvaluatorSelection::default();
         for requirement in &effective.requirements {
             let subjects = expected_subjects(requirement, &bindings)?;
             let ids = subjects
@@ -1723,6 +1719,7 @@ impl Store<'_> {
                 &requirement.contract_id,
                 &ids,
                 context.clone(),
+                &evaluator,
             )?;
             if evidence.subjects != subjects {
                 return Err(Error("CHECK_EVIDENCE_SCOPE_MISMATCH"));
@@ -1753,7 +1750,9 @@ impl Store<'_> {
             parent_event: parent.to_owned(),
             policy_id: policy_id.clone(),
             request_digest: digest.clone(),
-            implementation_id: flow_core::check::implementation_id(self.profile.limits)?,
+            implementation_id: evaluator
+                .implementation_id(&self.connection, self.profile)?
+                .to_owned(),
             context,
             requirements: evaluations,
         };
@@ -1973,6 +1972,7 @@ impl Store<'_> {
             return Err(Error("PUBLICATION_VALIDATION_SCOPE_MISMATCH"));
         }
         let mut check_ids = Vec::new();
+        let evaluator = checks::EvaluatorSelection::default();
         for (required, evaluation) in effective.requirements.iter().zip(&validation.requirements) {
             let subjects = expected_subjects(required, &bindings)?;
             if required.name != evaluation.name
@@ -1996,21 +1996,29 @@ impl Store<'_> {
                 sequence,
                 at,
             )?;
-            checks::validate_evidence(&self.connection, self.profile, &self.stamp, at, &record)?;
+            checks::validate_evidence_with_selection(
+                &self.connection,
+                self.profile,
+                &self.stamp,
+                at,
+                &record,
+                &evaluator,
+            )?;
             let evidence = CheckEvidence::parse(&record["payload"], self.profile.limits)?;
-            flow_core::check::require_exact_pass(
+            checks::require_bound_pass(
                 &evidence,
                 &required.contract_id,
                 &subjects,
                 &validation.context,
-                self.profile.limits,
+                &validation.implementation_id,
             )?;
             check_ids.push(evaluation.check_id.clone());
         }
-        if validation.implementation_id != flow_core::check::implementation_id(self.profile.limits)?
-        {
-            return Err(Error("UNSUPPORTED_CHECK_IMPLEMENTATION"));
-        }
+        evaluator.validate_retained_implementation(
+            &self.connection,
+            self.profile,
+            &validation.implementation_id,
+        )?;
         let event = event_id("acceptance")?;
         let receipt = PublicationReceipt {
             intent_id: intent.to_owned(),

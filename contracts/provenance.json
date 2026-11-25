@@ -18,7 +18,7 @@
   },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "bbd8ba1226ab44b6a6bd9d6cf05e43bc43234dce1bb82396414212103910f3da",
+    "sha256": "4c73c688514acebd1c20bfeabaadb30644b890da7efec398a8beca86b4c175f7",
     "asset_records_adaptation_version": 2,
     "all_done_min_one_success_adaptation_version": 1,
     "one_failed_adaptation_version": 1,
@@ -28,6 +28,7 @@
     "cohort_contracts_adaptation_version": 1,
     "blueprint_provenance_adaptation_version": 1,
     "monthly_windows_adaptation_version": 1,
+    "output_schema_check_adaptation_version": 1,
     "source_sha256": "cad1e266657738a2b79cbc61032420bf304205275fc81c84c1c190d3aca88022",
     "adaptation": "docs/decisions/genesis-candidate-null-context.md",
     "successor_adaptations": [
@@ -70,6 +71,8 @@
       "docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md": "7dd28be3c602d9ebc282ca666da48a5ad231765319a6702e609fcb6d14f4c19f",
       "schemas/native-checks.schema.json": "c47fce420a2f16b92c51b2406f0ed6b4b9ca8ed30e6ef987fdea94d388efed1c",
       "schemas/native-check-contract-v2.schema.json": "18c8973b6162208e62d1cd62766408519c9957b1ab332d0fa51fc25a4f788d44",
+      "schemas/native-check-contract-v3.schema.json": "b4a289f1304749a9f5a81481e31710e20c79e79fe4276d96417b5e023bd132b9",
+      "docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md": "0752bb3b6c67607dfa34ec25dc7957265231a336bceec34348acd1efde1c937b",
       "schemas/publication-records.schema.json": "793789d8cf3268d88a42fa6f9a3c875d2735ab84045379e4990ffadc7d1b3610",
       "schemas/publication-policy-v2.schema.json": "0a8cf648bbb49941b0f63664898b7b47004bccc44b080eb728c0d81909e3e56b",
       "schemas/publication-journal.schema.json": "2e9a4c71b0fc425aa3d08553efe322d8387c9f936f763bf832e3ef168a76a4da",

@@ -17,13 +17,32 @@
 <section aria-labelledby="pages-title"><h2 id="pages-title">Selected ordinary workflow</h2>
 <p>Enter the workflow command ID from your run receipt. Pages expose the bounded native archive read model. Unsupported scopes and exceeded budgets are explicit errors.</p>
 <form id="pages"><label for="workflow">Workflow command ID</label><input id="workflow" required spellcheck="false">
-<label for="section">Section</label><select id="section"><option value="tasks">Task completions</option>
+<label for="section">Section</label><select id="section"><option value="task-dispositions">Task plan and observed disposition</option><option value="tasks">Task completions</option>
 <option value="plan">Initial plan and construction</option><option value="history">Terminal history</option>
 <option value="records">Retained records and output identities</option><option value="payloads">Capture inventory</option></select>
 <label for="limit">Rows per page</label><input id="limit" type="number" min="1" max="128" value="10" required>
-<button>Read first page</button></form><button id="next" disabled type="button">Next page</button>
-<p id="page-info"></p><table><caption>Native records (select a detail)</caption><thead><tr><th scope="col">Identity / status</th><th scope="col">Detail</th></tr></thead><tbody id="rows"></tbody></table></section>
-<section aria-labelledby="detail-title"><h2 id="detail-title" tabindex="-1">Detail</h2><pre id="detail">No selection</pre></section>
+<button id="first">Read first page</button></form>
+<h3 id="page-title" tabindex="-1" aria-describedby="page-info">Page results</h3>
+<p id="page-info" role="status">No page selected.</p>
+<table><caption>Native rows (select a detail)</caption><thead><tr><th scope="col">Identity</th><th scope="col">Observed status</th><th scope="col">Detail</th></tr></thead><tbody id="rows"></tbody></table>
+<nav aria-label="Workflow pages"><button id="next" disabled type="button">Next page</button></nav></section>
+<section aria-labelledby="publication-label"><h2 id="publication-label">Accepted publication bindings</h2>
+<p>Read one accepted binding at a time. This view does not assess current health.</p>
+<button id="publication-first" type="button">Read first publication page</button>
+<h3 id="publication-title" tabindex="-1" aria-describedby="publication-info">Publication results</h3>
+<p id="publication-info" role="status">No publication page selected.</p>
+<dl id="publication-fields"></dl>
+<button id="publication-inputs" hidden type="button">Read direct consumed inputs</button>
+<div id="publication-lineage" hidden>
+<h4 id="lineage-title" tabindex="-1" aria-describedby="lineage-info">Direct consumed inputs</h4>
+<p id="lineage-info" role="status"></p>
+<button id="return-publication" type="button">Return to accepted binding</button>
+<pre id="lineage-fields" tabindex="0" aria-label="Exact materialization and named input identities" hidden></pre>
+</div>
+<nav aria-label="Publication pages"><button id="publication-next" disabled type="button">Next publication page</button></nav></section>
+<section aria-labelledby="detail-title"><h2 id="detail-title" tabindex="-1" aria-describedby="detail-summary">Detail</h2>
+<div id="detail-summary"></div><button id="return-row" hidden type="button">Return to selected row</button>
+<pre id="detail" tabindex="0" aria-label="Raw native detail">No selection</pre></section>
 <section aria-labelledby="download-title"><h2 id="download-title">Download captured bytes</h2>
 <p>Use the selected workflow, source_snapshot or file result record ID, and exact blob digest from retained records. Downloads are attachments, never application pages. Bytes exceeding the native query budget refuse.</p>
 <form id="download"><label for="record">Record ID</label><input id="record" required spellcheck="false">

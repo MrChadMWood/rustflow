@@ -7,4 +7,6 @@ input, select, button { font: inherit; padding: .4rem; }
 :focus-visible { outline: 3px solid #075985; outline-offset: 3px; }
 table { width: 100%; border-collapse: collapse; } th, td { border: 1px solid #64748b; padding: .5rem; text-align: left; overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 36rem; overflow: auto; }
+#detail-summary, #rows button, #publication-fields { overflow-wrap: anywhere; }
+#publication-fields dd { white-space: pre-wrap; }
 #status { font-weight: bold; } button:disabled { opacity: .6; }

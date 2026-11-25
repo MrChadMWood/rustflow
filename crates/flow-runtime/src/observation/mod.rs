@@ -3,5 +3,6 @@
 //! File framing, completion authentication and semantic receipt publication are
 //! deliberately separate from a successful immutable-byte capture.
 mod files;
+pub mod indexed;
 mod replay;
 pub use replay::{discover, register, replay};

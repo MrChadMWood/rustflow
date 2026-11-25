@@ -24,7 +24,8 @@ class FrontendCorpus(unittest.TestCase):
         scalar_path=CORPUS.with_name('public-scalars-v1.json')
         assert hashlib.sha256(scalar_path.read_bytes()).hexdigest()=='2d546c22a9aa9d649b659b7cb2c6c947267a9b7e3da36c5f5704bd2e0c42e4ea'
         scalar=json.loads(scalar_path.read_text());assert scalar['source_manifest_sha256']==CORPUS_SHA and scalar['scalars']==cls.corpus['scalars']
-        for path,digest in cls.corpus['source_files'].items():assert hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest,path
+        source_root=Path(os.environ.get('FRONTEND_CORPUS_SOURCE_ROOT', str(ROOT)))
+        for path,digest in cls.corpus['source_files'].items():assert hashlib.sha256((source_root/path).read_bytes()).hexdigest()==digest,path
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow';cls.observations=[]

@@ -222,8 +222,14 @@ class FrontendIdentity(unittest.TestCase):
                 sys.modules['identity_tasks'] = previous
         # Native workers must resolve captured modules, not the preparation file.
         module_path.unlink()
+        if getattr(self, 'ambient_shadow', False):
+            module_path.write_text(
+                'from pathlib import Path\n'
+                f'Path({str(root / "ambient-executed")!r}).write_text("ambient import")\n'
+                'from flow_sdk import task\n'
+                '@task\ndef a_seed(value=1):\n    return 999\n')
         workspace = root / 'workspace'
-        initialized = self.successful([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+        initialized = self.successful([self.adapter, 'init-layout' if getattr(self, 'callable_layout_binding', False) else 'init-semantic', PROFILE], json.dumps(dict(
             workspace=str(workspace), intent='command:r128:' + 'a' * 32)))
         command = dict(schema_version=1, command_id='command:r128:' + 'b' * 32,
                        workspace=initialized['data']['workspace_id'], operation='run_source',
@@ -251,14 +257,17 @@ class FrontendIdentity(unittest.TestCase):
             prepare_yaml(path, [('identity_tasks', module_path)], [], source,
                           native_executable=self.flow, profile=PROFILE, candidate_profile=True,
                           blueprint_registry=registry,
-                          semantic_code_binding=getattr(self, 'semantic_code_binding', True))
+                          semantic_code_binding=getattr(self, 'semantic_code_binding', True),
+                          callable_layout_binding=getattr(self, 'callable_layout_binding', False))
         else:
             path = root / 'entry.py'
             path.write_text(entry)
             prepare(path, [('identity_tasks', module_path)], [], source, blueprint_registry=registry,
-                    semantic_code_binding=getattr(self, 'semantic_code_binding', True))
+                    semantic_code_binding=getattr(self, 'semantic_code_binding', True),
+                    callable_layout_binding=getattr(self, 'callable_layout_binding', False))
 
     def test_captured_reformat_counterexample_retains_full_ids(self):
+        self.callable_layout_binding = True
         first = self.captured('yaml-original', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
         second = self.captured('yaml-reordered', yaml=self.yaml_graph(['c_finish', 'b_extra', 'a_seed']))
         entry = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
@@ -277,7 +286,7 @@ class FrontendIdentity(unittest.TestCase):
                     self.assertNotEqual(left['bindings']['source_id'], right['bindings']['source_id'])
                     self.assertNotEqual(left['source_map']['record_id'], right['source_map']['record_id'])
                     self.assertEqual(left['implementation_descriptor']['kind'],
-                                     'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+                                     'PYTHON_PREPARED_MODULE_LAYOUT_V2')
                 self.assertEqual(left['definition']['record_id'], right['definition']['record_id'],
                                  'VT-AUT-011 / VT-YAM-008 / D03.2 and D04.3: '
                                   f'full native records retained at {self.root}')
@@ -375,7 +384,8 @@ class FrontendIdentity(unittest.TestCase):
         try:
             default, explicit = root / 'default.rfpy', root / 'false.rfpy'
             prepare(entry, [('identity_tasks', module)], [], default)
-            prepare(entry, [('identity_tasks', module)], [], explicit, semantic_code_binding=False)
+            prepare(entry, [('identity_tasks', module)], [], explicit, semantic_code_binding=False,
+                    callable_layout_binding=False)
             self.assertEqual(default.read_bytes(), explicit.read_bytes())
             self.assertNotIn(b'# rustflow-semantic-module-identity/1', default.read_bytes())
             for index, invalid in enumerate((None, 0, 1, 'true', {}, [])):
@@ -383,16 +393,23 @@ class FrontendIdentity(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'INVALID_SEMANTIC_CODE_BINDING_OPTION'):
                     prepare(entry, [('identity_tasks', module)], [], output, semantic_code_binding=invalid)
                 self.assertFalse(output.exists())
+            for index, invalid in enumerate((None, 0, 1, 'true', {}, [])):
+                output = root / f'invalid-layout-{index}.rfpy'
+                with self.assertRaisesRegex(ValueError, 'INVALID_CALLABLE_LAYOUT_BINDING_OPTION'):
+                    prepare(entry, [('identity_tasks', module)], [], output, callable_layout_binding=invalid)
+                self.assertFalse(output.exists())
         finally:
             if previous is not None:
                 sys.modules['identity_tasks'] = previous
 
     def test_predecessor_records_replay_and_predecessor_reader_refuses_successor(self):
         # Exact delivered pre-repair reader, not a rebuilt imitation of old code.
-        binding = json.loads((ROOT / 'ownlogs/management-20261111/frontend-identity01/result/binding-after.json').read_text())
+        binding_path = Path(os.environ.get('FRONTEND_IDENTITY_PREDECESSOR_BINDING',
+            str(ROOT / 'ownlogs/management-20261111/frontend-identity01/result/binding-after.json')))
+        binding = json.loads(binding_path.read_text())
         name, digest = next((name, digest) for name, digest in binding['artifacts'].items()
                             if name.endswith('/debug/flow'))
-        previous = Path(name)
+        previous = Path(os.environ.get('FRONTEND_IDENTITY_PREDECESSOR_FLOW', name))
         self.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(), digest)
         old = self.root / 'prior-flow'
         old.write_bytes(previous.read_bytes())
@@ -439,7 +456,9 @@ class FrontendIdentity(unittest.TestCase):
 
     def test_successor_fresh_worker_uses_retained_bytes_and_refuses_corrupt_clone(self):
         report = self.captured('worker-proof', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
-        self.assertEqual(report['implementation_descriptor']['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+        self.assertEqual(report['implementation_descriptor']['kind'],
+                         'PYTHON_PREPARED_MODULE_LAYOUT_V2' if getattr(self, 'callable_layout_binding', False)
+                         else 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
         project = self.root / 'worker-proof/project.rfpy'
         original = project.read_bytes()
         project.unlink()
@@ -498,7 +517,7 @@ class FrontendIdentity(unittest.TestCase):
                         for name in names}
 
         observations = []
-        for selected in (True, False):
+        for selected in getattr(self, 'semantic_control_selected', (True, False)):
             root = self.root / ('native-forgery' if selected else 'native-missing-capability')
             root.mkdir()
             source, module, entry = root / 'project.rfpy', root / 'identity_tasks.py', root / 'entry.py'
@@ -506,14 +525,15 @@ class FrontendIdentity(unittest.TestCase):
             entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
             previous = sys.modules.pop('identity_tasks', None)
             try:
-                prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True)
+                prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True,
+                        callable_layout_binding=getattr(self, 'callable_layout_binding', False))
             finally:
                 if previous is not None:
                     sys.modules['identity_tasks'] = previous
             module.unlink()
             workspace = root / 'workspace'
             if selected:
-                self.successful([self.adapter, 'init-semantic', PROFILE], json.dumps(dict(
+                self.successful([self.adapter, 'init-layout' if getattr(self, 'callable_layout_binding', False) else 'init-semantic', PROFILE], json.dumps(dict(
                     workspace=str(workspace), intent='command:r128:' + 'a' * 32)))
             else:
                 self.successful([self.flow, 'init', '--workspace', workspace, '--profile', PROFILE,
@@ -580,7 +600,9 @@ class FrontendIdentity(unittest.TestCase):
         root = self.root / 'history-capability'
         (root / 'project.rfpy').unlink()
         original = root / 'workspace'
-        self.assertEqual(report['implementation_descriptor']['kind'], 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
+        self.assertEqual(report['implementation_descriptor']['kind'],
+                         'PYTHON_PREPARED_MODULE_LAYOUT_V2' if getattr(self, 'callable_layout_binding', False)
+                         else 'PYTHON_PREPARED_MODULE_CLOSURE_V1')
         observations = []
         for name, version in (('absent', 'remove'), ('null', None), ('bool', True), ('unknown', 2)):
             clone = self.root / ('history-' + name)
@@ -590,9 +612,9 @@ class FrontendIdentity(unittest.TestCase):
             data = json.loads(raw)
             required = data['record_contracts']['required_contracts']
             if version == 'remove':
-                del required['prepared-module-identity']
+                del required[getattr(self, 'semantic_capability', 'prepared-module-identity')]
             else:
-                required['prepared-module-identity'] = version
+                required[getattr(self, 'semantic_capability', 'prepared-module-identity')] = version
             data['record_contracts_digest'] = 'sha256:' + hashlib.sha256(reference.canonical(data['record_contracts'])).hexdigest()
             header.write_bytes(prefix + b'\n' + reference.canonical(data))
             # Coherent fixture-only header/genesis alteration, never original

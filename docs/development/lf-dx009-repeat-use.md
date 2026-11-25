@@ -28,6 +28,24 @@ qualification. Capability-injected diagnostics remain internal evidence. A
 controlled diagnostic run under existing limits is not writer activation, public
 support, task completion or release qualification.
 
+### Owner-authorized diagnostic budget — 16 November 2026
+
+The owner explicitly approved a separate higher-work-budget diagnostic to determine
+whether complete writer semantics and cold replay succeed beyond the original cap.
+The selected experiment copies the reconstructed profile and changes only its work
+allowance from 200,000 to 1,000,000. Keep the same workflow, 10-second invocation,
+64 MiB memory setting and all other fields. Retain the distinct profile, source,
+commands and outcomes; do not overwrite or relabel the original failed evidence.
+
+This is permission for bounded diagnosis, not qualification of a replacement support
+profile or an increase to existing defaults. A passing result establishes only the
+observed semantic journey at that diagnostic scope. Original-profile cost and the
+applicable aggregate pre-growth obligation remain separate unresolved questions;
+unproved aggregate accounting is not itself evidence of a memory-limit violation.
+The result should inform whether optimization can be deferred while completing
+other capabilities. Further numerical changes or a replacement supported profile
+require their own explicit decision and evidence.
+
 ## Boundaries the repair must preserve
 
 - At `output_slots::verify_inline` and transitive producer readers, preserve

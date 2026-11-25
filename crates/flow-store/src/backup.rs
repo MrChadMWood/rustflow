@@ -332,6 +332,7 @@ fn backup_with_copy_budget(
             profile: p,
             cut,
             header,
+            restored: false,
             opened_at: started,
         };
         let payloads = inventory::collect(&snapshot, &mut budget)?;

@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+// Separate from the legacy check module so its source-bound identity is unchanged.
+#[path = "output_schema_check.rs"]
+pub mod output_schema_check;
+
 pub const KIND: &str = "NATIVE_PUBLICATION_POLICY_V2";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:observation:indexed-publication-dev:1",
+  "title": "Local indexed publication wire, consumed by explicit indexed capability6",
+  "description": "Development only. Native predicates additionally enforce UTF-8 byte limits, u64 overflow, pinned bundle bytes, canonical documents, full integrity, source containment, predecessor continuity and finite aggregate budgets. Schema URLs are passive data; native code never downloads schemas.",
+  "oneOf": [
+    { "$ref": "#/$defs/Registration" },
+    { "$ref": "#/$defs/Head" },
+    { "$ref": "#/$defs/Envelope" },
+    { "$ref": "#/$defs/Manifest" }
+  ],
+  "$defs": {
+    "Text": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$" },
+    "Count": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+    "Digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "Locator": { "allOf": [{ "$ref": "#/$defs/Text" }], "maxLength": 255, "not": { "enum": [".", ".."] }, "pattern": "^[^/\\\\]+$" },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "schema_version": { "const": 1 },
+        "profile": { "enum": ["INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"] },
+        "source_id": { "$ref": "#/$defs/Text" },
+        "locator_scope": { "const": "direct-local-files" },
+        "source_policy_id": { "const": "immutable-generation/1" },
+        "privacy_policy_id": { "const": "EXACT_NONSECRET_OBSERVATION_V1" },
+        "operational_profile_id": { "$ref": "#/$defs/Text" },
+        "producer_registration_id": { "$ref": "#/$defs/Text" }
+      },
+      "required": ["schema_version", "profile", "source_id", "locator_scope", "source_policy_id", "privacy_policy_id", "operational_profile_id", "producer_registration_id"],
+      "additionalProperties": false
+    },
+    "Registration": {
+      "type": "object",
+      "properties": {
+        "source": { "$ref": "#/$defs/Source" },
+        "wire": { "const": "rf-local-indexed-observation-dev/1" },
+        "producer_id": { "$ref": "#/$defs/Text" },
+        "generation_id": { "$ref": "#/$defs/Text" },
+        "head_locator": { "$ref": "#/$defs/Locator" },
+        "producer_order_contract": { "const": "rf-generation-u64-order/1" },
+        "event_key_contract": { "enum": [null, "rf-generation-event-key/1"] },
+        "event_schema_bundle_digest": { "$ref": "#/$defs/Digest" },
+        "facet_schema_bundle_digest": { "$ref": "#/$defs/Digest" },
+        "required_facets": { "type": "array", "maxItems": 1, "items": { "const": "rfStringFields" } },
+        "head_policy": { "const": "exclusive-owner-replace/1" },
+        "framing": { "const": "u32be-envelope-event/1" }
+      },
+      "required": ["source", "wire", "producer_id", "generation_id", "head_locator", "producer_order_contract", "event_key_contract", "event_schema_bundle_digest", "facet_schema_bundle_digest", "required_facets", "head_policy", "framing"],
+      "additionalProperties": false
+    },
+    "Head": {
+      "type": "object",
+      "properties": {
+        "registration_id": { "$ref": "#/$defs/Text" },
+        "producer_id": { "$ref": "#/$defs/Text" },
+        "generation_id": { "$ref": "#/$defs/Text" },
+        "publication_sequence": { "$ref": "#/$defs/Count" },
+        "manifest_digest": { "$ref": "#/$defs/Digest" }
+      },
+      "required": ["registration_id", "producer_id", "generation_id", "publication_sequence", "manifest_digest"],
+      "additionalProperties": false
+    },
+    "Envelope": {
+      "type": "object",
+      "properties": {
+        "event_id": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Text" }] },
+        "producer_order": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Count" }] },
+        "event_byte_count": { "$ref": "#/$defs/Count" }
+      },
+      "required": ["event_id", "producer_order", "event_byte_count"],
+      "additionalProperties": false
+    },
+    "Segment": {
+      "type": "object",
+      "properties": {
+        "locator": { "$ref": "#/$defs/Locator" },
+        "immutable_version": { "$ref": "#/$defs/Text" },
+        "byte_count": { "$ref": "#/$defs/Count" },
+        "frame_count": { "$ref": "#/$defs/Count" },
+        "source_digest": { "$ref": "#/$defs/Digest" }
+      },
+      "required": ["locator", "immutable_version", "byte_count", "frame_count", "source_digest"],
+      "additionalProperties": false
+    },
+    "Manifest": {
+      "type": "object",
+      "properties": {
+        "profile": { "enum": ["INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"] },
+        "source_id": { "$ref": "#/$defs/Text" },
+        "producer_id": { "$ref": "#/$defs/Text" },
+        "generation_id": { "$ref": "#/$defs/Text" },
+        "publication_sequence": { "$ref": "#/$defs/Count" },
+        "previous_manifest_digest": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Digest" }] },
+        "segments": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Segment" } },
+        "seal": { "type": "boolean" }
+      },
+      "required": ["profile", "source_id", "producer_id", "generation_id", "publication_sequence", "previous_manifest_digest", "segments", "seal"],
+      "additionalProperties": false,
+      "allOf": [
+        { "if": { "properties": { "publication_sequence": { "const": "0" } } }, "then": { "properties": { "previous_manifest_digest": { "type": "null" } } }, "else": { "properties": { "previous_manifest_digest": { "$ref": "#/$defs/Digest" } } } },
+        { "if": { "properties": { "profile": { "const": "SEALED_ATTEMPT/1" } } }, "then": { "properties": { "publication_sequence": { "const": "0" }, "previous_manifest_digest": { "type": "null" }, "seal": { "const": true } } } }
+      ]
+    }
+  }
+}

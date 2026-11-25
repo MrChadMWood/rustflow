@@ -126,6 +126,26 @@ not a perpetual freshness claim. Identical acceptance-intent replay verifies its
 historical journal/outcome, returns the original receipt and does not rewind a
 later head. Preserve matched readers for refused predecessor workspace formats.
 
+### Return to a retained version
+
+Republish the retained materialization with a **new** acceptance event; do not
+replay an old accept command to move the head. Identify the exact earlier
+materialization from a historical publication read, and use the current
+`head_acceptance` as `expected_parent` in a new `prepare-publication` request.
+The native reader and writer must still be able to authenticate the retained
+materialization and Result, and the current policy must allow them. Preparation
+runs the required checks again; the earlier passing receipt does not satisfy
+today's candidate.
+
+If current policy rejects the earlier version, leave the current data in place.
+If the operator explicitly approves a different policy, activate that policy
+against the current head, then prepare against the new policy event. Activation
+does not replace the data. Only accepting a freshly passing candidate with a
+fresh intent makes the earlier binding visible again. Even when the resulting
+root matches the historical root exactly, the new acceptance event is different.
+This path reuses retained native data without rerunning the producer; it does not
+roll back external effects or restore unavailable bytes.
+
 ## Finite history and qualification envelope
 
 ### Exact accepted-coordinate lookup

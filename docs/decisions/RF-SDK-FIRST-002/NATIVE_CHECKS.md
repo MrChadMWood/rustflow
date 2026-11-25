@@ -40,9 +40,28 @@ that intent are collisions. Inspection never loads author code or uses providers
 
 The pure exact-PASS eligibility function compares every named subject, contract,
 context and implementation before requiring PASS. FAIL, ERROR and NOT_RUN are
-never sufficient. This is a prerequisite to native acceptance, not an acceptance
-implementation or an enabled reuse rule. There are no freshness/time-validity
+never sufficient. Explicit native acceptance uses this prerequisite; it does
+not enable reuse. There are no freshness/time-validity
 predicates in this first local contract: a recent evaluation does not establish
-source freshness. Native extension/schema/SQL/cross-resource checks, contextual
+source freshness. Broader schema, SQL and cross-resource checks, contextual
 compatibility, source clock/completeness semantics and full LF-DX011 qualification
 remain required; root todo is the sole live status ledger.
+
+## Opt-in exact output schema checking
+
+The task output declaration path does not implement this journey: static reports
+label declared schemas `NOT_RUN` and native inline output admission requires a
+null `schema_id`. The check instead evaluates a registered exact materialization
+independently, using the existing validated tagged Value and Result machinery.
+Ordinary Python validation remains useful inside tasks, but cannot independently
+attest to an existing version or satisfy the publication policy by task success.
+
+`NATIVE_CHECK_CONTRACT_V3` is a separate grammar, not a reinterpretation of V1
+or V2. Standalone record and evidence envelope versions remain 1. Fresh init
+with `--candidate-profile --output-schema-checks` adds the required contract
+`output-schema-checks: 1`; ordinary init and old genesis are unchanged. Older
+readers refuse the opt-in manifest, without migration. A standalone declaration
+can be sealed without a workspace, but registration needs the opt-in. No
+existing manifest or check record is rewritten. Default stores retain the legacy
+evaluator fingerprint; opted-in stores bind the combined evaluator set for all
+checks so one publication validation can include both grammars.

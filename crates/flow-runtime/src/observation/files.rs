@@ -421,11 +421,26 @@ impl ReadScope {
         name: &str,
         b: &mut flow_model::observation::Budget,
     ) -> Result<CapturedFile, Error> {
+        self.read_with_limit_error(name, b, "RESOURCE_LIMIT")
+    }
+    pub(super) fn read_indexed(
+        &self,
+        name: &str,
+        b: &mut flow_model::observation::Budget,
+    ) -> Result<CapturedFile, Error> {
+        self.read_with_limit_error(name, b, "OBSERVATION_OBJECT_LIMIT")
+    }
+    fn read_with_limit_error(
+        &self,
+        name: &str,
+        b: &mut flow_model::observation::Budget,
+        limit_error: &'static str,
+    ) -> Result<CapturedFile, Error> {
         b.descriptors(1)?;
         let mut file = self.direct(name, b)?;
         let before = version(&file)?;
         if before.size > b.object_bytes as u64 {
-            return Err(Error("RESOURCE_LIMIT"));
+            return Err(Error(limit_error));
         }
         let count = before.size as usize;
         b.bytes(count, 4)?;

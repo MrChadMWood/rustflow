@@ -79,6 +79,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
         "repeat-construction-commit",
         "semantic-identity-controls",
         "semantic-identity-missing-capability",
+        "semantic-identity-encoding-cookie",
     ]
     .contains(&args[1].as_str())
     {
@@ -224,11 +225,20 @@ fn run(args: &[String]) -> Result<Value, Error> {
         // owner remains live. Every rejection must leave this preimage intact.
         pause("SEMANTIC_CONTROLS_READY", &Value::Null, 0)?;
         let original = observed.proposal();
-        if original["implementation_descriptor"]["kind"] != flow_model::prepared_identity::KIND {
+        let encoding_forgery = args[1] == "semantic-identity-encoding-cookie";
+        if encoding_forgery {
+            if original["implementation_descriptor"]["kind"] != "PYTHON_PREPARED_AST_V1" {
+                return Err(Error("CONTROL_REQUIRES_EXACT_FALLBACK"));
+            }
+        } else if !flow_model::prepared_identity::is_semantic(
+            &original["implementation_descriptor"],
+        ) {
             return Err(Error("CONTROL_REQUIRES_SEMANTIC_DESCRIPTOR"));
         }
         let mut errors = serde_json::Map::new();
-        let cases: &[&str] = if args[1] == "semantic-identity-missing-capability" {
+        let cases: &[&str] = if encoding_forgery {
+            &["encoding-cookie"]
+        } else if args[1] == "semantic-identity-missing-capability" {
             &["missing-capability"]
         } else {
             &[
@@ -248,13 +258,20 @@ fn run(args: &[String]) -> Result<Value, Error> {
             let mut invalid = original.clone();
             let descriptor = &mut invalid["implementation_descriptor"];
             match *case {
+                "encoding-cookie" => {
+                    let path = std::env::var("RF_ENCODING_FORGED_DESCRIPTOR")
+                        .map_err(|_| Error("ARGUMENTS"))?;
+                    *descriptor = json::parse(&read(&path, profile.limits.bytes)?, profile.limits)?;
+                    descriptor["interpreter_identity"] =
+                        original["implementation_descriptor"]["interpreter_identity"].clone();
+                }
                 "mode" => descriptor["kind"] = "PYTHON_PREPARED_MODULE_CLOSURE_V9".into(),
                 "missing-version" => {
                     descriptor.as_object_mut().unwrap().remove("version");
                 }
                 "null-version" => descriptor["version"] = Value::Null,
                 "bool-version" => descriptor["version"] = true.into(),
-                "unknown-version" => descriptor["version"] = 2.into(),
+                "unknown-version" => descriptor["version"] = 99.into(),
                 "member" => descriptor["callables"][0]["module"] = "other".into(),
                 "manifest" => {
                     descriptor["closure_digest"] = format!("sha256:{}", "0".repeat(64)).into()

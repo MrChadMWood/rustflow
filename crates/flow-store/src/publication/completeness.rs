@@ -80,11 +80,37 @@ impl Snapshot<'_> {
     /// Rederive exact accepted partition coverage from durable native authority.
     /// A returned fingerprint identifies immutable inputs, not a permission token.
     pub fn partition_completeness(&self, input: &Value) -> Result<Value, Error> {
+        self.partition_coverage(input, false)
+    }
+
+    /// Assess the source testimony of one exact member of a selected acceptance.
+    pub fn partition_freshness(&self, input: &Value) -> Result<Value, Error> {
+        self.partition_coverage(input, true)
+    }
+
+    fn partition_coverage(&self, input: &Value, freshness: bool) -> Result<Value, Error> {
         let operation = self.read_operation()?;
         let result = (|| {
             self.asset_reader_live()?;
             read_operation::copy_value(&self.connection, self.profile, input, 0)?;
-            let request = CoverageRequest::parse(input, self.profile.limits)?;
+            let (coverage, evaluation) = if freshness {
+                exact_fields(
+                    input
+                        .as_object()
+                        .ok_or(Error("INVALID_FRESHNESS_REQUEST"))?,
+                    &["coverage", "member_index", "evaluated_at"],
+                )?;
+                let index = input["member_index"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(Error("INVALID_FRESHNESS_REQUEST"))?;
+                let time = freshness::instant(&input["evaluated_at"])
+                    .ok_or(Error("INVALID_FRESHNESS_REQUEST"))?;
+                (&input["coverage"], Some((index, time)))
+            } else {
+                (input, None)
+            };
+            let request = CoverageRequest::parse(coverage, self.profile.limits)?;
             let mut header = self.summary_fields()?;
             let owner = OwnerStamp {
                 incarnation: header["incarnation"]
@@ -169,6 +195,23 @@ impl Snapshot<'_> {
                 bindings.values(),
                 &mut |n| read_operation::step(&self.connection, n),
             )?;
+            let evaluated = if let Some((index, time)) = evaluation {
+                if index >= space.len() {
+                    return Err(Error("PARTITION_MEMBER_NOT_FOUND"));
+                }
+                let member = assessment
+                    .covered
+                    .binary_search_by_key(&index, |(index, _)| *index)
+                    .ok()
+                    .map(|i| assessment.covered[i].1);
+                let testimony = self.assess_freshness(&owner, evidence_cut, member, time)?;
+                Some(object!({"kind":"NATIVE_PARTITION_EVENT_TIME_FRESHNESS_V1",
+                    "evaluated_at":time,"member_index":index,
+                    "member_coverage":if member.is_some() {"ACCEPTED"} else {"MISSING"},
+                    "freshness":testimony,"availability":"NOT_ASSESSED","refresh":"NOT_SELECTED"}))
+            } else {
+                None
+            };
             let complete = assessment.missing.is_empty();
             let root_id = current.root.id(self.profile.limits)?;
             // The request DTO is no longer needed by the matcher. Move its
@@ -282,6 +325,10 @@ impl Snapshot<'_> {
             data["freshness"] = "NOT_EVALUATED".into();
             data["native_checks"] = "NOT_RUN".into();
             data["publication"] = "NOT_PUBLISHED".into();
+            if let Some(mut evaluated) = evaluated {
+                evaluated["coverage"] = data;
+                data = evaluated;
+            }
             self.asset_reader_live()?;
             read_operation::response(self.profile, &data)?;
             Ok(data)

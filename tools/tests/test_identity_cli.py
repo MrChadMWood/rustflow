@@ -204,7 +204,8 @@ class NativeIdentity(unittest.TestCase):
                              'docs/decisions/RF-SDK-FIRST-002/PREDECESSOR_INPUTS.md',
                              'docs/formats/declared-expansion-generations-model-v2.md',
                              'docs/formats/expansion-cohort-contract-model-v3.md',
-                             'docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md'])
+                              'docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md',
+                              'docs/formats/monthly-calendar-windows.md'])
                     self.assertTrue(all((ROOT/path).is_file() for path in binding['successor_adaptations']))
                 self.assertEqual(hashlib.sha256(source).hexdigest(), binding['source_sha256'])
                 for path, digest in binding.get('adaptation_inputs', {}).items():

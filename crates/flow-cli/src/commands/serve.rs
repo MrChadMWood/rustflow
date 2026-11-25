@@ -2,7 +2,7 @@
 use super::Success;
 use flow_inspect::server::{Config, Reply, Server, random_capability};
 use flow_model::{Error, command, identity, profile::OperationalProfile, value::exact_fields};
-use flow_store::Snapshot;
+use flow_store::{PublicationPage, Snapshot};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use serde_json::{Value, json};
 use std::{
@@ -303,6 +303,8 @@ impl Reader<'_> {
         match kind {
             "summary" => exact_fields(map, &["query"]),
             "page" => exact_fields(map, &["query", "workflow", "section", "limit", "cursor"]),
+            "publication-page" => exact_fields(map, &["query", "limit", "after", "head"]),
+            "materialization-dependencies" => exact_fields(map, &["query", "id"]),
             "workflow" | "task" | "source" | "logs" | "provenance" | "retention" | "capture" => {
                 exact_fields(map, &["query", "id"])
             }
@@ -310,6 +312,9 @@ impl Reader<'_> {
         }?;
         if kind == "page" {
             return self.page(value);
+        }
+        if kind == "publication-page" {
+            return self.publication_page(&value);
         }
         let id = if kind == "summary" {
             ""
@@ -323,6 +328,17 @@ impl Reader<'_> {
         }
         if kind == "capture" && !digest_id(id) {
             return Err(Error("INVALID_QUERY"));
+        }
+        if kind == "materialization-dependencies" {
+            flow_model::asset::content_ref(id, "materialization")
+                .map_err(|_| Error("INVALID_QUERY"))?;
+            let snapshot = Snapshot::open(self.workspace, self.profile)?;
+            let data = snapshot.materialization_dependencies(id)?;
+            let inputs = data["inputs"].as_object().ok_or(Error("CORRUPT_STORE"))?;
+            if inputs.len() > self.profile.limit("ui_rows")? {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            return Ok(Reply::Json(data));
         }
         let snapshot = Snapshot::open(self.workspace, self.profile)?;
         let data = match kind {
@@ -339,11 +355,36 @@ impl Reader<'_> {
         };
         Ok(Reply::Json(json!({"data":data})))
     }
+    fn publication_page(&self, query: &Value) -> Result<Reply, Error> {
+        let selector = |field: &str| match &query[field] {
+            Value::Null => Ok(None),
+            Value::String(id) => Ok(Some(id.as_str())),
+            _ => Err(Error("PUBLICATION_SELECTOR")),
+        };
+        let limit = query["limit"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(Error("PUBLICATION_SELECTOR"))?;
+        let page = PublicationPage::new(limit, selector("after")?, selector("head")?)?;
+        if limit > self.profile.limit("ui_rows")? {
+            return Err(Error("PUBLICATION_SELECTOR"));
+        }
+        let snapshot = Snapshot::open(self.workspace, self.profile)?;
+        Ok(Reply::Json(snapshot.publication_page(&page)?))
+    }
     fn page(&mut self, mut query: Value) -> Result<Reply, Error> {
         let workflow = text(&query, "workflow")?.to_owned();
         let section = text(&query, "section")?.to_owned();
         if !identity::is_event_id("command", &workflow)
-            || !["tasks", "records", "payloads", "plan", "history"].contains(&section.as_str())
+            || ![
+                "task-dispositions",
+                "tasks",
+                "records",
+                "payloads",
+                "plan",
+                "history",
+            ]
+            .contains(&section.as_str())
         {
             return Err(Error("INVALID_QUERY"));
         }
@@ -383,22 +424,29 @@ impl Reader<'_> {
         let view = archive.view();
         // Native inventory is already bounded by aggregate query_bytes/rows and
         // native proof work. This is presentation paging, not a scalable SQL page.
-        let rows: Vec<Value> = match section.as_str() {
-            "tasks" | "records" => view[&section]
-                .as_object()
-                .ok_or(Error("CORRUPT_STORE"))?
-                .iter()
-                .map(|(id, data)| json!({"id":id,"detail":data}))
-                .collect(),
-            "payloads" => view["payloads"]
-                .as_array()
-                .ok_or(Error("CORRUPT_STORE"))?
-                .clone(),
-            "plan" => vec![json!({"id":"initial","detail":view["initial"]})],
-            "history" => vec![json!({"id":"terminal","detail":view["terminal"]})],
+        let (total, rows) = match section.as_str() {
+            "task-dispositions" => task_dispositions(view, offset, limit)?,
+            "tasks" | "records" => {
+                let entries = view[&section].as_object().ok_or(Error("CORRUPT_STORE"))?;
+                let rows = entries
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|(id, data)| json!({"id":id,"detail":data}))
+                    .collect();
+                (entries.len(), rows)
+            }
+            "payloads" => {
+                let entries = view["payloads"].as_array().ok_or(Error("CORRUPT_STORE"))?;
+                (
+                    entries.len(),
+                    entries.iter().skip(offset).take(limit).cloned().collect(),
+                )
+            }
+            "plan" => (1, vec![json!({"id":"initial","detail":view["initial"]})]),
+            "history" => (1, vec![json!({"id":"terminal","detail":view["terminal"]})]),
             _ => return Err(Error("INVALID_QUERY")),
         };
-        let total = rows.len();
         if offset > total {
             return Err(Error("STALE_CURSOR"));
         }
@@ -408,7 +456,7 @@ impl Reader<'_> {
         } else {
             None
         };
-        let data = json!({"context":context,"section":section,"rows":rows.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),
+        let data = json!({"context":context,"section":section,"rows":rows,
             "total":total,"next_cursor":next,"scope":"ordinary-workflow/1","paging":"bounded-native-inventory"});
         identity::canonical_size(
             &data,
@@ -428,10 +476,103 @@ impl Reader<'_> {
     }
 }
 
+/// Project only the selected page from the already proved ordinary archive.
+/// Plan units link by native task path; completion receipts also bind the command.
+/// Absence alone is not a runtime state. A block needs explicit terminal evidence.
+fn task_dispositions(
+    view: &Value,
+    offset: usize,
+    limit: usize,
+) -> Result<(usize, Vec<Value>), Error> {
+    let commands = view["initial"]["task_commands"]
+        .as_object()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let plan = &view["initial"]["records"]["plan"];
+    let mut selected = std::collections::BTreeMap::new();
+    for (path, command) in commands.iter().skip(offset).take(limit) {
+        let completion = &view["tasks"][path];
+        if !completion.is_null() && &completion["command_id"] != command {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        selected.insert(path.as_str(), (command, Vec::new(), false));
+    }
+    for unit in plan["payload"]["units"]
+        .as_array()
+        .ok_or(Error("CORRUPT_STORE"))?
+    {
+        let path = unit["unit"]["task_path"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?;
+        if let Some((_, units, _)) = selected.get_mut(path) {
+            units.push(unit);
+        }
+    }
+    let terminal = &view["terminal"];
+    if !terminal.is_null() {
+        for blocked in terminal["blocked_tasks"]
+            .as_array()
+            .ok_or(Error("CORRUPT_STORE"))?
+        {
+            let path = blocked.as_str().ok_or(Error("CORRUPT_STORE"))?;
+            if let Some((_, _, blocked)) = selected.get_mut(path) {
+                *blocked = true;
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(selected.len());
+    for (path, (command, units, blocked)) in selected {
+        let completion = &view["tasks"][path];
+        let observed = match (blocked, completion.is_null()) {
+            (true, true) => {
+                json!({"kind":"TERMINAL_BLOCKED","terminal_sequence":terminal["committed_sequence"]})
+            }
+            (false, true) => json!({"kind":"NO_DISPOSITION_AT_CUT"}),
+            (false, false) => json!({"kind":"TASK_COMPLETION","receipt":completion}),
+            (true, false) => return Err(Error("CORRUPT_STORE")),
+        };
+        rows.push(json!({"id":path,"detail":{
+            "workflow_id":view["workflow_id"],"task_command_id":command,
+            "plan_id":plan["record_id"],"planned_units":units,"observed":observed
+        }}));
+    }
+    Ok((commands.len(), rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn absent_completion_does_not_supply_a_disposition() {
+        let mut archive = json!({
+            "initial":{"task_commands":{"blocked":"command-a","unresolved":"command-b"},
+                "records":{"plan":{"record_id":"plan-id","payload":{"units":[
+                    {"unit":{"task_path":"blocked"},"eligibility":"READY"},
+                    {"unit":{"task_path":"unresolved"},"eligibility":"PENDING"}
+                ]}}}},
+            "tasks":{}, "terminal":{"blocked_tasks":["blocked"],"committed_sequence":"33"}
+        });
+        let (total, page) = task_dispositions(&archive, 1, 1).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], "unresolved");
+        assert_eq!(
+            page[0]["detail"]["planned_units"][0]["eligibility"],
+            "PENDING"
+        );
+        assert_eq!(
+            page[0]["detail"]["observed"],
+            json!({"kind":"NO_DISPOSITION_AT_CUT"})
+        );
+        let (_, page) = task_dispositions(&archive, 0, 1).unwrap();
+        assert_eq!(page[0]["detail"]["observed"]["kind"], "TERMINAL_BLOCKED");
+        archive["tasks"]["blocked"] = json!({"command_id":"command-b"});
+        assert_eq!(
+            task_dispositions(&archive, 0, 1),
+            Err(Error("CORRUPT_STORE"))
+        );
+    }
 
     #[test]
     fn replaced_capability_inode_is_not_unlinked_on_cleanup_or_drop() {

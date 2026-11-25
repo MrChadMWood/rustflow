@@ -148,6 +148,8 @@ mod independent_native2_controls;
 #[cfg(test)]
 #[path = "author_native_interval_controls.rs"]
 mod author_native_interval_controls;
+#[path = "freshness.rs"]
+pub(crate) mod freshness;
 #[cfg(test)]
 #[path = "receipt_digest_admission_tests.rs"]
 mod receipt_digest_admission_tests;
@@ -235,6 +237,8 @@ pub struct OwnerStamp {
     pub incarnation: String,
     pub generation: i64,
 }
+
+pub use observation_receipts::indexed::IndexedContext;
 
 #[derive(Clone, Copy)]
 enum ContextReply {
@@ -910,6 +914,48 @@ fn insert_record(
     } else {
         write_canonical(body, profile)?
     };
+    insert_record_bytes(connection, id, domain, &bytes, sequence, prior_length)
+}
+
+/// Encoding/limit evidence only. Native semantic validation, fencing and the
+/// aggregate mutation admission remain with the existing authoritative writer.
+fn insert_record_prepared(
+    connection: &Connection,
+    id: &str,
+    domain: &str,
+    body: &identity::CanonicalValue,
+    sequence: i64,
+    profile: &OperationalProfile,
+) -> Result<bool, Error> {
+    let prior_length: Option<i64> = connection
+        .query_row(
+            "SELECT length(canonical_body) FROM records WHERE record_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    if prior_length.is_none() && body.as_bytes().len() > write_limits(profile)?.bytes {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    insert_record_bytes(
+        connection,
+        id,
+        domain,
+        body.as_bytes(),
+        sequence,
+        prior_length,
+    )
+}
+
+fn insert_record_bytes(
+    connection: &Connection,
+    id: &str,
+    domain: &str,
+    bytes: &[u8],
+    sequence: i64,
+    prior_length: Option<i64>,
+) -> Result<bool, Error> {
     if prior_length.is_some_and(|length| length < 0 || length as u64 != bytes.len() as u64) {
         return Err(Error("IDENTITY_COLLISION"));
     }
@@ -1109,19 +1155,28 @@ fn check_header(
     // retained across connections, roots, incarnations or owner acquisitions.
     let operation =
         read_operation::Operation::begin(connection, profile, std::time::Instant::now())?;
-    let result = check_header_inner(connection, header).and_then(|()| {
+    let result = check_header_inner(connection, header, profile).and_then(|()| {
         saved_plans::require_default_absence(connection, profile, &header["record_contracts"])?;
         observation_receipts::require_default_absence(connection, &header["record_contracts"])
     });
     operation.finish(connection, result)
 }
 
-fn check_header_inner(connection: &Connection, header: &Value) -> Result<(), Error> {
+fn check_header_inner(
+    connection: &Connection,
+    header: &Value,
+    profile: &OperationalProfile,
+) -> Result<(), Error> {
     let actual = state(connection)?;
     for name in ["workspace_id", "incarnation", "profile_id"] {
         if actual[name] != header[name] {
             return Err(Error("CORRUPT_STORE"));
         }
+    }
+    if header["record_contracts"]["required_contracts"][crate::storage_format::EVENT_TIME_FRESHNESS]
+        == 1
+    {
+        return freshness::verify_initialization(connection, profile, header);
     }
     let length:i64=connection.query_row("SELECT length(canonical_body) FROM facts WHERE sequence=1 AND kind='WORKSPACE_INITIALIZED'",[],|row|row.get(0)).map_err(db_error)?;
     if !(1..=4096).contains(&length) {
@@ -1226,6 +1281,45 @@ impl<'a> Initializer<'a> {
         Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
 
+    /// Fresh-only layout successor. The V1 initializer and default are unchanged.
+    pub fn prepare_module_layout_v2(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+    ) -> Result<Self, Error> {
+        let mut contracts = crate::storage_format::manifest()?;
+        contracts["required_contracts"][crate::storage_format::PREPARED_MODULE_IDENTITY] =
+            object!(1);
+        contracts["required_contracts"][flow_model::prepared_identity::LAYOUT_CAPABILITY] =
+            object!(1);
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
+    }
+
+    /// Explicit fresh candidate store; no changes to default check semantics.
+    pub fn prepare_output_schema_checks(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+    ) -> Result<Self, Error> {
+        let mut contracts = crate::storage_format::manifest()?;
+        contracts["required_contracts"][crate::storage_format::OUTPUT_SCHEMA_CHECKS] = object!(1);
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
+    }
+
+    /// Seal one separately authorized operator grant before any invocation.
+    pub fn prepare_event_time_freshness(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+        grant: Value,
+    ) -> Result<Self, Error> {
+        let mut contracts = crate::storage_format::manifest()?;
+        contracts["required_contracts"][crate::storage_format::EVENT_TIME_FRESHNESS] = object!(1);
+        contracts["event_time_freshness_grant"] = grant;
+        crate::storage_format::validate_manifest(&contracts)?;
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
+    }
+
     /// Explicit new-workspace saved-plan contract; no existing header upgrade.
     pub fn prepare_with_saved_plans(
         path: &Path,
@@ -1255,6 +1349,21 @@ impl<'a> Initializer<'a> {
         profile: &'a OperationalProfile,
     ) -> Result<Self, Error> {
         Self::prepare_native_contracts(path, intent, profile, false, false, true)
+    }
+
+    /// Independent opt-in native capabilities share one fresh genesis/writer.
+    pub fn prepare_indexed_observation_development(
+        path: &Path,
+        intent: &str,
+        profile: &'a OperationalProfile,
+    ) -> Result<Self, Error> {
+        let mut contracts = crate::storage_format::manifest()?;
+        contracts["required_contracts"][flow_model::observation::CAPABILITY] =
+            object!(flow_model::observation::CAPABILITY_VERSION);
+        contracts["required_contracts"][flow_model::observation::indexed::CAPABILITY] =
+            object!(flow_model::observation::indexed::CAPABILITY_VERSION);
+        contracts["required_contracts"][crate::storage_format::RETENTION_DELETION] = object!(1);
+        Self::prepare_contracts(path, intent, profile, Some(contracts))
     }
 
     /// Independent opt-in native capabilities share one fresh genesis/writer.
@@ -1819,6 +1928,7 @@ impl<'a> Store<'a> {
             }
             "environment" => {
                 flow_model::environment::validate(record, self.profile.limits)?;
+                constructions::require_layout_environment(&self.connection, self.profile, record)?;
                 if record["payload"]["platform_profile_id"] != self.profile.profile_id {
                     return Err(Error("PROFILE_CONFLICT"));
                 }
@@ -1911,7 +2021,7 @@ impl<'a> Store<'a> {
                 ("register_asset_record", "ASSET_RECORD_REGISTERED")
             }
             "contract" => {
-                flow_model::check::validate_record(record, self.profile.limits)?;
+                checks::validate_contract(&self.connection, self.profile, record)?;
                 (
                     "register_native_check_contract",
                     "NATIVE_CHECK_CONTRACT_REGISTERED",
@@ -2104,6 +2214,7 @@ pub struct Snapshot<'a> {
     profile: &'a OperationalProfile,
     cut: i64,
     header: Value,
+    restored: bool,
     opened_at: std::time::Instant,
 }
 impl<'a> Snapshot<'a> {
@@ -2166,6 +2277,7 @@ impl<'a> Snapshot<'a> {
             profile,
             cut,
             header,
+            restored: false,
             opened_at,
         })
     }

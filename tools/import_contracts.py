@@ -92,7 +92,7 @@ def workflow_seal_payloads():
     return v1, v2
 
 
-def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False, blueprint_provenance=False, monthly_windows=False):
+def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False, blueprint_provenance=False, monthly_windows=False, native_check_v3=False):
     if type(asset_records_version) is not int or asset_records_version not in (1, 2):
         raise ValueError('Unknown asset records adaptation version')
     if workflow_expansion_generations and not workflow_expansions:
@@ -247,7 +247,8 @@ def adapted_records(raw, task_only_units=True, provider_operations=True, assets=
                           (native_checks and native_check_v2, 'schemas/native-check-contract-v2.schema.json'),
                           (publications, 'schemas/publication-records.schema.json'),
                           (publications and publication_policy, 'schemas/publication-policy-v2.schema.json'),
-                          (publications and publication_journal, 'schemas/publication-journal.schema.json')]:
+                          (publications and publication_journal, 'schemas/publication-journal.schema.json'),
+                          (native_checks and native_check_v3, 'schemas/native-check-contract-v3.schema.json')]:
         if not enabled:
             continue
         asset_schema = json.loads((ROOT / path).read_bytes(), object_pairs_hook=unique_pairs)
@@ -309,7 +310,8 @@ def approved_record_target(raw,current):
                    adapted(asset_authoring=False, partition_relations=relations),
                     adapted(partition_relations=relations),
                     adapted(partition_relations=relations, asset_graph=False))
-    approved = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True),
+    approved = (active_record_schema(raw),
+                active_record_schema(raw, native_check_v3=False),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True),
@@ -332,6 +334,14 @@ def approved_record_target(raw,current):
         return any(parsed == json.loads(version) for version in approved)
     except (ValueError,UnicodeError):
         return False
+
+
+def active_record_schema(raw, *, native_check_v3=True):
+    return adapted_records(raw, partition_predecessors=True, asset_records_version=2,
+                           workflow_expansions=True, all_done_min_one_success=True,
+                           one_failed=True, one_done=True, workflow_expansion_generations=True,
+                           cohort_contracts=True, blueprint_provenance=True, monthly_windows=True,
+                           native_check_v3=native_check_v3)
 
 
 def main():
@@ -379,7 +389,7 @@ def main():
         source = ROOT / 'docs/baseline' / original
         target = ROOT / destination
         raw = source.read_bytes()
-        output = (adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True) if destination == 'schemas/records.schema.json'
+        output = (active_record_schema(raw) if destination == 'schemas/records.schema.json'
                   else adapted_messages(raw) if destination == 'schemas/message-payload-contracts.json'
                   else adapted_domains(raw, workflow_expansions=True) if destination == 'schemas/record-domains.json' else raw)
         if prior is not None or not target.exists():
@@ -420,6 +430,7 @@ def main():
             provenance[destination]['cohort_contracts_adaptation_version'] = 1
             provenance[destination]['blueprint_provenance_adaptation_version'] = 1
             provenance[destination]['monthly_windows_adaptation_version'] = 1
+            provenance[destination]['output_schema_check_adaptation_version'] = 1
             provenance[destination].update(source_sha256=hashlib.sha256(raw).hexdigest(),
                 adaptation='docs/decisions/genesis-candidate-null-context.md')
             provenance[destination]['successor_adaptations']=['docs/decisions/RF-DATAOPS-001/output-set-schema-adaptation.md','docs/decisions/RF-DATAOPS-001/PROVIDER_OPERATION_CORRECTION.md']
@@ -460,6 +471,8 @@ def main():
                 'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md': hashlib.sha256((ROOT / 'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md').read_bytes()).hexdigest(),
                 'schemas/native-checks.schema.json': hashlib.sha256((ROOT / 'schemas/native-checks.schema.json').read_bytes()).hexdigest(),
                 'schemas/native-check-contract-v2.schema.json': hashlib.sha256((ROOT / 'schemas/native-check-contract-v2.schema.json').read_bytes()).hexdigest(),
+                'schemas/native-check-contract-v3.schema.json': hashlib.sha256((ROOT / 'schemas/native-check-contract-v3.schema.json').read_bytes()).hexdigest(),
+                'docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md': hashlib.sha256((ROOT / 'docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md').read_bytes()).hexdigest(),
                 'schemas/publication-records.schema.json': hashlib.sha256((ROOT / 'schemas/publication-records.schema.json').read_bytes()).hexdigest(),
                 'schemas/publication-policy-v2.schema.json': hashlib.sha256((ROOT / 'schemas/publication-policy-v2.schema.json').read_bytes()).hexdigest(),
                 'schemas/publication-journal.schema.json': hashlib.sha256((ROOT / 'schemas/publication-journal.schema.json').read_bytes()).hexdigest(),

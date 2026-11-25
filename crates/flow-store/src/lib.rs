@@ -21,7 +21,7 @@ pub use workspace::{
     CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
     ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
     ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent, Initializer, InstalledBlob,
-    InvocationDeadline, KeyedExpansionRequest, LaunchIntent, OwnerStamp, PreparedKeyedDiscovery,
+    IndexedContext, InvocationDeadline, KeyedExpansionRequest, LaunchIntent, OwnerStamp, PreparedKeyedDiscovery,
     PreparedKeyedExpansion, PreparedKeyedExpansions, PreparedSourceCapture,
     PreparedStageQuarantine, PreparedWorkflowKeyedExpansion, PreparedWorkflowKeyedExpansions,
     PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage, Snapshot,

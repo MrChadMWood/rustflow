@@ -28,10 +28,30 @@
       "properties": {
         "query": {"const": "page"},
         "workflow": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
-        "section": {"enum": ["tasks", "records", "payloads", "plan", "history"]},
+        "section": {"enum": ["task-dispositions", "tasks", "records", "payloads", "plan", "history"]},
         "limit": {"type": "integer", "minimum": 1},
         "cursor": {"type": ["string", "null"]}
       }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["query", "id"],
+      "properties": {
+        "query": {"const": "materialization-dependencies"},
+        "id": {"type": "string", "pattern": "^materialization:sha256:[0-9a-f]{64}$"}
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["query", "limit", "after", "head"],
+      "properties": {
+        "query": {"const": "publication-page"},
+        "limit": {"type": "integer", "minimum": 1},
+        "after": {"type": ["string", "null"], "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"},
+        "head": {"type": ["string", "null"], "pattern": "^acceptance:r128:[0-9a-f]{32}$"}
+      },
+      "if": {"properties": {"after": {"type": "string"}}},
+      "then": {"properties": {"head": {"type": "string"}}}
     }
   ],
   "$comment": "Finite native profile byte/depth/node/row bounds apply in addition to this grammar. Native record validation and capability/authentication are not supplied by a JSON schema. Endpoint is /query; session body is exactly {}; /artifact uses inspection-artifact.schema.json."

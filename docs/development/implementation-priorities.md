@@ -24,6 +24,12 @@ cost, aggregate representation composition and actual platform/provider behavior
 Do not invent calendar estimates or multiply task counts into percent completion.
 NOT_STARTED task rows can contain substantial implementation; inspect/reuse it.
 
+Owner clarification: quota-only RESOURCE_LIMIT failures do not block downstream
+development against otherwise correct, reliable exposed APIs. Track optimization
+and resource qualification on the owning task/profile while completing dependent
+capabilities. Required correctness evidence and supported-path/exit obligations
+remain; this is not permission to raise limits or infer unexercised semantics.
+
 ## Review of all adopted work
 
 Each task is listed once below; shared contributions still follow the registry.
@@ -105,6 +111,21 @@ implementation against available interfaces from whole-task qualification.
 T055–T060, adopted observation profiles and selected PostgreSQL are mandatory
 full-release work despite inherited conditional labels. T049–T052 retain their
 actual selection gates; listing them does not select an optional alternative.
+
+## Existing capability boundaries for parallel selection
+
+Source-free inspection already exposes retained native plans and reuse decisions.
+A new plan display alone does not deliver missing bound plan/apply or per-output
+reuse. Those outcomes require the shared authoring/identity and native authority
+boundaries above.
+
+The successor `ASSET_RADIX_V1` publication map, independent vectors, structurally
+shared updates and native acceptance/read consumers already exist. Honor the amended
+early ordering by extending that implementation, not restarting it. Remaining
+complete-path verification costs, approved-scale evidence and native root-aware GC
+require their composed authority/retention boundaries. Map-local savings and an
+in-memory reachability oracle do not discharge those obligations; preserve off-page
+corruption refusal, historical cuts, shared budgets and explicit acceptance.
 
 Low-lift work is subordinate: do it when it enables or closes one of these outcomes.
 Consolidate duplicated fixture/recorder selection when touching those suites;

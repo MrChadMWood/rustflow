@@ -193,6 +193,7 @@ fn historical<'p>(
         profile: p,
         cut: manifest.cut,
         header,
+        restored: true,
         opened_at: started,
     };
     let actual = backup::inventory::collect(&snapshot, budget)?;

@@ -1,7 +1,0 @@
-{
-  "path": "profiles/candidates/storage-linux.json",
-  "sha256": "73fe5e02d0970cc804aa3b12e92bc61b9127616b63b7f8ade693b62ad51a5aea",
-  "scope": "CANDIDATE_UNQUALIFIED",
-  "fault_model": "Observed process termination and local filesystem operations only; no power-loss qualification",
-  "runtime_platform_qualification": "NOT_RUN"
-}

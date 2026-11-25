@@ -71,8 +71,47 @@ It compares exact canonical typed integers, including the existing full digit
 limit, without floating coercion. Null/text operands produce ERROR. Contract v1
 continues to reject this opcode; existing v1 contract payloads/IDs are unchanged.
 
+## Required typed fields on an exact output
+
+Initialize a fresh candidate workspace with `flow init --output-schema-checks`
+in addition to the normal candidate/profile/workspace/intent options. This
+development selection is off by default, cannot upgrade a workspace, and is
+not composable with the other development init flags in this increment.
+After an ordinary prepared task run, use `flow asset capture` to register the
+named output, then use the `check` commands above with its materialization ID.
+For example:
+
+```json
+{
+  "kind": "NATIVE_CHECK_CONTRACT_V3",
+  "revision": "1",
+  "subjects": ["orders"],
+  "predicate": {
+    "kind": "REQUIRED_TYPED_FIELDS",
+    "subject": "orders",
+    "fields": {"count": "int", "reviewed_at": "null"}
+  }
+}
+```
+
+The inline `json`/`1` Result must contain a typed map. It may contain extra
+fields. Each named field must be present with the exact tag (`null`, `bool`,
+`int`, `f64`, `text`, `bytes`, `list`, `map`). Keys match exactly, without name
+normalization. Missing, explicit null, and mismatched types are distinct;
+missing or wrong fields, including non-map values, yield retained `FAIL`. No
+coercion or nested schema rules are applied. Unsupported Result codecs yield
+`ERROR`. The declaration admits 1–32 fields with nonempty keys up to 128 UTF-8
+bytes, inside the existing profile limits. V3 admits only this predicate.
+
+For publication, activate a policy requiring the contract, prepare a candidate
+with its exact materialization, and explicitly accept the candidate. Preparation
+freshly evaluates the policy's exact bindings and retains its own evidence; a
+separately run check cannot be supplied in place of that evidence. Changing a
+contract revision selects a new contract ID. A failed preparation remains
+inspectable and cannot replace the accepted head.
+
 Complete response/page limits and precommit reply admission use the same
 metadata-document and query-byte predicates in Rust and CLI paths. Cooperative
 work/lifetime bounds and commit handoff are documented in
-`native-assets-candidate.md`. SQL/schema, freshness/completeness, external physical
-validation, acceptance, reuse and full LF-DX011 qualification remain in flight.
+`native-assets-candidate.md`. Broader schema and SQL checks, freshness/completeness,
+external physical validation, reuse and full LF-DX011 qualification remain in flight.

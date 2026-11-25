@@ -48,6 +48,9 @@ pub const BLUEPRINT_PROVENANCE: &str = "blueprint-provenance";
 pub const PREPARED_MODULE_IDENTITY: &str = "prepared-module-identity";
 /// Civil MONTH window grammar; selected only at fresh explicit initialization.
 pub const MONTHLY_CALENDAR_WINDOWS: &str = "monthly-calendar-windows";
+/// Independent bounded schema evidence; selected only at fresh explicit initialization.
+pub const OUTPUT_SCHEMA_CHECKS: &str = "output-schema-checks";
+pub const EVENT_TIME_FRESHNESS: &str = "event-time-freshness-grant";
 
 #[cfg(test)]
 #[test]
@@ -184,25 +187,38 @@ fn module_identity_capability_has_exact_version_and_legacy_absence() {
 }
 pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     identity::canonical(manifest, limits())?;
+    let freshness = manifest["required_contracts"]
+        .get(EVENT_TIME_FRESHNESS)
+        .is_some();
+    let mut fields = vec![
+        "manifest_version",
+        "record_identity_major",
+        "required_contracts",
+        "optional_contracts",
+    ];
+    if freshness {
+        fields.push("event_time_freshness_grant");
+    }
     value::exact_fields(
         manifest
             .as_object()
             .ok_or(Error("INVALID_STORE_CONTRACT"))?,
-        &[
-            "manifest_version",
-            "record_identity_major",
-            "required_contracts",
-            "optional_contracts",
-        ],
+        &fields,
     )?;
     if manifest["manifest_version"] != 1 || manifest["record_identity_major"] != 1 {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
     supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
+    supported["required_contracts"][flow_model::prepared_identity::LAYOUT_CAPABILITY] =
+        serde_json::json!(1);
     supported["required_contracts"][MONTHLY_CALENDAR_WINDOWS] = serde_json::json!(1);
+    supported["required_contracts"][OUTPUT_SCHEMA_CHECKS] = serde_json::json!(1);
+    supported["required_contracts"][EVENT_TIME_FRESHNESS] = serde_json::json!(1);
     supported["required_contracts"][flow_model::observation::CAPABILITY] =
         serde_json::json!(flow_model::observation::CAPABILITY_VERSION);
+    supported["required_contracts"][flow_model::observation::indexed::CAPABILITY] =
+        serde_json::json!(flow_model::observation::indexed::CAPABILITY_VERSION);
     supported["required_contracts"][RETENTION_DELETION] = serde_json::json!(1);
     supported["required_contracts"][SAVED_WORKFLOW_PLANS] = serde_json::json!(1);
     // Decode the explicitly gated development successor without activating its
@@ -255,6 +271,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
             name.as_str(),
             UNSTARTED_CANCEL
                 | flow_model::observation::CAPABILITY
+                | flow_model::observation::indexed::CAPABILITY
                 | RETENTION_DELETION
                 | SAVED_WORKFLOW_PLANS
                 | EXTERNAL_EFFECTS
@@ -293,7 +310,10 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
                 | BUILDER_CYCLE_DIAGNOSTIC
                 | BLUEPRINT_PROVENANCE
                 | PREPARED_MODULE_IDENTITY
+                | flow_model::prepared_identity::LAYOUT_CAPABILITY
                 | MONTHLY_CALENDAR_WINDOWS
+                | OUTPUT_SCHEMA_CHECKS
+                | EVENT_TIME_FRESHNESS
         ) && !required.contains_key(name)
         {
             continue;
@@ -309,6 +329,15 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     }
     if required.contains_key(SAVED_WORKFLOW_PLANS)
         && required.get(RETENTION_DELETION) != Some(&serde_json::json!(1))
+    {
+        return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    if required.contains_key(flow_model::observation::indexed::CAPABILITY)
+        && (required.get(flow_model::observation::CAPABILITY)
+            != Some(&serde_json::json!(
+                flow_model::observation::CAPABILITY_VERSION
+            ))
+            || required.get(RETENTION_DELETION) != Some(&serde_json::json!(1)))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
@@ -448,6 +477,16 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         && required.get(SOURCE_INVOCATION_RECOVERY) != Some(&serde_json::json!(1))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    if freshness {
+        let mut standalone = self::manifest()?;
+        standalone["required_contracts"][EVENT_TIME_FRESHNESS] = serde_json::json!(1);
+        if manifest["required_contracts"] != standalone["required_contracts"]
+            || manifest["optional_contracts"] != standalone["optional_contracts"]
+        {
+            return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+        }
+        crate::workspace::freshness::Grant::parse(&manifest["event_time_freshness_grant"])?;
     }
     // Explicit optional labels are informational only and grant no decoding or
     // authority capability. Any required feature must be in required_contracts.

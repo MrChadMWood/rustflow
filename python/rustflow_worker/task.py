@@ -2,15 +2,40 @@
 
 import hashlib
 import importlib
+import io
 import json
 import struct
 import sys
+import tokenize
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .bootstrap import canonical, exact, message_id, require, text
     from .sdk_handle import load_sdk_handle
     from .values import decode_value, code_digest
+
+
+def _require_layout_source(source):
+    """Reject byte-decoder inputs before erasing comments or growing AST/tokens.
+
+    Match native's conservative physical-line rule, not Unicode compilation:
+    coding: or coding= anywhere in a comment line excludes V2, even beyond the
+    first two lines. Scan borrowed string indices without splitting/copying it.
+    """
+    start = 0
+    for end in range(len(source) + 1):
+        if end != len(source) and source[end] not in "\r\n":
+            continue
+        first = start
+        while first < end and source[first] in " \t\f\ufeff":
+            first += 1
+        if first < end and source[first] == "#":
+            if (
+                source.find("coding:", first, end) >= 0
+                or source.find("coding=", first, end) >= 0
+            ):
+                raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
+        start = end + 1
 
 
 def execute_task(channel, binding, task, permission):
@@ -141,27 +166,68 @@ def _execute_task(channel, binding, task, permission, resources):
     tree = ast.parse(task["source_utf8"], filename=record["record_id"], mode="exec")
     kind, ast_digest = code_digest(tree, task["source_utf8"])
     descriptor = task["implementation_descriptor"]
-    if descriptor["kind"] == "PYTHON_PREPARED_MODULE_CLOSURE_V1":
+    if descriptor["kind"] in (
+        "PYTHON_PREPARED_MODULE_CLOSURE_V1",
+        "PYTHON_PREPARED_MODULE_LAYOUT_V2",
+    ):
         exact(
             descriptor,
             {"kind", "version", "interpreter_identity", "closure_digest", "callables"},
         )
-        require(type(descriptor["version"]) is int and descriptor["version"] == 1)
+        layout = descriptor["kind"] == "PYTHON_PREPARED_MODULE_LAYOUT_V2"
+        require(
+            type(descriptor["version"]) is int
+            and descriptor["version"] == (2 if layout else 1)
+        )
         require(task["source_utf8"].startswith("# rustflow-prepared-python/1\n# "))
         manifest_line, entry = task["source_utf8"].split("\n", 2)[1:]
-        require(entry.startswith("# rustflow-semantic-module-identity/1\n"))
-        manifest = json.loads(manifest_line[2:])
         require(
-            descriptor["closure_digest"]
-            == "sha256:" + hashlib.sha256(canonical(manifest)).hexdigest()
+            entry.startswith(
+                "# rustflow-semantic-module-layout/2\n"
+                if layout
+                else "# rustflow-semantic-module-identity/1\n"
+            )
         )
+        manifest = json.loads(manifest_line[2:])
+        semantic_modules = []
         callables = []
         for member in manifest["modules"]:
             raw_module = member["source"].encode("utf-8")
             require(
                 member["digest"] == "sha256:" + hashlib.sha256(raw_module).hexdigest()
             )
+            if layout:
+                _require_layout_source(member["source"])
             module_tree = ast.parse(member["source"], mode="exec")
+            if layout:
+                rows = {}
+                ignored = {
+                    tokenize.ENCODING,
+                    tokenize.ENDMARKER,
+                    tokenize.INDENT,
+                    tokenize.DEDENT,
+                    tokenize.NEWLINE,
+                    tokenize.NL,
+                    tokenize.COMMENT,
+                }
+                for token in tokenize.generate_tokens(
+                    io.StringIO(member["source"]).readline
+                ):
+                    if token.type in ignored:
+                        continue
+                    require(token.start[0] == token.end[0])
+                    row = token.start[0]
+                    if row not in rows:
+                        indent = len(token.line) - len(token.line.lstrip(" "))
+                        rows[row] = [indent, []]
+                    rows[row][1].append(token.string)
+                semantic_modules.append(
+                    dict(
+                        name=member["name"],
+                        package=member["package"],
+                        lines=list(rows.values()),
+                    )
+                )
             for name in sorted(
                 node.name
                 for node in module_tree.body
@@ -171,6 +237,15 @@ def _execute_task(channel, binding, task, permission, resources):
                     {"module": member["name"], "qualname": name + ".__wrapped__"}
                 )
         require(descriptor["callables"] == callables and task["callable"] in callables)
+        closure = (
+            dict(schema_version=2, python=manifest["python"], modules=semantic_modules)
+            if layout
+            else manifest
+        )
+        require(
+            descriptor["closure_digest"]
+            == "sha256:" + hashlib.sha256(canonical(closure)).hexdigest()
+        )
     else:
         exact(descriptor, {"kind", "interpreter_identity", "ast_digest"})
         require(descriptor["kind"] == kind and descriptor["ast_digest"] == ast_digest)

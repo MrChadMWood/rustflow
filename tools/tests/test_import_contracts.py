@@ -147,7 +147,18 @@ class ContractImport(unittest.TestCase):
 
     def test_current_record_schema_is_exactly_reproducible_from_preserved_authority(self):
         current=(ROOT/'schemas/records.schema.json').read_bytes()
-        self.assertEqual(current,tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True))
+        self.assertEqual(current, tool.active_record_schema(self.raw))
+
+    def test_output_schema_contract_is_a_separate_additive_resource(self):
+        prior = tool.active_record_schema(self.raw, native_check_v3=False)
+        successor = json.loads(tool.active_record_schema(self.raw))
+        Draft202012Validator.check_schema(successor)
+        added = successor['oneOf'].pop()
+        self.assertEqual(added.pop('$defs'), {'Value': json.loads(
+            (ROOT / 'docs/baseline/schemas/value.schema.json').read_bytes())})
+        self.assertEqual(added, json.loads((ROOT / 'schemas/native-check-contract-v3.schema.json').read_bytes()))
+        self.assertEqual(successor, json.loads(prior))
+        self.assertTrue(tool.approved_record_target(self.raw, prior))
 
     def test_monthly_window_adaptation_changes_only_window_grain_not_predecessors(self):
         prior = json.loads(tool.adapted_records(self.raw, partition_predecessors=True))
@@ -234,8 +245,6 @@ class ContractImport(unittest.TestCase):
         self.assertEqual(current, json.loads(prior))
         historical = json.loads((ROOT/'qualification/progress/LF-T011/future-calendars-development-v2/source-manifest.json').read_bytes())
         self.assertEqual(hashlib.sha256(prior).hexdigest(), historical['product']['files']['schemas/records.schema.json']['sha256'])
-        self.assertEqual(tool.adapted_records(self.raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True, monthly_windows=True),
-                         (ROOT/'schemas/records.schema.json').read_bytes())
         self.assertEqual(preview, tool.adapted_records(self.raw, partition_predecessors=True))
         self.assertEqual(json.loads((ROOT/'contracts/storage-contracts-v1.json').read_bytes())['required_contracts']['partition-predecessors'], 1)
 
@@ -345,6 +354,7 @@ class ImportInstallation(unittest.TestCase):
             shutil.copytree(ROOT / directory, self.root / directory)
         shutil.copy2(ROOT / 'PROJECT_SOURCE.json', self.root / 'PROJECT_SOURCE.json')
         for decision in ('docs/decisions/RF-SDK-FIRST-002/TASK_FAILURE_DIAGNOSTICS.md',
+                         'docs/decisions/RF-SDK-FIRST-002/NATIVE_CHECKS.md',
                          'docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md',
                          'docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md',
                           'docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md',

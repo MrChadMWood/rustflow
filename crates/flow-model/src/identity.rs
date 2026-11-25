@@ -639,6 +639,19 @@ impl CanonicalValue {
         })
     }
 
+    /// Encode with pre-growth node/text/sorting admission into a caller-owned
+    /// operation. Units match `CanonicalMeasurement`; encoding is not semantic
+    /// record authority, and this produces exactly the same bytes as `new`.
+    pub fn new_with_meter(
+        value: &Value,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            bytes: canonical_with_meter(value, limits, charge)?,
+        })
+    }
+
     /// Encode a borrowed object without constructing a second owned JSON tree.
     /// Duplicate names refuse; limits and canonical ordering match `new`.
     /// Like `new`, this proves encoding only, never domain authority.

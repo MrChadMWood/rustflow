@@ -1,7 +1,0 @@
-{
-  "probe": "qualification/candidates/native-inputs/src/main.rs",
-  "probe_sha256": "470605c6cf197f1fadfabd45b6d09c592a7db53e50f11b5eb10c45ea8a817999",
-  "negative_controls": "tools/tests/test_dependencies.py",
-  "failed_candidate": "qualification/candidates/native-inputs/failed-build.json",
-  "initial_gate_failure": "qualification/candidates/native-inputs/inventory-initial.json"
-}

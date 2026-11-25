@@ -1279,6 +1279,15 @@ impl PureInvocationGuard {
     }
 }
 
+pub(super) fn current_invocation_guard(c: &Connection) -> Result<PureInvocationGuard, Error> {
+    let state = active(c).ok_or(Error("INVALID_READ_OPERATION"))?;
+    state.check()?;
+    Ok(PureInvocationGuard {
+        state: Arc::downgrade(&state),
+        connection: key(c),
+    })
+}
+
 #[cfg(test)]
 mod pure_invocation_tests {
     use super::*;
@@ -2793,6 +2802,28 @@ pub(super) fn observation_memo(
     memo_shared_inner(connection, name, load, true)
 }
 
+/// Same observation memo and invalidation rules, with an optional encoded-size
+/// bound established by the complete loader. None preserves the ordinary walker.
+/// This carries no prefix authority across a write and reserves no new pool.
+pub(super) fn observation_memo_sized(
+    connection: &Connection,
+    name: &str,
+    load: impl FnOnce() -> Result<Option<(Value, Option<usize>)>, Error>,
+) -> Result<Option<ReadValue>, Error> {
+    memo_prepared_inner(
+        connection,
+        name,
+        || {
+            Ok(load()?.map(|(value, bytes)| {
+                let mut proof = ReadValue::with_size_bound(value, bytes.unwrap_or(0));
+                proof.bytes = bytes;
+                proof
+            }))
+        },
+        true,
+    )
+}
+
 fn memo_shared_inner(
     connection: &Connection,
     name: &str,
@@ -3082,6 +3113,53 @@ fn memo_prepared_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sized_observation_memo_retains_exact_tree_and_uses_a_new_mutation_key() {
+        let p = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE mutations(value INTEGER)")
+            .unwrap();
+        let operation = Operation::begin(&connection, &p, Instant::now()).unwrap();
+        let _budget = observation_budget(&connection, &p).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let load = || {
+            calls.set(calls.get() + 1);
+            let value = serde_json::json!({"value":"exact retained evidence"});
+            let bytes = identity::canonical_size(&value, p.limits)?;
+            Ok(Some((value, Some(bytes))))
+        };
+        let key = format!("observation-test:{}", connection.total_changes());
+        let first = observation_memo_sized(&connection, &key, load)
+            .unwrap()
+            .unwrap();
+        let again = observation_memo_sized(&connection, &key, load)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, again);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            first.encoded_bytes().unwrap(),
+            identity::canonical_size(&first, p.limits).unwrap()
+        );
+        connection
+            .execute("INSERT INTO mutations VALUES(1)", [])
+            .unwrap();
+        let key = format!("observation-test:{}", connection.total_changes());
+        assert_eq!(
+            observation_memo_sized(&connection, &key, load)
+                .unwrap()
+                .unwrap(),
+            first
+        );
+        assert_eq!(calls.get(), 2);
+        operation.finish(&connection, Ok(())).unwrap();
+    }
 
     #[test]
     fn created_profile_borrow_is_exact_and_never_substitutes_a_nested_offer() {

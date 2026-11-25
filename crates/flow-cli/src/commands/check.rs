@@ -1,6 +1,6 @@
 //! Independent checks on registered immutable versions; no author/provider code.
 use super::Success;
-use flow_model::{Error, check::CheckContract, command, json, value};
+use flow_model::{Error, command, json, publication_policy::output_schema_check, value};
 use std::{collections::BTreeMap, ffi::OsString, io::Read, path::PathBuf};
 
 pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
@@ -55,11 +55,12 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
         }
         let input = json::parse(&bytes, profile.limits)?;
         if action == "seal" {
-            CheckContract::parse(&input, profile.limits)?.record(profile.limits)?
+            output_schema_check::Declaration::parse(&input, profile.limits)?
+                .record(profile.limits)?
         } else {
             // Decode the complete public request before opening a writer.
             let request = if action == "register" {
-                flow_model::check::validate_record(&input, profile.limits)?;
+                output_schema_check::validate_record(&input, profile.limits)?;
                 if input["record_type"] != "contract" {
                     return Err(Error("INVALID_CHECK_CONTRACT"));
                 }

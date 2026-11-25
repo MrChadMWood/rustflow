@@ -29,6 +29,8 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
             "--limit",
             "--left",
             "--right",
+            "--catalog",
+            "--sources",
         ]
         .contains(&flag)
             || options.contains_key(flag)
@@ -48,7 +50,19 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         candidate,
     )?;
     let path = PathBuf::from(get("--workspace")?);
-    let data = if action == "init-development" {
+    let data = if action == "init-indexed-development" {
+        if !candidate {
+            return Err(Error("CANDIDATE_PROFILE_REQUIRED"));
+        }
+        flow_store::Initializer::prepare_indexed_observation_development(
+            &path,
+            get("--intent")?,
+            &profile,
+        )?
+        .finish()?
+    } else if action == "indexed-inspect" {
+        flow_store::Snapshot::open(&path, &profile)?.indexed_inspect(get("--catalog")?)?
+    } else if action == "init-development" {
         if !candidate {
             return Err(Error("CANDIDATE_PROFILE_REQUIRED"));
         }
@@ -67,6 +81,35 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         let intent = get("--intent")?;
         let directory = PathBuf::from(get("--directory")?);
         match action {
+            "indexed-register" => {
+                let mut bytes = Vec::new();
+                File::open(get("--registration")?)
+                    .map_err(|_| Error("READ_FAILED"))?
+                    .take(4097)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error("READ_FAILED"))?;
+                if bytes.len() > 4096 {
+                    return Err(Error("RESOURCE_LIMIT"));
+                }
+                let r = flow_model::observation::indexed::Registration::parse(
+                    &json::parse(&bytes, profile.limits)?,
+                    profile.limits,
+                )?;
+                flow_runtime::observation::indexed::register(&mut store, intent, &directory, &r)?
+            }
+            "indexed-catalog" => {
+                let sources = get("--sources")?
+                    .split(',')
+                    .map(serde_json::Value::from)
+                    .collect::<Vec<_>>();
+                flow_runtime::observation::indexed::catalog(&mut store, intent, &sources)?
+            }
+            "indexed-step" => flow_runtime::observation::indexed::step(
+                &mut store,
+                intent,
+                get("--catalog")?,
+                &directory,
+            )?,
             "register" => {
                 let mut bytes = Vec::new();
                 File::open(get("--registration")?)

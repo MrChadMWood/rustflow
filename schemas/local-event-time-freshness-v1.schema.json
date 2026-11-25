@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:local-event-time-freshness:1",
+  "title": "Local event-time freshness candidate inputs",
+  "description": "Shape only. Sequence, native producer authority, immutable acceptance, resource bounds, and time comparisons are enforced by the native reader. The Result envelope here is shown as ordinary JSON before native value encoding.",
+  "oneOf": [{"$ref": "#/$defs/Grant"}, {"$ref": "#/$defs/Read"}, {"$ref": "#/$defs/Result"}],
+  "$defs": {
+    "Seconds": {"type": "integer", "minimum": 0, "maximum": 253402300799},
+    "Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "AssetKey": {"type": "string", "pattern": "^asset_key:sha256:[0-9a-f]{64}$"},
+    "Space": {"type": "string", "pattern": "^partition_space:sha256:[0-9a-f]{64}$"},
+    "Scope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "account_scope", "resource_scope"],
+      "properties": {
+        "name": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "account_scope": {"type": "string", "minLength": 1},
+        "resource_scope": {"type": "string", "minLength": 1}
+      }
+    },
+    "Coordinate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset_key_id", "scope", "partition"],
+      "properties": {
+        "asset_key_id": {"$ref": "#/$defs/AssetKey"},
+        "scope": {"$ref": "#/$defs/Scope"},
+        "partition": {
+          "type": "object", "additionalProperties": false,
+          "required": ["space_revision_id", "values"],
+          "properties": {
+            "space_revision_id": {"$ref": "#/$defs/Space"},
+            "values": {"type": "object", "minProperties": 1, "additionalProperties": {"properties": {"tag": {"enum": ["text", "int", "bool", "null"]}}, "required": ["tag"]}}
+          }
+        }
+      }
+    },
+    "Grant": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rule", "coordinate", "producer_binding_id", "output", "source_intent", "code_snapshot_id", "source_snapshot_id", "required_complete_before", "expires_at"],
+      "properties": {
+        "rule": {"const": "PINNED_SOURCE_PREFIX_V1"},
+        "coordinate": {"$ref": "#/$defs/Coordinate"},
+        "producer_binding_id": {"type": "string", "pattern": "^producer_binding:sha256:[0-9a-f]{64}$"},
+        "output": {
+          "type": "object", "additionalProperties": false,
+          "required": ["task_path", "output_name"],
+          "properties": {"task_path": {"type": "string", "minLength": 1}, "output_name": {"type": "string", "minLength": 1}}
+        },
+        "source_intent": {"type": "string", "pattern": "^command:r128:[0-9a-f]{32}$"},
+        "code_snapshot_id": {"type": "string", "pattern": "^source_snapshot:sha256:[0-9a-f]{64}$"},
+        "source_snapshot_id": {"$ref": "#/$defs/Digest"},
+        "required_complete_before": {"$ref": "#/$defs/Seconds"},
+        "expires_at": {"$ref": "#/$defs/Seconds"}
+      }
+    },
+    "Read": {
+      "type": "object", "additionalProperties": false,
+      "required": ["coverage", "member_index", "evaluated_at"],
+      "properties": {
+        "coverage": {
+          "type": "object", "additionalProperties": false,
+          "required": ["expected_space_revision_id", "asset_key_id", "scope", "acceptance_event_id"],
+          "properties": {
+            "expected_space_revision_id": {"$ref": "#/$defs/Space"},
+            "asset_key_id": {"$ref": "#/$defs/AssetKey"},
+            "scope": {"$ref": "#/$defs/Scope"},
+            "acceptance_event_id": {"type": "string", "pattern": "^acceptance:r128:[0-9a-f]{32}$"}
+          }
+        },
+        "member_index": {"type": "integer", "minimum": 0},
+        "evaluated_at": {"$ref": "#/$defs/Seconds"}
+      }
+    },
+    "Result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rows", "event_time_completeness"],
+      "properties": {
+        "rows": {"type": "array"},
+        "event_time_completeness": {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "source_snapshot_id", "coordinate_id", "observed_at", "complete_before"],
+          "properties": {
+            "kind": {"const": "SOURCE_PREFIX_COMPLETE_V1"},
+            "source_snapshot_id": {"$ref": "#/$defs/Digest"},
+            "coordinate_id": {"type": "string", "pattern": "^asset_coordinate:sha256:[0-9a-f]{64}$"},
+            "observed_at": {"$ref": "#/$defs/Seconds"},
+            "complete_before": {"$ref": "#/$defs/Seconds"}
+          }
+        }
+      }
+    }
+  }
+}

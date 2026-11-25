@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:native-check-contract:3",
+  "title": "Native check contract v3 — required typed fields",
+  "description": "One inline typed-map subject. Native validation also requires matching subject names, canonical identifiers and at most 128 UTF-8 bytes per field name.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "record_type", "record_id", "payload"],
+  "properties": {
+    "schema_version": {"const": 1}, "record_type": {"const": "contract"},
+    "record_id": {"type": "string", "pattern": "^contract:sha256:[0-9a-f]{64}$"},
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "revision", "subjects", "predicate"],
+      "properties": {
+        "kind": {"const": "NATIVE_CHECK_CONTRACT_V3"}, "revision": {"type": "string", "minLength": 1},
+        "subjects": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "minLength": 1}},
+        "predicate": {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "subject", "fields"],
+          "properties": {
+            "kind": {"const": "REQUIRED_TYPED_FIELDS"},
+            "subject": {"type": "string", "minLength": 1},
+            "fields": {
+              "type": "object", "minProperties": 1, "maxProperties": 32,
+              "propertyNames": {"minLength": 1, "maxLength": 128},
+              "additionalProperties": {"enum": ["null", "bool", "int", "f64", "text", "bytes", "list", "map"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}

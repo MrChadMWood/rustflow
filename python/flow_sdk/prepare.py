@@ -31,6 +31,7 @@ def prepare(
     _yaml_source=None,
     blueprint_registry=None,
     semantic_code_binding=False,
+    callable_layout_binding=False,
 ):
     """Write a retained source closure from explicit modules and hashed wheels.
 
@@ -42,6 +43,8 @@ def prepare(
     output = Path(output)
     if type(semantic_code_binding) is not bool:
         raise ValueError("INVALID_SEMANTIC_CODE_BINDING_OPTION")
+    if type(callable_layout_binding) is not bool:
+        raise ValueError("INVALID_CALLABLE_LAYOUT_BINDING_OPTION")
     if type(native_extensions) is not bool:
         raise ValueError("INVALID_PREPARATION_NATIVE_OPTION")
     if output.exists():
@@ -229,7 +232,13 @@ def prepare(
         (NATIVE_PREFIX if extensions else PREFIX)
         + json.dumps(manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
         + "\n"
-        + ("# rustflow-semantic-module-identity/1\n" if semantic_code_binding else "")
+        + (
+            "# rustflow-semantic-module-layout/2\n"
+            if callable_layout_binding
+            else "# rustflow-semantic-module-identity/1\n"
+            if semantic_code_binding
+            else ""
+        )
         + (
             Path(entry).read_bytes().decode("utf-8")
             if entry_text is None
@@ -254,6 +263,7 @@ def prepare_yaml(
     profile,
     candidate_profile=False,
     semantic_code_binding=False,
+    callable_layout_binding=False,
     native_extensions=False,
     interpreter=sys.executable,
     uv="uv",
@@ -346,6 +356,7 @@ def prepare_yaml(
         native_extensions=native_extensions,
         _yaml_source=raw if source_locations else None,
         semantic_code_binding=semantic_code_binding,
+        callable_layout_binding=callable_layout_binding,
         blueprint_registry=blueprint_registry,
     )
 

@@ -6,6 +6,401 @@ use std::collections::BTreeMap;
 
 type Tables = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
+fn review_intent(n: u64) -> String {
+    format!("command:r128:{n:032x}")
+}
+
+fn review_apply(store: &mut Store<'_>, input: &Value, n: u64) -> Value {
+    let intent = review_intent(n);
+    let child = derived_intent("indexed-discovery", &intent, store.profile.limits).unwrap();
+    let attempt = |store: &mut Store<'_>| {
+        store.observation_invocation(|store, b| {
+            let context = store.indexed_context(&intent, input["catalog"].as_str().unwrap(), b)?;
+            let discovery = if context["pending_discovery"].is_null() {
+                store.indexed_discovery(
+                    &child,
+                    &context,
+                    input["head"].clone(),
+                    input["head_witness"].clone(),
+                    input["chain"].clone(),
+                    b,
+                )?
+            } else {
+                context["pending_discovery"].clone()
+            };
+            let selected = store.indexed_selection(&context, &discovery)?;
+            let index = model::count(&selected["index"])? as usize;
+            let locator = selected["manifest"]["segments"][index]["locator"]
+                .as_str()
+                .unwrap();
+            let file = &input["files"][locator];
+            let path = Path::new(file["path"].as_str().unwrap());
+            let raw = std::fs::read(path).unwrap();
+            store.indexed_turn(
+                &intent,
+                &context,
+                Some(&discovery),
+                Some(&selected),
+                &raw,
+                file["witness"].clone(),
+                "APPLIED",
+                Value::Null,
+                b,
+                || {
+                    if std::fs::read(path).map_err(|_| Error("OBSERVATION_SOURCE_UNAVAILABLE"))?
+                        != raw
+                    {
+                        return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
+                    }
+                    Ok(())
+                },
+            )
+        })
+    };
+    let first = attempt(store);
+    let result = if matches!(first, Err(Error("RESOURCE_LIMIT"))) {
+        // Only a newly durable discovery permits this single later invocation.
+        let discovery = store
+            .observation_invocation(|store, b| store.observation_read(&child, b))
+            .unwrap();
+        assert!(
+            discovery.is_some(),
+            "review fixture made no durable progress"
+        );
+        attempt(store).unwrap()
+    } else {
+        first.unwrap()
+    };
+    assert_eq!(result["record"]["payload"]["data"]["status"], "APPLIED");
+    result
+}
+
+#[test]
+#[ignore = "owned R1/R2 controller supplies genuine native producer/catalog fixtures"]
+fn indexed_review_child() {
+    let input: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("INDEXED_REVIEW_INPUT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let p = flow_model::profile::parse(
+        &std::fs::read(input["profile"].as_str().unwrap()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let path = Path::new(input["workspace"].as_str().unwrap());
+    let catalog = input["catalog"].as_str().unwrap();
+    let mode = input["mode"].as_str().unwrap();
+    if mode == "inactive" {
+        let old = Snapshot::open(path, &p).unwrap();
+        let tables_before = tables(&old.connection);
+        let before = old.indexed_inspect(catalog).unwrap();
+        match Store::open(path, &p) {
+            Err(Error("INACTIVE_WORKSPACE")) => (),
+            _ => panic!("inactive writer admitted"),
+        }
+        assert_eq!(old.indexed_inspect(catalog).unwrap(), before);
+        assert_eq!(
+            Snapshot::open(path, &p)
+                .unwrap()
+                .indexed_inspect(catalog)
+                .unwrap(),
+            before
+        );
+        assert_eq!(before["as_of_cut"], old.cut.to_string());
+        assert_eq!(tables(&old.connection), tables_before);
+        return;
+    }
+    let mut store = Store::open(path, &p).unwrap();
+    if mode.starts_with("snapshot-") {
+        if mode == "snapshot-replace" {
+            review_apply(&mut store, &input, 20);
+        }
+        let old = Snapshot::open(path, &p).unwrap();
+        let cut = old.cut;
+        let at_cut = old.indexed_inspect(catalog).unwrap();
+        let future = review_intent(90);
+        if mode == "snapshot-future-catalog" {
+            store
+                .observation_invocation(|store, b| {
+                    store.indexed_catalog(&future, &[input["source_intent"].clone()], b)
+                })
+                .unwrap();
+        } else {
+            review_apply(
+                &mut store,
+                &input,
+                if mode == "snapshot-replace" { 21 } else { 20 },
+            );
+        }
+        std::fs::rename(
+            input["source"].as_str().unwrap(),
+            input["offline"].as_str().unwrap(),
+        )
+        .unwrap();
+        if mode == "snapshot-corrupt" {
+            // Deliberately corrupt only a negative fixture after a genuine
+            // later append. Historical presentation must not bypass global
+            // native membership authentication of that later physical row.
+            store.connection.execute("UPDATE read_projection_versions SET body=x'7b7d' WHERE projection_name='observation-key-v2' AND valid_from=(SELECT max(sequence) FROM facts WHERE kind='OBSERVATION_KEY_V2')", []).unwrap();
+            let negative = tables(&store.connection);
+            assert_eq!(
+                old.indexed_inspect(catalog).unwrap_err(),
+                Error("CORRUPT_STORE")
+            );
+            assert_eq!(tables(&store.connection), negative);
+            return;
+        }
+        let before = tables(&store.connection);
+        let fresh = Snapshot::open(path, &p).unwrap();
+        assert!(fresh.cut > cut);
+        if mode == "snapshot-future-catalog" {
+            let historical = old.indexed_inspect(&future);
+            assert!(
+                matches!(&historical, Err(Error("INVALID_OBSERVATION_CURSOR"))),
+                "R1 future catalog leaked: {historical:?}"
+            );
+            assert!(
+                fresh.indexed_inspect(&future).unwrap()["projection"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                old.observation_intent(&future).unwrap_err(),
+                Error("OBSERVATION_INTENT_MISSING")
+            );
+        } else {
+            let current = fresh.indexed_inspect(catalog).unwrap();
+            assert_ne!(current["projection"], at_cut["projection"]);
+            let retained = old.indexed_inspect(catalog).unwrap();
+            assert_eq!(
+                retained, at_cut,
+                "R1 retained Snapshot returned newer evidence"
+            );
+            assert_eq!(retained["as_of_cut"], cut.to_string());
+            let later = review_intent(if mode == "snapshot-replace" { 21 } else { 20 });
+            assert_eq!(
+                old.observation_intent(&later).unwrap_err(),
+                Error("OBSERVATION_INTENT_MISSING")
+            );
+            assert_eq!(
+                fresh.observation_intent(&later).unwrap()["record"]["payload"]["kind"],
+                "ITURN"
+            );
+        }
+        assert_eq!(
+            tables(&store.connection),
+            before,
+            "passive reads changed native tables"
+        );
+        return;
+    }
+    let retry = object!({"object":{"source":input["source_intent"],"head_version":"UNAVAILABLE_OR_UNSAFE"},"outcome":"OBSERVATION_SOURCE_UNAVAILABLE"});
+    if [
+        "poison-retry",
+        "poison-source",
+        "poison-positive",
+        "rollback",
+        "stale-cursor",
+    ]
+    .contains(&mode)
+    {
+        std::fs::rename(
+            Path::new(input["source"].as_str().unwrap()).join("head.json"),
+            Path::new(input["source"].as_str().unwrap()).join("withheld-head.json"),
+        )
+        .unwrap();
+        store
+            .observation_invocation(|store, b| {
+                let context = store.indexed_context(&review_intent(30), catalog, b)?;
+                store.indexed_turn(
+                    &review_intent(30),
+                    &context,
+                    None,
+                    None,
+                    &[],
+                    Value::Null,
+                    "POISON",
+                    retry.clone(),
+                    b,
+                    || Ok(()),
+                )
+            })
+            .unwrap();
+    }
+    if mode == "closed-positive" {
+        review_apply(&mut store, &input, 20);
+    }
+    let selected_catalog =
+        if ["poison-source", "poison-positive", "closed-positive"].contains(&mode) {
+            let other = review_intent(91);
+            let selected = if mode == "poison-source" {
+                &input["other_source_intent"]
+            } else {
+                &input["source_intent"]
+            };
+            store
+                .observation_invocation(|store, b| {
+                    store.indexed_catalog(&other, std::slice::from_ref(selected), b)
+                })
+                .unwrap();
+            other
+        } else {
+            catalog.to_owned()
+        };
+    let intent = review_intent(40);
+    let stale = if mode.starts_with("stale-") && mode != "stale-cut" {
+        Some(
+            store
+                .observation_invocation(|store, b| {
+                    store.indexed_context(&intent, &selected_catalog, b)
+                })
+                .unwrap(),
+        )
+    } else {
+        None
+    };
+    if mode == "stale-cursor" {
+        store
+            .observation_invocation(|store, b| {
+                let context = store.indexed_context(&review_intent(31), catalog, b)?;
+                store.indexed_turn(
+                    &review_intent(31),
+                    &context,
+                    None,
+                    None,
+                    &[],
+                    Value::Null,
+                    "POISON_UNCHANGED",
+                    retry.clone(),
+                    b,
+                    || Ok(()),
+                )
+            })
+            .unwrap();
+    }
+    if mode == "stale-owner" {
+        drop(store);
+        store = Store::open(path, &p).unwrap();
+    }
+    let mut before = tables(&store.connection);
+    let mut rechecked = false;
+    if mode.starts_with("stale-") {
+        file_outputs::take_fact_parse_count();
+    }
+    let result = store.observation_invocation(|store, b| {
+        let fresh;
+        let context = if let Some(context) = stale.as_ref() {
+            context
+        } else {
+            fresh = store.indexed_context(&intent, &selected_catalog, b)?;
+            &fresh
+        };
+        if mode == "stale-cut" {
+            // Same invocation/owner, but a genuine unrelated native append
+            // changes cut/mutation count without changing this catalog cursor.
+            let cut = publication::cut(&store.connection)?;
+            store.indexed_catalog(&review_intent(92), &[input["source_intent"].clone()], b)?;
+            assert!(publication::cut(&store.connection)? > cut);
+            before = tables(&store.connection);
+            file_outputs::take_fact_parse_count();
+        }
+        if mode == "budget-zero" || mode == "budget-one" {
+            let keep = usize::from(mode == "budget-one");
+            let remaining = read_operation::remaining_work(&store.connection);
+            read_operation::step(&store.connection, remaining - keep)?;
+        }
+        if mode == "memory-zero" || mode == "memory-one-short" {
+            let needed = identity::canonical_size(context, b.limits)?
+                .checked_mul(128)
+                .unwrap();
+            let keep = if mode == "memory-zero" { 0 } else { needed - 1 };
+            let remaining = read_operation::observation_memory_remaining(&store.connection);
+            b.memory(remaining - keep)?;
+        }
+        let mut supplied = retry.clone();
+        if mode == "poison-retry" {
+            supplied["outcome"] = object!("OBSERVATION_GAP");
+        }
+        if mode == "poison-null" {
+            supplied = Value::Null;
+        }
+        if mode == "poison-missing-field" {
+            supplied = object!({"outcome":"OBSERVATION_GAP"});
+        }
+        if mode == "rollback" {
+            CONTROL.with_borrow_mut(|control| {
+                *control = Some(Control {
+                    phase: "rollback".into(),
+                    marker: Path::new(input["marker"].as_str().unwrap()).into(),
+                    before: None,
+                })
+            });
+        }
+        let closed = mode.starts_with("closed-")
+            || mode.starts_with("stale-")
+            || mode.starts_with("budget-")
+            || mode.starts_with("memory-");
+        store.indexed_turn(
+            &intent,
+            context,
+            None,
+            None,
+            &[],
+            Value::Null,
+            if closed { "CLOSED" } else { "POISON_UNCHANGED" },
+            if closed { Value::Null } else { supplied },
+            b,
+            || {
+                rechecked = true;
+                if mode == "recheck-order" {
+                    return Err(Error("REVIEW_RECHECK_MUST_NOT_RUN"));
+                }
+                Ok(())
+            },
+        )
+    });
+    CONTROL.with_borrow_mut(|control| *control = None);
+    if mode.starts_with("stale-") {
+        assert!(
+            file_outputs::take_fact_parse_count() > 0,
+            "stale context bypassed fresh native authentication"
+        );
+    }
+    if mode.ends_with("-positive") {
+        assert!(
+            result.is_ok(),
+            "legitimate source-global disposition refused: {result:?}"
+        );
+        assert!(rechecked);
+    } else {
+        let error = result.expect_err("R2 public Store admitted invalid disposition");
+        let expected = if mode.starts_with("budget-") || mode.starts_with("memory-") {
+            "RESOURCE_LIMIT"
+        } else if mode == "rollback" {
+            "OBSERVATION_TEST_ROLLBACK"
+        } else if mode == "stale-cursor" {
+            "INTENT_COLLISION"
+        } else {
+            "INVALID_OBSERVATION"
+        };
+        assert_eq!(error.0, expected, "wrong refusal/error priority");
+        if mode != "rollback" {
+            assert!(
+                !rechecked,
+                "invalid admission reached recheck/write boundary"
+            );
+        }
+        assert_eq!(
+            tables(&store.connection),
+            before,
+            "refusal changed intent/key/record/cursor/native tables"
+        );
+    }
+    let cold = Snapshot::open(path, &p).unwrap();
+    cold.indexed_inspect(&selected_catalog).unwrap();
+}
+
 #[test]
 #[ignore = "owned correction controller supplies a fresh private negative copy"]
 fn observation_h1_child() {
@@ -634,6 +1029,34 @@ fn observation_crash_child() {
         })
     });
     let result = store.observation_invocation(|store, budget| {
+        if input["indexed"] == true {
+            let intent = input["intent"].as_str().unwrap();
+            let context =
+                store.indexed_context(intent, input["catalog"].as_str().unwrap(), budget)?;
+            let discovery_intent = derived_intent("indexed-discovery", intent, profile.limits)?;
+            let discovery = store.indexed_discovery(
+                &discovery_intent,
+                &context,
+                input["head"].clone(),
+                input["head_witness"].clone(),
+                input["chain"].clone(),
+                budget,
+            )?;
+            let selection = store.indexed_selection(&context, &discovery)?;
+            let raw = std::fs::read(input["raw"].as_str().unwrap()).unwrap();
+            return store.indexed_turn(
+                intent,
+                &context,
+                Some(&discovery),
+                Some(&selection),
+                &raw,
+                input["file_witness"].clone(),
+                "APPLIED",
+                Value::Null,
+                budget,
+                || Ok(()),
+            );
+        }
         let registration = Registration::parse(&input["registration"], profile.limits)?;
         let list_bytes = canonical(&input["data"]["list"], &profile)?;
         let list = model::CompletedList::parse(&list_bytes, &registration, budget)?;

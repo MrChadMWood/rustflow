@@ -10,6 +10,8 @@ pub mod control;
 pub mod cycle_diagnostic;
 pub mod expansion;
 pub mod normalize;
+pub mod observation;
+pub mod output_schema_check;
 pub mod partition;
 pub mod reuse;
 pub mod task_config;

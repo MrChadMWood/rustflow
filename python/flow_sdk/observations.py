@@ -124,3 +124,109 @@ def publish_empty_list(directory, registration, *, list_locator, maximum_bytes=1
     finally:
         os.close(fd)
     return document
+
+
+def publish_indexed_segment(directory, registration, events, *, locator,
+                            previous_head=None, seal=False, maximum_bytes=1024):
+    """Publish bounded frames, immutable Manifest, then conditional owned head.
+
+    This is ordinary producer-side code, not a receipt or native projector.
+    Each events member is (exact_event_bytes, optional_event_id, optional_u64_order).
+    An interrupted owner lock is deliberately not stolen automatically. Corrections
+    after closure require a newly registered generation. No COMPLETE-event sealing.
+    """
+    if (registration.get("wire") != "rf-local-indexed-observation-dev/1"
+            or registration.get("source", {}).get("privacy_policy_id") != POLICY
+            or registration.get("head_policy") != "exclusive-owner-replace/1"):
+        raise ValueError("OBSERVATION_CAPTURE_NOT_AUTHORIZED")
+    if type(maximum_bytes) is not int or maximum_bytes <= 0 or type(seal) is not bool:
+        raise ValueError("RESOURCE_LIMIT")
+    profile = registration["source"]["profile"]
+    if profile not in ("INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"):
+        raise ValueError("UNSUPPORTED_OBSERVATION_CONTRACT")
+    if profile == "SEALED_ATTEMPT/1" and (previous_head is not None or not seal):
+        raise ValueError("INVALID_OBSERVATION_SEAL")
+    _basename(locator)
+    head_name = _basename(registration["head_locator"])
+    if locator == head_name:
+        raise ValueError("INVALID_OBSERVATION_LOCATOR")
+    raw = bytearray()
+    count = 0
+    for event_bytes, event_id, order in events:
+        if type(event_bytes) is not bytes or not event_bytes:
+            raise ValueError("INVALID_OBSERVATION_EVENT")
+        if event_id is not None and (type(event_id) is not str or not event_id or len(event_id.encode()) > 256):
+            raise ValueError("INVALID_OBSERVATION_EVENT_KEY")
+        if order is not None and (type(order) is not int or not 0 <= order < 2**64):
+            raise ValueError("INVALID_OBSERVATION_ORDER")
+        envelope = _canonical(dict(event_id=event_id, producer_order=None if order is None else str(order),
+                                   event_byte_count=str(len(event_bytes)))).encode()
+        if len(envelope) >= 2**32 or len(raw) + 4 + len(envelope) + len(event_bytes) > maximum_bytes:
+            raise ValueError("RESOURCE_LIMIT")
+        raw.extend(len(envelope).to_bytes(4, "big"))
+        raw.extend(envelope)
+        raw.extend(event_bytes)
+        count += 1
+    if not count:
+        raise ValueError("INVALID_OBSERVATION_SEAL")
+    registration_raw = _canonical(registration).encode()
+    preimage = b"localflow\0\0\1\0\5scope" + len(registration_raw).to_bytes(8, "big") + registration_raw
+    registration_id = "scope:sha256:" + hashlib.sha256(preimage).hexdigest()
+    sequence = 0 if previous_head is None else int(previous_head["publication_sequence"]) + 1
+    if sequence >= 2**64:
+        raise ValueError("INVALID_OBSERVATION_ORDER")
+    manifest = dict(profile=profile, source_id=registration["source"]["source_id"],
+                    producer_id=registration["producer_id"], generation_id=registration["generation_id"],
+                    publication_sequence=str(sequence), previous_manifest_digest=None if previous_head is None else previous_head["manifest_digest"],
+                    segments=[dict(locator=locator, immutable_version=uuid.uuid4().hex,
+                                   byte_count=str(len(raw)), frame_count=str(count),
+                                   source_digest="sha256:" + hashlib.sha256(raw).hexdigest())], seal=seal)
+    manifest_raw = _canonical(manifest).encode()
+    if len(manifest_raw) > maximum_bytes:
+        raise ValueError("RESOURCE_LIMIT")
+    manifest_digest = "sha256:" + hashlib.sha256(manifest_raw).hexdigest()
+    head = dict(registration_id=registration_id, producer_id=registration["producer_id"],
+                generation_id=registration["generation_id"], publication_sequence=str(sequence),
+                manifest_digest=manifest_digest)
+    head_raw = _canonical(head).encode()
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = "." + head_name + ".owner"
+    locked = False
+    try:
+        owner = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        os.close(owner)
+        locked = True
+        try:
+            current_fd = os.open(head_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            current = None
+        else:
+            with os.fdopen(current_fd, "rb") as stream:
+                current = stream.read(maximum_bytes + 1)
+        expected = None if previous_head is None else _canonical(previous_head).encode()
+        if current != expected:
+            raise ValueError("OBSERVATION_HEAD_CONFLICT")
+        if previous_head is not None:
+            if (previous_head["registration_id"] != registration_id
+                    or previous_head["producer_id"] != registration["producer_id"]
+                    or previous_head["generation_id"] != registration["generation_id"]):
+                raise ValueError("OBSERVATION_REGISTRATION_MISMATCH")
+            old_fd = os.open(previous_head["manifest_digest"][7:] + ".manifest.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(old_fd, "rb") as stream:
+                old_raw = stream.read(maximum_bytes + 1)
+            if "sha256:" + hashlib.sha256(old_raw).hexdigest() != previous_head["manifest_digest"]:
+                raise ValueError("OBSERVATION_SOURCE_CORRUPT")
+            if json.loads(old_raw)["seal"]:
+                raise ValueError("OBSERVATION_GENERATION_CLOSED")
+        _publish(fd, locator, raw)
+        _publish(fd, manifest_digest[7:] + ".manifest.json", manifest_raw)
+        temporary_head = ".rf-head-" + uuid.uuid4().hex
+        _publish(fd, temporary_head, head_raw)
+        os.replace(temporary_head, head_name, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        if locked:
+            os.unlink(lock, dir_fd=fd)
+            os.fsync(fd)
+        os.close(fd)
+    return head
