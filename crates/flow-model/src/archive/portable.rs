@@ -550,15 +550,10 @@ pub fn validate(
             }
             "result" => {
                 if body["codec"] == "json" {
-                    crate::value::validate_with_meter(&body["value"], p.limits, charge)?;
-                    equal!(
-                        &body["byte_count"],
-                        &json!(
-                            identity::canonical_with_meter(&body["value"], p.limits, charge)?
-                                .len()
-                                .to_string()
-                        ),
-                    )?;
+                    let length =
+                        crate::value::canonical_bytes_with_meter(&body["value"], p.limits, charge)?
+                            .len();
+                    equal!(&body["byte_count"], &json!(length.to_string()),)?;
                     equal!(&body["blob_digest"], &Value::Null)?;
                 } else if body["codec"] == "file" {
                     digest(&body["blob_digest"])?;
@@ -910,17 +905,17 @@ fn validate_task(
     let ports = declared["outputs"]
         .as_array()
         .ok_or(Error("INVALID_ARCHIVE_SEMANTICS"))?;
-    // file_names and file_limit each validate and sort the fixed port grammar.
-    // Reserve both scans/borrowed vectors and at most n comparisons per name.
+    // One validated and sorted port inventory supplies both names and count.
+    // Reserve the scans/borrowed collections and at most n comparisons per name.
     for port in ports {
         charge(
             (port["name"].as_str().map(str::len).unwrap_or(0) + 32)
-                .checked_mul(4 * (ports.len() + 1))
+                .checked_mul(2 * (ports.len() + 1))
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;
     }
-    let file_names = crate::task_output::file_names(&declared["outputs"])?;
-    let file_limit = crate::task_output::file_limit(&declared["outputs"], &declared["resources"])?;
+    let (file_names, file_limit) =
+        crate::task_output::file_names_and_limit(&declared["outputs"], &declared["resources"])?;
     if stages.len() != file_names.len() || file_names.iter().any(|name| !stages.contains_key(*name))
     {
         return Err(Error("INVALID_ARCHIVE_SEMANTICS"));

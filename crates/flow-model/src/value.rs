@@ -139,6 +139,14 @@ pub(crate) fn validate_with_meter(
     limits: Limits,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    canonical_bytes_with_meter(value, limits, charge).map(|_| ())
+}
+
+pub(crate) fn canonical_bytes_with_meter(
+    value: &Value,
+    limits: Limits,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
     limits.validate()?;
     let mut remaining_nodes = limits.nodes;
     visit_read_with_meter(
@@ -148,7 +156,7 @@ pub(crate) fn validate_with_meter(
         &mut remaining_nodes,
         charge,
     )?;
-    crate::identity::canonical_with_meter(value, limits, charge).map(|_| ())
+    crate::identity::canonical_with_meter(value, limits, charge)
 }
 
 /// Validate either representation with the owned API's semantic-before-encoding order.

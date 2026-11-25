@@ -15,6 +15,29 @@ fn fixture() -> (Value, OperationalProfile) {
 }
 
 #[test]
+fn file_inventory_preserves_order_limit_and_refusals() {
+    let port = |name| {
+        json!({"name":name,"optional":false,"codec":"file",
+        "codec_version":"1","schema_id":null,"managed":true})
+    };
+    let outputs = json!([port("z"), port("a")]);
+    let inventory = |outputs: &Value, bytes| {
+        crate::task_output::file_names_and_limit(outputs, &json!({"staging_bytes": bytes}))
+            .map(|(names, limit)| (names.join(","), limit))
+    };
+    assert_eq!(inventory(&outputs, "8"), Ok(("a,z".into(), Some(4))));
+    assert_eq!(
+        inventory(&outputs, "7"),
+        Err(Error("INVALID_FILE_SIZE_LIMIT"))
+    );
+    assert_eq!(inventory(&json!([]), "invalid"), Ok((String::new(), None)));
+    assert_eq!(
+        inventory(&json!([port("a"), port("a")]), "invalid"),
+        Err(Error("DUPLICATE_OUTPUT_PORT"))
+    );
+}
+
+#[test]
 fn constructed_plan_keeps_envelope_and_semantic_gates() {
     let (view, p) = fixture();
     let record = &view["initial"]["records"]["plan"];

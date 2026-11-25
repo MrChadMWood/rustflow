@@ -658,7 +658,19 @@ pub fn file_names(outputs: &Value) -> Result<Vec<&str>, Error> {
     Ok(names)
 }
 pub fn file_limit(outputs: &Value, resources: &Value) -> Result<Option<u64>, Error> {
-    let count = file_names(outputs)?.len();
+    file_limit_for_count(file_names(outputs)?.len(), resources)
+}
+
+pub(crate) fn file_names_and_limit<'a>(
+    outputs: &'a Value,
+    resources: &Value,
+) -> Result<(Vec<&'a str>, Option<u64>), Error> {
+    let names = file_names(outputs)?;
+    let limit = file_limit_for_count(names.len(), resources)?;
+    Ok((names, limit))
+}
+
+fn file_limit_for_count(count: usize, resources: &Value) -> Result<Option<u64>, Error> {
     if count == 0 {
         return Ok(None);
     }
