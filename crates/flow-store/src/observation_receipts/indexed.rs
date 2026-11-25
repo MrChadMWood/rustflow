@@ -1177,16 +1177,21 @@ fn represented_witness(
     Ok(false)
 }
 
+struct ProjectionState<'a> {
+    projection: &'a mut Value,
+    loaded: &'a mut std::collections::BTreeSet<String>,
+}
+
 fn apply_evidence(
     c: &Connection,
     p: &OperationalProfile,
     catalog: &Value,
     birth: i64,
     evidence: &flow_core::observation::Evidence,
-    projection: &mut Value,
-    loaded: &mut std::collections::BTreeSet<String>,
+    state: ProjectionState<'_>,
     b: &mut Budget,
 ) -> Result<(), Error> {
+    let ProjectionState { projection, loaded } = state;
     for context in evidence.contexts() {
         let key = lookup_key(object!(["indexed-facet", catalog, context]), p)?;
         if loaded.insert(key.clone()) {
@@ -1366,8 +1371,10 @@ fn project(
                 catalog,
                 birth,
                 &evidence,
-                &mut projection,
-                &mut loaded,
+                ProjectionState {
+                    projection: &mut projection,
+                    loaded: &mut loaded,
+                },
                 b,
             )?;
             // Semantic maxima alone cannot remember an event superseded before
@@ -1447,8 +1454,10 @@ fn project(
                         catalog,
                         birth,
                         &previous,
-                        &mut projection,
-                        &mut loaded,
+                        ProjectionState {
+                            projection: &mut projection,
+                            loaded: &mut loaded,
+                        },
                         b,
                     )?;
                 }
@@ -1464,8 +1473,10 @@ fn project(
                     catalog,
                     birth,
                     &previous,
-                    &mut projection,
-                    &mut loaded,
+                    ProjectionState {
+                        projection: &mut projection,
+                        loaded: &mut loaded,
+                    },
                     b,
                 )?;
             }
@@ -1505,8 +1516,10 @@ fn project(
                 catalog,
                 birth,
                 &evidence,
-                &mut projection,
-                &mut loaded,
+                ProjectionState {
+                    projection: &mut projection,
+                    loaded: &mut loaded,
+                },
                 b,
             )?;
         }
