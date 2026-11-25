@@ -450,12 +450,15 @@ The current SOURCE declaration and registered-target pin controls instead read
 registered-target journey image on the original prepared-Python profile. The
 manifest pins the copied inputs. The image retains synthetic absolute paths;
 these Store controls do not need the recorded interpreter or project. V2 uses
-the newer native capability set and is not an older-reader fixture. The original
-SOURCE meter and the four earlier mapped SOURCE meters remain in private
-custody and Git history, including both SQLite sidecars for each. The mapped
-fixture preparer's CLI generates only completeness meters; the staged
-registered-target SOURCE recipe still uses its packaging helper. The retained
-completeness meters and terminal v3 are unchanged.
+the newer native capability set and is not an older-reader fixture. The retired
+SOURCE, mixed declaration, VIEW declaration, and registered-target meter
+images remain in private custody and Git history, including both SQLite
+sidecars for each. The corresponding Python compatibility cases still
+initialize and populate fresh workspaces with their pinned readers; these
+retired images are not reader inputs. The mapped fixture preparer's CLI
+generates only completeness meters; the staged registered-target SOURCE recipe
+still uses its packaging helper. The retained completeness meters and terminal
+v3 are unchanged.
 
 The original v2 terminal campaign established these controls in
 `workflow_terminal_verification_tests.rs`; the v3 controls derive their exact
