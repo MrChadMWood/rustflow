@@ -183,7 +183,7 @@ fn fixture() -> (Scratch, OperationalProfile, PathBuf, String) {
     )
     .unwrap();
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
+        .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v3");
     let manifest: Value =
         serde_json::from_slice(&fs::read(input.join("manifest.json")).unwrap()).unwrap();
     let scratch = Scratch::new("launch-join");

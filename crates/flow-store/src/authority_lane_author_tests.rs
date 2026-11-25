@@ -11,7 +11,7 @@ fn fixture() -> (Scratch, OperationalProfile, std::path::PathBuf) {
     )
     .unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
+        .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v3");
     let manifest: Value =
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
     let scratch = Scratch::new("authority-lane-fixtures");

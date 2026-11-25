@@ -682,7 +682,7 @@ mod tests {
     ) -> crate::workspace::workflows::WorkflowInitialView {
         use crate::workspace::workflows;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2/metadata.sqlite");
+            .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v3/metadata.sqlite");
         let c = rusqlite::Connection::open_with_flags(
             format!("file:{}?immutable=1", path.display()),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,

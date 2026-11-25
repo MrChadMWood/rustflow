@@ -427,21 +427,28 @@ two real ordinary-Python SOURCE invocations: EXECUTE, then REUSE, followed by ex
 source-free inspection. The original builder candidate profile stays unchanged.
 After synchronous native commands terminate, SQLite backup creates an inactive
 coherent metadata image; WAL/SHM sidecars are not copied as a raw main-file-only
-backup. The new fixture is
-`tests/fixtures/store/workflow-members-one-reuse-meter-v2/`, with file hashes,
-profile/binary/selected-source hashes and explicitly non-qualification provenance.
-Top-level copying is specific to this scalar fixture, not a general backup tool.
-For a side-by-side trial, pass `--fixture-out` with a fresh absolute directory
-path whose parent already exists. After resolving symlinks, this destination
-must be outside the v2 fixture tree and must neither contain nor be contained by
-the `--out` evidence directory under `target/`. Without `--fixture-out`, the
-generator still uses the v2 path and refuses if it already exists.
-No historical fixture or seal is replaced. The first generator attempt rejected
-leftover WAL sidecars; its failed log, retained journey and empty initial fixture
-directory are preserved. Initial control failures at unsafe noncanonical test
-paths and immediate FK rejection are also retained, not relabeled as proof.
+backup. The checked-in scalar fixture is
+`tests/fixtures/store/workflow-members-one-reuse-meter-v3/`. Its manifest pins
+the release executable and selected inputs from `0480e376`, the original
+profile, and the fixture files; it is not a qualification receipt. The image
+retains absolute paths in a deliberate synthetic scratch namespace, not a
+developer checkout. Terminal, launch, authority-lane, cohort-scope and expansion
+role-audit controls read v3. The exact v2 image, including its SQLite sidecars,
+remains separately pinned for private historical replay. New exploratory launch
+scaling may use v3; those observations do not replace historical evidence. The
+ignored terminal capacity control still needs its independent genuine
+generation-writer fixture and profile.
 
-Four direct native tests in `workflow_terminal_verification_tests.rs` now pass:
+For any new trial, pass both `--out` (fresh evidence under `target/`) and
+`--fixture-out` (a fresh absolute directory whose parent exists). The outputs
+must not overlap each other or write into the protected v2 or v3 trees, including
+via symlink aliases. Generate alongside the maintained fixture, not over it.
+Top-level copying is specific to this scalar fixture, not a general backup tool.
+
+The original v2 terminal campaign established these controls in
+`workflow_terminal_verification_tests.rs`; the v3 controls derive their exact
+budgets and expected report from the selected image rather than pinning v2's
+measurement values:
 
 - **17 canonical-but-altered terminal cases × cold/warm × native/public = 68**
   semantic corruption refusals. Every reused-reference field (including format,

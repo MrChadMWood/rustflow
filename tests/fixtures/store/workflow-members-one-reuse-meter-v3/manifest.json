@@ -1,0 +1,290 @@
+{
+  "scope": "NATIVE_REUSED_TERMINAL_CONTROLS_NOT_QUALIFICATION",
+  "generator": "tools/prepare_reused_terminal_fixture.py",
+  "profile": "profiles/candidates/builder-linux.json",
+  "profile_sha256": "46e3944a5cf3022ae5ee7e41696d17d345b59c32945cdb2168359ee94685b80a",
+  "executed_binary_sha256": "238bb52bf9dac506cf660566ba5e6831a871fdfe903abfd647edf8880dd24cc7",
+  "source_head": "0480e376dac079f45b2a3368000b6617d86dea28",
+  "source_scope": "HEAD plus preserved mixed tree; executable and selected inputs hashed, not a qualification closure",
+  "selected_input_sha256": {
+    "tools/prepare_reused_terminal_fixture.py": "fee39751bd111478c68993d6c0b6a7758536fe48cfd5be400cf6d6c8f649841c",
+    "Cargo.lock": "e9d92d340bade05f73b2da6f1f04d5a159792fc4bb0dcdffb3f8f1006d553426",
+    "crates/flow-store/src/workflows.rs": "155ad9c9e7b664d458de0f5fec20a4f1645788634778ac63155ada7609d54bbb",
+    "crates/flow-store/src/workflow_reuse.rs": "e01a595647044c85870ee91e0ca7520a904f322e8925ad7f987579ec51e27566",
+    "tools/tests/test_workflow_reuse.py": "78e8bf1a2e3ca3a8a2fbfbdae8cf476042c786cd16a42e7ea1db40d408062874"
+  },
+  "files": {
+    "format.json": {
+      "sha256": "d685390c9b2ef371a0b6a8e66c2fa6e80a6c0d9df22af1c302db44cac9efd06c",
+      "size_bytes": 1405
+    },
+    "init-request.json": {
+      "sha256": "32eb6c4952d93302e019a8332d345910793d5480334d9adbd11bc754db86f02f",
+      "size_bytes": 1387
+    },
+    "metadata.sqlite": {
+      "sha256": "5b706683736eea0b5a929056509544e8405785fbc1f3f6ce6d275500d28955ce",
+      "size_bytes": 786432
+    },
+    "owner.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "retention.lock": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    "source-bacd017f29910447d34c460ed1afe80b18c16a761bb20d0dbb2f4f8465ff3e85.utf8": {
+      "sha256": "bacd017f29910447d34c460ed1afe80b18c16a761bb20d0dbb2f4f8465ff3e85",
+      "size_bytes": 200
+    }
+  },
+  "workflow_id": "command:r128:cc9b0e9bc94d1fa7f67c1e5d730045cf",
+  "expected": {
+    "blocked_tasks": [],
+    "checks": "NOT_RUN",
+    "command": {
+      "arguments": {
+        "construction_id": "command:r128:cbb2047db3d083d7f17b3c7cd96aae12",
+        "construction_request_digest": "sha256:0e193650d0427f6d8ed0a62a44e0b37385261e67a5dd9844a96ffc46ed75ee91",
+        "reuse_eligible": true
+      },
+      "command_id": "command:r128:cc9b0e9bc94d1fa7f67c1e5d730045cf",
+      "expected_incarnation": "incarnation:r128:6324f149558f8b055ab3f047b9bb1acb",
+      "operation": "run_workflow",
+      "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
+      "schema_version": 1,
+      "trust_grants": [],
+      "workspace": "workspace:r128:4e193760845999daa10b0fa28c10271e"
+    },
+    "committed_sequence": "53",
+    "execution": "SUCCEEDED",
+    "external_effects": "NOT_RECONCILED",
+    "incarnation": "incarnation:r128:6324f149558f8b055ab3f047b9bb1acb",
+    "intended_sequence": "52",
+    "owner_generation": "3",
+    "plan": {
+      "payload": {
+        "approval_ids": [],
+        "baseline_acceptance_event": "acceptance:r128:27d3e079ce5e7d0286dc1755ab0eebe1",
+        "definition_id": "definition:sha256:f2909451fa5be3b500378f185fe8c4e2b34d809f21b6af5d935fa1f736164734",
+        "effect_scope_ids": [],
+        "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
+        "expansion_contract_ids": [],
+        "expires_policy_id": "policy:sha256:c75aae69137ffb6dcb59e66beb36fecefa37cd3cbcc329adad2688b7bc580250",
+        "incarnation": "incarnation:r128:6324f149558f8b055ab3f047b9bb1acb",
+        "observation_ids": [],
+        "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
+        "request_id": "command:r128:cc9b0e9bc94d1fa7f67c1e5d730045cf",
+        "selected_units": [
+          {
+            "mapped_key": null,
+            "output_name": "result",
+            "partition_key": null,
+            "task_path": "consumer"
+          },
+          {
+            "mapped_key": null,
+            "output_name": "result",
+            "partition_key": null,
+            "task_path": "producer"
+          }
+        ],
+        "source_map_id": "source_map:sha256:e5ef86789f200cd23878a4a528f3eb8c2af89d9ff33ab043feeefa844100bf72",
+        "units": [
+          {
+            "action": "REUSE",
+            "dependency_units": [
+              {
+                "mapped_key": null,
+                "output_name": "result",
+                "partition_key": null,
+                "task_path": "producer"
+              }
+            ],
+            "eligibility": "PENDING",
+            "expected_result_id": "result:sha256:b92f581b582efbcd77a2fee0c07a56cc8627ee96cb0d2d708c43b9e10a4f6482",
+            "reason_arguments": {
+              "entries": {
+                "origin_command_id": {
+                  "tag": "text",
+                  "value": "command:r128:1e4a4e62c7d0f05bf12f9c23ad9136d7"
+                },
+                "origin_workflow_id": {
+                  "tag": "text",
+                  "value": "command:r128:695e782abe9591f1dc08c399175f8c48"
+                },
+                "selection_reason": {
+                  "tag": "text",
+                  "value": "EXPLICIT_WORKFLOW"
+                }
+              },
+              "tag": "map"
+            },
+            "reason_code": "EXACT_PURE_JSON_GROUP_REUSE",
+            "unit": {
+              "mapped_key": null,
+              "output_name": "result",
+              "partition_key": null,
+              "task_path": "consumer"
+            }
+          },
+          {
+            "action": "REUSE",
+            "dependency_units": [],
+            "eligibility": "READY",
+            "expected_result_id": "result:sha256:6f14de77f77613e0fd4e32711bf3130e05f4ce54ac371ada67c8a47856beb15f",
+            "reason_arguments": {
+              "entries": {
+                "origin_command_id": {
+                  "tag": "text",
+                  "value": "command:r128:5e3e6da4f889981aded1db21da415ba9"
+                },
+                "origin_workflow_id": {
+                  "tag": "text",
+                  "value": "command:r128:695e782abe9591f1dc08c399175f8c48"
+                },
+                "selection_reason": {
+                  "tag": "text",
+                  "value": "EXPLICIT_WORKFLOW"
+                }
+              },
+              "tag": "map"
+            },
+            "reason_code": "EXACT_PURE_JSON_GROUP_REUSE",
+            "unit": {
+              "mapped_key": null,
+              "output_name": "result",
+              "partition_key": null,
+              "task_path": "producer"
+            }
+          }
+        ],
+        "workspace_id": "workspace:r128:4e193760845999daa10b0fa28c10271e"
+      },
+      "record_id": "plan:sha256:69232fa0e01e9b0314b6271ff30f4fbe8a6c8b6a08c8ef763f1eeaecfba2d07c",
+      "record_type": "plan",
+      "schema_version": 1
+    },
+    "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
+    "publication": "NOT_PUBLISHED",
+    "request_digest": "sha256:ccd31290dd45192c8abf477ba88e2d094f8a03eae15f3189224a5d1e95ad6b5e",
+    "required_outputs": "COMPLETE",
+    "reuse": {
+      "action": "REUSE",
+      "key": {
+        "binding": {
+          "cwd": "/tmp/opencode/rustflow-fixtures/rs22/reused-terminal-v3/source/target/generation/native-journey",
+          "definition_id": "definition:sha256:f2909451fa5be3b500378f185fe8c4e2b34d809f21b6af5d935fa1f736164734",
+          "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
+          "execution_policy_id": "policy:sha256:3824872ff76cca524cb23180f38b0aa894138ec9950f5598d2b99a47370ea704",
+          "incarnation": "incarnation:r128:6324f149558f8b055ab3f047b9bb1acb",
+          "kind": "PURE_JSON_GROUP_REUSE_V1",
+          "partition": null,
+          "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
+          "result_reporting": null,
+          "source_id": "source_snapshot:sha256:813593c011f39676a1736fcf27c51f9e9879afd56418d684fdbbf3dfebbdd141",
+          "targets": null,
+          "workspace_id": "workspace:r128:4e193760845999daa10b0fa28c10271e"
+        },
+        "key_id": "fingerprint:sha256:72ce2c3788aaf55117912abf4af8d53e8a2f9537b5524d87b06aa9dbc419e93a"
+      },
+      "origin_workflow_id": "command:r128:695e782abe9591f1dc08c399175f8c48",
+      "reason": "EXACT_PURE_JSON_GROUP"
+    },
+    "run": {
+      "payload": {
+        "definition_id": "definition:sha256:f2909451fa5be3b500378f185fe8c4e2b34d809f21b6af5d935fa1f736164734",
+        "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
+        "expansion_ids": [],
+        "incarnation": "incarnation:r128:6324f149558f8b055ab3f047b9bb1acb",
+        "mode": "RUN",
+        "parent_run_id": null,
+        "plan_id": "plan:sha256:69232fa0e01e9b0314b6271ff30f4fbe8a6c8b6a08c8ef763f1eeaecfba2d07c",
+        "request_id": "command:r128:cc9b0e9bc94d1fa7f67c1e5d730045cf",
+        "workspace_id": "workspace:r128:4e193760845999daa10b0fa28c10271e"
+      },
+      "record_id": "run:r128:0c57250ebeedaf16c49828a8e4a52ba1",
+      "record_type": "run",
+      "schema_version": 1
+    },
+    "shutdown": "QUIESCENT",
+    "tasks": {
+      "consumer": {
+        "committed_sequence": "52",
+        "execution": "REUSED",
+        "origin_attempt_id": "attempt:r128:72007022232fb2ed58bed45bf9421bf2",
+        "origin_command_id": "command:r128:1e4a4e62c7d0f05bf12f9c23ad9136d7",
+        "origin_completion_sequence": "35",
+        "origin_run_id": "run:r128:d0f713ea0918e4ba98c6001e5515a4bb",
+        "origin_workflow_id": "command:r128:695e782abe9591f1dc08c399175f8c48",
+        "output_commit": "HISTORICAL_PINNED",
+        "outputs": {
+          "result": {
+            "committed_sequence": "34",
+            "presence": "PRESENT",
+            "result": {
+              "payload": {
+                "blob_digest": null,
+                "byte_count": "28",
+                "codec": "json",
+                "codec_version": "1",
+                "schema_id": null,
+                "value": {
+                  "decimal": "15",
+                  "tag": "int"
+                }
+              },
+              "record_id": "result:sha256:b92f581b582efbcd77a2fee0c07a56cc8627ee96cb0d2d708c43b9e10a4f6482",
+              "record_type": "result",
+              "schema_version": 1
+            }
+          }
+        },
+        "physical_execution": "NOT_STARTED",
+        "required_outputs": "COMPLETE",
+        "resolution": "REUSED",
+        "resolution_command_id": "command:r128:3ab155c2c7a814b5996680172cb1ad4a",
+        "reuse_decision_sequence": "52"
+      },
+      "producer": {
+        "committed_sequence": "52",
+        "execution": "REUSED",
+        "origin_attempt_id": "attempt:r128:334f9b9ab8ec667d0f83b18f01f5a343",
+        "origin_command_id": "command:r128:5e3e6da4f889981aded1db21da415ba9",
+        "origin_completion_sequence": "26",
+        "origin_run_id": "run:r128:d0f713ea0918e4ba98c6001e5515a4bb",
+        "origin_workflow_id": "command:r128:695e782abe9591f1dc08c399175f8c48",
+        "output_commit": "HISTORICAL_PINNED",
+        "outputs": {
+          "result": {
+            "committed_sequence": "25",
+            "presence": "PRESENT",
+            "result": {
+              "payload": {
+                "blob_digest": null,
+                "byte_count": "28",
+                "codec": "json",
+                "codec_version": "1",
+                "schema_id": null,
+                "value": {
+                  "decimal": "14",
+                  "tag": "int"
+                }
+              },
+              "record_id": "result:sha256:6f14de77f77613e0fd4e32711bf3130e05f4ce54ac371ada67c8a47856beb15f",
+              "record_type": "result",
+              "schema_version": 1
+            }
+          }
+        },
+        "physical_execution": "NOT_STARTED",
+        "required_outputs": "COMPLETE",
+        "resolution": "REUSED",
+        "resolution_command_id": "command:r128:c0c110c5392a23dcbdac8c4f96bf7e59",
+        "reuse_decision_sequence": "52"
+      }
+    },
+    "workflow_id": "command:r128:cc9b0e9bc94d1fa7f67c1e5d730045cf"
+  }
+}
