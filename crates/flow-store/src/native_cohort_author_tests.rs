@@ -50,8 +50,7 @@ fn new_slot_operation_cannot_borrow_the_undeclared_task_namespace_exception() {
     .unwrap();
     let scratch = Scratch::new("author-fixtures");
     let fixtures = scratch.path();
-    let root = fixtures
-        .join(event_id("command").unwrap());
+    let root = fixtures.join(event_id("command").unwrap());
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
     let store = Store::open(&root, &p).unwrap();
     let image = || {

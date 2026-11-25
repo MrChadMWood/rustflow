@@ -158,11 +158,21 @@ fn defensive(connection: &Connection, profile: &OperationalProfile) -> Result<()
 }
 
 /// Only for a fresh protected backup stage, never an authoritative workspace.
-pub(crate) fn backup_destination(path: &Path, profile: &OperationalProfile) -> Result<Connection, Error> {
+pub(crate) fn backup_destination(
+    path: &Path,
+    profile: &OperationalProfile,
+) -> Result<Connection, Error> {
     preflight()?;
-    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(error)?;
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(error)?;
     defensive(&c, profile)?;
-    c.pragma_update(None, "synchronous", "FULL").map_err(error)?;
+    c.pragma_update(None, "synchronous", "FULL")
+        .map_err(error)?;
     Ok(c)
 }
 
@@ -181,7 +191,14 @@ pub(crate) fn inactive(path: &Path, profile: &OperationalProfile) -> Result<Conn
         }
     }
     uri.push_str("?immutable=1");
-    let c = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(error)?;
+    let c = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(error)?;
     defensive(&c, profile)?;
     c.pragma_update(None, "query_only", true).map_err(error)?;
     Ok(c)

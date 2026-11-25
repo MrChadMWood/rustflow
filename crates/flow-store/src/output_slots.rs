@@ -1295,8 +1295,10 @@ mod completion_leaf_read_tests {
         use read_operation::completed_owner_witness::{self as witness, ID};
         let path = std::path::PathBuf::from(std::env::var("INDEPENDENT_NATIVE2_FIXTURE").unwrap());
         let p = flow_model::profile::parse(
-            &std::fs::read(std::env::var("INDEPENDENT_NATIVE2_PROFILE").unwrap()).unwrap(), true,
-        ).unwrap();
+            &std::fs::read(std::env::var("INDEPENDENT_NATIVE2_PROFILE").unwrap()).unwrap(),
+            true,
+        )
+        .unwrap();
         assert_eq!(p.limits.nodes, 200_000);
         let root = Root::open(&path, false).unwrap();
         let _owner = Owner::acquire(&root, false).unwrap();
@@ -1305,43 +1307,75 @@ mod completion_leaf_read_tests {
         sqlite::validate_schema(&c).unwrap();
         check_header(&c, &header(&root, &p).unwrap().unwrap(), &p).unwrap();
         let image = || {
-            let tables = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
-                .unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
-                .collect::<Result<Vec<_>, _>>().unwrap();
-            tables.into_iter().map(|name| {
-                let mut statement = c.prepare(&format!("SELECT * FROM \"{}\"", name.replace('"', "\"\""))).unwrap();
-                let columns = statement.column_count();
-                let rows = statement.query_map([], |row| (0..columns)
-                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
-                    .collect::<Result<Vec<_>, _>>()).unwrap()
-                    .collect::<Result<Vec<_>, _>>().unwrap();
-                (name, rows)
-            }).collect::<Vec<_>>()
+            let tables = c
+                .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            tables
+                .into_iter()
+                .map(|name| {
+                    let mut statement = c
+                        .prepare(&format!("SELECT * FROM \"{}\"", name.replace('"', "\"\"")))
+                        .unwrap();
+                    let columns = statement.column_count();
+                    let rows = statement
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    (name, rows)
+                })
+                .collect::<Vec<_>>()
         };
         let original = image();
         let cut = publication::cut(&c).unwrap();
         assert_eq!(cut, 107);
-        let (sequence, completion): (i64, Vec<u8>) = c.query_row(
-            "SELECT committed_sequence,body FROM task_completions WHERE command_id=?1",
-            [ID], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).unwrap();
+        let (sequence, completion): (i64, Vec<u8>) = c
+            .query_row(
+                "SELECT committed_sequence,body FROM task_completions WHERE command_id=?1",
+                [ID],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(sequence, 43);
         let expected: Value = serde_json::from_slice(&completion).unwrap();
         let completion_digest = identity::blob_digest(&completion);
-        c.execute_batch("BEGIN IMMEDIATE; SAVEPOINT completed_owner_witness").unwrap();
+        c.execute_batch("BEGIN IMMEDIATE; SAVEPOINT completed_owner_witness")
+            .unwrap();
         assert!(!c.is_autocommit());
         if mode != "positive" && !fallback {
-            let (admitted, raw): (i64, Vec<u8>) = c.query_row(
-                "SELECT committed_sequence,body FROM runtime_admissions WHERE command_id=?1",
-                [ID], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).unwrap();
-            let compact: Vec<u8> = c.query_row("SELECT canonical_body FROM facts WHERE sequence=?1",
-                [admitted], |r| r.get(0)).unwrap();
+            let (admitted, raw): (i64, Vec<u8>) = c
+                .query_row(
+                    "SELECT committed_sequence,body FROM runtime_admissions WHERE command_id=?1",
+                    [ID],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let compact: Vec<u8> = c
+                .query_row(
+                    "SELECT canonical_body FROM facts WHERE sequence=?1",
+                    [admitted],
+                    |r| r.get(0),
+                )
+                .unwrap();
             let mut full: Value = serde_json::from_slice(&raw).unwrap();
             let mut fact: Value = serde_json::from_slice(&compact).unwrap();
-            assert_eq!(full["context"]["definition_id"], fact["context"]["definition_id"]);
+            assert_eq!(
+                full["context"]["definition_id"],
+                fact["context"]["definition_id"]
+            );
             if mode == "definition" {
-                let mut id = full["context"]["definition_id"].as_str().unwrap().to_owned();
+                let mut id = full["context"]["definition_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
                 assert!(id.starts_with("definition:sha256:"));
                 let last = id.pop().unwrap();
                 id.push(if last == '0' { '1' } else { '0' });
@@ -1360,18 +1394,38 @@ mod completion_leaf_read_tests {
             let raw = canonical(&full, &p).unwrap();
             let compact = canonical(&fact, &p).unwrap();
             let digest = identity::blob_digest(&compact);
-            assert_eq!(c.execute("UPDATE runtime_admissions SET body=?2,body_digest=?3 WHERE command_id=?1",
-                params![ID, raw, identity::blob_digest(&raw)]).unwrap(), 1);
-            assert_eq!(c.execute("UPDATE facts SET canonical_body=?2,body_digest=?3 WHERE sequence=?1",
-                params![admitted, compact, digest]).unwrap(), 1);
-            assert_eq!(c.execute("UPDATE intents SET receipt_body=?2,receipt_digest=?3 WHERE intent_id=?1",
-                params![ID, compact, digest]).unwrap(), 1);
+            assert_eq!(
+                c.execute(
+                    "UPDATE runtime_admissions SET body=?2,body_digest=?3 WHERE command_id=?1",
+                    params![ID, raw, identity::blob_digest(&raw)]
+                )
+                .unwrap(),
+                1
+            );
+            assert_eq!(
+                c.execute(
+                    "UPDATE facts SET canonical_body=?2,body_digest=?3 WHERE sequence=?1",
+                    params![admitted, compact, digest]
+                )
+                .unwrap(),
+                1
+            );
+            assert_eq!(
+                c.execute(
+                    "UPDATE intents SET receipt_body=?2,receipt_digest=?3 WHERE intent_id=?1",
+                    params![ID, compact, digest]
+                )
+                .unwrap(),
+                1
+            );
             assert_eq!(c.execute("UPDATE read_projection_versions SET body=?2,body_digest=?3 WHERE entity_key=?1 AND projection_name='metadata' AND valid_from=?4",
                 params![ID, compact, digest, admitted]).unwrap(), 1);
         }
         let before_read = image();
         let mut changes = c.total_changes();
-        let operation = read_operation::Operation::begin_at_root(&c, &p, &root, std::time::Instant::now()).unwrap();
+        let operation =
+            read_operation::Operation::begin_at_root(&c, &p, &root, std::time::Instant::now())
+                .unwrap();
         let profile = operation.created_profile().unwrap();
         let source = if with_loan {
             let workflow: String = c
@@ -1494,9 +1548,12 @@ mod completion_leaf_read_tests {
             assert_eq!(read_operation::step(&c, 0), Err(Error("RESOURCE_LIMIT")));
         }
         let outcome = operation.finish(&c, outcome);
-        eprintln!("COMPLETED_OWNER_RESULT mode={mode} loan={with_loan} outcome={:?} work={} observation={observed:?} shell={}",
-            outcome.as_ref().map(|value| value.is_some()), 200_000 - remaining,
-            std::mem::size_of::<read_operation::ReadValue>());
+        eprintln!(
+            "COMPLETED_OWNER_RESULT mode={mode} loan={with_loan} outcome={:?} work={} observation={observed:?} shell={}",
+            outcome.as_ref().map(|value| value.is_some()),
+            200_000 - remaining,
+            std::mem::size_of::<read_operation::ReadValue>()
+        );
         if mode != "construction" {
             assert_eq!(
                 image(),
@@ -1507,10 +1564,13 @@ mod completion_leaf_read_tests {
         assert_eq!(c.total_changes(), changes);
         assert_eq!(publication::cut(&c).unwrap(), cut);
         assert_eq!(c.is_autocommit(), mode == "autocommit");
-        let (raw, stored_sequence): (Vec<u8>, i64) = c.query_row(
-            "SELECT body,committed_sequence FROM task_completions WHERE command_id=?1", [ID],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).unwrap();
+        let (raw, stored_sequence): (Vec<u8>, i64) = c
+            .query_row(
+                "SELECT body,committed_sequence FROM task_completions WHERE command_id=?1",
+                [ID],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(raw, completion);
         assert_eq!(identity::blob_digest(&raw), completion_digest);
         assert_eq!(stored_sequence, 43);
@@ -1547,13 +1607,20 @@ mod completion_leaf_read_tests {
         }
         assert!(observed.transaction && observed.unchanged_interval);
         assert_eq!(observed.headers, [1, 1]);
-        assert_eq!(observed.qualified, 1, "must enter the qualified waiting FULL frame");
+        assert_eq!(
+            observed.qualified, 1,
+            "must enter the qualified waiting FULL frame"
+        );
         assert_eq!(observed.ready[1], 1);
         if mode == "positive" {
             let receipt = outcome.unwrap().unwrap();
             assert_eq!(*receipt, expected);
             assert_eq!(observed.ready, [1, 1]);
-            assert_eq!(observed.definitions, [1, 1], "both original full suffixes must execute");
+            assert_eq!(
+                observed.definitions,
+                [1, 1],
+                "both original full suffixes must execute"
+            );
             assert_eq!(observed.definition_rejections, [0, 0]);
             assert_eq!(observed.output_rejections, [0, 0]);
             assert_eq!(observed.history_cut, 56);
@@ -1561,10 +1628,20 @@ mod completion_leaf_read_tests {
             assert_ne!(observed.owner_pointer, 0);
             assert!(observed.current_prefix);
         } else {
-            assert_eq!(outcome.err(), Some(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH")));
-            assert_eq!(observed.ready, [0, 1], "parent must still be waiting, not at credential derivation");
+            assert_eq!(
+                outcome.err(),
+                Some(Error("CREDENTIAL_DRIVER_BINDING_MISMATCH"))
+            );
+            assert_eq!(
+                observed.ready,
+                [0, 1],
+                "parent must still be waiting, not at credential derivation"
+            );
             assert_eq!(observed.definitions, [0, 1]);
-            assert_eq!(observed.owner_pointer, 0, "a rejected inner candidate is not completed data");
+            assert_eq!(
+                observed.owner_pointer, 0,
+                "a rejected inner candidate is not completed data"
+            );
             if mode == "definition" {
                 assert_eq!(observed.definition_rejections, [0, 1]);
                 assert_eq!(observed.output_rejections, [0, 0]);
@@ -1774,7 +1851,10 @@ mod completion_leaf_read_tests {
                         full["context"][field] = object!(value);
                     }
                     "native-outputs" => {
-                        let name = full["context"][field][0]["name"].as_str().unwrap().to_owned();
+                        let name = full["context"][field][0]["name"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
                         full["context"][field][0]["name"] = object!(format!("{name}_frontier"));
                     }
                     _ => full["context"][field] = object!(false),
@@ -1783,12 +1863,30 @@ mod completion_leaf_read_tests {
                 let raw = canonical(&full, &p).unwrap();
                 let compact = canonical(&fact, &p).unwrap();
                 let digest = identity::blob_digest(&compact);
-                assert_eq!(c.execute("UPDATE runtime_admissions SET body=?2,body_digest=?3 WHERE command_id=?1",
-                    params![id, raw, identity::blob_digest(&raw)]).unwrap(), 1);
-                assert_eq!(c.execute("UPDATE facts SET canonical_body=?2,body_digest=?3 WHERE sequence=?1",
-                    params![sequence, compact, digest]).unwrap(), 1);
-                assert_eq!(c.execute("UPDATE intents SET receipt_body=?2,receipt_digest=?3 WHERE intent_id=?1",
-                    params![id, compact, digest]).unwrap(), 1);
+                assert_eq!(
+                    c.execute(
+                        "UPDATE runtime_admissions SET body=?2,body_digest=?3 WHERE command_id=?1",
+                        params![id, raw, identity::blob_digest(&raw)]
+                    )
+                    .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    c.execute(
+                        "UPDATE facts SET canonical_body=?2,body_digest=?3 WHERE sequence=?1",
+                        params![sequence, compact, digest]
+                    )
+                    .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    c.execute(
+                        "UPDATE intents SET receipt_body=?2,receipt_digest=?3 WHERE intent_id=?1",
+                        params![id, compact, digest]
+                    )
+                    .unwrap(),
+                    1
+                );
                 assert_eq!(c.execute("UPDATE read_projection_versions SET body=?2,body_digest=?3 WHERE entity_key=?1 AND projection_name='metadata' AND valid_from=?4",
                     params![id, compact, digest, sequence]).unwrap(), 1);
             } else {
@@ -1830,19 +1928,27 @@ mod completion_leaf_read_tests {
                 let start = read_operation::remaining_work(&c);
                 if allocation_only {
                     let miss = expansion_publication::CohortContext::with_contextual_allocation(
-                        &c, profile, &id, |_| -> Result<(), Error> {
+                        &c,
+                        profile,
+                        &id,
+                        |_| -> Result<(), Error> {
                             panic!("no cohort may invoke the borrowed consumer");
                         },
-                    ).unwrap();
+                    )
+                    .unwrap();
                     assert!(miss.is_none());
                     assert_eq!(read_operation::remaining_work(&c), start);
                 }
-                let ((result, entries), hits) = borrowed_allocation_control::run(
-                    allocation_only && disabled,
-                    || read_operation::with_completion_bootstrap_differential(!allocation_only && disabled, || {
-                        task_completions::read(&c, profile, &id).map(|receipt| receipt.is_some())
-                    }),
-                );
+                let ((result, entries), hits) =
+                    borrowed_allocation_control::run(allocation_only && disabled, || {
+                        read_operation::with_completion_bootstrap_differential(
+                            !allocation_only && disabled,
+                            || {
+                                task_completions::read(&c, profile, &id)
+                                    .map(|receipt| receipt.is_some())
+                            },
+                        )
+                    });
                 let work = start - read_operation::remaining_work(&c);
                 if result == Err(Error("RESOURCE_LIMIT")) {
                     assert_eq!(read_operation::step(&c, 0), Err(Error("RESOURCE_LIMIT")));
@@ -1859,7 +1965,9 @@ mod completion_leaf_read_tests {
                 Error("CORRUPT_STORE")
             };
             assert_eq!(baseline.0, Err(expected_error.clone()), "{mode}");
-            if mode.starts_with("prefix-") || ["native-definition", "native-outputs"].contains(&mode) {
+            if mode.starts_with("prefix-")
+                || ["native-definition", "native-outputs"].contains(&mode)
+            {
                 assert!(baseline.2 > 0, "must reach prefix bootstrap gate");
             } else if mode != "native-context-closure" {
                 assert_eq!(baseline.2, 0, "{mode} must refuse before bootstrap");

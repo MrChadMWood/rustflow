@@ -458,7 +458,9 @@ fn selected_task_large_profile_admitted_definition_matches_real_old_constructor(
         None
     );
     assert_eq!(a, b);
-    eprintln!("profile-admitted Definition nodes={nodes}: real old and new constructors both succeed with identical callbacks; no hard-schema refusal claimed for this shape");
+    eprintln!(
+        "profile-admitted Definition nodes={nodes}: real old and new constructors both succeed with identical callbacks; no hard-schema refusal claimed for this shape"
+    );
 }
 
 // Same current constructor, but really run the removed standalone encoder.

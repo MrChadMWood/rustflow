@@ -611,8 +611,13 @@ impl Store<'_> {
         }
         let name = object_name(&actual)?;
         if retention_state::enabled(&self.connection, self.profile)?
-            && retention_state::blob(&self.connection, self.profile, &actual, publication::cut(&self.connection)?)?
-                .is_some_and(|state| state.availability == retention_state::BlobAvailability::Deleting)
+            && retention_state::blob(
+                &self.connection,
+                self.profile,
+                &actual,
+                publication::cut(&self.connection)?,
+            )?
+            .is_some_and(|state| state.availability == retention_state::BlobAvailability::Deleting)
         {
             return Err(Error("DELETION_PENDING"));
         }

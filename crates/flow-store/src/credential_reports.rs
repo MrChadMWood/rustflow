@@ -183,15 +183,19 @@ fn derive_checked_context(
         #[cfg(test)]
         {
             let id = match command {
-                CommandInput::Value(command) => command.value()["command_id"].as_str().map(str::to_owned),
-                CommandInput::Canonical(command) => command.command_member("command_id").ok()
-                    .flatten().and_then(|raw| serde_json::from_slice::<String>(raw).ok()),
+                CommandInput::Value(command) => {
+                    command.value()["command_id"].as_str().map(str::to_owned)
+                }
+                CommandInput::Canonical(command) => command
+                    .command_member("command_id")
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_slice::<String>(raw).ok()),
             };
             read_operation::completed_owner_witness::definition(connection, id.as_deref(), matches);
         }
         matches
-    }
-        || !context.matches_argument("construction_id", command, "construction_id")?
+    } || !context.matches_argument("construction_id", command, "construction_id")?
         || !context.matches_argument("task_path", command, "task_path")?
         || !context.matches(
             "result_reporting",
@@ -216,15 +220,13 @@ fn derive_checked_context(
             )?;
             derive_from_task(profile, &context, construction, resolved.as_ref())
         }
-        CommandInput::Canonical(command) => {
-            expansion_children::with_task_for_raw_command(
-                connection,
-                profile,
-                command,
-                &construction["definition"],
-                |task| derive_from_task(profile, &context, construction, task),
-            )
-        }
+        CommandInput::Canonical(command) => expansion_children::with_task_for_raw_command(
+            connection,
+            profile,
+            command,
+            &construction["definition"],
+            |task| derive_from_task(profile, &context, construction, task),
+        ),
     }
 }
 

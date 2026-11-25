@@ -1396,9 +1396,7 @@ fn seal_controls(store: &mut Store<'_>, workflow: &str, discovery: &str) {
     assert_eq!(reader.summary().unwrap(), earlier);
     if let Ok(destination) = std::env::var("RUSTFLOW_SEAL_RECORD") {
         let destination = std::path::PathBuf::from(destination);
-        let scratch = std::env::temp_dir()
-            .canonicalize()
-            .unwrap();
+        let scratch = std::env::temp_dir().canonicalize().unwrap();
         assert!(
             destination
                 .parent()

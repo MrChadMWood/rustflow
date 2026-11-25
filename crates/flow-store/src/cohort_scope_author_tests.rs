@@ -781,8 +781,7 @@ fn foreign_initial_borrows_only_current_exact_construction() {
         "foreign-role-copy",
         "matching-copied-profile",
     ] {
-        let path = parent
-            .join(event_id("command").unwrap());
+        let path = parent.join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         for entry in fs::read_dir(&input).unwrap() {
@@ -990,8 +989,7 @@ fn alternate_initial_keeps_native_selection_fallback_and_error_order() {
         "zero-work",
         "earlier-seal-error",
     ] {
-        let path = parent
-            .join(event_id("command").unwrap());
+        let path = parent.join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         for entry in fs::read_dir(&input).unwrap() {
@@ -1598,8 +1596,7 @@ fn foreign_seal_namespace_keeps_native_authentication_and_orphan_checks() {
     ] {
         // Complete raw copy before any SQLite open. These are negative edits to
         // real writer history, never a positive native authority factory.
-        let path = parent
-            .join(event_id("command").unwrap());
+        let path = parent.join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         for entry in fs::read_dir(&input).unwrap() {
@@ -2012,8 +2009,7 @@ fn fixture() -> (Scratch, OperationalProfile, std::path::PathBuf) {
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
     let scratch = Scratch::new("cohort-scope-fixtures");
     let fixtures = scratch.path();
-    let path = fixtures
-        .join(event_id("command").unwrap());
+    let path = fixtures.join(event_id("command").unwrap());
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, metadata) in manifest["files"].as_object().unwrap() {

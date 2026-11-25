@@ -151,7 +151,7 @@ fn role_hash_snapshot_native_old_new_and_fallback_lanes() {
         let new = run(c, p, &source, &f.foreign, false, true);
         assert_eq!(old.0, Ok(()));
         assert_eq!(new.0, old.0);
-        assert!(old.2 .0 > 0 && old.2 .1 > 0 && old.2 .2 == 0);
+        assert!(old.2.0 > 0 && old.2.1 > 0 && old.2.2 == 0);
         if matches!(mode, "read" | "cursor" | "write" | "write-source") {
             assert_eq!(
                 state,
@@ -161,8 +161,8 @@ fn role_hash_snapshot_native_old_new_and_fallback_lanes() {
                     rusqlite::TransactionState::Read
                 }
             );
-            assert_eq!(new.2, (old.2 .0, 0, old.2 .1));
-            assert_eq!(old.1 - new.1, old.2 .1);
+            assert_eq!(new.2, (old.2.0, 0, old.2.1));
+            assert_eq!(old.1 - new.1, old.2.1);
         } else {
             assert_eq!(state, rusqlite::TransactionState::None);
             assert_eq!(new.2, old.2);
@@ -171,7 +171,7 @@ fn role_hash_snapshot_native_old_new_and_fallback_lanes() {
         let missing_old = run(c, p, &source, &f.foreign, true, false);
         let missing_new = run(c, p, &source, &f.foreign, false, false);
         assert_eq!(missing_old, missing_new);
-        assert_eq!(missing_new.2 .2, 0);
+        assert_eq!(missing_new.2.2, 0);
         eprintln!(
             "ROLE_HASH_LANES mode={mode} state={state:?} old={old:?} new={new:?} missing={missing_new:?}"
         );
@@ -267,10 +267,10 @@ fn role_hash_snapshot_foreign_expected_and_global_source_errors() {
                 assert_eq!(old.0, Err(Error("CORRUPT_STORE")));
                 assert_eq!(new.0, old.0);
                 assert!(
-                    new.2 .2 > 0 && new.2 .1 == 0,
+                    new.2.2 > 0 && new.2.1 == 0,
                     "must reach genuine SHA hit: {mode}"
                 );
-                assert_eq!(old.1 - new.1, new.2 .2);
+                assert_eq!(old.1 - new.1, new.2.2);
                 eprintln!("ROLE_HASH_FOREIGN_GATE mode={mode} old={old:?} new={new:?}");
                 c.execute_batch("ROLLBACK").unwrap();
                 operation.finish(c, new.0).unwrap_err();
@@ -327,10 +327,10 @@ fn role_hash_snapshot_local_stale_and_wal_gap_or_held() {
         let new = run(c, p, &source, &f.foreign, false, true);
         assert_eq!(old.0, new.0);
         if mode == "wal-held" && new.0.is_ok() {
-            assert!(new.2 .2 > 0 && new.2 .1 == 0);
+            assert!(new.2.2 > 0 && new.2.1 == 0);
         } else {
             assert_eq!(new.0, Err(Error("CORRUPT_STORE")));
-            assert_eq!(new.2 .2, 0);
+            assert_eq!(new.2.2, 0);
             assert_eq!(old, new);
         }
         eprintln!("ROLE_HASH_FRESHNESS mode={mode} old={old:?} new={new:?}");
@@ -430,10 +430,10 @@ fn role_hash_snapshot_write_freshness_mutations_rollback_and_competing_writer() 
         assert_eq!(old.0, new.0);
         if mode == "wal-blocked" {
             assert_eq!(new.0, Ok(()));
-            assert!(new.2 .2 > 0 && new.2 .1 == 0);
-            assert_eq!(old.1 - new.1, new.2 .2);
+            assert!(new.2.2 > 0 && new.2.1 == 0);
+            assert_eq!(old.1 - new.1, new.2.2);
         } else {
-            assert_eq!(new.2 .2, 0, "stale source must not export hashes: {mode}");
+            assert_eq!(new.2.2, 0, "stale source must not export hashes: {mode}");
             assert_eq!(old, new);
             assert_eq!(
                 new.0,
@@ -507,8 +507,8 @@ fn role_hash_snapshot_every_native_corrupt_frontier_and_latch() {
         let new = evaluate(false, None);
         assert_eq!(old.0, Err(Error("CORRUPT_STORE")));
         assert_eq!(new.0, old.0);
-        assert!(new.2 .2 > 0 && new.2 .1 == 0);
-        assert_eq!(old.1 - new.1, new.2 .2);
+        assert!(new.2.2 > 0 && new.2.1 == 0);
+        assert_eq!(old.1 - new.1, new.2.2);
         let mut old_first = None;
         let mut new_first = None;
         for allowance in 0..=old.1 + 1 {
@@ -537,9 +537,9 @@ fn role_hash_snapshot_every_native_corrupt_frontier_and_latch() {
         assert_eq!(new_first, Some(new.1));
         assert_eq!(publication::cut(c).unwrap(), cut);
         eprintln!(
-        "ROLE_HASH_EVERY_ALLOWANCE transaction={transaction} old={old:?} new={new:?} old_first={old_first:?} new_first={new_first:?} inclusive_max={} latch=true rollback=true",
-        old.1 + 1
-    );
+            "ROLE_HASH_EVERY_ALLOWANCE transaction={transaction} old={old:?} new={new:?} old_first={old_first:?} new_first={new_first:?} inclusive_max={} latch=true rollback=true",
+            old.1 + 1
+        );
     }
 }
 

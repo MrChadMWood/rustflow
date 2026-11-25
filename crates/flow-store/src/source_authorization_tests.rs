@@ -441,7 +441,9 @@ fn diagnose_pending_configured_source_assembly_and_serialization() {
         .unwrap()
         + 1;
     let before = image(&reader.connection);
-    let out = Scratch::new("configured-source-measurement").retain().join("output");
+    let out = Scratch::new("configured-source-measurement")
+        .retain()
+        .join("output");
     fs::create_dir(&out).unwrap();
     let archived_input = out.join("input-metadata.sqlite");
     reader

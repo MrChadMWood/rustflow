@@ -319,7 +319,9 @@ fn diagnose_rejection_writer_command_and_history_costs() {
         selected.as_ref().is_none_or(|case| allowed.contains(case)),
         "unknown diagnostic case"
     );
-    let out = Scratch::new("rejection-writer-dimensions").retain().join("output");
+    let out = Scratch::new("rejection-writer-dimensions")
+        .retain()
+        .join("output");
     fs::create_dir(&out).unwrap();
     fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
     eprintln!("rejection_writer_dimensions_directory={}", out.display());

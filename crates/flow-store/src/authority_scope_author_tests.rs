@@ -14,8 +14,7 @@ fn profile() -> OperationalProfile {
 fn workspace(p: &OperationalProfile) -> (Scratch, std::path::PathBuf) {
     let scratch = Scratch::new("scope-fixtures");
     let fixtures = scratch.path();
-    let path = fixtures
-        .join(event_id("command").unwrap());
+    let path = fixtures.join(event_id("command").unwrap());
     initialize(&path, &event_id("command").unwrap(), p).unwrap();
     (scratch, path)
 }

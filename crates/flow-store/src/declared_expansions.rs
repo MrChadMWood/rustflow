@@ -712,7 +712,9 @@ fn audit_role_namespace_parts_with_hashes(
             c,
             bytes
                 .len()
-                .checked_mul(1 + usize::from(!role_hashes_verified) + body_bytes.export_copy_passes())
+                .checked_mul(
+                    1 + usize::from(!role_hashes_verified) + body_bytes.export_copy_passes(),
+                )
                 .and_then(|n| n.checked_add(key.len()))
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;

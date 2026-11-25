@@ -355,8 +355,8 @@ impl Snapshot<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_scratch::Scratch;
     use super::*;
+    use crate::test_scratch::Scratch;
     use std::time::{Duration, Instant};
 
     fn profile() -> OperationalProfile {

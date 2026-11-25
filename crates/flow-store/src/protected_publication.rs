@@ -185,7 +185,10 @@ fn destination_with_gate(
         return Err(Error("INVALID_ARCHIVE_DESTINATION"));
     }
     let target = Destination::open(path, excluded)?;
-    let stage = format!(".rustflow-archive-{}", crate::workspace::event_id("command")?);
+    let stage = format!(
+        ".rustflow-archive-{}",
+        crate::workspace::event_id("command")?
+    );
     let diagnostic = target.anchor_path.join(&stage);
     fs::mkdirat(&target.anchor, stage.as_str(), Mode::from_raw_mode(0o700))
         .map_err(|_| Error("ARCHIVE_IO"))?;
@@ -338,8 +341,10 @@ mod tests {
     };
 
     fn base() -> PathBuf {
-        let path = PathBuf::from("/tmp/opencode")
-            .join(format!("archive-private-{}", crate::workspace::event_id("command").unwrap()));
+        let path = PathBuf::from("/tmp/opencode").join(format!(
+            "archive-private-{}",
+            crate::workspace::event_id("command").unwrap()
+        ));
         disk::DirBuilder::new().mode(0o700).create(&path).unwrap();
         path
     }
@@ -694,8 +699,10 @@ mod tests {
 
         // Prepared Linux tmpfs is deliberately outside the compiled filesystem
         // policy. No staging may be created even with a private parent.
-        let other =
-            PathBuf::from("/dev/shm").join(format!("archive-fs-{}", crate::workspace::event_id("command").unwrap()));
+        let other = PathBuf::from("/dev/shm").join(format!(
+            "archive-fs-{}",
+            crate::workspace::event_id("command").unwrap()
+        ));
         disk::DirBuilder::new().mode(0o700).create(&other).unwrap();
         assert_eq!(
             destination(&other.join("output"), "archive.lfar", |_| panic!(

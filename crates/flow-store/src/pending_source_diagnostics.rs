@@ -46,7 +46,9 @@ fn diagnose_pending_predecessor_source_without_owner_resume() {
         .checked_add(1)
         .unwrap();
     let before = image(c);
-    let out = Scratch::new("pending-predecessor-source").retain().join("output");
+    let out = Scratch::new("pending-predecessor-source")
+        .retain()
+        .join("output");
     fs::create_dir(&out).unwrap();
     fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
     eprintln!("pending_predecessor_source_directory={}", out.display());

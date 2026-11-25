@@ -439,8 +439,7 @@ fn generation_fixture() -> (Scratch, OperationalProfile, PathBuf) {
     .unwrap();
     let scratch = Scratch::new("generation-capacity-controls");
     let parent = scratch.path();
-    let path = parent
-        .join(event_id("command").unwrap());
+    let path = parent.join(event_id("command").unwrap());
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     // Complete raw copy before any SQLite open, including native sidecars.

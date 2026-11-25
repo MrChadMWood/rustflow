@@ -639,8 +639,8 @@ mod birth_fact_tests;
 
 #[cfg(test)]
 mod tests {
-    use crate::test_scratch::Scratch;
     use super::*;
+    use crate::test_scratch::Scratch;
     use std::time::Instant;
 
     fn damage_registration(store: &Store<'_>, mode: &str, intent: &str, birth: i64) -> Error {

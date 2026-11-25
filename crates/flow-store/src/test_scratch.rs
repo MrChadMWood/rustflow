@@ -13,12 +13,20 @@ impl Scratch {
     }
 
     pub(crate) fn in_dir(parent: &Path, label: &str) -> Self {
-        let parent = parent.canonicalize().expect("test scratch parent must exist");
+        let parent = parent
+            .canonicalize()
+            .expect("test scratch parent must exist");
         assert!(
-            !label.is_empty() && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         );
         let id = crate::workspace::event_id("command").unwrap();
-        let path = parent.join(format!("flow-store-{label}-{}", id.rsplit(':').next().unwrap()));
+        let path = parent.join(format!(
+            "flow-store-{label}-{}",
+            id.rsplit(':').next().unwrap()
+        ));
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         Self(path)
     }
@@ -65,7 +73,10 @@ impl Drop for Scratch {
         if std::thread::panicking() {
             eprintln!("failed flow-store test scratch: {}", self.0.display());
         } else if let Err(error) = fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove flow-store test scratch {}: {error}", self.0.display());
+            eprintln!(
+                "could not remove flow-store test scratch {}: {error}",
+                self.0.display()
+            );
         }
     }
 }

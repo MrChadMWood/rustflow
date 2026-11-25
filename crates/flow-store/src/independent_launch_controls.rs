@@ -203,11 +203,16 @@ fn persisted_admission_copy_and_metadata_matrix() {
             "task_path" => ("native_child_membership", "WORKFLOW_SCOPE_MISMATCH"),
             _ => ("invocation_metadata_or_record_bundle", "CORRUPT_STORE"),
         };
-        println!("PERSISTED_CASE {field} GATE {gate} EXPECTED {expected} ACTUAL {}", e.0);
+        println!(
+            "PERSISTED_CASE {field} GATE {gate} EXPECTED {expected} ACTUAL {}",
+            e.0
+        );
         outcomes.push((field, gate, expected, e.0));
     }
     assert!(
-        outcomes.iter().all(|(_, _, expected, actual)| expected == actual),
+        outcomes
+            .iter()
+            .all(|(_, _, expected, actual)| expected == actual),
         "copy/membership/metadata gates UNREACHED if earlier budget/deadline refuses: {outcomes:?}"
     );
 }

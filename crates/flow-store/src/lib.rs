@@ -18,17 +18,17 @@ mod test_scratch;
 mod workspace;
 #[cfg(target_os = "linux")]
 pub use workspace::{
-    ArchiveWorkflow, ArchivePayloadReader,
-    AdmissionSpec, AdmittedTask, ArtifactStage, AssetDeclarationProposal, BlobDeletion, DeletionPreview, RetentionPinAction, RetentionPinPreview, RetentionRoot, CommittedPermit,
-    CompileAuthorization, CompileInputs, ControllerAttestedCompletedTaskLogs,
-    ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DriverExecutionLease,
-    ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent, Initializer, InstalledBlob,
-    IndexedContext, InvocationDeadline, KeyedExpansionRequest, LaunchIntent, OwnerStamp, PreparedKeyedDiscovery,
+    AdmissionSpec, AdmittedTask, ArchivePayloadReader, ArchiveWorkflow, ArtifactStage,
+    AssetDeclarationProposal, BlobDeletion, CommittedPermit, CompileAuthorization, CompileInputs,
+    ControllerAttestedCompletedTaskLogs, ControllerAttestedDriverReport,
+    ControllerAttestedTaskLogs, DeletionPreview, DriverExecutionLease, ExpansionChildRequest,
+    ExpansionFamilyStep, FileOutputIntent, IndexedContext, Initializer, InstalledBlob,
+    InvocationDeadline, KeyedExpansionRequest, LaunchIntent, OwnerStamp, PreparedKeyedDiscovery,
     PreparedKeyedExpansion, PreparedKeyedExpansions, PreparedSourceCapture,
     PreparedStageQuarantine, PreparedWorkflowKeyedExpansion, PreparedWorkflowKeyedExpansions,
-    PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage, Snapshot,
-    Store, TaskExecutionPermit, VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView,
-    initialize, inspect, prepare_stage_quarantine, source_capture_budget,
-    backup, restore,
-    observation_intent, observation_physical_key,
+    PublicationLookup, PublicationPage, RetainedStageQuarantine, RetainedTaskStage,
+    RetentionPinAction, RetentionPinPreview, RetentionRoot, Snapshot, Store, TaskExecutionPermit,
+    VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView, backup, initialize, inspect,
+    observation_intent, observation_physical_key, prepare_stage_quarantine, restore,
+    source_capture_budget,
 };

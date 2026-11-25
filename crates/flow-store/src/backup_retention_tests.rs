@@ -112,9 +112,8 @@ fn backup_retention_real_deletion_guard_and_final_cut_restart() {
     // The default lifecycle fixture and the real prepared-identity consumer use
     // this same race. The optional case is test-only and selects an already
     // natively constructed, owned fixture; no SQL positive or new product API.
-    let case = std::env::var_os("RF_IDENTITY_BACKUP_GUARD_CASE").map(|path| {
-        serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
-    });
+    let case = std::env::var_os("RF_IDENTITY_BACKUP_GUARD_CASE")
+        .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap());
     let p = case.as_ref().map_or_else(profile, |case| {
         flow_model::profile::parse(
             &std::fs::read(case["profile"].as_str().unwrap()).unwrap(),

@@ -130,7 +130,9 @@ pub(super) fn pending(
     (scratch, path, command)
 }
 
-pub(in crate::workspace) fn recovered(p: &OperationalProfile) -> (Scratch, std::path::PathBuf, Value) {
+pub(in crate::workspace) fn recovered(
+    p: &OperationalProfile,
+) -> (Scratch, std::path::PathBuf, Value) {
     let (scratch, path, command) = pending(p, |store, command| {
         let owner = store.stamp();
         store

@@ -1149,9 +1149,10 @@ impl PublicationTransition {
         match self {
             Self::Propose(_) => ("prepare_publication", "PUBLICATION_PREPARED"),
             Self::Accept(_) => ("accept_publication", "NATIVE_ASSETS_ACCEPTED"),
-            Self::ActivatePolicy(..) => {
-                ("activate_publication_policy", "PUBLICATION_POLICY_ACTIVATED")
-            }
+            Self::ActivatePolicy(..) => (
+                "activate_publication_policy",
+                "PUBLICATION_POLICY_ACTIVATED",
+            ),
         }
     }
 
@@ -1312,18 +1313,46 @@ fn admit_publication<'connection, 'request>(
         return Err(Error("RESOURCE_LIMIT"));
     }
     Ok(AdmittedPublication {
-        tx, owner, profile, operation, fact_kind, request: mutation.request, result: mutation.receipt,
-        records, candidate_write, acceptance_write, fact_body, reply, next_state,
-        expected_inserted, next, count, accepted_count,
+        tx,
+        owner,
+        profile,
+        operation,
+        fact_kind,
+        request: mutation.request,
+        result: mutation.receipt,
+        records,
+        candidate_write,
+        acceptance_write,
+        fact_body,
+        reply,
+        next_state,
+        expected_inserted,
+        next,
+        count,
+        accepted_count,
     })
 }
 
 impl AdmittedPublication<'_, '_> {
     fn write(self) -> Result<PublicationReceipt, Error> {
         let Self {
-            tx, owner, profile, operation, fact_kind, request, result, records, candidate_write,
-            acceptance_write, fact_body, reply, next_state, expected_inserted, next,
-            count, accepted_count,
+            tx,
+            owner,
+            profile,
+            operation,
+            fact_kind,
+            request,
+            result,
+            records,
+            candidate_write,
+            acceptance_write,
+            fact_body,
+            reply,
+            next_state,
+            expected_inserted,
+            next,
+            count,
+            accepted_count,
         } = self;
         let mut inserted = 0i64;
         // Phase 3: records, fact, receipt, candidate/acceptance and head are one
@@ -1347,19 +1376,8 @@ impl AdmittedPublication<'_, '_> {
         if inserted != expected_inserted {
             return Err(Error("CORRUPT_STORE"));
         }
-        let entity = result
-            .event_id
-            .as_ref()
-            .unwrap_or(&result.candidate_id);
-        fact(
-            &tx,
-            next,
-            owner,
-            entity,
-            fact_kind,
-            &fact_body,
-            profile,
-        )?;
+        let entity = result.event_id.as_ref().unwrap_or(&result.candidate_id);
+        fact(&tx, next, owner, entity, fact_kind, &fact_body, profile)?;
         receipt(
             &tx,
             Intent {

@@ -4580,7 +4580,6 @@ mod tests {
     }
 
     fn registered_proof_pressure(diagnostic_work: Option<usize>) {
-
         let p = if diagnostic_work.is_none() {
             flow_model::profile::parse(
                 include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),

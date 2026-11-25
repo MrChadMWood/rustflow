@@ -208,9 +208,14 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
 
 fn configured_file(name: &str, description: &str) -> PathBuf {
     let path = PathBuf::from(
-        std::env::var_os(name).unwrap_or_else(|| panic!("set {name} to the selected {description}")),
+        std::env::var_os(name)
+            .unwrap_or_else(|| panic!("set {name} to the selected {description}")),
     );
-    assert!(path.is_absolute() && path.is_file(), "{name}: {}", path.display());
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{name}: {}",
+        path.display()
+    );
     path
 }
 
