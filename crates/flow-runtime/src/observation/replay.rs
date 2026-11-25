@@ -7,6 +7,39 @@ use flow_store::{ObservationOutcomeInput, Store};
 use serde_json::{Value, json};
 use std::path::Path;
 
+fn matches_receipt_counter(value: &Value, expected: usize) -> bool {
+    // Receipt counters are canonical decimal strings, not JSON numbers.
+    value.as_str().is_some_and(|text| text.len() <= 20)
+        && u64::try_from(expected)
+            .ok()
+            .is_some_and(|expected| model::count(value) == Ok(expected))
+}
+
+#[cfg(test)]
+#[test]
+fn receipt_counter_match_preserves_canonical_string_equality() {
+    for value in [
+        json!(0),
+        json!(1),
+        json!("0"),
+        json!("1"),
+        json!("01"),
+        json!("+1"),
+        json!("-0"),
+        json!(" 1"),
+        json!("18446744073709551616"),
+        json!(usize::MAX.to_string()),
+        Value::Null,
+    ] {
+        for expected in [0, 1, usize::MAX] {
+            assert_eq!(
+                matches_receipt_counter(&value, expected),
+                value == json!(expected.to_string())
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static PAUSE_AFTER_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -195,7 +228,7 @@ pub fn discover(
             if payload["kind"] != "SCAN"
                 || payload["data"]["source_intent"] != source_intent
                 || payload["data"]["previous_scan"] != json!(continuation)
-                || payload["data"]["page_limit"] != limit.to_string()
+                || !matches_receipt_counter(&payload["data"]["page_limit"], limit)
             {
                 return Err(Error("INTENT_COLLISION"));
             }
@@ -312,7 +345,7 @@ fn replay_admitted(
             &payload["data"]
         };
         if data["scan_intent"] != request.scan_intent
-            || data["candidate_index"] != request.index.to_string()
+            || !matches_receipt_counter(&data["candidate_index"], request.index)
         {
             return Err(Error("INTENT_COLLISION"));
         }

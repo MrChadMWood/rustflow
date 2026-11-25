@@ -1,5 +1,7 @@
 //! Descriptor-contained, read-only local byte capture. Not a FILES_COMPAT seal.
-use flow_model::{Error, identity};
+use flow_model::Error;
+#[cfg(test)]
+use flow_model::identity;
 use rustix::fs::{Mode, OFlags, open, openat};
 use std::{
     fs::{File, Metadata},
