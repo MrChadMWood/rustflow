@@ -1164,16 +1164,45 @@ impl PublicationTransition {
     }
 }
 
-fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<PublicationReceipt, Error> {
-    // Phase 1: prepared logical mutation, owner/write admission (possibly a WAL
-    // checkpoint), then transactional parent/fence checks. No accepted-head write.
+/// A batch that passed fenced parent admission and exact reply and batch limits.
+/// Its reads and durable writes use this same SQLite transaction and owner stamp.
+struct AdmittedPublication<'connection, 'request> {
+    tx: rusqlite::Transaction<'connection>,
+    owner: &'connection OwnerStamp,
+    profile: &'connection OperationalProfile,
+    operation: &'static str,
+    fact_kind: &'static str,
+    request: &'request str,
+    result: PublicationReceipt,
+    records: Vec<Value>,
+    candidate_write: Option<PublicationCandidate>,
+    acceptance_write: Option<Acceptance>,
+    fact_body: Value,
+    reply: Value,
+    next_state: Value,
+    expected_inserted: i64,
+    next: i64,
+    count: i64,
+    accepted_count: i64,
+}
+
+fn commit(store: &mut Store<'_>, mutation: Mutation<'_>) -> Result<PublicationReceipt, Error> {
     store.artifact_owner()?;
     admit_write(&store.root, &store.connection, store.profile)?;
     let tx = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    if stamp(&tx)? != store.stamp {
+    admit_publication(tx, &store.stamp, store.profile, mutation)?.write()
+}
+
+fn admit_publication<'connection, 'request>(
+    tx: rusqlite::Transaction<'connection>,
+    owner: &'connection OwnerStamp,
+    profile: &'connection OperationalProfile,
+    mut mutation: Mutation<'request>,
+) -> Result<AdmittedPublication<'connection, 'request>, Error> {
+    if stamp(&tx)? != *owner {
         return Err(Error("STALE_OWNER"));
     }
     let mut next_state = state(&tx)?;
@@ -1207,7 +1236,7 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
             }
             continue;
         }
-        let payload = identity::canonical(&record["payload"], store.profile.limits)?;
+        let payload = identity::canonical(&record["payload"], profile.limits)?;
         let exists:Option<bool>=tx.query_row("SELECT domain=?2 AND format_major=1 AND canonical_body=?3 AND body_digest=?4 FROM records WHERE record_id=?1",
             params![id,record["record_type"].as_str(),payload,identity::blob_digest(&payload)],|row|row.get(0)).optional().map_err(db_error)?;
         match exists {
@@ -1238,7 +1267,7 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
         next_state["head_acceptance"] = mutation.receipt.event_id.clone().into();
     }
     let reply = encoded(&mutation.receipt)?;
-    read_operation::response(store.profile, &reply)?;
+    read_operation::response(profile, &reply)?;
     let journal = JournalFact {
         receipt: mutation.receipt.clone(),
         records: records
@@ -1253,16 +1282,16 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
         actor_uid: rustix::process::geteuid().as_raw().to_string(),
     };
     let fact_body = encoded(&journal)?;
-    let mut bytes = identity::canonical(&fact_body, store.profile.limits)?
+    let mut bytes = identity::canonical(&fact_body, profile.limits)?
         .len()
-        .checked_add(identity::canonical(&reply, store.profile.limits)?.len())
+        .checked_add(identity::canonical(&reply, profile.limits)?.len())
         .ok_or(Error("RESOURCE_LIMIT"))?;
     for record in &records {
         bytes = bytes
-            .checked_add(identity::canonical(record, store.profile.limits)?.len())
+            .checked_add(identity::canonical(record, profile.limits)?.len())
             .and_then(|n| {
                 n.checked_add(
-                    identity::canonical(&record["payload"], store.profile.limits)
+                    identity::canonical(&record["payload"], profile.limits)
                         .ok()?
                         .len(),
                 )
@@ -1271,91 +1300,105 @@ fn commit(store: &mut Store<'_>, mut mutation: Mutation<'_>) -> Result<Publicati
     }
     bytes = bytes
         .checked_add(
-            canonical(&next_state, store.profile)?
+            canonical(&next_state, profile)?
                 .len()
                 .checked_mul(2)
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )
         .ok_or(Error("RESOURCE_LIMIT"))?;
-    if bytes > store.profile.limit("transaction_batch_bytes")?
-        || store.profile.limit("transaction_batch_events")? < 1
+    if bytes > profile.limit("transaction_batch_bytes")?
+        || profile.limit("transaction_batch_events")? < 1
     {
         return Err(Error("RESOURCE_LIMIT"));
     }
-    let mut inserted = 0i64;
-    // Phase 3: records, fact, receipt, candidate/acceptance and head are one
-    // rollback-protected mutation. No filesystem output installation occurs here.
-    for record in &records {
-        if insert_record(
-            &tx,
-            record["record_id"]
-                .as_str()
-                .ok_or(Error("INVALID_RECORD"))?,
-            record["record_type"]
-                .as_str()
-                .ok_or(Error("INVALID_RECORD"))?,
-            &record["payload"],
-            next,
-            store.profile,
-        )? {
-            inserted = inserted.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
+    Ok(AdmittedPublication {
+        tx, owner, profile, operation, fact_kind, request: mutation.request, result: mutation.receipt,
+        records, candidate_write, acceptance_write, fact_body, reply, next_state,
+        expected_inserted, next, count, accepted_count,
+    })
+}
+
+impl AdmittedPublication<'_, '_> {
+    fn write(self) -> Result<PublicationReceipt, Error> {
+        let Self {
+            tx, owner, profile, operation, fact_kind, request, result, records, candidate_write,
+            acceptance_write, fact_body, reply, next_state, expected_inserted, next,
+            count, accepted_count,
+        } = self;
+        let mut inserted = 0i64;
+        // Phase 3: records, fact, receipt, candidate/acceptance and head are one
+        // rollback-protected mutation. No filesystem output installation occurs here.
+        for record in &records {
+            if insert_record(
+                &tx,
+                record["record_id"]
+                    .as_str()
+                    .ok_or(Error("INVALID_RECORD"))?,
+                record["record_type"]
+                    .as_str()
+                    .ok_or(Error("INVALID_RECORD"))?,
+                &record["payload"],
+                next,
+                profile,
+            )? {
+                inserted = inserted.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?;
+            }
         }
+        if inserted != expected_inserted {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let entity = result
+            .event_id
+            .as_ref()
+            .unwrap_or(&result.candidate_id);
+        fact(
+            &tx,
+            next,
+            owner,
+            entity,
+            fact_kind,
+            &fact_body,
+            profile,
+        )?;
+        receipt(
+            &tx,
+            Intent {
+                id: &result.intent_id,
+                operation,
+                request_digest: request,
+            },
+            &owner.incarnation,
+            next,
+            &reply,
+            profile,
+        )?;
+        if let Some(candidate) = candidate_write {
+            tx.execute("INSERT INTO candidates(candidate_id,base_acceptance,result_set_digest,policy_id,publication_root_id) VALUES(?1,?2,NULL,?3,?4)",params![result.candidate_id,candidate.parent_event(),candidate.policy_id(),candidate.root_id()]).map_err(db_error)?;
+        }
+        if let Some(body) = acceptance_write {
+            tx.execute(
+                "INSERT INTO accepted_events VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    result.event_id,
+                    owner.incarnation,
+                    result.parent_event,
+                    result.candidate_id,
+                    result.intent_id,
+                    request,
+                    body.reason,
+                    next
+                ],
+            )
+            .map_err(db_error)?;
+        }
+        tx.execute("UPDATE workspace_header SET head_acceptance=?1,last_sequence=?2,record_count=?3,accepted_event_count=?4 WHERE singleton=1",params![next_state["head_acceptance"].as_str(),next,count,accepted_count]).map_err(db_error)?;
+        projection(&tx, "workspace", next, &next_state, profile)?;
+        // Phase 4: hand off cooperative read limits before durable commit so a late
+        // deadline cannot replace a successful commit with a budget-refusal claim.
+        read_operation::commit_handoff(&tx)?;
+        tx.commit().map_err(db_error)?;
+        Ok(result)
     }
-    if inserted != expected_inserted {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    let entity = mutation
-        .receipt
-        .event_id
-        .as_ref()
-        .unwrap_or(&mutation.receipt.candidate_id);
-    fact(
-        &tx,
-        next,
-        &store.stamp,
-        entity,
-        fact_kind,
-        &fact_body,
-        store.profile,
-    )?;
-    receipt(
-        &tx,
-        Intent {
-            id: &mutation.receipt.intent_id,
-            operation,
-            request_digest: mutation.request,
-        },
-        &store.stamp.incarnation,
-        next,
-        &reply,
-        store.profile,
-    )?;
-    if let Some(candidate) = candidate_write {
-        tx.execute("INSERT INTO candidates(candidate_id,base_acceptance,result_set_digest,policy_id,publication_root_id) VALUES(?1,?2,NULL,?3,?4)",params![mutation.receipt.candidate_id,candidate.parent_event(),candidate.policy_id(),candidate.root_id()]).map_err(db_error)?;
-    }
-    if let Some(body) = acceptance_write {
-        tx.execute(
-            "INSERT INTO accepted_events VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                mutation.receipt.event_id,
-                store.stamp.incarnation,
-                mutation.receipt.parent_event,
-                mutation.receipt.candidate_id,
-                mutation.receipt.intent_id,
-                mutation.request,
-                body.reason,
-                next
-            ],
-        )
-        .map_err(db_error)?;
-    }
-    tx.execute("UPDATE workspace_header SET head_acceptance=?1,last_sequence=?2,record_count=?3,accepted_event_count=?4 WHERE singleton=1",params![next_state["head_acceptance"].as_str(),next,count,accepted_count]).map_err(db_error)?;
-    projection(&tx, "workspace", next, &next_state, store.profile)?;
-    // Phase 4: hand off cooperative read limits before durable commit so a late
-    // deadline cannot replace a successful commit with a budget-refusal claim.
-    read_operation::commit_handoff(&tx)?;
-    tx.commit().map_err(db_error)?;
-    Ok(mutation.receipt)
 }
 
 fn request(
