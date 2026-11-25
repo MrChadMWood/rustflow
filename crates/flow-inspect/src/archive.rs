@@ -242,8 +242,11 @@ pub fn write_with_final_check(
     meter.write(&mut output, MAGIC)?;
     meter.write(&mut output, &(manifest.len() as u64).to_be_bytes())?;
     meter.write(&mut output, &manifest)?;
+    drop(manifest);
     meter.write(&mut output, &(view_bytes.len() as u64).to_be_bytes())?;
     meter.write(&mut output, &view_bytes)?;
+    // Member streaming and the final check need neither serialized frame.
+    drop(view_bytes);
     let mut buffer = [0; 65536];
     for member in members {
         meter.write(&mut output, &(member.size as u64).to_be_bytes())?;
@@ -338,6 +341,9 @@ pub fn read(
     if !identity::canonical_matches(&manifest, &raw, p.limits)? {
         return Err(Error("INVALID_ARCHIVE"));
     }
+    // Keep the validated owned manifest, not its serialized preimage, while
+    // buffering and decoding the view member.
+    drop(raw);
     let fields = manifest.as_object().ok_or(Error("INVALID_ARCHIVE"))?;
     exact_fields(
         fields,
