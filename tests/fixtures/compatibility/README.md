@@ -48,6 +48,28 @@ fails by naming the missing role, environment variable, and expected digest;
 it cannot count these cases as passing. A supported way to reproduce or obtain
 the readers without private history remains unresolved.
 
+## Native task-log compatibility
+
+The native v1 task-log reader case uses a separate executable and closed v1
+workspace. It does not discover them through qualification logs. Explicitly
+supply absolute `FLOW_TASK_LOGS_V1_READER` and `FLOW_TASK_LOGS_V1_WORKSPACE`
+paths and run:
+
+```sh
+cargo test --locked --offline -p flow-store --lib \
+  native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota \
+  -- --ignored
+```
+
+The test verifies the exact predecessor executable (SHA-256
+`c84fc2b79a7b0b420a17fef6d5f0a0409202add3d88252f72173dbc7c8a35f4e`) and
+copies only the named, hash-bound workspace inputs (including its empty lock
+files). The current writer
+publishes a v2 report on the copy and the actual predecessor still reads only
+v1. The current native v1/v2 checks run independently without a predecessor.
+The old store contains host-specific provenance, so these inputs are not
+shipped, and their supported reproduction and distribution remain open.
+
 ## Assertion disposition
 
 | Case in `tools/tests/` | Reader inputs | Retained assertion |

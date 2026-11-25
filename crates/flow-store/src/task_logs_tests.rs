@@ -162,34 +162,82 @@ fn completed_segment_closed_grammar_and_exact_report_capacity() {
 // Captured by the preserved, hash-bound old public native CLI, not synthesized
 // SQL. Copy into a fresh test-owned private workspace; never change the original.
 fn legacy_workspace(target: &Path) {
-    fn copy(from: &Path, to: &Path) {
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                std::fs::DirBuilder::new()
-                    .mode(0o700)
-                    .create(&target)
-                    .unwrap();
-                copy(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).unwrap();
-            }
-        }
+    use std::io::Read;
+    let from = std::path::PathBuf::from(
+        std::env::var_os("FLOW_TASK_LOGS_V1_WORKSPACE")
+            .expect("set FLOW_TASK_LOGS_V1_WORKSPACE to the preserved v1 fixture"),
+    );
+    assert!(from.is_absolute());
+    let files = [
+        (
+            "owner.lock",
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "retention.lock",
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "init-request.json",
+            1333,
+            "c24bd8f6054911fb55cdec088e7f722fa94c05c166cc633d0ceaa8d0a8f4e5ae",
+        ),
+        (
+            "metadata.sqlite",
+            561152,
+            "b47a171f208215d9c1328034a0ddc32fb7e54dd2d9993386361610d8f9bc3ca1",
+        ),
+        (
+            "format.json",
+            1351,
+            "7c450f9860821a2b56c8b41a8c8d737fca4b5637ce0e596b0b355a295c185bc7",
+        ),
+        (
+            "source-ccba5b26ce76c2dfafbe604bfbea323360d1e8d50c68ff64339862a84fb0df84.utf8",
+            117,
+            "ccba5b26ce76c2dfafbe604bfbea323360d1e8d50c68ff64339862a84fb0df84",
+        ),
+        (
+            "task-logs-v1/command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.report",
+            40882,
+            "4db380c38e80d4108f37b2628e4c97de73ed81372e949d620f10adf1b1648868",
+        ),
+    ];
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(target.join("task-logs-v1"))
+        .unwrap();
+    for (name, len, digest) in files {
+        let mut bytes = Vec::new();
+        std::fs::File::open(from.join(name))
+            .unwrap()
+            .take(len + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes.len() as u64, len, "fixture size: {name}");
+        assert_eq!(
+            identity::blob_digest(&bytes),
+            format!("sha256:{digest}"),
+            "fixture bytes: {name}"
+        );
+        let path = target.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/management-20261111/lf-t035-completion-logs01/v1-workspace");
-    copy(&from, target);
 }
 
 #[test]
+#[ignore = "requires an explicitly provisioned predecessor reader and v1 workspace"]
 fn native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota() {
     let scratch = Scratch::new("task-log-compatibility");
+    let reader = verified_old_reader();
     legacy_workspace(scratch.path());
     mixed_report_controls(
         scratch.path(),
         "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        old_reader_sees_only_legacy_report,
+        |path, source, legacy| old_reader_sees_only_legacy_report(&reader, path, source, legacy),
     );
 }
 
@@ -334,9 +382,37 @@ fn mixed_report_controls(
     std::fs::write(&target, good).unwrap();
 }
 
-fn old_reader_sees_only_legacy_report(path: &Path, source: &str, legacy: &Value) {
-    let old_flow = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/management-20261111/lf-t035-durable-logs01/retained-artifacts/flow");
+fn verified_old_reader() -> std::path::PathBuf {
+    use std::io::Read;
+    let old_flow = std::path::PathBuf::from(
+        std::env::var_os("FLOW_TASK_LOGS_V1_READER")
+            .expect("set FLOW_TASK_LOGS_V1_READER to the pinned predecessor executable"),
+    );
+    assert!(old_flow.is_absolute());
+    const BYTES: u64 = 244_846_944;
+    let input = std::fs::File::open(&old_flow).unwrap();
+    assert_eq!(input.metadata().unwrap().len(), BYTES);
+    let mut input = input.take(BYTES + 1);
+    let mut digest = identity::BlobHasher::default();
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let n = input.read(&mut buffer).unwrap();
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]).unwrap();
+    }
+    assert_eq!(
+        digest.finish(),
+        (
+            "sha256:c84fc2b79a7b0b420a17fef6d5f0a0409202add3d88252f72173dbc7c8a35f4e".into(),
+            BYTES
+        )
+    );
+    old_flow
+}
+
+fn old_reader_sees_only_legacy_report(old_flow: &Path, path: &Path, source: &str, legacy: &Value) {
     let profile_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/candidates/builder-linux.json");
     let old_read = std::process::Command::new(old_flow)
