@@ -209,11 +209,16 @@ class FrontendCli(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PROFILE')
 
     def test_unavailable_inherited_memory_cap_is_refused(self):
-        def lower():resource.setrlimit(resource.RLIMIT_AS,(32*1024*1024,32*1024*1024))
+        # The parent CLI must start before it can reject the helper's cap.
+        # A much lower inherited limit can stop a debug ELF in the loader.
+        required=int(json.loads(PROFILE.read_text())['limits']['parser_memory_bytes'])
+        cap=required-os.sysconf('SC_PAGE_SIZE')
+        def lower():resource.setrlimit(resource.RLIMIT_AS,(cap,cap))
         argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
         result=subprocess.run(argv,capture_output=True,text=True,timeout=5,env={'PATH':'/nonexistent'},preexec_fn=lower)
+        self.assertTrue(result.stdout,(result.returncode,result.stderr))
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PARSER_ENFORCEMENT')
-        self.observations.append(dict(case=self.id(),argv=argv,inherited_hard_address_space_bytes=32*1024*1024,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
+        self.observations.append(dict(case=self.id(),argv=argv,inherited_hard_address_space_bytes=cap,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
 
     def test_fractional_second_cpu_limit_is_refused_instead_of_rounded_up(self):
         self.bounded(parser_cpu_ms=1);self.rejects('UNSUPPORTED_PARSER_ENFORCEMENT')
