@@ -455,10 +455,13 @@ SOURCE, mixed declaration, VIEW declaration, and registered-target meter
 images remain in private custody and Git history, including both SQLite
 sidecars for each. The corresponding Python compatibility cases still
 initialize and populate fresh workspaces with their pinned readers; these
-retired images are not reader inputs. The mapped fixture preparer's CLI
-generates only completeness meters; the staged registered-target SOURCE recipe
-still uses its packaging helper. The retained completeness meters and terminal
-v3 are unchanged.
+retired images are not reader inputs. Six earlier completeness meters likewise
+remain in private custody and Git history, not in the current source tree.
+Store controls still use the two workflow-members completeness meters. The
+fixture preparer retains their `--workflow-construction` and `--dx008-envelope`
+routes for fresh generation, not historical reproduction. The staged
+registered-target SOURCE recipe still uses its packaging helper. Both retained
+completeness meters and terminal v3 are unchanged.
 
 The original v2 terminal campaign established these controls in
 `workflow_terminal_verification_tests.rs`; the v3 controls derive their exact
