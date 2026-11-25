@@ -34,7 +34,6 @@ pub struct TaskSession {
     inputs: Value,
     scalar_limit: usize,
     secret_limit: usize,
-    sdk_package: Option<crate::sdk_bundle::SdkPackage>,
     source_file: Option<File>,
     executor_file: Option<File>,
     archive_file: Option<File>,
@@ -122,10 +121,7 @@ impl RunningTask {
     }
 }
 
-fn bind_sdk(
-    mut inputs: Value,
-    package: Option<&crate::sdk_bundle::SdkPackage>,
-) -> Result<Value, Error> {
+fn bind_sdk(mut inputs: Value, sdk_description: Option<&Value>) -> Result<Value, Error> {
     let executor = inputs
         .as_object_mut()
         .ok_or(Error("INVALID_TASK_INPUT"))?
@@ -145,12 +141,12 @@ fn bind_sdk(
         .ok_or(Error("INVALID_TASK_INPUT"))?
         .remove("sdk_bundle_digest")
     {
-        let package = package.ok_or(Error("SDK_BINDING_MISMATCH"))?;
-        if digest != package.description()["sha256"] {
+        let description = sdk_description.ok_or(Error("SDK_BINDING_MISMATCH"))?;
+        if digest != description["sha256"] {
             return Err(Error("SDK_BINDING_MISMATCH"));
         }
-        inputs["authoring"] = package.description().clone();
-    } else if package.is_some() {
+        inputs["authoring"] = description.clone();
+    } else if sdk_description.is_some() {
         return Err(Error("SDK_BINDING_MISMATCH"));
     }
     Ok(inputs)
@@ -235,7 +231,10 @@ impl TaskSession {
             } else {
                 None
             };
-            let mut inputs = bind_sdk(inputs, sdk_package.as_ref())?;
+            let mut inputs = bind_sdk(
+                inputs,
+                sdk_package.as_ref().map(|package| package.description()),
+            )?;
             let source = inputs["source_utf8"]
                 .as_str()
                 .ok_or(Error("INVALID_SOURCE_ENCODING"))?;
@@ -312,13 +311,12 @@ impl TaskSession {
             inputs,
             scalar_limit: profile.limit("inline_value_bytes")?,
             secret_limit: profile.limit("redaction_state_bytes")?,
-            sdk_package,
             source_file,
             executor_file,
             archive_file,
             stop,
         };
-        if let Err(error) = session.handshake(profile) {
+        if let Err(error) = session.handshake(profile, sdk_package) {
             if let Some(stop) = &session.stop {
                 stop.store(true, Ordering::Release);
             }
@@ -336,15 +334,17 @@ impl TaskSession {
         Ok(session)
     }
 
-    fn handshake(&mut self, profile: &OperationalProfile) -> Result<(), Error> {
+    fn handshake(
+        &mut self,
+        profile: &OperationalProfile,
+        sdk_package: Option<crate::sdk_bundle::SdkPackage>,
+    ) -> Result<(), Error> {
         let mut entropy = [0; 16];
         File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut entropy))
             .map_err(|_| Error("ENTROPY_FAILED"))?;
         let challenge = identity::hex(&entropy);
-        let file = self
-            .sdk_package
-            .as_ref()
+        let file = sdk_package
             .map(|package| package.sealed_file())
             .transpose()?;
         self.send(&object!({"binding":self.binding_value(),"profile_id":profile.profile_id,"challenge":challenge,"task":self.inputs}))?;
@@ -596,7 +596,9 @@ impl TaskSession {
     ) -> Result<ExecutionInputs, Error> {
         self.tick()?;
         self.deadline = self.deadline.min(permit.deadline()?);
-        let mut checked_inputs = bind_sdk(permit.prepare_inputs()?, self.sdk_package.as_ref())?;
+        // The immutable handshake inputs captured the exact native description;
+        // the fresh permit supplies the digest to compare, never that description.
+        let mut checked_inputs = bind_sdk(permit.prepare_inputs()?, self.inputs.get("authoring"))?;
         crate::source_handle::detach_description(&mut checked_inputs)?;
         if self.inputs != checked_inputs {
             return Err(Error("PERMIT_BINDING_MISMATCH"));
@@ -979,5 +981,48 @@ mod executor_binding_tests {
                 Err(Error("EXECUTOR_BINDING_MISMATCH"))
             );
         }
+    }
+
+    #[test]
+    fn fresh_sdk_binding_checks_digest_against_captured_native_description() {
+        let profile = flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux.json"),
+            true,
+        )
+        .unwrap();
+        let package = crate::sdk_bundle::SdkPackage::shipped(&profile)
+            .unwrap()
+            .with_python_paths(object!(["/selected/python/path"]));
+        let permit = object!({
+            "executor_digest": identity::blob_digest(python_worker::TASK_SOURCE.as_bytes()),
+            "sdk_bundle_digest": package.description()["sha256"],
+        });
+        let captured = bind_sdk(permit.clone(), Some(package.description())).unwrap();
+        assert_eq!(&captured["authoring"], package.description());
+        drop(package);
+
+        let description = captured.get("authoring");
+        assert_eq!(bind_sdk(permit.clone(), description), Ok(captured.clone()));
+        assert_eq!(
+            bind_sdk(permit.clone(), None),
+            Err(Error("SDK_BINDING_MISMATCH"))
+        );
+        let mut fresh = permit;
+        fresh.as_object_mut().unwrap().remove("sdk_bundle_digest");
+        assert_eq!(
+            bind_sdk(fresh.clone(), description),
+            Err(Error("SDK_BINDING_MISMATCH"))
+        );
+        fresh["sdk_bundle_digest"] = identity::blob_digest(b"different SDK").into();
+        assert_eq!(
+            bind_sdk(fresh.clone(), description),
+            Err(Error("SDK_BINDING_MISMATCH"))
+        );
+        fresh["executor_digest"] =
+            identity::blob_digest(python_worker::PROVIDER_TASK_SOURCE.as_bytes()).into();
+        assert_eq!(
+            bind_sdk(fresh, description),
+            Err(Error("EXECUTOR_BINDING_MISMATCH"))
+        );
     }
 }

@@ -608,6 +608,7 @@ impl BuilderSession {
         let registry = authorization.authorize_registry(scope)?;
         self.send(&object!({"major":1,"kind":"SDK_BUNDLE_V1","binding":self.config["binding"],
             "source_id":capture.record()["record_id"],"environment_id":env["record_id"],"package":package.description()}))?;
+        drop(package);
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -624,25 +625,24 @@ impl BuilderSession {
             }
         }
         self.tick()?;
+        drop(file);
         let archive_file = crate::source_handle::archive_handle(&mut grant)?;
         let source_file = crate::source_handle::detach(&mut grant)?;
-        let files = [
-            source_file.as_ref(),
-            archive_file.as_ref(),
-            candidate_slot.as_ref().map(|slot| slot.file()),
-        ];
+        let files = [source_file, archive_file];
         let frame = prepare_grant(
             &grant,
             self.budget,
             &mut self.remaining,
-            files.iter().flatten().count(),
+            files.iter().flatten().count() + usize::from(candidate_slot.is_some()),
         )?;
+        drop(grant);
         self.write_all(&frame)?;
-        for file in files.into_iter().flatten() {
+        drop(frame);
+        let mut send_handle = |file: &File| -> Result<(), Error> {
             loop {
                 self.tick()?;
                 match crate::sdk_bundle::send_descriptor(&self.stream, file) {
-                    Ok(()) => break,
+                    Ok(()) => return Ok(()),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2))
@@ -650,6 +650,12 @@ impl BuilderSession {
                     Err(_) => return Err(Error("SOURCE_HANDLE_IO")),
                 }
             }
+        };
+        for file in files.into_iter().flatten() {
+            send_handle(&file)?;
+        }
+        if let Some(slot) = &candidate_slot {
+            send_handle(slot.file())?;
         }
         let code = self.receive()?;
         exact_fields(

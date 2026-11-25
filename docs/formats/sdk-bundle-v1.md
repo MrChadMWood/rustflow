@@ -228,14 +228,23 @@ backpressure supervision. The Python builder can receive/verify package data
 before BUILD, but does not load/evaluate any SDK initializer until the complete
 matching BUILD grant is received. The observed source AST identity still precedes
 project evaluation. A context-managed package load owns the SDK namespace.
+The native builder releases the outbound package, grant buffers, and sealed
+source/archive handles after their last use in delivery, before reading the
+candidate. The native capture, semantic descriptor, and candidate slot used for
+validation/readback remain live.
 
 Task preparation binds an independently native-constructed package descriptor to
 the environment's `builtin:flow_sdk/bundle-v1` digest. The package budget source
 is also environment provenance. The stored context's `sdk_bundle_digest` names
 the entire container, replacing the old single-source field. Fresh preparation
-is compared again before consuming `TaskExecutionPermit` and sending typed
-EXECUTE_PERMISSION. Package data in negotiation is not execution permission;
-SDK installation and source/callable evaluation occur only after that permission.
+checks the permit's SDK digest against the exact native descriptor already in
+the private handshake inputs, and checks the selected executor bytes again.
+The full input comparison still precedes consuming `TaskExecutionPermit` and
+sending typed EXECUTE_PERMISSION. The native container bytes are released after
+sealing, not retained through the fresh recheck. This ownership change does not
+bound joint native and worker memory. Package data in negotiation is not
+execution permission; SDK installation and source/callable evaluation occur
+only after that permission.
 Secret delivery and the native pre-digest completion guard retain their order.
 
 The public transport test checks complete SDK client/authoring exports in the
@@ -260,7 +269,7 @@ encodings are not rewritten.
 
 The first public transport test failed IPC_TRUNCATED on the old incomplete SDK.
 During implementation the native fresh-permit recheck exposed an additional
-`bind_sdk` caller at compile time; it now uses the same prepared immutable package.
+`bind_sdk` caller at compile time; it now uses the same immutable package description.
 The first successful workflow then exposed a fixture error: stored environment
 `canonical_body` is a payload, not an envelope. The assertion was corrected
 without changing storage. Current targeted public/named/secret/context/provenance/
