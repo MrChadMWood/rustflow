@@ -446,8 +446,21 @@ def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
             if not joined_task['acceptance_ids']:
                 raise ValueError('Missing maintained acceptance joins: ' + key)
         selected = set(task['acceptance_ids'])
+        evidence_contracts = acceptance['evidence_contracts']
+        joined_rows = [case for key, case in cases.items() if key in selected]
+        joined_authority = report['applicable_authority']
+        joined_evidence = {}
+        for case in joined_rows:
+            key = case['acceptance_id']
+            contract_refs(case['applicable_authority'], authority, key + ' authority')
+            joined_authority.update((ref, authority[ref]) for ref in case['applicable_authority'])
+            refs = case.get('evidence_contract_ids', [])
+            contract_refs(refs, evidence_contracts, key + ' evidence contracts')
+            joined_evidence.update((ref, evidence_contracts[ref]) for ref in refs)
         report['acceptance_source'] = ACCEPTANCE
-        report['acceptance_rows'] = [case for key, case in cases.items() if key in selected]
+        report['acceptance_rows'] = joined_rows
+        if joined_evidence:
+            report['evidence_contracts'] = joined_evidence
     return report
 
 

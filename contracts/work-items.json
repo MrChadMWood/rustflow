@@ -24,12 +24,28 @@
       "effect": "PostgreSQL shared transactional pre-dispatch authority is selected for delivery and qualification, optional to use and not a prerequisite for local core. Preserve fencing, durable intents, remote uncertainty and separate support evidence. SQLite is the default local architecture. Passive backup restores inactive and does not grant continuation. Additional unresolved selections are decision pending."
     },
     "OPERATOR-B01-B02": {
-      "source": "docs/decisions/operator-directions-2026-10-17.md",
-      "effect": "Retain prospective release targets; stretch is non-gating. Warm native help/version p95 50/25 ms; unchanged 10,000-node/20,000-edge plan p95 250/100 ms; 100-node coordinator 50/32 MiB; coordinator delta for 1 MiB vs 5 GiB artifact 16/8 MiB; million-map coordinator 512/256 MiB; compressed native+SDK 40/25 MiB and with web 80/50 MiB. Compare 100 tasks at 80% legitimate reuse against same-engine forced recomputation, at least 3× lower end-to-end time. LF-T044 binds prospective protocols; LF-T043 qualifies exact targets, patches, ABI, finite limits and filesystem behavior. Target Tier 1 Linux x86-64/ARM64 glibc, macOS Apple Silicon/Intel, Windows x86-64; Tier 2 Windows ARM64, Linux musl/Alpine; per-version CPython 3.11–3.15; prioritize ext4/APFS/NTFS. This is direction, not measured performance or a supported matrix."
+      "effect": "Retain prospective release targets; stretch is non-gating. Warm native help/version p95 50/25 ms; unchanged 10,000-node/20,000-edge plan p95 250/100 ms; 100-node coordinator 50/32 MiB; coordinator delta for 1 MiB vs 5 GiB artifact 16/8 MiB; million-map coordinator 512/256 MiB; compressed native+SDK 40/25 MiB and with web 80/50 MiB. Compare 100 tasks at 80% legitimate reuse against same-engine forced recomputation, at least 3× lower end-to-end time. LF-T044 binds prospective protocols; LF-T043 qualifies exact targets, patches, ABI, finite limits and filesystem behavior. Target Tier 1 Linux x86-64/ARM64 glibc, macOS Apple Silicon/Intel, Windows x86-64; Tier 2 Windows ARM64, Linux musl/Alpine; per-version CPython 3.11–3.15; prioritize ext4/APFS/NTFS. This is direction, not measured performance or a supported matrix.",
+      "historical_locators": {
+        "source": "docs/decisions/operator-directions-2026-10-17.md"
+      },
+      "budget_record": "docs/decisions/B01.json"
     },
-    "OPERATOR-AGPL2": {
-      "source": "docs/decisions/operator-directions-2026-10-17.md",
-      "effect": "The later owner label is literally AGPL2, superseding frozen MPL-2.0 direction. No exact text, machine identifier, or redistribution clearance is inferred. LF-T045 retains exact artifact, ownership, dependency, notices, namespace and distribution exits; LF-T002 internal incorporation is not redistribution."
+    "OPERATOR-LICENSE": {
+      "source_commit": "c15ea8ce3bd2ee8f4b4db823251b984d82ee4f49",
+      "source": [
+        "LICENSE",
+        "Cargo.toml",
+        "NOTICE.md"
+      ],
+      "license_expression": "AGPL-3.0-or-later",
+      "effect": "The owner selected GNU Affero General Public License version 3 or later for original RustFlow code. Verify the published text and exact expression against the proposed artifact. This selection does not relicense dependencies or frozen inputs, imply historical redistribution clearance, or give artifact permission. LF-T045 still requires exact source/artifact binding, ownership, dependency and advisory inventory, all third-party licenses/notices, SBOM, namespace and redistribution clearance. LF-T002 internal incorporation is not redistribution.",
+      "historical_locators": {
+        "source": "docs/decisions/operator-directions-2026-10-17.md",
+        "superseded_directions": [
+          "frozen MPL-2.0 direction",
+          "AGPL2 label without exact license text or identifier"
+        ]
+      }
     },
     "PRODUCER-OWNED-OBSERVATION": {
       "source": "docs/decisions/RF-DATAOPS-001/ADOPTION.md",
@@ -167,7 +183,7 @@
         "VT-VER-009"
       ],
       "historical_scope": "MPL-2.0 and Rustflow working name are intended. Actual source ownership, third-party obligations, namespace clearance and distributable inventory remain open.",
-      "effective_scope": "Use OPERATOR-AGPL2 instead of the historical MPL-2.0 direction; exact text, inventory, namespace and clearance remain required."
+      "effective_scope": "The original-code license is AGPL-3.0-or-later under OPERATOR-LICENSE. Verify exact artifact and source/license binding, ownership, third-party obligations and notice/SBOM inventory, public namespace and actual redistribution clearance; selection alone does not close B03."
     },
     {
       "blocker_id": "B04",
@@ -422,7 +438,7 @@
       "full_release_selection": "REQUIRED",
       "applicable_authority": [
         "RF-DATAOPS-001",
-        "OPERATOR-AGPL2"
+        "OPERATOR-LICENSE"
       ],
       "historical_locators": {
         "source": "docs/baseline/supporting/work_item_contracts.json",
@@ -5880,7 +5896,7 @@
       },
       "implementation_locators": [
         "profiles/candidates/",
-        "docs/decisions/operator-directions-2026-10-17.md"
+        "xtask/src/evidence.rs"
       ],
       "execution_mapping": "TASK_EXIT_UNVERIFIED"
     },
@@ -5995,9 +6011,9 @@
         "D02",
         "D20"
       ],
-      "deliverable": "Verify the intended owner-selected AGPL2 label once its exact license text is bound against actual ownership and selected dependency inventory; perform Rustflow namespace/trademark clearance and publish correct notices/SBOM for the exact distributable. Direction is known; actual release clearance is not.",
+      "deliverable": "Verify the authorized AGPL-3.0-or-later license text and expression against actual source ownership and selected dependency inventory. Perform RustFlow namespace/trademark and redistribution clearance, and verify the correct notices, third-party terms and SBOM for the exact source-bound distributable. License selection is not artifact clearance.",
       "oracle": "Missing source/license/advisory approval blocks release or incorporation as scoped; a URL is not permission.",
-      "cleanup": "No public upload or guessed license file while unresolved.",
+      "cleanup": "Do not upload artifacts before all applicable clearance and release gates are met. Preserve third-party notices and historical licensing evidence.",
       "qualification_ids": [
         "Q31"
       ],
@@ -6053,7 +6069,7 @@
           "contract": "Build candidate native artifact and SDK+binary wheel on declared exploratory targets; clean-image install with Rust/Node absent, offline fixture, dependency inventory."
         }
       ],
-      "produces": "Verify the intended owner-selected AGPL2 label once its exact license text is bound against actual ownership and selected dependency inventory; perform Rustflow namespace/trademark clearance and publish correct notices/SBOM for the exact distributable. Direction is known; actual release clearance is not.",
+      "produces": "Verify the authorized AGPL-3.0-or-later license text and expression against actual source ownership and selected dependency inventory. Perform RustFlow namespace/trademark and redistribution clearance, and verify the correct notices, third-party terms and SBOM for the exact source-bound distributable. License selection is not artifact clearance.",
       "exit_evidence": "qualification/tasks/LF-T045/<build>/<profile>/receipt.json",
       "test_cycle": "Implement the named failing boundary fixture; observe the expected failure; implement the slice; run targeted plus whole relevant suite; run actual boundary qualification; record source/dirty/profile binding and reviewer decision before marking [x].",
       "documentation_exit": "Public schema/contract, error behavior, examples, runbook and affected evidence invalidation updated with the same reviewed change.",
@@ -6096,7 +6112,7 @@
       "full_release_selection": "REQUIRED",
       "applicable_authority": [
         "RF-DATAOPS-001",
-        "OPERATOR-AGPL2"
+        "OPERATOR-LICENSE"
       ],
       "historical_locators": {
         "source": "docs/baseline/supporting/work_item_contracts.json",
@@ -6105,12 +6121,14 @@
           "LICENSE",
           "NOTICE",
           "docs/dependencies/"
-        ]
+        ],
+        "obsolete_direction_record": "docs/decisions/operator-directions-2026-10-17.md#b03--license-and-public-identity"
       },
       "implementation_locators": [
+        "LICENSE",
+        "Cargo.toml",
         "NOTICE.md",
-        "docs/dependencies/",
-        "docs/decisions/operator-directions-2026-10-17.md"
+        "docs/dependencies/"
       ],
       "execution_mapping": "TASK_EXIT_UNVERIFIED"
     },
@@ -6460,7 +6478,7 @@
         },
         {
           "task_id": "LF-T045",
-          "contract": "Verify the intended owner-selected AGPL2 label once its exact license text is bound against actual ownership and selected dependency inventory; perform Rustflow namespace/trademark clearance and publish correct notices/SBOM for the exact distributable. Direction is known; actual release clearance is not."
+          "contract": "Verify the authorized AGPL-3.0-or-later license text and expression against actual source ownership and selected dependency inventory. Perform RustFlow namespace/trademark and redistribution clearance, and verify the correct notices, third-party terms and SBOM for the exact source-bound distributable. License selection is not artifact clearance."
         },
         {
           "task_id": "LF-T047",
@@ -6510,7 +6528,7 @@
       "full_release_selection": "REQUIRED",
       "applicable_authority": [
         "RF-DATAOPS-001",
-        "OPERATOR-AGPL2",
+        "OPERATOR-LICENSE",
         "OPERATOR-B01-B02",
         "RF-SDK-FIRST-002",
         "SELECTED-POSTGRESQL",

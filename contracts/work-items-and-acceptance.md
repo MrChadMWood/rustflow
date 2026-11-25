@@ -13,10 +13,16 @@ status owner.
   evidence boundaries. Requirement, profile and performance clause tables
   retain their own task/case joins; a clause's broader task links are not an
   instruction to change the original task's direct acceptance join.
+- Q01–Q34 are mandatory for the selected branch, not optional extensions.
+  Q35 activates for shipped reusable workers and Q36 for shipped legacy
+  Blueprint import. The DX workload cases join the maintained section 16
+  evidence ladder, adversarial witnesses, differential tests and release journey.
 - Authority effects supersede conflicting historical language only in their
   named scopes. For example, provider-only credential results do not govern
   ordinary authorized Python; the selected PostgreSQL profile does not gate
-  local core; and AGPL2 is an owner label, not a resolved license identifier.
+  local core; and AGPL-3.0-or-later is the exact original-code license, not
+  artifact or redistribution clearance. With `--tests`, the report includes
+  authorities referenced by either the task or its returned cases.
 - `historical_locators` are provenance from the migration source, not runtime
   dependencies. `PROPOSED_ROUTE_NOT_DISPATCHED` identifies the frozen xtask
   command forms absent at that source cut; it says nothing about whether a
