@@ -153,10 +153,13 @@ class CallLocations:
         calls[parent] = merged
         return calls
 
-    def entries(self, definition):
-        if self.selected is None or self.selected[0] is not definition:
+    def take_entries(self, definition):
+        # Mapping is the sole consumer of this identity witness. The SDK
+        # callbacks may outlive construction, so do not leave the tree there.
+        selected, self.selected = self.selected, None
+        if selected is None or selected[0] is not definition:
             return []
-        calls = self.selected[1]
+        calls = selected[1]
         return [
             {"semantic_pointer": "/tasks/" + str(index), "span": calls[task["path"]]}
             for index, task in enumerate(

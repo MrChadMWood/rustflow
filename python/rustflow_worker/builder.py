@@ -437,7 +437,14 @@ def build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=No
         _construction_budget(grant["authoring_budget"]),
         prepared_permission(modules, registry, grant["blueprint_budget"]),
     ):
-        _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources)
+        frame = _build(
+            channel, initial, grant, tree, raw, module, sdk, slot, call_sources
+        )
+        if frame is not None:
+            # Only the framed response crosses this boundary. Release the
+            # builder's candidate locals before native readback can begin.
+            channel.send_prepared(frame)
+            channel.socket.close()
 
 
 def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=None):
@@ -502,7 +509,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
             }
         ],
     }
-    mapping["entries"].extend(locations.entries(definition))
+    mapping["entries"].extend(locations.take_entries(definition))
     origins = module.__dict__.get("_RUSTFLOW_YAML_ORIGINS")
     if origins is not None:
         from flow_sdk._prepared import _source_id
@@ -567,9 +574,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
         return
     if raw is not None:
         write_candidate(slot[0], raw)
-        del raw
-    channel.send_prepared(frame)
-    channel.socket.close()
+    return frame
 
 
 if __name__ == "__main__":
