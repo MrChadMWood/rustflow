@@ -236,7 +236,13 @@ raise SystemExit(recorder.main())
                 write('Cargo.lock', '')
                 write('.gitignore', 'target/\nqualification/raw/\n')
                 write('tests/fake_service/.keep', '')
-                write('tests/fixtures/compatibility/cases.txt', '')
+                # The acceptance catalog has a separate compatibility route. The
+                # current command below must omit this fixture selector.
+                write('tests/fixtures/compatibility/cases.txt',
+                      'test_reader_fixture.Reader.test_compatibility\n')
+                write('tests/fixtures/compatibility/README.md', 'Synthetic reader input instructions.\n')
+                write('tools/tests/test_reader_fixture.py', 'import unittest\nclass Reader(unittest.TestCase):\n'
+                      ' def test_compatibility(self): self.fail("not a current case")\n')
                 write('tools/historical-test-cases.txt', '')
                 write('tests/fixtures/minimal/two_tasks.py', '')
                 write('profiles/candidates/builder-linux.json', '{}')
@@ -272,6 +278,8 @@ raise SystemExit(recorder.main())
                 report = json.loads(json.loads((out / current['stdout']['path']).read_text())['text'])
                 self.assertEqual(current['exit_code'], 0)
                 self.assertEqual(report['case_outcomes'][0]['status'], 'PASS')
+                self.assertEqual(report['separate_compatibility_cases'],
+                                 ['test_reader_fixture.Reader.test_compatibility'])
                 self.assertFalse(any(set(row['argv']) & {'test-baseline','verify','discover'} for row in rows))
                 structural = next(row for row in rows if row['argv'][-1] == 'check-contracts')
                 self.assertEqual(structural['exit_code'], 0)

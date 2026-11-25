@@ -185,7 +185,12 @@
         "SELECTED-POSTGRESQL",
         "PRODUCER-OWNED-OBSERVATION"
       ],
-      "current_binding": {"status": "NO_CURRENT_BINDING"}
+      "current_binding": {
+        "status": "FOCUSED_CHECK_ONLY",
+        "scope": "STRUCTURAL_ONLY",
+        "command": "python3 -B tools/project.py test-tools --case test_evidence_cli.EvidenceChecker.test_nonpass_classes_are_retained_without_becoming_acceptance --case test_evidence_cli.EvidenceChecker.test_coverage_preserves_nonpass_and_refuses_na --case test_evidence_cli.EvidenceChecker.test_actual_public_claims_preserve_implemented_not_qualified",
+        "covers": "Actual native evidence checker/writer family with synthetic fixtures: non-success verdict preservation, unconditional N/A refusal in coverage, and no self-approval of the current public claims. No full release gate or original real-evidence bundle is exercised."
+      }
     },
     {
       "acceptance_id": "VT-GOV-007",
@@ -810,7 +815,8 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_COMPONENT_CHECK",
         "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_same_bound_context_declaration_order_and_yaml_have_full_identity_equality --case test_authoring_provenance.AuthoringProvenance.test_comments_change_source_map_without_changing_semantic_definition",
-        "covers": "Matched context and declaration-order parity plus distinct source maps under reformatting."
+        "covers": "Matched context and declaration-order parity plus distinct source maps under reformatting.",
+        "inputs": "Prebuild current debug flow and the flow-runtime frontend_identity example into an absolute CARGO_TARGET_DIR; set FRONTEND_IDENTITY_FIXTURES to private scratch."
       }
     },
     {
@@ -1184,7 +1190,8 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_COMPONENT_CHECK",
         "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_captured_reformat_counterexample_retains_full_ids",
-        "covers": "Retained reformat counterexample preserves full identities, not cache outcomes in every frontend."
+        "covers": "The live native recapture of the retained reformat counterexample preserves full identities, not cache outcomes in every frontend.",
+        "inputs": "Prebuild current debug flow and the flow-runtime frontend_identity example into an absolute CARGO_TARGET_DIR; set FRONTEND_IDENTITY_FIXTURES to private scratch."
       }
     },
     {
@@ -2808,8 +2815,8 @@
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_COMPONENT_CHECK",
-        "command": "python3 -B tools/project.py test-tools --case test_time_windows.TimeWindows.test_sparse_fold_gap_trailing_slots_and_source_free_preview --case test_monthly_calendars.MonthlyCalendars.test_prepared_python_and_yaml_native_monthly_execution_cold_replay",
-        "covers": "Finite native fold/gap bounds and prepared monthly Python/YAML execution; not all TIME-1 golden vectors."
+        "command": "python3 -B tools/project.py test-tools --case test_time_windows.TimeWindows.test_sparse_fold_gap_trailing_slots_and_source_free_preview",
+        "covers": "Finite native fold/gap bounds and source-free preview only. The separate prepared monthly Python/YAML journey returns RESOURCE_LIMIT at its backup step under prepared-python-linux-dx008.json; the whole journey and remaining TIME-1 cases are not established."
       }
     },
     {
@@ -3167,9 +3174,9 @@
       "applicable_authority": [],
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
-        "scope": "CURRENT_COMPONENT_CHECK",
-        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_terminal_handlers.TerminalHandlers.test_one_success_root_refuses_at_native_compiler --case test_terminal_handlers.TerminalHandlers.test_one_success_failed_required_data_remains_an_independent_barrier",
-        "covers": "Real early one_success reports before a live sibling exits; invalid root refuses and missing required data remains blocked."
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_root_refuses_at_native_compiler --case test_terminal_handlers.TerminalHandlers.test_one_success_failed_required_data_remains_an_independent_barrier",
+        "covers": "Invalid root refuses and missing required data remains blocked. The separate early one_success positive misses its report-before-sibling handshake within the existing timeout; early success remains unestablished."
       }
     },
     {
@@ -5590,6 +5597,7 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "EXPECTED_REFUSAL",
         "command": "python3 -B tools/project.py test-tools --case test_store_cli.NativeStore.test_space_reservation_rejects_before_database_creation --case test_store_cli.NativeStore.test_existing_directory_permissions_and_symlinks_reject",
+        "inputs": "Use umask 022 for this selection so the requested mode-0755 negative fixture retains its unsafe permissions. Do not inherit the backup harness's owner-only umask.",
         "covers": "Space reservation refuses before database creation and permissions/symlinks refuse, not a mount/filesystem matrix."
       }
     },
@@ -6408,7 +6416,8 @@
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_COMPONENT_CHECK",
         "command": "python3 -B tools/project.py test-tools --case test_frontend_identity.FrontendIdentity.test_same_bound_context_declaration_order_and_yaml_have_full_identity_equality --case test_frontend_identity.FrontendIdentity.test_nonequivalent_inputs_effects_code_environment_outputs_and_checks_change_full_id",
-        "covers": "Matched frontend identities and changed effects/code/input controls; not a full all-profile corpus."
+        "covers": "Matched frontend identities and changed effects/code/input controls; not a full all-profile corpus.",
+        "inputs": "Prebuild current debug flow and the flow-runtime frontend_identity example into an absolute CARGO_TARGET_DIR; set FRONTEND_IDENTITY_FIXTURES to private scratch."
       }
     },
     {
@@ -6885,8 +6894,8 @@
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_COMPONENT_CHECK",
-        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_native_branches.NativeBranches.test_one_selection_shared_join_and_cold_inspection --case test_native_branches.NativeBranches.test_required_data_from_skipped_path_blocks_join",
-        "covers": "Native early one_success, branch-to-join and required data from skipped path controls; not the whole truth table."
+        "command": "python3 -B tools/project.py test-tools --case test_native_branches.NativeBranches.test_one_selection_shared_join_and_cold_inspection --case test_native_branches.NativeBranches.test_required_data_from_skipped_path_blocks_join",
+        "covers": "Branch-to-join and required data from skipped path controls; not the whole truth table. The early one_success positive misses its bounded report-before-sibling handshake."
       }
     },
     {
@@ -10261,9 +10270,9 @@
       ],
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
-        "scope": "CURRENT_JOURNEY",
-        "command": "python3 -B tools/project.py test-tools --case test_collection_asset_journeys.CollectionAssetJourneys.test_nonempty_asset_collects_ordered_named_inputs_then_fixed_data --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation",
-        "covers": "Native nonempty collection retains ordered named inputs and late duplicate cannot allocate children; not full map/filter/zip/product/reduce coverage."
+        "scope": "EXPECTED_REFUSAL",
+        "command": "python3 -B tools/project.py test-tools --case test_declared_expansion.DeclaredExpansion.test_final_duplicate_key_refuses_before_any_child_allocation",
+        "covers": "Late duplicate refuses before child allocation only. The nonempty asset-collection positive returns RESOURCE_LIMIT at the supplied profile and is not a current positive witness; full map/filter/zip/product/reduce coverage remains required."
       }
     },
     {
@@ -10292,8 +10301,8 @@
       "current_binding": {
         "status": "FOCUSED_CHECK_ONLY",
         "scope": "CURRENT_JOURNEY",
-        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_one_success_real_success_reports_before_live_sibling_exit --case test_terminal_handlers.TerminalHandlers.test_failed_producer_runs_both_handlers_without_changing_failed_workflow",
-        "covers": "Real early join and handler completion cannot mask failed production; no cleanup-survives-restart claim."
+        "command": "python3 -B tools/project.py test-tools --case test_terminal_handlers.TerminalHandlers.test_failed_producer_runs_both_handlers_without_changing_failed_workflow",
+        "covers": "Handler completion does not mask failed production. The separate early one_success positive misses its bounded report-before-sibling handshake; neither early success nor cleanup after restart is established here."
       }
     },
     {

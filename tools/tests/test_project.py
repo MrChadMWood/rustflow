@@ -40,11 +40,14 @@ class CommandChecks(unittest.TestCase):
             historical = 'test_rs10_parent.Parent.test_old_reader'
             manifest.write_text(historical + '\n')
             replay = 'test_rs10_parent.Parent.test_replay'
-            (root / 'tools/historical-test-cases.txt').write_text(replay + '\n')
+            recorded = 'test_rs10_parent.Parent.test_retired'
+            (root / 'tools/historical-test-cases.txt').write_text(
+                replay + '\n# recorded-cut-only: ' + recorded + '\n')
             (tools / 'test_rs10_parent.py').write_text(
                 'import unittest\nclass Parent(unittest.TestCase):\n'
                 ' def test_current(self): print("test diagnostic")\n def test_old_reader(self): pass\n'
-                ' def test_replay(self): self.fail("missing old packet")\n')
+                ' def test_replay(self): self.fail("missing old packet")\n'
+                ' def test_retired(self): self.fail("retired command executed")\n')
             (tools / 'test_rs10_child.py').write_text(
                 'from test_rs10_parent import Parent\nclass Child(Parent):\n'
                 ' def test_own(self): pass\n')
@@ -60,6 +63,7 @@ class CommandChecks(unittest.TestCase):
                                                    'test_rs10_child.Child.test_own'])
             self.assertEqual(report['separate_compatibility_cases'], [historical])
             self.assertEqual(report['separate_historical_cases'], [replay])
+            self.assertEqual(report['recorded_cut_only_cases'], [recorded])
             discovered = run()
             self.assertEqual(discovered.returncode, 0, discovered.stderr)
             self.assertIn('Ran 2 tests', discovered.stderr)
@@ -77,6 +81,7 @@ class CommandChecks(unittest.TestCase):
             module_report = json.loads(module.stdout)
             self.assertEqual(module_report['cases'], ['test_rs10_parent.Parent.test_current'])
             self.assertEqual(module_report['separate_historical_cases'], [replay])
+            self.assertEqual(module_report['recorded_cut_only_cases'], [recorded])
             self.assertEqual(module_report['separate_compatibility_cases'], [historical])
             omitted = run('--module', 'test_rs10_parent.py', '--match', 'old_reader')
             self.assertEqual(omitted.returncode, 2)
@@ -88,6 +93,11 @@ class CommandChecks(unittest.TestCase):
             self.assertEqual(replay_alias.returncode, 2)
             self.assertIn('require --historical', replay_alias.stderr)
             self.assertEqual(json.loads(run('--historical', '--list').stdout)['cases'], [replay])
+            for name in (recorded, 'test_rs10_child.Child.test_retired'):
+                for flags in ((), ('--historical',)):
+                    refusal = run(*flags, '--case', name, '--list')
+                    self.assertEqual(refusal.returncode, 2, refusal.stderr)
+                    self.assertIn('Recorded source cut only: ' + recorded, refusal.stderr)
             absent = run('--historical', '--case', replay)
             self.assertEqual(absent.returncode, 2)
             self.assertEqual(json.loads(absent.stdout)['failures'], 1)
@@ -133,6 +143,7 @@ class CommandChecks(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
+        self.assertEqual(report['product_qualification'], 'NOT_RUN')
         self.assertEqual({row['acceptance_id'] for row in report['acceptance_rows']},
                          set(report['contract']['acceptance_ids']))
 

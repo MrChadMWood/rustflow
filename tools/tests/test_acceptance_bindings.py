@@ -3,6 +3,9 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 
@@ -123,3 +126,40 @@ class AcceptanceBindings(unittest.TestCase):
         reuse = bindings['DX-AT-010']['covers']
         self.assertIn('fixed expected scalars, execution counts', reuse)
         self.assertIn('does not provide an independent recomputation oracle', reuse)
+
+    def test_catalog_gate_refuses_a_recorded_cut_or_retired_command_as_current(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for relative in ('contracts/work-items.json', COMPATIBILITY, COMPATIBILITY_INPUTS,
+                             'tools/historical-test-cases.txt'):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / relative).read_bytes())
+            acceptance = read_json('contracts/acceptance.json')
+            path = root / 'contracts/acceptance.json'
+            binding = acceptance['acceptance_cases'][2]['current_binding']
+
+            def check():
+                path.write_text(json.dumps(acceptance), encoding='utf-8')
+                return subprocess.run([sys.executable, '-B', str(ROOT / 'tools/project.py'),
+                                       '--root', str(root), 'check-contracts'],
+                                      capture_output=True, text=True)
+
+            positive = check()
+            self.assertEqual(positive.returncode, 0, positive.stderr)
+            report = json.loads(positive.stdout)
+            self.assertEqual(sum(report['route_counts'].values()), 366)
+            self.assertEqual(report['product_qualification'], 'NOT_RUN')
+            for command, error in (
+                (COMMAND + ' --case test_slice_exit.SliceExit.test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit',
+                 'Non-current or duplicate focused selector'),
+                (COMMAND + ' --case test_frontend_exit.FrontendExit.test_old_progress_cannot_be_relabelled_as_a_clean_exit',
+                 'Non-current or duplicate focused selector'),
+                ('python3 -B tools/record_slice.py --plan', 'Invalid exact current route'),
+                ('cargo run --locked -p xtask -- qualify --case VT-GOV-003', 'Invalid exact current route'),
+            ):
+                with self.subTest(command=command):
+                    binding['command'] = command
+                    negative = check()
+                    self.assertEqual(negative.returncode, 2, negative.stdout)
+                    self.assertIn(error + ': VT-GOV-003', negative.stderr)

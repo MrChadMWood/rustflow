@@ -139,8 +139,9 @@ established. Never substitute a current reader or count listing as verification.
 from current discovery. Run one with `test-tools --historical --case
 module.Class.test_method` in a private, explicitly provisioned checkout. Cases
 reported separately as `recorded_cut_only_cases` are not runnable from this
-checkout even with `--historical`; use the recorded cut and inputs. This
-selection includes old evidence and archived reader checks, fixture setup
+checkout even with `--historical` or an inherited alias; use the recorded cut
+and inputs. This selection includes old evidence and archived reader checks,
+fixture setup
 that needs old local inputs, and historical slice-exit admission checks. Keep
 their original paths, hashes, tools and prerequisites; a missing input is not
 a skip or a reason to substitute another build. The current source checkout
@@ -218,8 +219,10 @@ python3 -B tools/project.py check-contracts
 ```
 
 The first command joins the task to static acceptance cases and reports any
-maintained commands with their scope and coverage. The second checks the static
-catalogs. Neither runs product qualification. A focused test may cover only
+maintained commands with their scope and coverage, or an explicit unavailable
+or conditional status. The second checks the static catalogs and counts those
+route dispositions; it does not execute tests. Neither runs product
+qualification. A focused test may cover only
 part of a case; for a refusal test, reach the named gate rather than fail at an
 unrelated prerequisite. Record the source cut, actual executable, fixture,
 profile and exact command with the outcome. A predecessor, a changed profile,

@@ -19,6 +19,14 @@ from unittest.case import _SubTest
 
 sys.dont_write_bytecode = True
 
+WORK_ITEMS = 'contracts/work-items.json'
+ACCEPTANCE = 'contracts/acceptance.json'
+EXACT_METHOD = r'test_\w+\.\w+\.test_\w+'
+TEST_COMMAND = 'python3 -B tools/project.py test-tools'
+COMPATIBILITY_SELECTION = 'tests/fixtures/compatibility/cases.txt'
+COMPATIBILITY_INPUTS = 'tests/fixtures/compatibility/README.md'
+CURRENT_SCOPES = {'CURRENT_JOURNEY', 'CURRENT_COMPONENT_CHECK', 'EXPECTED_REFUSAL', 'STRUCTURAL_ONLY'}
+
 
 def local_path(root: Path, relative: str) -> Path:
     """Require a non-symlink, relative, portable path inside the selected project."""
@@ -181,7 +189,8 @@ def case_selection(root: Path):
     if len(ids) != len(discovered):
         raise ValueError('Developer suite discovery returned duplicate test IDs')
     compatibility = set(compatibility_cases(root))
-    if not compatibility <= ids:
+    recorded = set(recorded_cut_only_cases(root))
+    if not compatibility <= ids or compatibility & recorded:
         raise ValueError('Compatibility selection no longer joins the discovered test methods')
     historical = set()
     for selector in historical_selectors(root):
@@ -189,7 +198,7 @@ def case_selection(root: Path):
         if not matched or matched & (compatibility | historical):
             raise ValueError('Historical replay selection is stale or overlaps: ' + selector)
         historical.update(matched)
-    return discovered, compatibility, historical
+    return discovered, compatibility, historical | (recorded & ids)
 
 
 def historical_selectors(root: Path):
@@ -204,8 +213,11 @@ def historical_selectors(root: Path):
 
 def recorded_cut_only_cases(root: Path):
     prefix = '# recorded-cut-only: '
-    return [line[len(prefix):] for line in (root / 'tools/historical-test-cases.txt').read_text(
+    names = [line[len(prefix):] for line in (root / 'tools/historical-test-cases.txt').read_text(
         encoding='utf-8').splitlines() if line.startswith(prefix)]
+    if len(names) != len(set(names)) or any(not re.fullmatch(EXACT_METHOD, name) for name in names):
+        raise ValueError('Invalid recorded source cut selector manifest')
+    return names
 
 
 def historical_case(name, selectors):
@@ -224,8 +236,8 @@ def report_selection(suite, scope, list_only, *, source_binding=None, **omitted)
 def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) -> int:
     with tool_import_paths(root):
         discovered, compatibility, replay = case_selection(root)
+        recorded = recorded_cut_only_cases(root)
         if historical:
-            recorded = recorded_cut_only_cases(root)
             runnable = replay - set(recorded)
             return report_selection(unittest.TestSuite(test for test in discovered if test.id() in runnable),
                                     'HISTORICAL_REPLAY_CASES', list_only,
@@ -233,7 +245,8 @@ def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) 
         return report_selection(unittest.TestSuite(test for test in discovered if test.id() not in compatibility | replay),
                                 'CURRENT_DEVELOPER_AND_NATIVE_BOUNDARY_TESTS', list_only,
                                 separate_compatibility_cases=sorted(compatibility),
-                                separate_historical_cases=sorted(replay))
+                                separate_historical_cases=sorted(replay - set(recorded)),
+                                recorded_cut_only_cases=recorded)
 
 
 def run_tool_module(root, filename, matches, list_only):
@@ -250,7 +263,8 @@ def run_tool_module(root, filename, matches, list_only):
             raise ValueError('Developer module lookup failed: ' + filename)
         compatibility = set(compatibility_cases(root))
         replay = historical_selectors(root)
-        selected, excluded_compat, excluded_history, excluded_match = [], [], [], []
+        recorded = set(recorded_cut_only_cases(root))
+        selected, excluded_compat, excluded_history, excluded_recorded, excluded_match = [], [], [], [], []
         ids = set()
         for test in candidates:
             name = test.id()
@@ -262,17 +276,20 @@ def run_tool_module(root, filename, matches, list_only):
                 excluded_match.append(name)
             elif name in compatibility:
                 excluded_compat.append(name)
+            elif name in recorded:
+                excluded_recorded.append(name)
             elif historical_case(name, replay):
                 excluded_history.append(name)
             else:
                 selected.append(test)
         return report_selection(unittest.TestSuite(selected), 'CURRENT_DEVELOPER_MODULE', list_only,
                                 separate_compatibility_cases=excluded_compat,
+                                recorded_cut_only_cases=excluded_recorded,
                                 separate_historical_cases=excluded_history, omitted_by_match=excluded_match)
 
 
 def compatibility_cases(root: Path) -> list[str]:
-    return (root / 'tests/fixtures/compatibility/cases.txt').read_text(encoding='utf-8').splitlines()
+    return local_path(root, COMPATIBILITY_SELECTION).read_text(encoding='utf-8').splitlines()
 
 
 def test_module_source(root, module_name):
@@ -289,11 +306,12 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
     compatibility_names = compatibility_cases(root)
     names = compatibility_names if compatibility else (names or [])
     if (not names or len(names) != len(set(names)) or
-            any(not re.fullmatch(r'test_\w+\.\w+\.test_\w+', name) for name in names)):
+            any(not re.fullmatch(EXACT_METHOD, name) for name in names)):
         raise ValueError('Select exact unique tests as module.Class.test_method')
     if not compatibility and set(names).intersection(compatibility_names):
         raise ValueError('Historical reader cases require --compatibility')
-    blocked = set(names).intersection(recorded_cut_only_cases(root))
+    recorded = set(recorded_cut_only_cases(root))
+    blocked = set(names) & recorded
     if blocked:
         raise ValueError('Recorded source cut only: ' + ', '.join(sorted(blocked)))
     scope = ('EXPLICIT_COMPATIBILITY_CASES' if compatibility else
@@ -317,6 +335,8 @@ def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool,
             test_module_source(root, type(test).__module__)
             test_module_source(root, owner.__module__)
             defining = f'{owner.__module__}.{owner.__qualname__}.{method}'
+            if defining in recorded:
+                raise ValueError('Recorded source cut only: ' + defining)
             if defining in seen:
                 raise ValueError('Inherited selectors duplicate the same defining case: ' + defining)
             seen.add(defining)
@@ -342,8 +362,48 @@ def committed_source_binding(root, argv):
     return result
 
 
-WORK_ITEMS = 'contracts/work-items.json'
-ACCEPTANCE = 'contracts/acceptance.json'
+def validate_acceptance_routes(root: Path, rows: list[dict]) -> dict[str, int]:
+    """Validate the published route shape and dispatch boundary, without imports or execution."""
+    compatibility = compatibility_cases(root)
+    historical = historical_selectors(root)
+    recorded = set(recorded_cut_only_cases(root))
+    if (not compatibility or len(compatibility) != len(set(compatibility)) or
+            any(not re.fullmatch(EXACT_METHOD, name) or name in recorded or
+                historical_case(name, historical) for name in compatibility)):
+        raise ValueError('Invalid or overlapping compatibility selection')
+    counts: dict[str, int] = {}
+    for row in rows:
+        binding = row['current_binding']
+        status = binding['status']
+        scope = binding.get('scope')
+        context = row['acceptance_id']
+        if status != 'FOCUSED_CHECK_ONLY':
+            allowed = ({'CONDITIONAL_NO_BINDING', 'UNSUPPORTED_IN_CURRENT_CANDIDATE'}
+                       if row['contract_disposition'] == 'CONDITIONAL' else {'NO_CURRENT_BINDING'})
+            if status not in allowed or set(binding) - {'status', 'reason'}:
+                raise ValueError('Invalid unavailable route: ' + context)
+            if status == 'UNSUPPORTED_IN_CURRENT_CANDIDATE' and not binding.get('reason', '').strip():
+                raise ValueError('Missing unsupported route reason: ' + context)
+        elif not binding.get('covers', '').strip():
+            raise ValueError('Missing focused route scope of coverage: ' + context)
+        elif scope == 'EXACT_COMPATIBILITY':
+            if (set(binding) != {'status', 'scope', 'covers', 'command', 'selection', 'inputs'} or
+                    binding['command'] != TEST_COMMAND + ' --compatibility' or
+                    binding['selection'] != COMPATIBILITY_SELECTION or binding['inputs'] != COMPATIBILITY_INPUTS or
+                    not local_path(root, COMPATIBILITY_INPUTS).is_file()):
+                raise ValueError('Invalid compatibility route: ' + context)
+        else:
+            command = binding.get('command', '')
+            if (scope not in CURRENT_SCOPES or set(binding) - {'status', 'scope', 'covers', 'command', 'inputs'} or
+                    not re.fullmatch(rf'{re.escape(TEST_COMMAND)}(?: --case {EXACT_METHOD})+', command)):
+                raise ValueError('Invalid exact current route: ' + context)
+            names = command.split(' --case ')[1:]
+            if len(set(names)) != len(names) or any(name in recorded or name in compatibility or
+                    historical_case(name, historical) for name in names):
+                raise ValueError('Non-current or duplicate focused selector: ' + context)
+        key = scope if status == 'FOCUSED_CHECK_ONLY' else status
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def static_contract(root: Path, source: str, record_type: str) -> dict:
@@ -415,6 +475,7 @@ def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
     task = tasks[task_id]
     report = {
         'scope': 'STATIC_CONTRACT_LOOKUP_ONLY',
+        'product_qualification': 'NOT_RUN',
         'contract_source': WORK_ITEMS,
         'contract': task,
         'applicable_authority': {key: authority[key] for key in task['applicable_authority']},
@@ -525,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
                 contract_refs(case.get('evidence_contract_ids', []), acceptance['evidence_contracts'], key + ' evidence contracts')
             print(json.dumps({'status': 'PASS', 'scope': 'STATIC_CONTRACT_STRUCTURE_ONLY',
                               'tasks': len(items['tasks']), 'cases': len(acceptance['acceptance_cases']),
+                              'route_counts': validate_acceptance_routes(root, acceptance['acceptance_cases']),
                               'product_qualification': 'NOT_RUN'}, indent=2))
             return 0
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:

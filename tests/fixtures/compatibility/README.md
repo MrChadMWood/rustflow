@@ -24,8 +24,8 @@ the prepared Rust and Python dependencies (including `jsonschema`):
 
 ```sh
 mkdir -p target
-export CARGO_TARGET_DIR="$PWD/.cache/rs-readers" CARGO_BUILD_JOBS=2
-PYTHONPATH=tools/tests python -B -m unittest -v $(cat tests/fixtures/compatibility/cases.txt)
+export CARGO_TARGET_DIR="$PWD/target/rs-readers" CARGO_BUILD_JOBS=2
+python3 -B tools/project.py test-tools --compatibility
 ```
 
 The harness checks the opened file's exact size, bounds the read, and verifies

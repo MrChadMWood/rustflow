@@ -30,6 +30,14 @@ status owner.
   runner is asserted. Task implementation locators are entry points for
   inspection only, not a coverage or qualification claim.
 
+The frozen `xtask qualify --case …` forms are not dispatched. The actual
+`xtask evidence` family checks/writes bounded records and inventories coverage
+or claim joins; it is not a case runner or a release gate. `xtask contracts`
+runs only the structural check; it does not replace baseline verification or
+dispatch a `release-gate` verb. Recipes for retired exit commands (including
+`record_slice.py`) belong to their recorded source cuts, not the current
+developer command map.
+
 ## Current case bindings
 
 Each case has one `current_binding`, independent of its original activation,
@@ -51,6 +59,12 @@ it is the **test** that should pass, not the rejected product operation.
 product qualification. `EXACT_COMPATIBILITY` exercises the maintained
 [predecessor-reader selection](../tests/fixtures/compatibility/README.md), not
 every released format. No scope denotes integrated or full qualification.
+Comparisons of reference documents or models alone are not current product
+checks. An independent reference used as an oracle **against** a real native
+or SDK result does not make that test reference-only. Integration requires
+running the affected neighbors on the composed cut; release qualification
+additionally requires the original selected profile, fixtures, full oracles
+and reviewed evidence.
 The native evidence-tool bindings for `VT-VER-001` and `VT-VER-011` use
 synthetic inputs to check joins and refusals. They do not establish the
 quality of real observations, reviewer independence, or release eligibility.
@@ -103,9 +117,27 @@ python3 -B tools/project.py test-tools \
   --case test_acceptance_bindings.AcceptanceBindings.test_reviewed_bindings_distinguish_passivity_and_evidence_aids
 ```
 
-This verifies structure and declared test names, not whether each selected
-method runs on the current host or covers the full case. A change to a test
-or fixture still requires reviewing the corresponding `covers` statements.
+`check-contracts` also checks route shapes, rejects archived selectors in
+current bindings, and reports a census of binding scopes/statuses. These are
+case counts, not run counts. The binding tests verify declared test names,
+not whether each selected method runs on the current host or covers the
+full case. A change to a test or fixture still requires reviewing the
+corresponding `covers` statements.
+
+## Product release work stays with its original owners
+
+The mandatory selections are `required_selected_baseline_tasks` and
+`required_change_tasks` in `work-items.json`. Use each task's `exit_evidence`,
+`blocked_by`, and joined cases as its return conditions. Restructuring or a
+focused test does not close those conditions. In particular:
+
+| Original owner | Evidence needed to return to the release decision |
+| --- | --- |
+| LF-T032, LF-T034, LF-DX025 | Demonstrate archive and inactive-restore behavior at original limits; keep exact predecessor and native-history inputs separate from the current binary. A raised-cap pass or expected refusal does not qualify the original positive. |
+| LF-DX009, LF-DX010, LF-DX015, LF-DX022 | Prove multi-turn completion, historical-input and recovery behavior at the applicable original profile, on the actual recipient. A passive read, focused proposal or scoped test does not authorize the held writer. |
+| LF-T042, LF-T043, LF-T045 | Deliver the actual native and SDK artifacts, obtain exact platform/default-profile approval, execute clean installation and runtime checks per target, and clear redistribution for the specific shipped artifacts. |
+| LF-T044, LF-T047, LF-DX027 | Obtain prospective acceptance criteria and run the full approved performance campaign; candidate measurements are not qualification. |
+| LF-T040, LF-T041, LF-DX028, LF-T048 | Join real source/build/fixture/profile evidence for every applicable case and obtain independent review before a nonwaiving release decision. `xtask evidence` and this catalog do not make that decision. |
 
 Maintain these as static contracts, not as regenerated status snapshots. Review
 changes against actual applicable authority and the named oracles. Leave
