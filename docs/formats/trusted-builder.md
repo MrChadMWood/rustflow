@@ -79,6 +79,9 @@ admission; the native gate verifies it again before launching Python. Builder
 HELLO and the SDK receiver check the selected prefix/search paths, not paths
 proposed by the child. Launch still clears the environment and uses `-I -S`;
 the relocated lane also uses `-B` so it does not populate the verified tree.
+Tree verification does not guarantee that the selected paths fit the builder's
+16 KiB control frame. HELLO carries the full prefix, exec prefix, and search
+paths; long absolute roots can exceed the frame limit even for a matching tree.
 
 The relocated contract hashes a domain marker (`rustflow-python-runtime-lib-v1`
 plus NUL), then the sorted depth-first `lib` tree. Each entry has a one-byte
@@ -86,7 +89,8 @@ kind (`D`/`F`), four-byte big-endian UTF-8 path length and root-relative path;
 files also have an eight-byte big-endian length and their bytes. Links and
 non-regular files are rejected, as are extras such as `python313.zip`, venv
 config, site packages and bytecode caches. The verifier caps work at 2,048
-entries, 96 MiB of file content, depth 12 from `lib` and 512 bytes per path.
+entries, 96 MiB of file content, depth 12 from `lib` and 512 bytes per
+root-relative entry path.
 
 `python-bootstrap-location.json` and `python-builder-interpreter.json` record
 observations from the already prepared interpreter. The fixed-location lane

@@ -19,7 +19,9 @@ For this particular prepared input, omit `lib/pkgconfig`, the
 `lib/libpython3.13.so` symlink, `lib/python3.13/site-packages`, and all
 `__pycache__` directories when copying it. These are preparation rules, not
 exclusions from runtime verification. Keep the tree outside the project and
-stable for the whole invocation. No uv process is needed for this example.
+stable for the whole invocation. Use a short absolute root: the selected paths
+must fit the builder's bounded handshake. No uv process is needed for this
+example.
 
 Run the setup from the repository root. To use an existing release-mode
 candidate binary, set `FLOW` to its absolute path; the result remains bound to
