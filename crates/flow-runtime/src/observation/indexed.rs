@@ -5,7 +5,7 @@ use flow_model::{
     Error, identity,
     observation::{self as model, indexed as wire},
 };
-use flow_store::Store;
+use flow_store::{IndexedTurnInput, Store};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -51,12 +51,14 @@ fn step_admitted(
         let turn = store.indexed_turn(
             intent,
             &context,
-            None,
-            None,
-            &[],
-            Value::Null,
-            "CLOSED",
-            Value::Null,
+            IndexedTurnInput {
+                discovery: None,
+                selection: None,
+                raw: &[],
+                file: Value::Null,
+                status: "CLOSED",
+                retry: Value::Null,
+            },
             b,
             || Ok(()),
         )?;
@@ -109,12 +111,14 @@ fn step_admitted(
         let turn = store.indexed_turn(
             intent,
             &context,
-            None,
-            None,
-            &[],
-            Value::Null,
-            "POISON_UNCHANGED",
-            blocked["record"]["payload"]["data"]["retry_key"].clone(),
+            IndexedTurnInput {
+                discovery: None,
+                selection: None,
+                raw: &[],
+                file: Value::Null,
+                status: "POISON_UNCHANGED",
+                retry: blocked["record"]["payload"]["data"]["retry_key"].clone(),
+            },
             b,
             || Ok(()),
         )?;
@@ -209,15 +213,17 @@ fn step_admitted(
         store.indexed_turn(
             intent,
             &context,
-            Some(&discovery),
-            Some(&selection),
-            file.bytes(),
-            file.witness(),
-            "APPLIED",
-            // The discovery already retains the successful head and witness.
-            // Retry identity is needed for poison dispositions, not a duplicate
-            // copy in every verified capture. Null is an existing allowed value.
-            Value::Null,
+            IndexedTurnInput {
+                discovery: Some(&discovery),
+                selection: Some(&selection),
+                raw: file.bytes(),
+                file: file.witness(),
+                status: "APPLIED",
+                // The discovery already retains the successful head and witness.
+                // Retry identity is needed for poison dispositions, not a duplicate
+                // copy in every verified capture. Null is an existing allowed value.
+                retry: Value::Null,
+            },
             b,
             || {
                 head_file.check(&scope)?;
@@ -230,12 +236,14 @@ fn step_admitted(
         Err(Error("OBSERVATION_UNCHANGED")) => store.indexed_turn(
             intent,
             &context,
-            None,
-            None,
-            &[],
-            Value::Null,
-            "UNCHANGED",
-            json!({"object":retry,"outcome":null}),
+            IndexedTurnInput {
+                discovery: None,
+                selection: None,
+                raw: &[],
+                file: Value::Null,
+                status: "UNCHANGED",
+                retry: json!({"object":retry,"outcome":null}),
+            },
             b,
             || Ok(()),
         )?,
@@ -265,12 +273,14 @@ fn step_admitted(
             store.indexed_turn(
                 intent,
                 &context,
-                None,
-                None,
-                &[],
-                Value::Null,
-                "POISON",
-                json!({"object":retry,"outcome":e.0}),
+                IndexedTurnInput {
+                    discovery: None,
+                    selection: None,
+                    raw: &[],
+                    file: Value::Null,
+                    status: "POISON",
+                    retry: json!({"object":retry,"outcome":e.0}),
+                },
                 b,
                 || Ok(()),
             )?
@@ -310,16 +320,18 @@ fn record_unavailable(
     let turn = store.indexed_turn(
         intent,
         context,
-        None,
-        None,
-        &[],
-        Value::Null,
-        if prior.is_some() {
-            "POISON_UNCHANGED"
-        } else {
-            "POISON"
+        IndexedTurnInput {
+            discovery: None,
+            selection: None,
+            raw: &[],
+            file: Value::Null,
+            status: if prior.is_some() {
+                "POISON_UNCHANGED"
+            } else {
+                "POISON"
+            },
+            retry,
         },
-        retry,
         b,
         || Ok(()),
     )?;

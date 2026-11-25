@@ -239,7 +239,7 @@ pub struct OwnerStamp {
     pub generation: i64,
 }
 
-pub use observation_receipts::indexed::IndexedContext;
+pub use observation_receipts::indexed::{IndexedContext, IndexedTurnInput};
 
 #[derive(Clone, Copy)]
 enum ContextReply {

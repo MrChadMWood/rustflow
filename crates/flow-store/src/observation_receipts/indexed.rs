@@ -4,6 +4,16 @@ use super::*;
 
 const PROJECTION_CODEC: &str = "PHYSICAL_WITNESS_GROUPS/2";
 
+/// Runtime submission, not an authenticated continuation or publication grant.
+pub struct IndexedTurnInput<'a> {
+    pub discovery: Option<&'a Value>,
+    pub selection: Option<&'a Value>,
+    pub raw: &'a [u8],
+    pub file: Value,
+    pub status: &'a str,
+    pub retry: Value,
+}
+
 #[derive(Default)]
 pub(super) struct NativeViews {
     pub(super) projection: Option<Value>,
@@ -1789,15 +1799,18 @@ impl Store<'_> {
         &mut self,
         intent: &str,
         context: &IndexedContext,
-        discovery: Option<&Value>,
-        selection: Option<&Value>,
-        raw: &[u8],
-        file: Value,
-        status: &str,
-        retry: Value,
+        input: IndexedTurnInput<'_>,
         b: &mut Budget,
         recheck: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Value, Error> {
+        let IndexedTurnInput {
+            discovery,
+            selection,
+            raw,
+            file,
+            status,
+            retry,
+        } = input;
         read_operation::check_observation_budget(&self.connection, b)?;
         let context_size = identity::canonical_size(context, b.limits)?;
         b.memory(

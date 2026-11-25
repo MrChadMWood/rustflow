@@ -39,12 +39,14 @@ fn review_apply(store: &mut Store<'_>, input: &Value, n: u64) -> Value {
             store.indexed_turn(
                 &intent,
                 &context,
-                Some(&discovery),
-                Some(&selected),
-                &raw,
-                file["witness"].clone(),
-                "APPLIED",
-                Value::Null,
+                IndexedTurnInput {
+                    discovery: Some(&discovery),
+                    selection: Some(&selected),
+                    raw: &raw,
+                    file: file["witness"].clone(),
+                    status: "APPLIED",
+                    retry: Value::Null,
+                },
                 b,
                 || {
                     if std::fs::read(path).map_err(|_| Error("OBSERVATION_SOURCE_UNAVAILABLE"))?
@@ -216,12 +218,14 @@ fn indexed_review_child() {
                 store.indexed_turn(
                     &review_intent(30),
                     &context,
-                    None,
-                    None,
-                    &[],
-                    Value::Null,
-                    "POISON",
-                    retry.clone(),
+                    IndexedTurnInput {
+                        discovery: None,
+                        selection: None,
+                        raw: &[],
+                        file: Value::Null,
+                        status: "POISON",
+                        retry: retry.clone(),
+                    },
                     b,
                     || Ok(()),
                 )
@@ -267,12 +271,14 @@ fn indexed_review_child() {
                 store.indexed_turn(
                     &review_intent(31),
                     &context,
-                    None,
-                    None,
-                    &[],
-                    Value::Null,
-                    "POISON_UNCHANGED",
-                    retry.clone(),
+                    IndexedTurnInput {
+                        discovery: None,
+                        selection: None,
+                        raw: &[],
+                        file: Value::Null,
+                        status: "POISON_UNCHANGED",
+                        retry: retry.clone(),
+                    },
                     b,
                     || Ok(()),
                 )
@@ -344,12 +350,14 @@ fn indexed_review_child() {
         store.indexed_turn(
             &intent,
             context,
-            None,
-            None,
-            &[],
-            Value::Null,
-            if closed { "CLOSED" } else { "POISON_UNCHANGED" },
-            if closed { Value::Null } else { supplied },
+            IndexedTurnInput {
+                discovery: None,
+                selection: None,
+                raw: &[],
+                file: Value::Null,
+                status: if closed { "CLOSED" } else { "POISON_UNCHANGED" },
+                retry: if closed { Value::Null } else { supplied },
+            },
             b,
             || {
                 rechecked = true;
@@ -1047,12 +1055,14 @@ fn observation_crash_child() {
             return store.indexed_turn(
                 intent,
                 &context,
-                Some(&discovery),
-                Some(&selection),
-                &raw,
-                input["file_witness"].clone(),
-                "APPLIED",
-                Value::Null,
+                IndexedTurnInput {
+                    discovery: Some(&discovery),
+                    selection: Some(&selection),
+                    raw: &raw,
+                    file: input["file_witness"].clone(),
+                    status: "APPLIED",
+                    retry: Value::Null,
+                },
                 budget,
                 || Ok(()),
             );

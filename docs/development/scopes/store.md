@@ -6,6 +6,8 @@ Store owns one fenced transactional authority, immutable records, acceptance and
 At the Rust store/runtime boundary, `ObservationOutcomeInput` groups the scan,
 candidate, and submitted result. It grants no authority: the store checks the
 scan and candidate under the supplied operation budget before appending a receipt.
+`IndexedTurnInput` likewise groups the submitted evidence and disposition for an
+indexed turn. The continuation, operation budget, and final recheck stay separate.
 
 Keep prevalidation, prepared mutation, commit and cleanup distinguishable without fragmenting a transaction into an opaque helper network. Failed/missing/wrong-version checks must not change accepted heads. Passive inspection performs no provider access or execution.
 
