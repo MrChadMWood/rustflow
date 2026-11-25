@@ -27,7 +27,14 @@ def clean_git_tree(root):
 
 
 def source_changed(root, identity, snapshot, before):
-    return git_identity(root) != identity or snapshot() != before
+    if git_identity(root) != identity:
+        return True
+    try:
+        return snapshot() != before
+    except OSError:
+        # A file present in the initial snapshot may disappear during a run.
+        # Refuse proof credit, but let callers retain the failed run receipt.
+        return True
 
 
 def tool_command(*args, python=sys.executable):

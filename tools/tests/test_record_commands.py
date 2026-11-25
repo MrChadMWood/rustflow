@@ -110,8 +110,11 @@ class RecordCommands(unittest.TestCase):
         ):
             with self.subTest(cohort=cohort):
                 self.check_timeout_receipt(cohort, task, variable, key)
+            if cohort in ('authoring', 'config'):
+                with self.subTest(cohort=cohort, removed_review=True):
+                    self.check_timeout_receipt(cohort, task, variable, key, remove_review=True)
 
-    def check_timeout_receipt(self, cohort, task, variable, key):
+    def check_timeout_receipt(self, cohort, task, variable, key, *, remove_review=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
@@ -129,6 +132,10 @@ class RecordCommands(unittest.TestCase):
                          'tests/fixtures/minimal/two_tasks.py'):
                 write(name)
             write('.gitignore','target/\n')
+            review = None
+            if remove_review:
+                filename = 'authoring-construction-review.md' if cohort == 'authoring' else 'literal-config-review.md'
+                review = write(f'qualification/reviews/{task}/{filename}').relative_to(root).as_posix()
             write('tools/dependencies.py', f'''from pathlib import Path
 import hashlib
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +143,8 @@ def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 if __name__ == '__main__':
  import os, time
  Path(os.environ[{variable!r}]).write_text('{{')
+ review = {review!r}
+ if review is not None: (ROOT / review).unlink()
  print('partial output', flush=True)
  time.sleep(30)
 ''')
@@ -183,6 +192,8 @@ raise SystemExit(recorder.main())
             self.assertIn('UNREADABLE_NATIVE_PACKET:'+key,observed['errors'])
             if cohort in ('authoring', 'config'):
                 self.assertIn('REVIEW_SOURCE_UNAVAILABLE', observed['errors'])
+            if remove_review:
+                self.assertIn('SOURCE_CHANGED_DURING_CHECKS', observed['errors'])
             self.assertTrue(any(row['argv'][-1]=='check-contracts' for row in observed['commands']))
 
     def test_graph_cohort_projection_and_separate_control_drift(self):
