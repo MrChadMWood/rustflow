@@ -383,15 +383,19 @@ def smoke(repo: Path, commit: str, out: Path, cargo_home: Path) -> None:
     tmp = out / "tmp"
     home.mkdir()
     tmp.mkdir()
+    rustup_home = Path(os.getenv("RUSTUP_HOME", Path.home() / ".rustup")).resolve()
+    remaps = [(out, "/build"), (cargo_home, "/cargo"), (rustup_home, "/rustup")]
     env = {
         "PATH": os.environ["PATH"], "HOME": str(home), "LC_ALL": "C", "TZ": "UTC",
         "TMPDIR": str(tmp),
-        "RUSTUP_HOME": str(Path(os.getenv("RUSTUP_HOME", Path.home() / ".rustup")).resolve()),
+        "RUSTUP_HOME": str(rustup_home),
         "CARGO_HOME": str(cargo_home), "CARGO_TARGET_DIR": str(out / "target"),
         "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
-        "CARGO_ENCODED_RUSTFLAGS": f"--remap-path-prefix={out}=/build",
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(
+            f"--remap-path-prefix={path}={alias}" for path, alias in remaps
+        ),
         "CC_SHELL_ESCAPED_FLAGS": "1",
-        "CFLAGS": shlex.join([f"-ffile-prefix-map={out}=/build"]),
+        "CFLAGS": shlex.join(f"-ffile-prefix-map={path}={alias}" for path, alias in remaps),
     }
     # Cargo's offline mode does not control rustup provisioning. Use installed
     # toolchain binaries directly; do not let rustup resolve or download anything.
