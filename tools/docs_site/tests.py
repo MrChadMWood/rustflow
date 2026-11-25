@@ -1,0 +1,216 @@
+"""Run Site with the docs group and Memory with the optional memory group."""
+
+import ast
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+from urllib.error import HTTPError
+from urllib.request import urlopen
+
+from tools import public_docs
+
+PRIVATE = b"rustflowprivatemarker"
+PUBLIC = b"rustflowpublicmarker"
+PRIVATE_PATHS = (
+    "todo.md",
+    "docs/baseline/original.md",
+    "docs/decisions/history/cut.md",
+    "docs/packaging-evidence/check.md",
+    "qualification/result.md",
+    "worktrees/other/docs/index.md",
+    ".restructure-phase/notes.md",
+    "previous-site/index.html",
+)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        public_docs.OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+        temporary = TemporaryDirectory(dir=public_docs.OUTPUT_ROOT, prefix="tests-")
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name)
+        self.root = self.tmp / "product"
+        self.adr = self.root / "docs/adr/native-acceptance.md"
+        self.engine = self.root / "docs/architecture/engine.md"
+        for file in (self.adr, self.engine):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(public_docs.ROOT / file.relative_to(self.root), file)
+        self.adr.write_bytes(
+            b"---\ntitle: Acceptance with frontmatter\n---\n\n"
+            + self.adr.read_bytes()
+            + b"\n"
+            + PUBLIC
+            + b"\n"
+        )
+        for relative in PRIVATE_PATHS:
+            file = self.root / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(PRIVATE)
+
+    def run_dir(self, name):
+        run = self.tmp / name
+        run.mkdir()
+        return run
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+
+class Site(Fixture):
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(
+            public_docs.ROOT / "python/flow_sdk", self.root / "python/flow_sdk"
+        )
+        (self.root / "tools").mkdir()
+        shutil.copytree(
+            public_docs.ROOT / "tools/docs_site", self.root / "tools/docs_site"
+        )
+
+    def test_strict_build_api_search_and_preview_scope(self):
+        entry = self.root / "python/flow_sdk/__init__.py"
+        entry.write_bytes(
+            entry.read_bytes() + b"\nraise RuntimeError('must not execute')\n"
+        )
+        canonical_before = {file: file.read_bytes() for file in (self.adr, self.engine)}
+        site = public_docs.build_site(self.root, self.run_dir("render"))
+        text = (site / "python-api.html").read_text()
+        declared = subprocess.run(
+            [sys.executable, "-B", "-c", "import flow_sdk; print(flow_sdk.__all__)"],
+            cwd=public_docs.ROOT / "python",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        headings = re.findall(r"<h2[^>]*>(\w+)", text)
+        self.assertEqual(headings, ast.literal_eval(declared.stdout))
+        self.assertIn("compile_definition", text)
+        self.assertNotIn("must not execute", text)
+        self.assertEqual(
+            canonical_before, {file: file.read_bytes() for file in canonical_before}
+        )
+        for file in site.rglob("*"):
+            if file.is_file():
+                self.assertNotIn(PRIVATE, file.read_bytes(), file)
+        self.assertIn(PUBLIC, (site / "search.json").read_bytes())
+        with HTTPServer(
+            ("127.0.0.1", 0), partial(QuietHandler, directory=site)
+        ) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(f"{url}/adr/native-acceptance.html", timeout=5) as page:
+                    self.assertIn(PUBLIC, page.read())
+                for path in (*PRIVATE_PATHS, "pages/index.md", "zensical.toml"):
+                    with self.subTest(path=path), self.assertRaises(HTTPError) as error:
+                        urlopen(f"{url}/{path}", timeout=5)
+                    self.assertEqual(error.exception.code, 404)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_nested_markdown_link_fails_strict_build(self):
+        # The landing page links the ADR, which links the engine. Introduce the
+        # prohibited link there, not on the landing page itself.
+        with self.engine.open("ab") as file:
+            file.write(b"\n[Private](../../qualification/result.md)\n")
+        run = self.run_dir("strict-refusal")
+        with self.assertRaises(subprocess.CalledProcessError):
+            public_docs.build_site(self.root, run)
+        self.assertFalse((run / "public-site").exists())
+
+    def test_rendered_html_missing_anchor_and_private_link_fail(self):
+        run = self.run_dir("rendered-refusal")
+        site = public_docs.build_site(self.root, run)
+        rendered = site / "architecture/engine.html"
+        with rendered.open("a") as file:
+            file.write(
+                '<a href="../adr/native-acceptance.html#nonexistent">bad anchor</a>'
+            )
+            file.write('<a href="../../qualification/result.md">private</a>')
+        with self.assertRaises(ValueError) as error:
+            public_docs.check_site(site)
+        self.assertIn("architecture/engine.html:", str(error.exception))
+        self.assertIn("#nonexistent", str(error.exception))
+        self.assertIn("qualification/result.md", str(error.exception))
+
+
+class Memory(Fixture):
+    def search(self, run, query):
+        code = (
+            "from pathlib import Path; import sys; "
+            "from tools.public_docs import search_memory; "
+            "search_memory(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, self.root, run, query],
+            cwd=public_docs.ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)["results"]
+
+    def test_missing_stale_rebuild_and_isolated_full_text_search(self):
+        before = self.adr.read_bytes()
+        run = self.run_dir("memory")
+        with self.assertRaisesRegex(ValueError, "missing Basic Memory index"):
+            public_docs.search_memory(self.root, run, PUBLIC.decode())
+        # Complete local fallback before an index exists.
+        fallback = subprocess.run(
+            ["rg", "-l", PUBLIC.decode(), "docs/adr", "docs/architecture"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(fallback.stdout.strip(), "docs/adr/native-acceptance.md")
+        public_docs.build_memory(self.root, run)
+        hits = self.search(run, PUBLIC.decode())
+        self.assertEqual(
+            [hit["file_path"] for hit in hits], ["docs/adr/native-acceptance.md"]
+        )
+        self.assertIn(
+            "Canonical source: `docs/adr/native-acceptance.md`", hits[0]["content"]
+        )
+        hashes = json.loads((run / "sources.json").read_text())
+        self.assertIn(hashes["docs/adr/native-acceptance.md"], hits[0]["content"])
+        self.assertEqual(self.search(run, PRIVATE.decode()), [])
+        self.assertEqual(self.adr.read_bytes(), before)
+
+        after = before.replace(PUBLIC, b"rustflowlatestmarker")
+        self.adr.write_bytes(after)
+        with self.assertRaisesRegex(ValueError, "stale Basic Memory index"):
+            public_docs.search_memory(self.root, run, PUBLIC.decode())
+        refreshed = public_docs.build_memory(self.root, self.run_dir("refreshed"))
+        self.assertEqual(self.search(refreshed, PUBLIC.decode()), [])
+        self.assertEqual(len(self.search(refreshed, "rustflowlatestmarker")), 1)
+        self.assertEqual(self.adr.read_bytes(), after)
+
+
+class Boundaries(Fixture):
+    def test_canonical_source_symlink_refused(self):
+        self.adr.unlink()
+        self.adr.symlink_to(self.root / "todo.md")
+        with self.assertRaisesRegex(ValueError, "expected regular canonical source"):
+            public_docs.public_sources(self.root)
+
+    def test_outer_path_and_symlink_escape_refused(self):
+        self.assertEqual(public_docs.output_path(self.tmp), self.tmp)
+        with self.assertRaisesRegex(ValueError, "paths must be under"):
+            public_docs.output_path(public_docs.ROOT / "docs")
+        escape = self.tmp / "escape"
+        escape.symlink_to(public_docs.ROOT / "docs", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "paths must be under"):
+            public_docs.output_path(escape / "site")

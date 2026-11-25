@@ -1,0 +1,379 @@
+"""Build the explicitly maintained public docs and optional local retrieval."""
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from html.parser import HTMLParser
+from tempfile import mkdtemp
+from urllib.parse import unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT.parent.parent if ROOT.parent.name == "worktrees" else ROOT.parent
+OUTPUT_ROOT = WORKSPACE / ".cache/rs-docs-tools"
+PUBLIC_PAGES = {
+    "Native engine boundaries": "architecture/engine.md",
+    "Native acceptance decision": "adr/native-acceptance.md",
+}
+# Intended additions, checked on request without following links into mixed docs.
+FULL_PAGES = {
+    "Local workflow quickstart": "runbooks/local-candidate-quickstart.md",
+    "Native JSON publication": "runbooks/native-publication-candidate.md",
+    "Command results": "formats/command-result.md",
+    "Workflow reuse": "runbooks/workflow-reuse-candidate.md",
+    "Prepared Python projects": "formats/prepared-python-project-v1-candidate.md",
+    "Storage operations": "runbooks/storage.md",
+    "Native records": "formats/native-record.md",
+}
+MEMORY_PROJECT = "rustflow-public-docs"
+
+
+def read_source(root, relative):
+    path = root / relative
+    if path.resolve() != path or not path.is_file():
+        raise ValueError(f"expected regular canonical source: {relative}")
+    return path.read_bytes()
+
+
+def public_sources(root, *, full=False):
+    pages = [*PUBLIC_PAGES.values()]
+    if full:
+        pages.extend(["index.md", *FULL_PAGES.values()])
+    return {page: read_source(root, f"docs/{page}") for page in pages}
+
+
+def source_hashes(sources):
+    return {
+        f"docs/{page}": hashlib.sha256(data).hexdigest()
+        for page, data in sources.items()
+    }
+
+
+def fenced(text, language=""):
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
+    return f"{fence}{language}\n{text}\n{fence}\n"
+
+
+def signature(node):
+    if isinstance(node, ast.ClassDef):
+        bases = [*node.bases, *node.keywords]
+        suffix = f"({', '.join(map(ast.unparse, bases))})" if bases else ""
+        return f"class {node.name}{suffix}"
+    prefix = "async " if isinstance(node, ast.AsyncFunctionDef) else ""
+    result = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+    return f"{prefix}def {node.name}({ast.unparse(node.args)}){result}"
+
+
+def sdk_reference(root):
+    """Render the package-level exports without importing or executing SDK code."""
+    sdk = "python/flow_sdk"
+    entry = ast.parse(read_source(root, f"{sdk}/__init__.py"))
+    (exports,) = [
+        ast.literal_eval(node.value)
+        for node in entry.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+    ]
+    imports = {
+        alias.asname or alias.name: (node.module, alias.name)
+        for node in entry.body
+        if isinstance(node, ast.ImportFrom) and node.level == 1
+        for alias in node.names
+    }
+    modules = {}
+    parts = [
+        "# Python SDK package exports\n",
+        "Generated from the checkout's `flow_sdk.__all__`. This is the source-level "
+        "package entry surface, not an installation or release support claim. "
+        "Class signatures show explicit declarations; generated or inherited "
+        "members are not expanded.\n",
+    ]
+    for name in exports:
+        module, original = imports[name]
+        if module not in modules:
+            modules[module] = ast.parse(read_source(root, f"{sdk}/{module}.py"))
+        parts.append(f"## {name}\n\nDefined in `flow_sdk.{module}`.\n")
+        definitions = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        for node in modules[module].body:
+            if isinstance(node, definitions) and node.name == original:
+                declaration = signature(node)
+                if isinstance(node, ast.ClassDef):
+                    methods = [
+                        member
+                        for member in node.body
+                        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and (
+                            member.name == "__init__" or not member.name.startswith("_")
+                        )
+                    ]
+                    if methods:
+                        declaration += ":\n" + "\n".join(
+                            "    " + signature(member) for member in methods
+                        )
+                parts.append(fenced(declaration, "python"))
+                if docstring := ast.get_docstring(node):
+                    parts.append(fenced(docstring))
+                break
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == original for t in node.targets
+            ):
+                parts.append(fenced(ast.unparse(node), "python"))
+                break
+        else:
+            raise ValueError(f"cannot document flow_sdk.{name}: no source declaration")
+    return "\n".join(parts)
+
+
+class Page(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.links = []
+        self.anchors = set()
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"base", "iframe", "object", "embed"} or (
+            tag == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh"
+        ):
+            raise ValueError(f"unsupported public HTML element: {tag}")
+        for name, value in attrs:
+            if value is None:
+                continue
+            if name in {"href", "src", "action", "poster", "formaction"}:
+                self.links.append((tag, name, value))
+            elif name == "srcset":
+                self.links.extend(
+                    (tag, name, item.split()[0])
+                    for item in value.split(",")
+                    if item.strip()
+                )
+            elif name == "id" or (tag == "a" and name == "name"):
+                self.anchors.add(value)
+
+
+def check_site(site):
+    """Check every rendered page, including links in raw HTML and deep pages."""
+    files = set()
+    pages = {}
+    for path in site.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"unexpected symlink in rendered output: {path}")
+        if path.is_file():
+            files.add(path)
+            if path.suffix == ".html":
+                pages[path] = Page(path.read_text(encoding="utf-8"))
+
+    search_index = site / "search.json"
+    search_links = [
+        ("search", "href", item["location"])
+        for item in json.loads(search_index.read_text(encoding="utf-8"))["items"]
+    ]
+    problems = set()
+    for path, links in [(path, page.links) for path, page in pages.items()] + [
+        (search_index, search_links)
+    ]:
+        for tag, attr, link in links:
+            url = urlsplit(link)
+            if (
+                tag == "a"
+                and attr == "href"
+                and (
+                    url.scheme in {"http", "https"}
+                    and url.netloc
+                    or url.scheme == "mailto"
+                )
+            ):
+                continue  # External references are not fetched.
+            dest = unquote(url.path)
+            if url.scheme or url.netloc or "\\" in dest or dest.startswith("//"):
+                target = None
+            elif not dest:
+                target = path
+            elif dest.startswith("/"):
+                target = (site / dest.lstrip("/")).resolve()
+            else:
+                target = (path.parent / dest).resolve()
+            if target not in files and target is not None:
+                target /= "index.html"
+            fragment = unquote(url.fragment)
+            if target not in files or (
+                fragment and target in pages and fragment not in pages[target].anchors
+            ):
+                problems.add(
+                    f"{path.relative_to(site)}: outside generated site or missing target: {link}"
+                )
+    if problems:
+        raise ValueError("\n".join(sorted(problems)))
+
+
+def external(tool, args, *, cwd, env=None, stdout=None):
+    executable = Path(sys.executable).with_name(tool)
+    if not executable.is_file():
+        raise ValueError(f"missing {tool}; use its locked contributor group")
+    subprocess.run([executable, *args], cwd=cwd, env=env, stdout=stdout, check=True)
+
+
+def build_site(root, run, *, full=False):
+    sources = public_sources(root, full=full)
+    staged = run / "pages"
+    staged.mkdir()
+    for page, data in sources.items():
+        target = staged / page
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    if not full:
+        (staged / "index.md").write_text(
+            "# RustFlow documentation preview\n\n"
+            "This bounded preview covers the native architecture, acceptance decision, "
+            "and current Python package exports. It does not include the user guides "
+            "or establish release support.\n",
+            encoding="utf-8",
+        )
+    (staged / "python-api.md").write_text(sdk_reference(root), encoding="utf-8")
+    nav = {
+        "Home": "index.md",
+        **PUBLIC_PAGES,
+        **(FULL_PAGES if full else {}),
+        "Python SDK exports": "python-api.md",
+    }
+    config = read_source(root, "tools/docs_site/zensical.toml").decode()
+    items = ",\n".join(
+        f"  {{ {json.dumps(title)} = {json.dumps(page)} }}"
+        for title, page in nav.items()
+    )
+    (run / "zensical.toml").write_text(
+        config.replace("[project.theme]", f"nav = [\n{items}\n]\n\n[project.theme]"),
+        encoding="utf-8",
+    )
+    external("zensical", ["build", "--strict", "--clean"], cwd=run, stdout=sys.stderr)
+    check_site(run / "site")
+    (run / "site").rename(run / "public-site")
+    return run / "public-site"
+
+
+def memory_command(run, args, *, stdout=None):
+    # Do not inherit user projects, credentials, provider configuration or .env.
+    env = {
+        key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL") if key in os.environ
+    }
+    env.update(
+        HOME=str(run),
+        XDG_CACHE_HOME=str(run / "cache"),
+        BASIC_MEMORY_CONFIG_DIR=str(run / "state"),
+        LITELLM_LOCAL_MODEL_COST_MAP="True",
+        HF_HUB_OFFLINE="1",
+    )
+    external("bm", args, cwd=run, env=env, stdout=stdout)
+
+
+def build_memory(root, run):
+    sources = public_sources(root)
+    hashes = source_hashes(sources)
+    for page, data in sources.items():
+        canonical = f"docs/{page}"
+        target = run / "corpus" / canonical
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(
+            data
+            + (
+                f"\n\nDerived retrieval copy. Canonical source: `{canonical}`. "
+                f"SHA-256: `{hashes[canonical]}`.\n"
+            ).encode()
+        )
+    state = run / "state"
+    state.mkdir(mode=0o700)
+    config = {
+        "projects": {MEMORY_PROJECT: {"path": str(run / "corpus"), "mode": "local"}},
+        "default_project": MEMORY_PROJECT,
+        "default_search_type": "text",
+        "index_changes": False,
+        "auto_update": False,
+        "logfire_enabled": False,
+        "logfire_send_to_logfire": False,
+        "cloud_promo_opt_out": True,
+    }
+    (state / "config.json").write_text(json.dumps(config) + "\n", encoding="utf-8")
+    memory_command(
+        run,
+        ["reindex", "--full", "--search", "--project", MEMORY_PROJECT],
+        stdout=sys.stderr,
+    )
+    (run / "sources.json").write_text(
+        json.dumps(hashes, indent=2) + "\n", encoding="utf-8"
+    )
+    return run
+
+
+def search_memory(root, run, query):
+    if not (run / "sources.json").is_file() or not (run / "state/memory.db").is_file():
+        raise ValueError(
+            "missing Basic Memory index; rebuild it or use filesystem search"
+        )
+    if json.loads((run / "sources.json").read_text()) != source_hashes(
+        public_sources(root)
+    ):
+        raise ValueError(
+            "stale Basic Memory index; rebuild it or use filesystem search"
+        )
+    memory_command(
+        run,
+        [
+            "tool",
+            "search-notes",
+            "--local",
+            "--project",
+            MEMORY_PROJECT,
+            "--json",
+            "--",
+            query,
+        ],
+    )
+
+
+def output_path(path):
+    path = path.resolve()
+    if not path.is_relative_to(OUTPUT_ROOT):
+        raise ValueError(f"output and index paths must be under {OUTPUT_ROOT}")
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    site = commands.add_parser("build")
+    site.add_argument("--output", type=Path, required=True)
+    site.add_argument(
+        "--full",
+        action="store_true",
+        help="check the canonical landing page and intended guides",
+    )
+    memory = commands.add_parser("memory-build")
+    memory.add_argument("--output", type=Path, required=True)
+    search = commands.add_parser("memory-search")
+    search.add_argument("--index", type=Path, required=True)
+    search.add_argument("query")
+    args = parser.parse_args()
+    try:
+        if args.command == "memory-search":
+            search_memory(ROOT, output_path(args.index), args.query)
+        else:
+            output = output_path(args.output)
+            output.mkdir(parents=True, exist_ok=True)
+            run = Path(mkdtemp(prefix=f"{args.command}-", dir=output))
+            if args.command == "build":
+                print(build_site(ROOT, run, full=args.full))
+            else:
+                print(build_memory(ROOT, run))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"public docs: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

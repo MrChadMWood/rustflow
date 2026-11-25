@@ -1,0 +1,14 @@
+# Use tools/public_docs.py to stage the explicitly maintained pages first.
+[project]
+site_name = "RustFlow documentation"
+docs_dir = "pages"
+site_dir = "site"
+use_directory_urls = false
+
+[project.theme]
+font = false
+
+[project.validation]
+invalid_links = true
+invalid_link_anchors = true
+unresolved_references = true
