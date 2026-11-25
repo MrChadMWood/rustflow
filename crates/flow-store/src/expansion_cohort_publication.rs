@@ -1603,10 +1603,12 @@ fn enter_verified_workflow_with_pure(
         root,
         initial,
         alternate,
-        true,
         &mut |_, _, _, _, _| Ok(()),
-        loan,
-        capture.then_some(&mut captured),
+        PrefixVerification {
+            allow_views: true,
+            loan,
+            capture: capture.then_some(&mut captured),
+        },
     )?;
     origin.check(c)?;
     let guard = read_operation::enter_cohort_context(c, prefix.context)?;
@@ -2900,11 +2902,19 @@ fn validate_bound_prefix(
         root,
         initial,
         alternate,
-        allow_views,
         observe,
-        &mut None,
-        None,
+        PrefixVerification {
+            allow_views,
+            loan: &mut None,
+            capture: None,
+        },
     )
+}
+
+struct PrefixVerification<'a> {
+    allow_views: bool,
+    loan: &'a mut Option<PureCompletionLoan>,
+    capture: Option<&'a mut Option<PendingDigest>>,
 }
 
 fn validate_bound_prefix_with_pure(
@@ -2913,11 +2923,14 @@ fn validate_bound_prefix_with_pure(
     root: &Root,
     initial: &WorkflowInitialView,
     alternate: Option<&WorkflowInitialView>,
-    allow_views: bool,
     observe: &mut impl FnMut(&Value, &str, u64, &SealCandidate<'_>, &Value) -> Result<(), Error>,
-    loan: &mut Option<PureCompletionLoan>,
-    mut capture: Option<&mut Option<PendingDigest>>,
+    verification: PrefixVerification<'_>,
 ) -> Result<NativePrefix, Error> {
+    let PrefixVerification {
+        allow_views,
+        loan,
+        mut capture,
+    } = verification;
     #[cfg(test)]
     let allow_views = allow_views && !OWNED_SEAL_CANDIDATES.get();
     read_operation::bind_root(c, p, root)?;
