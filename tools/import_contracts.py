@@ -20,7 +20,7 @@ COPIES = {
     'schemas/operational-profile.schema.json': 'schemas/operational-profile.schema.json',
     'contracts/identity-vectors.json': 'contracts/identity-vectors.json',
 }
-# Exact input members of the original LF-1 seal (85f2cb3b… in PROJECT_SOURCE.json).
+# Exact input members of the original LF-1 seal (85f2cb3b…).
 # History labels are provenance, never paths to open in the current importer.
 SOURCE_SEAL = {
     'schemas/message-payload-contracts.json': ('schemas/message-payload-contracts.json', '333460260d0afc97ff0e771d7f3a2cb846e9e4e669d2621efa23567443de09aa'),

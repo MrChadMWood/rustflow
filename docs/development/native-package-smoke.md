@@ -6,6 +6,10 @@ committed Git export and checks passive commands on the current x86-64 GNU/Linux
 host. It does not build an SDK wheel, launch a workflow or browser, qualify
 storage or profiles, or test historical compatibility.
 
+The original bootstrap delivery manifest and validation report described a
+different file set. They are historical, not current packaging inputs. This
+check records the actual committed source and generated artifact instead.
+
 ## Run from the clean checkout to be tested
 
 Use the pinned, already installed rustup toolchain, local C compiler/linker,
