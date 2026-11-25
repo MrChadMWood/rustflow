@@ -770,6 +770,7 @@ fn records_inner_composed<'d>(
                 spend(32)?;
             }
             for unit in names.get(parent).ok_or(Error("INVALID_RECORD"))? {
+                crate::frontier_observer::count!("plan_parent_ports");
                 let port = match dependency {
                     completion::Dependency::Data(name) => Some(name),
                     completion::Dependency::Control => None,
@@ -787,6 +788,7 @@ fn records_inner_composed<'d>(
                         spend(unit.copy_work()?)?;
                     }
                     dependencies.insert((parent, unit.output_name), *unit);
+                    crate::frontier_observer::count!("plan_dependency_insert_attempts");
                 }
             }
         }
@@ -798,6 +800,7 @@ fn records_inner_composed<'d>(
             spend(dependency_work)?;
         }
         let dependency_units = dependencies.values().copied().collect::<Vec<_>>();
+        crate::frontier_observer::count!("plan_distinct_dependencies", dependency_units.len());
         for current in names.get(path).ok_or(Error("INVALID_RECORD"))? {
             if composed && requested.is_none() {
                 spend(
@@ -847,6 +850,7 @@ fn records_inner_composed<'d>(
                 port_goal,
             };
             units.push(emit(&unit, &mut spend)?);
+            crate::frontier_observer::count!("plan_units");
         }
     }
     if composed || requested.is_some() {
@@ -1389,6 +1393,7 @@ fn frontier_inner<'a>(
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut controls = BTreeMap::new();
     for task in tasks {
+        crate::frontier_observer::count!("frontier_tasks");
         let path = task["path"].as_str().ok_or(Error("INVALID_RECORD"))?;
         charge(path.len() + 16)?;
         if selected.is_some_and(|paths| !paths.contains(path)) {
@@ -1420,6 +1425,7 @@ fn frontier_inner<'a>(
     let mut admitted = BTreeMap::new();
     let mut all_supplied_completions_succeeded = true;
     for (path, receipt) in completed {
+        crate::frontier_observer::count!("completed_entries");
         charge(path.len().checked_add(16).ok_or(Error("RESOURCE_LIMIT"))?)?;
         if !children.contains_key(path) {
             return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
@@ -1452,6 +1458,7 @@ fn frontier_inner<'a>(
                 .is_some_and(|state| state.terminal())
     };
     for edge in edges {
+        crate::frontier_observer::count!("frontier_edges");
         let parent = edge["from_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         let child = edge["to_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         charge(parent.len() + child.len() + 16)?;
@@ -1466,6 +1473,7 @@ fn frontier_inner<'a>(
             .get_mut(parent)
             .ok_or(Error("INVALID_RECORD"))?
             .push(child);
+        crate::frontier_observer::count!("adjacency_insertions");
         let permitted = match dependency {
             completion::Dependency::Data(_) => {
                 if non_execution.get(parent) == Some(&NonExecutionState::Waiting) {
@@ -1534,13 +1542,17 @@ fn frontier_inner<'a>(
         }
     }
     let mut pending: VecDeque<_> = blocked.iter().copied().collect();
+    crate::frontier_observer::count!("queue_initial", pending.len());
     let mut batch_index = 0usize;
     loop {
         while let Some(parent) = pending.pop_front() {
+            crate::frontier_observer::count!("queue_pops");
             for child in &children[parent] {
+                crate::frontier_observer::count!("propagated_edges");
                 charge(parent.len() + child.len() + 16)?;
                 if !resolved(child) && blocked.insert(*child) {
                     pending.push_back(*child);
+                    crate::frontier_observer::count!("queue_pushes");
                 }
             }
         }
@@ -1595,6 +1607,7 @@ fn frontier_inner<'a>(
             }
             if batch_blocked && blocked.insert(path) {
                 pending.push_back(path);
+                crate::frontier_observer::count!("queue_pushes");
             } else if batch_waiting {
                 waiting.insert(path);
             }
@@ -1606,13 +1619,16 @@ fn frontier_inner<'a>(
     }
     let mut ready = Vec::new();
     for &path in children.keys() {
+        crate::frontier_observer::count!("ready_candidates");
         charge(path.len() + 16)?;
         if !resolved(path) && !waiting.contains(path) && !blocked.contains(path) {
             ready.push(path.to_owned());
+            crate::frontier_observer::count!("ready_emissions");
         }
     }
     let mut blocked_names = Vec::new();
     for path in blocked {
+        crate::frontier_observer::count!("blocked_emissions");
         charge(path.len() + 16)?;
         blocked_names.push(path.to_owned());
     }

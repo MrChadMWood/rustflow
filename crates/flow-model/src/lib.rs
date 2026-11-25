@@ -26,6 +26,7 @@ pub mod expansion_safety;
 pub mod expansion_seal;
 pub mod expansion_template;
 pub mod file_output;
+mod frontier_observer;
 pub mod identity;
 pub mod invocation_budget;
 pub mod json;
@@ -50,6 +51,10 @@ pub mod task_failure;
 pub mod task_output;
 pub mod value;
 pub mod worker;
+#[cfg(feature = "frontier-observer")]
+#[doc(hidden)]
+pub use frontier_observer::observe as observe_frontier_work;
+
 pub mod workflow;
 pub mod workflow_branches;
 pub mod workflow_selection;

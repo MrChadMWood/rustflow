@@ -87,6 +87,7 @@ impl<'a> Completion<'a> {
             return Err(Error("INVALID_RECORD"));
         }
         outputs.visit_object(&mut |name, output| {
+            crate::frontier_observer::count!("output_slots");
             charge(name.len().checked_add(16).ok_or(Error("RESOURCE_LIMIT"))?)?;
             if name.is_empty() {
                 return Err(Error("INVALID_RECORD"));

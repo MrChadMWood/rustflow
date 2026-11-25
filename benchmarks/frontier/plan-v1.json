@@ -1,0 +1,1140 @@
+{
+  "command": {
+    "schema_version": 1,
+    "command_id": "command:r128:cccccccccccccccccccccccccccccccc",
+    "workspace": "workspace:r128:446f4d7bc716953356aad5bce41c552a",
+    "operation": "run_workflow",
+    "arguments": {
+      "construction_id": "command:r128:9d803ce47c4136d725d5dd2249737ae7",
+      "construction_request_digest": "sha256:eff5ad1ea70ad19f80132b70515dc5895a5ae20f0b261cbcdda90e46486cb711",
+      "targets": [
+        {
+          "task_path": "n00000",
+          "output_name": null
+        },
+        {
+          "task_path": "n00013",
+          "output_name": "data"
+        }
+      ]
+    },
+    "profile_id": "profile:sha256:f043fd1a7d743d7e35d040c903f344512f338e5ac71f7966144a19fd28bea013",
+    "trust_grants": [],
+    "expected_incarnation": "incarnation:r128:2e2b84ac06561b6cb88170015561c834"
+  },
+  "outcome": {
+    "definition": {
+      "payload": {
+        "component_lock_ids": [],
+        "construction_observation_ids": [],
+        "dag_id": "scaling",
+        "edges": [
+          {
+            "from_task": "n00000",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00001"
+          },
+          {
+            "from_task": "n00001",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00002"
+          },
+          {
+            "from_task": "n00002",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00003"
+          },
+          {
+            "from_task": "n00002",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00003"
+          },
+          {
+            "from_task": "n00003",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00005"
+          },
+          {
+            "from_task": "n00004",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00005"
+          },
+          {
+            "from_task": "n00005",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00006"
+          },
+          {
+            "from_task": "n00006",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00007"
+          },
+          {
+            "from_task": "n00006",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00007"
+          },
+          {
+            "from_task": "n00007",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00009"
+          },
+          {
+            "from_task": "n00008",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00009"
+          },
+          {
+            "from_task": "n00009",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00010"
+          },
+          {
+            "from_task": "n00010",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00011"
+          },
+          {
+            "from_task": "n00010",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00011"
+          },
+          {
+            "from_task": "n00011",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00013"
+          },
+          {
+            "from_task": "n00012",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00013"
+          },
+          {
+            "from_task": "n00013",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00014"
+          },
+          {
+            "from_task": "n00014",
+            "input_name": null,
+            "kind": "CONTROL",
+            "output_name": null,
+            "to_task": "n00015"
+          },
+          {
+            "from_task": "n00014",
+            "input_name": "value",
+            "kind": "DATA",
+            "output_name": "data",
+            "to_task": "n00015"
+          }
+        ],
+        "operational_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+        "parameters": {
+          "entries": {},
+          "tag": "map"
+        },
+        "partition_policy_ids": [],
+        "required_outputs": [],
+        "schedule_id": null,
+        "tasks": [
+          {
+            "bindings": {},
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "gate.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [],
+            "partition_policy_id": null,
+            "path": "n00000",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "literal",
+                "value": {
+                  "tag": "null"
+                }
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "pair.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": true,
+                "schema_id": null
+              },
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "other",
+                "optional": true,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00001",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00001"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00002",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00002"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00003",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {},
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "gate.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [],
+            "partition_policy_id": null,
+            "path": "n00004",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00003"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "pair.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": true,
+                "schema_id": null
+              },
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "other",
+                "optional": true,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00005",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00005"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00006",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00006"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00007",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {},
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "gate.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [],
+            "partition_policy_id": null,
+            "path": "n00008",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00007"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "pair.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": true,
+                "schema_id": null
+              },
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "other",
+                "optional": true,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00009",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00009"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00010",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00010"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00011",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {},
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "gate.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [],
+            "partition_policy_id": null,
+            "path": "n00012",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00011"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "pair.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": true,
+                "schema_id": null
+              },
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "other",
+                "optional": true,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00013",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00013"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00014",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          },
+          {
+            "bindings": {
+              "value": {
+                "kind": "output",
+                "output_name": "data",
+                "task_path": "n00014"
+              }
+            },
+            "branch_contract_id": null,
+            "configuration": {
+              "entries": {},
+              "tag": "map"
+            },
+            "continuation_contract_id": null,
+            "control_rule": "all_success",
+            "dependency_contract": {
+              "code_ids": [
+                "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+              ],
+              "context_fields": [],
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "mode": "OPAQUE_NONCACHEABLE",
+              "scope_observation_ids": []
+            },
+            "effect_contract": {
+              "adapter_id": null,
+              "dedup_contract_id": null,
+              "kind": "OPAQUE",
+              "scope_id": null
+            },
+            "execution_policy_id": "policy:sha256:d831018c34b2df3302731249b2b74f76cfa1c17481ebe209eca5b9a2e22253c5",
+            "implementation": {
+              "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a",
+              "kind": "python",
+              "module": "rustflow_captured",
+              "qualname": "unit.__wrapped__",
+              "source_identity": "fingerprint:sha256:e4a68c6e172edb6144fda066eec2e6cf69c87eef2d737b1f61f3467258435dc6"
+            },
+            "mapping_id": null,
+            "outputs": [
+              {
+                "codec": "json",
+                "codec_version": "1",
+                "managed": true,
+                "name": "data",
+                "optional": false,
+                "schema_id": null
+              }
+            ],
+            "partition_policy_id": null,
+            "path": "n00015",
+            "required_validator_ids": [],
+            "resources": {
+              "cpu_units": "1",
+              "external": {},
+              "log_bytes": "65536",
+              "memory_bytes": "1073741824",
+              "staging_bytes": "0",
+              "workers": "1"
+            }
+          }
+        ]
+      },
+      "record_id": "definition:sha256:5e522a83182042fb2bae10f5d6a770c7641efe9ee5f1a51c8e8bc4c0a56fa3e8",
+      "record_type": "definition",
+      "schema_version": 1
+    },
+    "bindings": {
+      "environment_id": "environment:sha256:649e4d62da52c127b3a41d43cdcb0452477e4fda1ae40abcedd810ded3894f6a"
+    },
+    "source_map": {
+      "record_id": "source_map:sha256:0f259e24654b490840bfb4bc14e2985cb1724c51e1ab7255e1e03ddb78238b0c"
+    }
+  },
+  "baseline": "acceptance:r128:4530772fd20c45d2dd0997c8399a73cb",
+  "run": "run:r128:dddddddddddddddddddddddddddddddd",
+  "generation": "2"
+}

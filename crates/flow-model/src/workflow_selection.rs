@@ -279,6 +279,7 @@ pub fn resolve<'d>(
         .ok_or(Error("INVALID_RECORD"))?;
     let mut by_path = BTreeMap::new();
     for task in tasks {
+        crate::frontier_observer::count!("selection_tasks");
         let path = task["path"].as_str().ok_or(Error("INVALID_RECORD"))?;
         spend(
             path.len()
@@ -324,6 +325,7 @@ pub fn resolve<'d>(
         .as_array()
         .ok_or(Error("INVALID_RECORD"))?
     {
+        crate::frontier_observer::count!("selection_edges");
         let from = edge["from_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         let to = edge["to_task"].as_str().ok_or(Error("INVALID_RECORD"))?;
         spend(
@@ -342,6 +344,7 @@ pub fn resolve<'d>(
     }
     while let Some(path) = pending.pop() {
         for &parent in parents.get(path).into_iter().flatten() {
+            crate::frontier_observer::count!("selected_parent_visits");
             spend(
                 parent
                     .len()

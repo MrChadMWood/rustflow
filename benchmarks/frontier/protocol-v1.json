@@ -1,0 +1,55 @@
+{
+  "scope": "RF_A14_LOCAL_SOURCE_PROFILE_BOUND_FRONTIER_SCALING",
+  "sizes": [
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024,
+    2048,
+    4096,
+    10000
+  ],
+  "families": [
+    "chain",
+    "wide",
+    "fanin",
+    "mixed",
+    "failure",
+    "barrier",
+    "small_selection"
+  ],
+  "completion_slot_sensitivity": {
+    "nodes": 64,
+    "completed": 32,
+    "slots": [
+      1,
+      4,
+      16,
+      64
+    ]
+  },
+  "fixed_point_oracle_max_nodes": 128,
+  "timing": {
+    "build": "release, locked, offline, incremental disabled",
+    "affinity": "first allowed logical CPU, child only",
+    "calibration_minimum_ns": 20000000,
+    "maximum_batch_calls": 65536,
+    "warmup_batches": 2,
+    "measured_batches": 7,
+    "clock": "Rust Instant monotonic elapsed wall time",
+    "included": "uninstrumented frontier_for_with_meter, allocation and result destruction",
+    "excluded": "input construction/parsing, oracle, observer, hashing, output serialization",
+    "sample_selection": "all seven samples retained; no favorable-sample deletion",
+    "acceptance": "Complete independent oracle agreement in both builds, exact structural invariants in the observer build, relative MAD <= 0.5 and within-family normalized median spread <= 8 in the uninstrumented build",
+    "normalizer": "(supplied V + supplied E + completed entries + output slots + selected V + returned names) * (1 + log2(max(V,2)))",
+    "interpretation": "finite controlled local timing qualification, not universal complexity, p95, profile promotion or whole-engine latency"
+  },
+  "limitations": [
+    "Full input admission/indexing is separate from selected closure work; small selection is not delta-only computation",
+    "Invocation-wide repeated per-call rebuilding can remain quadratic on chains",
+    "Logical traversal counts are not CPU instructions; ordered map/set comparison costs are logarithmic",
+    "Frontier has no reason field; compare exposed Plan selection reasons only"
+  ]
+}

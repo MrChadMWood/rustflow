@@ -1,47 +1,25 @@
-//! Finite A14 observer. Shipping functions are timed; owned copies only count work.
-pub use flow_model::{
-    Error, Limits, asset, binding, identity, json, partition, profile, task_context, task_output,
-    value,
-};
-#[path = "../../../qualification/progress/LF-T014/frontier-scaling-v1/owned/definition.rs"]
-#[rustfmt::skip]
-pub mod definition;
+//! A14 development measurement over the current portable model.
+use flow_model::{Error, identity, profile, workflow};
 use serde_json::{Map, Value, json as object};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     hint::black_box,
-    path::Path,
     time::Instant,
 };
-#[path = "../../../qualification/progress/LF-T014/frontier-scaling-v1/owned/plan.rs"]
-#[rustfmt::skip]
-pub mod plan;
-#[path = "../../../qualification/progress/LF-T014/frontier-scaling-v1/owned/workflow.rs"]
-#[rustfmt::skip]
-pub mod workflow;
-#[path = "../../../qualification/progress/LF-T014/frontier-scaling-v1/owned/workflow_selection.rs"]
-#[rustfmt::skip]
-pub mod workflow_selection;
 
-pub mod observer {
-    use super::*;
-    use std::cell::RefCell;
-    thread_local! { static COUNTS: RefCell<BTreeMap<&'static str,u64>> = const { RefCell::new(BTreeMap::new()) }; }
-    pub fn add(name: &'static str, count: u64) {
-        COUNTS.with(|state| *state.borrow_mut().entry(name).or_default() += count);
+// An instrumented binary reports logical work but never wall-clock measurements.
+const OBSERVING: bool = cfg!(feature = "frontier-observer");
+
+fn observe<T>(measure: impl FnOnce() -> T) -> (T, Option<BTreeMap<&'static str, usize>>) {
+    #[cfg(feature = "frontier-observer")]
+    {
+        let (result, counts) = flow_model::observe_frontier_work(measure);
+        (result, Some(counts))
     }
-    pub fn visit(name: &'static str) {
-        add(name, 1);
-    }
-    fn take() -> BTreeMap<&'static str, u64> {
-        COUNTS.with(|state| std::mem::take(&mut *state.borrow_mut()))
-    }
-    pub fn reset() {
-        take();
-    }
-    pub fn result() -> Value {
-        object!(take())
+    #[cfg(not(feature = "frontier-observer"))]
+    {
+        (measure(), None)
     }
 }
 
@@ -73,6 +51,7 @@ fn fixture(family: &str, n: usize, slots: usize) -> (Value, Value, Map<String, V
         };
         match family {
             "chain" if i > 0 => add(i - 1, "DATA"),
+            "small_selection" if i > 0 && i != 3 => add(i - 1, "DATA"),
             "failure" | "barrier" if i > 0 && i < n - 1 => {
                 add(i - 1, if i % 2 == 0 { "DATA" } else { "CONTROL" })
             }
@@ -113,7 +92,7 @@ fn fixture(family: &str, n: usize, slots: usize) -> (Value, Value, Map<String, V
     }
     tasks.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     let command = if family == "small_selection" {
-        object!({"arguments":{"targets":[{"task_path":names[0],"output_name":"data"}]}})
+        object!({"arguments":{"targets":[{"task_path":names[2],"output_name":"data"}]}})
     } else {
         object!({"arguments":{}})
     };
@@ -289,7 +268,7 @@ fn batch(
     let start = Instant::now();
     for _ in 0..calls {
         black_box(
-            flow_model::workflow::frontier_for_with_meter(
+            workflow::frontier_for_with_meter(
                 black_box(command),
                 black_box(graph),
                 black_box(completed),
@@ -312,12 +291,13 @@ fn case(
     let (command, graph, completed) = fixture(family, n, slots);
     let expected = specification(&command, &graph, &completed);
     let mut charges = Vec::new();
-    let actual =
-        flow_model::workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |x| {
+    let (actual, counters) = observe(|| {
+        workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |x| {
             charges.push(x);
             Ok(())
         })
-        .unwrap();
+        .unwrap()
+    });
     assert_eq!((&actual.0, &actual.1), (&expected.0, &expected.1));
     let reference = if n <= protocol["fixed_point_oracle_max_nodes"].as_u64().unwrap() as usize
         && family != "small_selection"
@@ -328,57 +308,52 @@ fn case(
     } else {
         None
     };
-    observer::reset();
-    let mut observed_charges = Vec::new();
-    let observed = workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |x| {
-        observed_charges.push(x);
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(observed, actual);
-    assert_eq!(observed_charges, charges);
-    let counters = observer::result();
-    let count = |key: &str| counters[key].as_u64().unwrap_or(0) as usize;
     let e = graph["payload"]["edges"].as_array().unwrap().len();
     let outputs = completed
         .values()
         .map(|r| r["outputs"].as_object().unwrap().len())
         .sum::<usize>();
-    assert_eq!(count("frontier_tasks"), n);
-    assert_eq!(count("frontier_edges"), e);
-    assert_eq!(count("selection_tasks"), n);
-    assert_eq!(count("completed_entries"), completed.len());
-    assert_eq!(count("output_slots"), outputs);
-    assert_eq!(count("ready_candidates"), expected.2);
-    assert_eq!(count("adjacency_insertions"), expected.3);
-    assert_eq!(
-        count("queue_pops"),
-        count("queue_initial") + count("queue_pushes")
-    );
-    assert!(count("queue_pops") <= expected.2 && count("propagated_edges") <= expected.3);
-    assert_eq!(count("ready_emissions"), actual.0.len());
-    assert_eq!(count("blocked_emissions"), actual.1.len());
-    if family == "small_selection" {
-        assert_eq!(count("selection_edges"), e);
+    if let Some(counters) = &counters {
+        let count = |key: &str| counters.get(key).copied().unwrap_or(0);
+        assert_eq!(count("frontier_tasks"), n);
+        assert_eq!(count("frontier_edges"), e);
+        assert_eq!(count("selection_tasks"), n);
+        assert_eq!(count("completed_entries"), completed.len());
+        assert_eq!(count("output_slots"), outputs);
+        assert_eq!(count("ready_candidates"), expected.2);
+        assert_eq!(count("adjacency_insertions"), expected.3);
+        assert_eq!(
+            count("queue_pops"),
+            count("queue_initial") + count("queue_pushes")
+        );
+        assert!(count("queue_pops") <= expected.2 && count("propagated_edges") <= expected.3);
+        assert_eq!(count("ready_emissions"), actual.0.len());
+        assert_eq!(count("blocked_emissions"), actual.1.len());
+        if family == "small_selection" {
+            assert_eq!(count("selection_edges"), e);
+            assert_eq!(count("selected_parent_visits"), expected.3);
+        }
     }
     let cost = charges.iter().sum::<usize>();
     for cap in [cost - 1, cost] {
         let mut left = cap;
-        let checked = flow_model::workflow::frontier_for_with_meter(
-            &command,
-            &graph,
-            &completed,
-            p,
-            &mut |x| {
+        let checked =
+            workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |x| {
                 left = left.checked_sub(x).ok_or(Error("RESOURCE_LIMIT"))?;
                 Ok(())
-            },
-        );
+            });
         if cap == cost {
             assert_eq!(checked.unwrap(), actual);
         } else {
             assert_eq!(checked, Err(Error("RESOURCE_LIMIT")));
         }
+    }
+    let mut report = object!({"family":family,"v":n,"e":e,"completed":completed.len(),"output_slots":outputs,
+        "selected_v":expected.2,"selected_e":expected.3,"ready":actual.0,"blocked":actual.1,
+        "counts":counters,"callback_work":cost,"callback_stream_sha256":identity::blob_digest(&serde_json::to_vec(&charges).unwrap()),
+        "fixed_point_edge_inspections":reference,"input_sha256":identity::blob_digest(&serde_json::to_vec(&object!({"command":command,"graph":graph,"completed":completed})).unwrap())});
+    if OBSERVING {
+        return report;
     }
     let min = protocol["timing"]["calibration_minimum_ns"]
         .as_u64()
@@ -427,17 +402,12 @@ fn case(
     let normalizer =
         (n + e + completed.len() + outputs + expected.2 + actual.0.len() + actual.1.len()) as f64
             * (1.0 + (n.max(2) as f64).log2());
-    object!({"family":family,"v":n,"e":e,"completed":completed.len(),"output_slots":outputs,
-        "selected_v":expected.2,"selected_e":expected.3,"ready":actual.0,"blocked":actual.1,
-        "counts":counters,"callback_work":cost,"callback_stream_sha256":identity::blob_digest(&serde_json::to_vec(&charges).unwrap()),
-        "fixed_point_edge_inspections":reference,"input_sha256":identity::blob_digest(&serde_json::to_vec(&object!({"command":command,"graph":graph,"completed":completed})).unwrap()),
-        "calibration":calibration,"calls_per_batch":calls,"warmups_ns":warmups,"samples_ns":samples,
-        "median_ns_per_call":median,"relative_mad":mad/median,"timing_calibrated":calibrated,"timing_stable":mad/median<=0.5,"normalizer":normalizer,"normalized_median":median/normalizer})
+    report["timing"] = object!({"calibration":calibration,"calls_per_batch":calls,"warmups_ns":warmups,"samples_ns":samples,
+        "median_ns_per_call":median,"relative_mad":mad/median,"timing_calibrated":calibrated,"timing_stable":mad/median<=0.5,"normalizer":normalizer,"normalized_median":median/normalizer});
+    report
 }
 
 fn reason_check(command: &Value, graph: &Value, records: &Value) {
-    let empty = Map::new();
-    let (_, _, _, _) = specification(command, graph, &empty);
     let tasks = graph["payload"]["tasks"].as_array().unwrap();
     let edges = graph["payload"]["edges"].as_array().unwrap();
     let targets = command["arguments"]
@@ -541,151 +511,139 @@ fn reason_check(command: &Value, graph: &Value, records: &Value) {
 fn invocation(n: usize, p: &profile::OperationalProfile) -> Value {
     let (command, graph, _) = fixture("chain", n, 1);
     let mut completed = Map::new();
-    let mut totals = BTreeMap::<String, u64>::new();
+    let mut totals = BTreeMap::<&str, usize>::new();
     let mut work = 0usize;
     let mut elapsed = 0u128;
     for index in 0..n {
-        observer::reset();
-        let mut charges = Vec::new();
-        let observed =
-            workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |x| {
-                charges.push(x);
+        let (actual, counts) = observe(|| {
+            workflow::frontier_for_with_meter(&command, &graph, &completed, p, &mut |amount| {
+                work += amount;
                 Ok(())
             })
-            .unwrap();
-        let start = Instant::now();
-        let actual = flow_model::workflow::frontier_for_with_meter(
-            &command,
-            &graph,
-            &completed,
-            p,
-            &mut |_| Ok(()),
-        )
-        .unwrap();
-        elapsed += start.elapsed().as_nanos();
-        assert_eq!(observed, actual);
+            .unwrap()
+        });
         assert_eq!(actual, (vec![name(index, n, false)], vec![]));
-        work += charges.iter().sum::<usize>();
-        for (key, count) in observer::result().as_object().unwrap() {
-            *totals.entry(key.clone()).or_default() += count.as_u64().unwrap();
+        if let Some(counts) = counts {
+            for (key, count) in counts {
+                *totals.entry(key).or_default() += count;
+            }
+        } else {
+            elapsed += batch(1, &command, &graph, &completed, p);
         }
         completed.insert(name(index,n,false),object!({"execution":"SUCCEEDED","required_outputs":"COMPLETE","outputs":{"data":{"presence":"PRESENT","value":null}}}));
     }
-    assert_eq!(totals["frontier_tasks"], (n * n) as u64);
-    assert_eq!(totals["selection_tasks"], (n * n) as u64);
-    assert_eq!(totals["frontier_edges"], (n * (n - 1)) as u64);
-    assert_eq!(totals["completed_entries"], (n * (n - 1) / 2) as u64);
-    object!({"v":n,"calls":n,"counts":totals,"callback_work":work,"uninstrumented_sum_ns":elapsed,
+    if OBSERVING {
+        assert_eq!(totals["frontier_tasks"], n * n);
+        assert_eq!(totals["selection_tasks"], n * n);
+        assert_eq!(totals["frontier_edges"], n * (n - 1));
+        assert_eq!(totals["completed_entries"], n * (n - 1) / 2);
+    }
+    object!({"v":n,"calls":n,"counts":OBSERVING.then_some(totals),"callback_work":work,
+        "uninstrumented_sum_ns":(!OBSERVING).then_some(elapsed),
         "scope":"Repeated per-call model reconstruction, not physical task execution or delta-only scheduling"})
+}
+
+fn series(p: &profile::OperationalProfile, protocol: &Value) -> Value {
+    let mut rows = Vec::new();
+    for family in protocol["families"].as_array().unwrap() {
+        for n in protocol["sizes"].as_array().unwrap() {
+            rows.push(case(
+                family.as_str().unwrap(),
+                n.as_u64().unwrap() as usize,
+                1,
+                p,
+                protocol,
+            ));
+        }
+    }
+    let slot_spec = &protocol["completion_slot_sensitivity"];
+    for slots in slot_spec["slots"].as_array().unwrap() {
+        rows.push(case(
+            "slots",
+            slot_spec["nodes"].as_u64().unwrap() as usize,
+            slots.as_u64().unwrap() as usize,
+            p,
+            protocol,
+        ));
+    }
+    let invocations = [32, 64, 128, 256]
+        .into_iter()
+        .map(|n| invocation(n, p))
+        .collect::<Vec<_>>();
+    if OBSERVING {
+        return object!({"checks_passed":true,"rows":rows,"invocations":invocations,"clock":"NOT_RUN_INSTRUMENTED"});
+    }
+    let mut spreads = BTreeMap::new();
+    for family in protocol["families"].as_array().unwrap() {
+        let values = rows
+            .iter()
+            .filter(|r| r["family"] == *family)
+            .map(|r| r["timing"]["normalized_median"].as_f64().unwrap())
+            .collect::<Vec<_>>();
+        let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = values.iter().copied().fold(0.0, f64::max);
+        spreads.insert(family.as_str().unwrap(), high / low);
+    }
+    let qualified = rows.iter().all(|row| {
+        row["timing"]["timing_stable"] == true && row["timing"]["timing_calibrated"] == true
+    }) && spreads.values().all(|spread| *spread <= 8.0);
+    object!({"checks_passed":qualified,"rows":rows,"normalized_spreads":spreads,"invocations":invocations,"clock":"UNINSTRUMENTED_RELEASE_INSTANT"})
+}
+
+fn plan(p: &profile::OperationalProfile, input: &Value) -> Value {
+    workflow::validate_definition(&input["outcome"]["definition"], p).unwrap();
+    let construct = |charge: &mut dyn FnMut(usize) -> Result<(), Error>| {
+        workflow::records_with_meter(
+            &input["command"],
+            &input["outcome"],
+            input["baseline"].as_str().unwrap(),
+            input["run"].as_str().unwrap(),
+            input["generation"].as_str().unwrap(),
+            p,
+            &mut |amount| charge(amount),
+        )
+        .unwrap()
+    };
+    let mut charges = Vec::new();
+    let (records, counts) = observe(|| {
+        construct(&mut |amount| {
+            charges.push(amount);
+            Ok(())
+        })
+    });
+    reason_check(&input["command"], &input["outcome"]["definition"], &records);
+    let elapsed = (!OBSERVING).then(|| {
+        let start = Instant::now();
+        black_box(construct(&mut |_| Ok(())));
+        start.elapsed().as_nanos()
+    });
+    object!({"checks_passed":true,"records":records,"counts":counts,"callback_work":charges.iter().sum::<usize>(),
+        "callback_stream_sha256":identity::blob_digest(&serde_json::to_vec(&charges).unwrap()),
+        "complete_reason_oracle":true,"single_plan_constructor_ns":elapsed})
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    assert_eq!(args.len(), 4);
+    if args.len() != 4 || !matches!(args[0].as_str(), "series" | "plan") {
+        return Err("usage: frontier_scaling <series|plan> PROFILE INPUT OUTPUT".into());
+    }
+    if !OBSERVING && cfg!(debug_assertions) {
+        return Err("build with --release for uninstrumented timings".into());
+    }
     let p = profile::parse(&fs::read(&args[1])?, true).unwrap();
-    if args[0] == "series" {
-        let protocol: Value = serde_json::from_slice(&fs::read(&args[2])?)?;
-        let mut rows = Vec::new();
-        for family in protocol["families"].as_array().unwrap() {
-            for n in protocol["sizes"].as_array().unwrap() {
-                rows.push(case(
-                    family.as_str().unwrap(),
-                    n.as_u64().unwrap() as usize,
-                    1,
-                    &p,
-                    &protocol,
-                ));
-            }
-        }
-        for slots in protocol["completion_slot_sensitivity"]["slots"]
-            .as_array()
-            .unwrap()
-        {
-            rows.push(case(
-                "slots",
-                64,
-                slots.as_u64().unwrap() as usize,
-                &p,
-                &protocol,
-            ));
-        }
-        let mut spreads = BTreeMap::new();
-        for family in protocol["families"].as_array().unwrap() {
-            let values = rows
-                .iter()
-                .filter(|r| r["family"] == *family)
-                .map(|r| r["normalized_median"].as_f64().unwrap())
-                .collect::<Vec<_>>();
-            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let high = values.iter().copied().fold(0.0, f64::max);
-            spreads.insert(family.as_str().unwrap(), high / low);
-        }
-        let invocations = [32, 64, 128, 256]
-            .into_iter()
-            .map(|n| invocation(n, &p))
-            .collect::<Vec<_>>();
-        let qualified = rows
-            .iter()
-            .all(|row| row["timing_stable"] == true && row["timing_calibrated"] == true)
-            && spreads.values().all(|spread| *spread <= 8.0);
-        fs::write(
-            &args[3],
-            serde_json::to_vec_pretty(
-                &object!({"checks_passed":qualified,"rows":rows,"normalized_spreads":spreads,"invocations":invocations,"clock":"UNINSTRUMENTED_RELEASE_INSTANT"}),
-            )?,
-        )?;
-        assert!(
-            qualified,
-            "timing qualification failed; all raw samples retained"
-        );
-    } else if args[0] == "plan" {
-        let input: Value = serde_json::from_slice(&fs::read(&args[2])?)?;
-        flow_model::workflow::validate_definition(&input["outcome"]["definition"], &p).unwrap();
-        let mut charges = Vec::new();
-        let start = Instant::now();
-        let records = flow_model::workflow::records_with_meter(
-            &input["command"],
-            &input["outcome"],
-            input["baseline"].as_str().unwrap(),
-            input["run"].as_str().unwrap(),
-            input["generation"].as_str().unwrap(),
-            &p,
-            &mut |x| {
-                charges.push(x);
-                Ok(())
-            },
-        )
-        .unwrap();
-        let plan_constructor_ns = start.elapsed().as_nanos();
-        observer::reset();
-        let mut observer_charges = Vec::new();
-        let observed = workflow::records_with_meter(
-            &input["command"],
-            &input["outcome"],
-            input["baseline"].as_str().unwrap(),
-            input["run"].as_str().unwrap(),
-            input["generation"].as_str().unwrap(),
-            &p,
-            &mut |x| {
-                observer_charges.push(x);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(records, observed);
-        assert_eq!(charges, observer_charges);
-        reason_check(&input["command"], &input["outcome"]["definition"], &records);
-        fs::write(
-            Path::new(&args[3]),
-            serde_json::to_vec_pretty(
-                &object!({"checks_passed":true,"records":records,"counts":observer::result(),"callback_work":charges.iter().sum::<usize>(),"complete_reason_oracle":true,"single_plan_constructor_ns":plan_constructor_ns}),
-            )?,
-        )?;
+    let input: Value = serde_json::from_slice(&fs::read(&args[2])?)?;
+    let report = if args[0] == "series" {
+        series(&p, &input)
     } else {
-        panic!("unsupported mode");
+        plan(&p, &input)
+    };
+    fs::write(&args[3], serde_json::to_vec_pretty(&report)?)?;
+    if report["checks_passed"] != true {
+        return Err("timing criteria not met; all raw samples retained".into());
     }
     Ok(())
 }
+
 fn main() {
     run().unwrap();
 }

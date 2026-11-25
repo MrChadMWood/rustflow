@@ -61,6 +61,7 @@ impl PlanUnit<'_> {
     }
 
     pub(super) fn wire(&self, resolution: UnitResolution<'_>) -> Result<Value, Error> {
+        crate::frontier_observer::count!("plan_emitted_dependencies", self.dependencies.len());
         let mut arguments = serde_json::Map::new();
         if self.port_goal {
             arguments.insert(
