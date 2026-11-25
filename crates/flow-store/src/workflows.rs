@@ -1243,7 +1243,6 @@ fn validate_selected_commands(
         commands
             .get(path)
             .and_then(Value::as_str)
-            .map(std::borrow::Cow::Borrowed)
             .ok_or(Error("INVALID_WORKFLOW_SCOPE"))
     })
 }
@@ -1280,16 +1279,16 @@ fn validate_selected_commands_read(
 
 // Representation-specific count and indexing gates run first. Both paths
 // then reject in selected-path order, regardless of the command map's keys.
-fn validate_selected_ids<'a>(
+fn validate_selected_ids<T: AsRef<str> + Ord>(
     tasks: &BTreeSet<&str>,
     parent: &str,
-    mut id_for: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>, Error>,
+    mut id_for: impl FnMut(&str) -> Result<T, Error>,
 ) -> Result<(), Error> {
     let mut ids = BTreeSet::new();
     for path in tasks {
         let id = id_for(path)?;
-        valid_intent(&id)?;
-        if id == parent || !ids.insert(id) {
+        valid_intent(id.as_ref())?;
+        if id.as_ref() == parent || !ids.insert(id) {
             return Err(Error("INVALID_WORKFLOW_SCOPE"));
         }
     }
