@@ -137,6 +137,7 @@ pub(super) fn decide(
 
 /// Rebuild the key and verify an explicitly selected original execution. No
 /// origin chaining, no later/latest substitution, and no current task admission.
+#[cfg(test)]
 pub(super) fn verify(
     c: &Connection,
     p: &OperationalProfile,

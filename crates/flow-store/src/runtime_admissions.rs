@@ -906,6 +906,7 @@ impl<T> CurrentAdmission<T> {
 #[path = "authorization_handoff_controls.rs"]
 mod handoff_controls;
 
+#[cfg(test)]
 pub(super) fn load_with_initial_hint(
     c: &Connection,
     p: &OperationalProfile,
@@ -916,6 +917,7 @@ pub(super) fn load_with_initial_hint(
     load_with_initial_inputs(c, p, id, launch, Some(hint), None)
 }
 
+#[cfg(test)]
 pub(super) fn load_with_initial_inputs(
     c: &Connection,
     p: &OperationalProfile,

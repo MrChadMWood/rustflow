@@ -1837,6 +1837,7 @@ fn outcome_prepared(
     assemble_outcome_authorized(c, p, start, joined, sequence, authority.as_ref()).map(Some)
 }
 
+#[cfg(test)]
 fn assemble_outcome(
     c: &Connection,
     p: &OperationalProfile,

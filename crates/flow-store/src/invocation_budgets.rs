@@ -217,6 +217,7 @@ pub(super) fn policy_for_command<'a>(
     InvocationPolicy::parse(raw, p).map(Some)
 }
 
+#[cfg(test)]
 pub(super) fn verify(
     c: &Connection,
     p: &OperationalProfile,
