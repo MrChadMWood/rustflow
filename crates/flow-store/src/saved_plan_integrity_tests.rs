@@ -12,7 +12,7 @@ fn saved_plan_genuine_absence_on_default_and_capable_stores() {
     for capable in [false, true] {
         let parent = std::env::var_os("FLOW_PLAN_FIXTURES")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp/opencode"));
+            .unwrap_or_else(std::env::temp_dir);
         let path = parent.join(format!("bp-r1-empty-{}", event_id("command").unwrap()));
         assert!(!path.exists(), "native absence fixture collision");
         Initializer::prepare_with_saved_plans(&path, &event_id("command").unwrap(), &p, capable)

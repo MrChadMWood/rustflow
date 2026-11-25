@@ -13,7 +13,7 @@ impl Fixture {
     fn new() -> Self {
         let base = std::env::var_os("RUSTFLOW_OBSERVATION_TEST_ROOT")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp/opencode"));
+            .unwrap_or_else(std::env::temp_dir);
         let path = base.join(format!(
             "observation-capture-{}-{}",
             std::process::id(),
