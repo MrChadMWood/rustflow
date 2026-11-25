@@ -133,3 +133,61 @@ fn shipped_package_charges_four_complete_containers_to_the_invocation() {
     assert_eq!(exact.bytes(), package.bytes());
     assert_eq!(exact.description(), package.description());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the pinned Linux bootstrap interpreter"]
+fn current_sealed_package_preserves_live_verification_representations_before_install() {
+    use flow_runtime::sdk_bundle::{RECEIVER, send_descriptor};
+    use std::{os::fd::OwnedFd, os::unix::net::UnixStream, process::Command};
+
+    let package = SdkPackage::shipped(&profile()).unwrap();
+    let file = package.sealed_file().unwrap();
+    let (parent, child) = UnixStream::pair().unwrap();
+    let location: Value = serde_json::from_str(include_str!(
+        "../../../contracts/python-bootstrap-location.json"
+    ))
+    .unwrap();
+    let probe = Command::new(location["executable"].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            include_str!("support/sdk_bundle_live.py"),
+            RECEIVER,
+            &package.description().to_string(),
+        ])
+        .env_clear()
+        .stdin(OwnedFd::from(child))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    send_descriptor(&parent, &file).unwrap();
+    let output = probe.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let observed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let encoded = package.bytes();
+    let manifest_bytes = u32::from_be_bytes(encoded[8..12].try_into().unwrap()) as usize;
+    assert_eq!(observed["container_bytes"], encoded.len());
+    assert_eq!(observed["manifest_bytes"], manifest_bytes);
+    assert_eq!(
+        observed["member_source_bytes"],
+        encoded.len() - 12 - manifest_bytes
+    );
+    assert_eq!(
+        observed["compiled_modules"],
+        package.manifest()["modules"].as_array().unwrap().len()
+    );
+    // The native container and sealed file were still owned during verification.
+    assert_eq!(file.metadata().unwrap().len(), encoded.len() as u64);
+    println!(
+        "current package {}: {observed}",
+        package.manifest()["bundle_id"]
+    );
+}
