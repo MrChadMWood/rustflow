@@ -39,9 +39,12 @@ class CommandChecks(unittest.TestCase):
             manifest.parent.mkdir(parents=True)
             historical = 'test_rs10_parent.Parent.test_old_reader'
             manifest.write_text(historical + '\n')
+            replay = 'test_rs10_parent.Parent.test_replay'
+            (root / 'tools/historical-test-cases.txt').write_text(replay + '\n')
             (tools / 'test_rs10_parent.py').write_text(
                 'import unittest\nclass Parent(unittest.TestCase):\n'
-                ' def test_current(self): pass\n def test_old_reader(self): pass\n')
+                ' def test_current(self): print("test diagnostic")\n def test_old_reader(self): pass\n'
+                ' def test_replay(self): self.fail("missing old packet")\n')
             (tools / 'test_rs10_child.py').write_text(
                 'from test_rs10_parent import Parent\nclass Child(Parent):\n'
                 ' def test_own(self): pass\n')
@@ -56,18 +59,49 @@ class CommandChecks(unittest.TestCase):
             self.assertCountEqual(report['cases'], ['test_rs10_parent.Parent.test_current',
                                                    'test_rs10_child.Child.test_own'])
             self.assertEqual(report['separate_compatibility_cases'], [historical])
+            self.assertEqual(report['separate_historical_cases'], [replay])
             discovered = run()
             self.assertEqual(discovered.returncode, 0, discovered.stderr)
             self.assertIn('Ran 2 tests', discovered.stderr)
+            self.assertIn('test diagnostic', discovered.stderr)
+            self.assertEqual(json.loads(discovered.stdout)['tests_run'], 2)
             explicit = run('--case', 'test_rs10_child.Child.test_current')
             self.assertEqual(explicit.returncode, 0, explicit.stderr)
             self.assertIn('Ran 1 test', explicit.stderr)
+            duplicate = run('--case', 'test_rs10_child.Child.test_current',
+                            '--case', 'test_rs10_parent.Parent.test_current')
+            self.assertEqual(duplicate.returncode, 2)
+            self.assertIn('duplicate the same defining case', duplicate.stderr)
+            module = run('--module', 'test_rs10_parent.py')
+            self.assertEqual(module.returncode, 0, module.stderr)
+            module_report = json.loads(module.stdout)
+            self.assertEqual(module_report['cases'], ['test_rs10_parent.Parent.test_current'])
+            self.assertEqual(module_report['separate_historical_cases'], [replay])
+            self.assertEqual(module_report['separate_compatibility_cases'], [historical])
+            omitted = run('--module', 'test_rs10_parent.py', '--match', 'old_reader')
+            self.assertEqual(omitted.returncode, 2)
+            self.assertEqual(json.loads(omitted.stdout)['separate_compatibility_cases'], [historical])
             alias = run('--case', 'test_rs10_child.Child.test_old_reader', '--list')
             self.assertNotEqual(alias.returncode, 0)
             self.assertIn('Historical reader cases require --compatibility', alias.stderr)
+            replay_alias = run('--case', 'test_rs10_child.Child.test_replay', '--list')
+            self.assertEqual(replay_alias.returncode, 2)
+            self.assertIn('require --historical', replay_alias.stderr)
+            self.assertEqual(json.loads(run('--historical', '--list').stdout)['cases'], [replay])
+            absent = run('--historical', '--case', replay)
+            self.assertEqual(absent.returncode, 2)
+            self.assertEqual(json.loads(absent.stdout)['failures'], 1)
             reexport = run('--case', 'test_rs10_child.Parent.test_current', '--list')
             self.assertNotEqual(reexport.returncode, 0)
             self.assertIn('Selected test lookup failed', reexport.stderr)
+            foreign = root / 'foreign'
+            foreign.mkdir()
+            (foreign / 'test_rs16_foreign.py').write_text(
+                'import unittest\nclass Foreign(unittest.TestCase):\n def test_current(self): pass\n')
+            with patch.dict(os.environ, {'PYTHONPATH': str(foreign)}):
+                injected = run('--case', 'test_rs16_foreign.Foreign.test_current')
+            self.assertEqual(injected.returncode, 2)
+            self.assertIn('is not from the developer checkout', injected.stderr)
             old = run('--compatibility')
             self.assertEqual(old.returncode, 0, old.stderr)
             self.assertIn('Ran 1 test', old.stderr)
@@ -132,7 +166,88 @@ class CommandChecks(unittest.TestCase):
                 self.assertNotEqual(tool.run_tests(Path(folder)), 0)
             report = json.loads(output.getvalue())
             self.assertEqual(report['tests_run'], 0)
-            self.assertEqual(report['errors'], 0)
+        self.assertEqual(report['errors'], 0)
+
+    def test_actual_outcomes_and_fixture_omissions_are_not_selection_counts(self):
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'test_rs16_actual.py').write_text('''import unittest
+class AClassFixture(unittest.TestCase):
+ @classmethod
+ def setUpClass(cls): raise unittest.SkipTest('class input unavailable')
+ def test_unstarted(self): pass
+class BCase(unittest.TestCase):
+ def test_pass(self): pass
+ def test_subtest(self):
+  with self.subTest(index=1): self.fail('subcase')
+ @unittest.expectedFailure
+ def test_expected(self): self.fail('expected')
+ @unittest.expectedFailure
+ def test_unexpected(self): pass
+''')
+            (root / 'test_rs16_fixture_error.py').write_text('''import unittest
+def setUpModule(): raise RuntimeError('module input unavailable')
+class Sample(unittest.TestCase):
+ def test_unstarted(self): pass
+''')
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(tool.run_tests(root), 2)
+            report = json.loads(output.getvalue())
+            outcomes = {case['case'].split('.', 1)[1]: case for case in report['case_outcomes']}
+            self.assertEqual(report['tests_run'], 4)
+            self.assertEqual(report['cases_not_run'], 2)
+            self.assertEqual(outcomes['AClassFixture.test_unstarted']['details'][0]['status'], 'SKIP')
+            self.assertEqual(outcomes['Sample.test_unstarted']['details'][0]['status'], 'ERROR')
+            self.assertEqual(outcomes['BCase.test_pass']['status'], 'PASS')
+            self.assertEqual(outcomes['BCase.test_subtest']['status'], 'FAIL')
+            self.assertEqual(outcomes['BCase.test_expected']['status'], 'EXPECTED_FAILURE')
+            self.assertEqual(outcomes['BCase.test_unexpected']['status'], 'UNEXPECTED_SUCCESS')
+
+    def test_source_binding_tracks_dirty_source_and_index(self):
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def git(*args):
+                return subprocess.check_output(['git', '-C', folder, *args])
+
+            git('init', '-q')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture', '--allow-empty')
+            binding = tool.committed_source_binding(root, ['python', 'check'])
+            self.assertTrue(binding()['source_stable'])
+            self.assertEqual(binding()['source']['revision'], git('rev-parse', 'HEAD').decode().strip())
+            (root / 'file').write_text('new source')
+            self.assertFalse(binding()['source_stable'])
+            with self.assertRaisesRegex(ValueError, 'clean committed checkout'):
+                tool.committed_source_binding(root, [])
+            git('add', 'file')
+            from record_support import git_identity
+            self.assertNotEqual(git_identity(root)['index_sha256'], binding()['source']['index_sha256'])
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'tracked file')
+            self.assertTrue(tool.committed_source_binding(root, [])()['source_stable'])
+            git('update-index', '--assume-unchanged', 'file')
+            with self.assertRaisesRegex(ValueError, 'clean committed checkout'):
+                tool.committed_source_binding(root, [])
+
+    def test_command_capture_distinguishes_timeout_and_child_failure(self):
+        from record_support import run_command
+
+        root = TOOL.parents[1]
+        failed = run_command([sys.executable, '-c', 'print("result"); raise SystemExit(7)'],
+                             cwd=root, timeout=5, retain_timeout=True)
+        self.assertEqual(failed['exit_code'], 7)
+        self.assertEqual(failed['stdout'], 'result\n')
+        self.assertNotIn('timeout', failed)
+        command = [sys.executable, '-c', 'import time; time.sleep(10)']
+        timed_out = run_command(command, cwd=root, timeout=0.1, retain_timeout=True)
+        self.assertTrue(timed_out['timeout'])
+        self.assertIsNone(timed_out['exit_code'])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_command(command, cwd=root, timeout=0.1)
 
 
 if __name__ == '__main__':

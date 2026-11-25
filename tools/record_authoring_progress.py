@@ -11,6 +11,7 @@ import sys
 import tempfile
 from dependencies import sha
 from project import local_path
+from record_support import git_identity, run_command, source_changed
 from record_gate_progress import snapshot,git
 from record_slice import archive_binary,prepare_target
 
@@ -113,7 +114,7 @@ def main():
     if args.identity_audit and args.scope!='source':raise SystemExit('Identity audit requires source scope')
     prefix=ROOT/('qualification/tasks/LF-T008' if args.task_exit else 'qualification/progress/LF-T008')
     if out.exists() or not out.is_relative_to(prefix):raise SystemExit('Use a new LF-T008 evidence directory')
-    source=snapshot();revision=git('rev-parse','HEAD').strip();dirty=git('status','--porcelain','--untracked-files=all')
+    identity=git_identity(ROOT);source=snapshot();revision=identity['revision'];dirty=git('status','--porcelain','--untracked-files=all')
     initial_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
     plan=None
     if args.identity_audit:
@@ -142,14 +143,11 @@ def main():
         for index,command in enumerate(commands):
             packet=temporary/f'{index}-builder.json';workflow_packet=temporary/f'{index}-workflow.json';context_packet=temporary/f'{index}-context.json';file_packet=temporary/f'{index}-file.json';file_data_packet=temporary/f'{index}-file-data.json';source_packet=temporary/f'{index}-source.json'
             limit=900 if command[-1]=='test-tools' else 360 if 'test_trusted_builder.py' in command else 180
-            try:
-                result=subprocess.run(command,cwd=ROOT,env=dict(env,RUSTFLOW_BUILDER_EVIDENCE=str(packet),RUSTFLOW_WORKFLOW_EVIDENCE=str(workflow_packet),RUSTFLOW_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_FILE_EVIDENCE=str(file_packet),RUSTFLOW_FILE_DATA_EVIDENCE=str(file_data_packet),RUSTFLOW_SOURCE_COMMAND_EVIDENCE=str(source_packet)),capture_output=True,text=True,timeout=limit)
-            except subprocess.TimeoutExpired as error:
-                def text(value):return value.decode('utf-8',errors='replace') if isinstance(value,bytes) else value or ''
-                result=subprocess.CompletedProcess(command,None,text(error.stdout),text(error.stderr))
+            row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_BUILDER_EVIDENCE=str(packet),RUSTFLOW_WORKFLOW_EVIDENCE=str(workflow_packet),RUSTFLOW_CONTEXT_EVIDENCE=str(context_packet),RUSTFLOW_FILE_EVIDENCE=str(file_packet),RUSTFLOW_FILE_DATA_EVIDENCE=str(file_data_packet),RUSTFLOW_SOURCE_COMMAND_EVIDENCE=str(source_packet)),timeout=limit,retain_timeout=True)
+            if row.pop('timeout',False):
                 errors.append('COMMAND_TIMED_OUT:'+str(index))
-            row={'argv':command,'timeout_seconds':limit,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}
-            if result.returncode is None:row.update(status='TIMED_OUT',shutdown='NOT_INDEPENDENTLY_OBSERVED')
+                row.update(status='TIMED_OUT',shutdown='NOT_INDEPENDENTLY_OBSERVED')
+            row['timeout_seconds']=limit
             if packet.is_file():
                 data=json.loads(packet.read_text());row['native_builder_controls']=data
                 cases={item.get('case','').rsplit('.',1)[-1] for item in data['observations']}
@@ -186,7 +184,7 @@ def main():
                     errors.extend('MISSING_NATIVE_SOURCE_ORACLE:'+name for name in sorted(SOURCE_REQUIRED-cases))
                 elif 'test_source_cli.py' in command or command[-1]=='test-tools':errors.append('NATIVE_SOURCE_OBSERVATIONS_MISSING')
             if command[-1]=='test-tools':
-                try:suite=json.loads(result.stdout)
+                try:suite=json.loads(row['stdout'])
                 except ValueError:suite={}
                 if suite.get('status')!='PASS' or any(type(suite.get(k)) is not int or suite[k]!=0 for k in ('failures','errors','skips')):errors.append('DEVELOPER_SUITE_NOT_COMPLETE')
             rows.append(row)
@@ -199,7 +197,7 @@ def main():
             if binary.is_file():binaries.append(dict(archive_binary(binary,'python_workflow'),name='python_workflow'))
             else:errors.append('NATIVE_BINARY_MISSING:python_workflow')
         rustc=subprocess.check_output(['rustc','--version','--verbose'],cwd=ROOT,env=env,text=True)
-    if snapshot()!=source or git('rev-parse','HEAD').strip()!=revision:errors.append('SOURCE_CHANGED_DURING_CHECKS')
+    if source_changed(ROOT,identity,snapshot,source):errors.append('SOURCE_CHANGED_DURING_CHECKS')
     final_entries=[entry for entry in git('status','--porcelain','-z','--untracked-files=all').split('\0') if entry]
     if args.task_exit:
         from authoring_exit import completion_errors
