@@ -30,11 +30,17 @@ def main():
         parser.error("retained execution evidence belongs under target/")
     fixture = ROOT / "tests/fixtures/store/workflow-members-one-reuse-meter-v2"
     if args.fixture_out is not None:
-        if not args.fixture_out.is_absolute() or not args.fixture_out.parent.is_dir():
-            parser.error("--fixture-out requires an absolute path with an existing parent")
+        if not args.fixture_out.is_absolute():
+            parser.error("--fixture-out requires an absolute path")
+        protected = fixture.resolve()
         fixture = args.fixture_out
-        if fixture.resolve() == out:
-            parser.error("--fixture-out and --out must be distinct")
+        resolved_fixture = fixture.resolve()
+        if resolved_fixture.is_relative_to(protected):
+            parser.error("--fixture-out must be outside the protected v2 fixture tree")
+        if resolved_fixture.is_relative_to(out) or out.is_relative_to(resolved_fixture):
+            parser.error("--fixture-out and --out must not overlap")
+        if not fixture.parent.is_dir():
+            parser.error("--fixture-out requires an existing parent directory")
     if fixture.exists() or fixture.is_symlink():
         parser.error("fixture already exists; do not replace historical evidence")
     out.mkdir(parents=True, exist_ok=False)

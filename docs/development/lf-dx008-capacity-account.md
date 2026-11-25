@@ -431,6 +431,11 @@ backup. The new fixture is
 `tests/fixtures/store/workflow-members-one-reuse-meter-v2/`, with file hashes,
 profile/binary/selected-source hashes and explicitly non-qualification provenance.
 Top-level copying is specific to this scalar fixture, not a general backup tool.
+For a side-by-side trial, pass `--fixture-out` with a fresh absolute directory
+path whose parent already exists. After resolving symlinks, this destination
+must be outside the v2 fixture tree and must neither contain nor be contained by
+the `--out` evidence directory under `target/`. Without `--fixture-out`, the
+generator still uses the v2 path and refuses if it already exists.
 No historical fixture or seal is replaced. The first generator attempt rejected
 leftover WAL sidecars; its failed log, retained journey and empty initial fixture
 directory are preserved. Initial control failures at unsafe noncanonical test
