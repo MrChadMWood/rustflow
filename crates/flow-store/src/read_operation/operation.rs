@@ -30,9 +30,6 @@ pub(super) fn active(connection: &Connection) -> Option<Arc<State>> {
 pub(super) struct Allowance {
     active: AtomicBool,
     commit_handoff: AtomicBool,
-    // Sticky: after entering cohort mode, nested operations compare the whole
-    // effective profile, and ordinary immutable-row memos stop being eligible.
-    cohort_bound: AtomicBool,
     remaining: AtomicUsize,
     stopped: AtomicU8,
     deadline: Instant,
@@ -65,7 +62,6 @@ impl Allowance {
         Self {
             active: AtomicBool::new(true),
             commit_handoff: AtomicBool::new(false),
-            cohort_bound: AtomicBool::new(false),
             remaining: AtomicUsize::new(work),
             stopped: AtomicU8::new(0),
             deadline,
@@ -83,14 +79,6 @@ impl Allowance {
 
     fn retire(&self) {
         self.active.store(false, Ordering::Relaxed);
-    }
-
-    pub(super) fn bind_cohort(&self) {
-        self.cohort_bound.store(true, Ordering::Relaxed);
-    }
-
-    pub(super) fn cohort_bound(&self) -> bool {
-        self.cohort_bound.load(Ordering::Relaxed)
     }
 
     fn handoff(&self) -> Result<(), Error> {
@@ -363,7 +351,8 @@ impl Operation {
         if let Some(state) = active(connection) {
             state.check()?;
             if state.profile_id != profile.profile_id
-                || (state.allowance.cohort_bound() && !same_profile(&state.profile, profile))
+                || (state.cohort_bound.load(Ordering::Relaxed)
+                    && !same_profile(&state.profile, profile))
             {
                 return Err(Error("PROFILE_CONFLICT"));
             }
@@ -492,7 +481,7 @@ pub(in crate::workspace) fn observation_budget(
         return Err(state.allowance.refuse_resource());
     }
     #[cfg(test)]
-    OBSERVATION_JOINED_COHORT.set(state.allowance.cohort_bound());
+    OBSERVATION_JOINED_COHORT.set(state.cohort_bound.load(Ordering::Relaxed));
     state.allowance.join_observations(p)?;
     // Each nested budget owns callback allocations even though it shares every
     // counter. Admit those before allocating them; dropping a budget is no refund.
@@ -558,7 +547,7 @@ pub(in crate::workspace) fn observation_composition_usage(
         state.allowance.native_owned_bytes.load(Ordering::Relaxed),
         memory,
         state.cohort_depth.load(Ordering::Relaxed),
-        state.allowance.cohort_bound(),
+        state.cohort_bound.load(Ordering::Relaxed),
     )
 }
 

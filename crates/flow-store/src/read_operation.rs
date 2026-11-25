@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -940,12 +940,12 @@ struct CachedProof {
 }
 struct State {
     allowance: Allowance,
-    depth: usize,
     profile_id: String,
     profile: Arc<OperationalProfile>,
     profile_comparison_bytes: AtomicUsize,
     root: Mutex<Option<Arc<Root>>>,
     memo_changes: AtomicU64,
+    cohort_bound: AtomicBool,
     cohort_depth: AtomicUsize,
     frames: Mutex<GuardSet>,
     proofs: Mutex<GuardSet>,
@@ -964,12 +964,12 @@ impl State {
     ) -> Result<Self, Error> {
         let work = profile.limit("parser_work")?;
         Ok(Self {
-            depth: profile.limits.depth,
             profile_id: profile.profile_id.clone(),
             profile: Arc::new(profile.clone()),
             profile_comparison_bytes: AtomicUsize::new(0),
             root: Mutex::new(None),
             memo_changes: AtomicU64::new(connection.total_changes()),
+            cohort_bound: AtomicBool::new(false),
             cohort_depth: AtomicUsize::new(0),
             frames: Mutex::new(GuardSet::default()),
             proofs: Mutex::new(GuardSet::default()),
@@ -1525,7 +1525,7 @@ pub(super) fn enter_cohort_context(
     state
         .cohort_depth
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
-            (depth < state.depth).then_some(depth + 1)
+            (depth < state.limits.depth).then_some(depth + 1)
         })
         .map_err(|_| Error("RESOURCE_LIMIT"))?;
     clear_context_cache(&state);
@@ -1660,7 +1660,7 @@ impl CohortOrigin {
         if !same_profile(&state.profile, p) {
             return Err(Error("PROFILE_CONFLICT"));
         }
-        state.allowance.bind_cohort();
+        state.cohort_bound.store(true, Ordering::Relaxed);
         clear_context_cache(&state);
         use std::os::unix::fs::MetadataExt;
         let expected =
@@ -1954,7 +1954,7 @@ pub(super) fn completion_frame_for_history(
             return Err(Error("CORRUPT_STORE"));
         }
         let mut frames = state.frames.lock().map_err(|_| Error("CORRUPT_STORE"))?;
-        if let Err(error) = frames.enter(id, waiting, state.depth) {
+        if let Err(error) = frames.enter(id, waiting, state.limits.depth) {
             if error == Error("RESOURCE_LIMIT") {
                 state.allowance.latch_resource_exhaustion();
             }
@@ -2356,7 +2356,7 @@ fn prepared_frame(state: &Arc<State>, name: &str) -> Result<CompletionFrame, Err
         false
     };
     let mut proofs = state.proofs.lock().map_err(|_| Error("CORRUPT_STORE"))?;
-    if let Err(error) = proofs.enter(name, nested_completion, state.depth) {
+    if let Err(error) = proofs.enter(name, nested_completion, state.limits.depth) {
         if error == Error("RESOURCE_LIMIT") {
             state.allowance.latch_resource_exhaustion();
         }
@@ -2380,7 +2380,7 @@ pub(super) fn cohort_prepared<T>(
 ) -> Result<T, Error> {
     let state = active(connection).ok_or(Error("INVALID_READ_OPERATION"))?;
     state.step(1)?;
-    if !state.allowance.cohort_bound() {
+    if !state.cohort_bound.load(Ordering::Relaxed) {
         return Err(Error("INVALID_READ_OPERATION"));
     }
     if state
@@ -2417,7 +2417,7 @@ fn memo_prepared_inner(
     state.step(1)?;
     // A scope transition cannot make an immutable-row memo a current prefix
     // proof. Historical contexts deliberately use fresh dependency proofs.
-    if state.allowance.cohort_bound()
+    if state.cohort_bound.load(Ordering::Relaxed)
         && state
             .memo_changes
             .swap(connection.total_changes(), Ordering::Relaxed)
@@ -2429,7 +2429,7 @@ fn memo_prepared_inner(
     // Observation proofs bind their complete journal cut and mutation count,
     // not a cohort's context. A completed native cohort phase must not disable
     // that existing operation-local proof reuse for the later root inventory.
-    let contextual = !observation && state.allowance.cohort_bound();
+    let contextual = !observation && state.cohort_bound.load(Ordering::Relaxed);
     if !contextual {
         let mut cache = state.cache.lock().map_err(|_| Error("CORRUPT_STORE"))?;
         // Every cache access already spends one finite operation-work unit, so
@@ -2481,7 +2481,7 @@ fn memo_prepared_inner(
         let pending = value["state"] == "INTENDED"
             || value["state"] == "PERMITTED"
             || value["state"] == "REGISTERED";
-        if !pending && (observation || !state.allowance.cohort_bound()) {
+        if !pending && (observation || !state.cohort_bound.load(Ordering::Relaxed)) {
             // Cache admission is an optional optimization. Its finite retention
             // cap does not reinterpret query_bytes as an internal byte quota.
             let size = value
@@ -2654,7 +2654,10 @@ mod tests {
         assert!(nested.created_profile().is_none());
         nested.finish(&c, Ok(())).unwrap();
         // Keep the preexisting full effective-field conflict once cohort-bound.
-        active(&c).unwrap().allowance.bind_cohort();
+        active(&c)
+            .unwrap()
+            .cohort_bound
+            .store(true, Ordering::Relaxed);
         assert_eq!(
             Operation::begin(&c, &offered, Instant::now())
                 .err()
