@@ -80,7 +80,7 @@ On success, the command's execution outcome is `SUCCEEDED`; the named `consume`
 result is the tagged integer `8`:
 
 ```sh
-"$PYTHON" - "$DEMO/run.json" <<'PY'
+"$PYTHON" -B - "$DEMO/run.json" <<'PY'
 import json
 import sys
 
@@ -92,6 +92,9 @@ assert value == {"tag": "int", "decimal": "8"}
 print(value)
 PY
 ```
+
+The `-B` flag keeps this verification step from adding bytecode caches to the
+reviewed interpreter tree.
 
 The fixed intent IDs are for this fresh demonstration workspace. In your own
 workspace, give each **new logical request** a fresh `command:r128:` ID with 32
