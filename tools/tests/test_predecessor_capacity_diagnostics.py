@@ -14,7 +14,7 @@ import diagnose_predecessor_capacity as diagnostic
 
 class CapacityDiagnostics(unittest.TestCase):
     def test_scope_resolution_failure_cannot_skip_other_cleanup(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             source = tempfile.TemporaryDirectory(dir=root)
             unrelated = tempfile.TemporaryDirectory(dir=root)
@@ -40,7 +40,7 @@ class CapacityDiagnostics(unittest.TestCase):
             self.assertEqual((case.root / "input").read_text(), "preserve")
 
     def test_successful_capture_still_removes_real_temporary_source(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             source = tempfile.TemporaryDirectory(dir=root)
             case = unittest.TestCase()
@@ -58,7 +58,7 @@ class CapacityDiagnostics(unittest.TestCase):
             self.assertEqual((destination / "retained-workspace-and-inputs/input").read_text(), "copied")
 
     def test_metadata_write_failure_preserves_real_temporary_source(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             source = tempfile.TemporaryDirectory(dir=root)
             case = unittest.TestCase()
@@ -81,7 +81,7 @@ class CapacityDiagnostics(unittest.TestCase):
             self.assertTrue(case.root.exists())
 
     def test_copy_failure_preserves_real_temporary_source_and_cleans_other_resources(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             source = tempfile.TemporaryDirectory(dir=root)
             unrelated = tempfile.TemporaryDirectory(dir=root)

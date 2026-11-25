@@ -49,7 +49,7 @@ class RefusalDiagnostics(unittest.TestCase):
             ("PREDECESSOR_STATE_SET_MISMATCH", 0, False),
             ("PREDECESSOR_STATE_SET_MISMATCH", 1, True),
         ):
-            with self.subTest(code=code, terminals=terminals), tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+            with self.subTest(code=code, terminals=terminals), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
                 out = root / "out"
                 out.mkdir()
@@ -96,7 +96,7 @@ class RefusalDiagnostics(unittest.TestCase):
                 self.assertEqual(cleaned, [True])
 
     def test_partial_setup_is_offered_to_retention_without_replacing_failure(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             case = unittest.TestCase()
             case.root = root / "partial"
