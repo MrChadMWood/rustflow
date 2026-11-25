@@ -4379,6 +4379,30 @@ that actual cut without modifying the index. Original profiles and all 88 task
 rows remain unchanged. First-finalization/write-fault controls, whole-envelope
 and loader accounting, surviving-handle memory and actual task exit remain open.
 
+### Current Store fixture selection
+
+The current SOURCE authorization controls and the current mixed-version task-log
+control copy `tests/fixtures/store/source-authorization-controls-v2/` into scratch
+workspaces. Its eight pinned files were captured on `cfa2fedbae048b859b19a6ef55b22356f5be4c2d`
+through the same native compile, reject, run and passive inspect sequence, using
+the unchanged candidate profile. The recorded paths are synthetic capture inputs,
+not replay prerequisites. The manifest's legacy `source_scope` wording is inherited
+from the generator; the capture was verified against that exact source tree.
+
+The ten v1 files, including the SQLite WAL and SHM sidecars, remain in the
+recorded source history and private archive. Recorded-cut replays must use
+their own pinned inputs. In particular, the ignored task-log compatibility case
+still requires its explicitly provisioned predecessor reader and separate v1
+workspace; it does not use this authorization fixture.
+
+For a future capture, use the development Python test dependencies and run
+`tools/prepare_authorization_fixture.py` with an absolute `--flow` and its
+`--flow-sha256`, an absolute `--interpreter` admitted by the profile, and
+separate fresh `--out` and `--fixture-out` directories directly under `target/`.
+The recipe does not replace checked-in fixtures. Review a new capture and its
+provenance separately before selection; generation is not an approval or a
+byte-for-byte reproduction procedure.
+
 ## Launch receipt loader audit: one exported body, unchanged reservations
 
 The loader audit found a concrete redundant allocation, not justification for

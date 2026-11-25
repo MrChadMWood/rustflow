@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -10,28 +11,43 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/tests"))
-import test_asset_authoring as authoring
-from test_source_cli import SourceCli
-from diagnose_predecessor_capacity import observed_call
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def fresh_output(parser, option, path):
+    target = ROOT / "target"
+    path = ROOT / path
+    if path.parent != target or path.resolve() != path or path.exists():
+        parser.error(f"{option} must name a fresh directory directly under target/, without symlinks")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--fixture-out", type=Path, required=True)
+    parser.add_argument("--flow", type=Path, required=True)
+    parser.add_argument("--flow-sha256", required=True)
+    parser.add_argument("--interpreter", type=Path, required=True)
     args = parser.parse_args()
-    out = args.out.resolve()
-    if not out.is_relative_to(ROOT / "target"):
-        parser.error("retained native execution belongs under target/")
-    fixture = ROOT / "tests/fixtures/store/source-authorization-controls-v1"
-    if fixture.exists():
-        parser.error("refuse to replace an existing fixture")
-    out.mkdir(parents=True, exist_ok=False)
-    authoring.AssetAuthoring.setUpClass()
+    out = fresh_output(parser, "--out", args.out)
+    fixture = fresh_output(parser, "--fixture-out", args.fixture_out)
+    if fixture == out:
+        parser.error("--out and --fixture-out must be distinct")
+    for option, path in [("--flow", args.flow), ("--interpreter", args.interpreter)]:
+        if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f"{option} must name an absolute executable file")
+    if digest(args.flow) != args.flow_sha256:
+        parser.error("--flow-sha256 does not match --flow")
+
+    sys.path.insert(0, str(ROOT / "tools/tests"))
+    from test_source_cli import SourceCli
+    from diagnose_predecessor_capacity import observed_call
+
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
     case = SourceCli("test_public_run_source_emits_one_result_and_survives_native_inspection")
     case.root = out / "journey"
     case.root.mkdir(mode=0o700)
@@ -41,7 +57,9 @@ def main():
     case.profile = ROOT / "profiles/candidates/builder-linux.json"
     original_profile = digest(case.profile)
     case.flow = out / "flow"
-    shutil.copy2(authoring.AssetAuthoring.flow, case.flow)
+    shutil.copy2(args.flow, case.flow)
+    if digest(case.flow) != args.flow_sha256:
+        parser.error("copied CLI does not match --flow-sha256")
     case.observations = []
     initialized = subprocess.run([
         str(case.flow), "init", "--workspace", str(case.workspace), "--profile",
@@ -70,7 +88,7 @@ with DAG('duplicate') as workflow:
             case.source = case.root / f"{name}.py"
             case.source.write_text(source)
             intent = "command:r128:" + f"{number:032x}"
-            result = observed_call(case, operation, intent=intent)
+            result = observed_call(case, operation, intent=intent, interpreter=str(args.interpreter))
             value = json.loads(result.stdout)
             if name == "rejected":
                 case.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -110,7 +128,7 @@ with DAG('duplicate') as workflow:
         assert source.execute("SELECT count(*) FROM workflows").fetchone()[0] == 1
         with sqlite3.connect(backup) as target:
             source.backup(target)
-    fixture.mkdir(mode=0o700)
+    fixture.mkdir(mode=0o700, parents=True, exist_ok=False)
     files = {}
     for path in sorted(case.workspace.iterdir()):
         if path.is_file() and path.name not in ("metadata.sqlite-wal", "metadata.sqlite-shm"):
