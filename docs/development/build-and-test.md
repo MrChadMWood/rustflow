@@ -51,6 +51,11 @@ relative to the checkout. For harness imports of the SDK, set
 `PYTHONPATH="$PWD/python"`. Use separate scratch output for parallel builds and
 fixtures. Missing inputs, errors, and skips are not passes.
 
+The passive binding, YAML frontend, batch, and frontend corpus tests honor
+explicit `CARGO_HOME` and `CARGO_TARGET_DIR`. They build the current checkout's
+CLI with locked offline inputs and create request files in system scratch;
+they do not need a checkout-local `target` for those files.
+
 List the separate predecessor-reader selection with
 `python3 -B tools/project.py test-tools --compatibility --list`. The checkout's
 `tests/fixtures/compatibility/README.md` and adjacent reader manifest describe

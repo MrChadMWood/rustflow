@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from current_cli import build_current_cli
 
 ROOT=Path(__file__).resolve().parents[2]
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
@@ -18,13 +19,7 @@ class BindingCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
-        env=dict(os.environ)
-        if (ROOT/'.cargo-home').is_dir():
-            env.setdefault('CARGO_HOME',str(ROOT/'.cargo-home'))
-        built=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,
-            env=env,capture_output=True,text=True)
-        if built.returncode:raise AssertionError(built.stderr)
-        cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.flow=build_current_cli(ROOT)
 
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='binding-cli-');self.addCleanup(temp.cleanup)

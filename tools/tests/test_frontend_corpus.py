@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import sys
 from jsonschema import Draft202012Validator
+from current_cli import build_current_cli
 ROOT=Path(__file__).resolve().parents[2]
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 CORPUS=ROOT/'tests/fixtures/yaml/public-conformance-v1.json'
@@ -26,12 +27,10 @@ class FrontendCorpus(unittest.TestCase):
         scalar=json.loads(scalar_path.read_text());assert scalar['source_manifest_sha256']==CORPUS_SHA and scalar['scalars']==cls.corpus['scalars']
         source_root=Path(os.environ.get('FRONTEND_CORPUS_SOURCE_ROOT', str(ROOT)))
         for path,digest in cls.corpus['source_files'].items():assert hashlib.sha256((source_root/path).read_bytes()).hexdigest()==digest,path
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow';cls.observations=[]
+        cls.binary=build_current_cli(ROOT);cls.observations=[]
 
     def setUp(self):
-        temporary=tempfile.TemporaryDirectory(prefix='frontend-corpus-',dir=ROOT/'target');self.addCleanup(temporary.cleanup)
+        temporary=tempfile.TemporaryDirectory(prefix='frontend-corpus-');self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name);self.source=self.root/'input.yaml'
 
     @classmethod
