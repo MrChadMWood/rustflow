@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from jsonschema import Draft202012Validator
+from current_cli import build_current_cli
 ROOT=Path(__file__).resolve().parents[2]
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
@@ -13,12 +14,10 @@ PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 class FrontendRefs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow';cls.observations=[]
+        cls.binary=build_current_cli(ROOT);cls.observations=[]
 
     def setUp(self):
-        temporary=tempfile.TemporaryDirectory(prefix='frontend-refs-',dir=ROOT/'target');self.addCleanup(temporary.cleanup)
+        temporary=tempfile.TemporaryDirectory(prefix='frontend-refs-');self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name);self.source=self.root/'input.yaml'
 
     @classmethod

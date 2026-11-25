@@ -51,10 +51,11 @@ relative to the checkout. For harness imports of the SDK, set
 `PYTHONPATH="$PWD/python"`. Use separate scratch output for parallel builds and
 fixtures. Missing inputs, errors, and skips are not passes.
 
-The passive binding, YAML frontend, batch, and frontend corpus tests honor
-explicit `CARGO_HOME` and `CARGO_TARGET_DIR`. They build the current checkout's
-CLI with locked offline inputs and create request files in system scratch;
-they do not need a checkout-local `target` for those files.
+The passive binding, YAML frontend, batch, frontend corpus, local-reference,
+and identity tests honor explicit Cargo paths. Unless a test explicitly
+requires a separately identified executable, they build the current checkout's
+CLI with locked offline inputs and use the executable reported by Cargo.
+Request files go in system scratch, not a checkout-local `target`.
 The frontend corpus test verifies its immutable manifest against the five
 exact oracle sources retained under `tests/fixtures/yaml/oracles`. The v1
 manifest's historical locators are provenance, not required paths.

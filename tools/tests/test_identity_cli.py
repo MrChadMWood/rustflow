@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from current_cli import build_current_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -30,15 +31,7 @@ class NativeIdentity(unittest.TestCase):
             if actual != os.environ.get('FLOW_BINARY_SHA256'):
                 raise AssertionError('Explicit FLOW_BINARY must match FLOW_BINARY_SHA256')
             return
-        environment = dict(os.environ)
-        if (ROOT / '.cargo-home').is_dir():
-            environment.setdefault('CARGO_HOME', str(ROOT / '.cargo-home'))
-        result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli'],
-                                cwd=ROOT, env=environment,
-                                capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError('Native inspector must build: ' + result.stderr)
-        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/flow'
+        cls.binary = build_current_cli(ROOT)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rustflow-identity-')
