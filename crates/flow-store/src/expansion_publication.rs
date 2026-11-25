@@ -2280,11 +2280,13 @@ impl SealReader<'_> {
                 p,
                 &initial,
                 prior_inventory,
-                templates,
-                row_bytes,
-                payload,
-                &admitted,
-                static_plan.map(|plan| plan.profile_owner()),
+                cohorts::HistoricalInventoryInputs {
+                    templates,
+                    row_bytes,
+                    payload,
+                    admitted: &admitted,
+                    profile_owner: static_plan.map(|plan| plan.profile_owner()),
+                },
             )?;
             return Ok((Some(inventory), history));
         }

@@ -504,17 +504,28 @@ fn charge_inventory_profile_comparison(
     )
 }
 
+pub(super) struct HistoricalInventoryInputs<'a, 'definition> {
+    pub templates: Vec<(flow_model::expansion_template::KeyedTemplate, u64)>,
+    pub row_bytes: u64,
+    pub payload: &'a Value,
+    pub admitted: &'a flow_model::expansion_template::ValidatedExpansionDefinition<'definition>,
+    pub profile_owner: Option<std::sync::Arc<OperationalProfile>>,
+}
+
 pub(super) fn historical_inventory(
     c: &Connection,
     p: &OperationalProfile,
     initial: &WorkflowInitialView,
     prior: &[CandidateInventory],
-    templates: Vec<(flow_model::expansion_template::KeyedTemplate, u64)>,
-    row_bytes: u64,
-    payload: &Value,
-    admitted: &flow_model::expansion_template::ValidatedExpansionDefinition<'_>,
-    profile_owner: Option<std::sync::Arc<OperationalProfile>>,
+    inputs: HistoricalInventoryInputs<'_, '_>,
 ) -> Result<CandidateInventory, Error> {
+    let HistoricalInventoryInputs {
+        templates,
+        row_bytes,
+        payload,
+        admitted,
+        profile_owner,
+    } = inputs;
     let references: Vec<_> = templates
         .iter()
         .map(|(template, count)| (template, *count))
@@ -1420,7 +1431,15 @@ fn enter_workflow_with_pure(
             return Err(Error("CORRUPT_STORE"));
         }
     }
-    enter_verified_workflow_with_pure(c, p, root, initial, origin, alternate, loan, capture)
+    enter_verified_workflow_with_pure(
+        c,
+        p,
+        root,
+        initial,
+        origin,
+        alternate,
+        CohortLoan { loan, capture },
+    )
 }
 
 /// Load and immediately consume one native initial under an origin captured
@@ -1510,8 +1529,24 @@ fn enter_verified_workflow(
     origin: read_operation::CohortOrigin,
     alternate: Option<&WorkflowInitialView>,
 ) -> Result<Option<read_operation::CohortContextGuard>, Error> {
-    enter_verified_workflow_with_pure(c, p, root, initial, origin, alternate, &mut None, false)
-        .map(|(guard, _)| guard)
+    enter_verified_workflow_with_pure(
+        c,
+        p,
+        root,
+        initial,
+        origin,
+        alternate,
+        CohortLoan {
+            loan: &mut None,
+            capture: false,
+        },
+    )
+    .map(|(guard, _)| guard)
+}
+
+struct CohortLoan<'a> {
+    loan: &'a mut Option<PureCompletionLoan>,
+    capture: bool,
 }
 
 fn enter_verified_workflow_with_pure(
@@ -1521,8 +1556,7 @@ fn enter_verified_workflow_with_pure(
     initial: &WorkflowInitialView,
     origin: read_operation::CohortOrigin,
     alternate: Option<&WorkflowInitialView>,
-    loan: &mut Option<PureCompletionLoan>,
-    capture: bool,
+    transfer: CohortLoan<'_>,
 ) -> Result<
     (
         Option<read_operation::CohortContextGuard>,
@@ -1530,6 +1564,7 @@ fn enter_verified_workflow_with_pure(
     ),
     Error,
 > {
+    let CohortLoan { loan, capture } = transfer;
     #[cfg(test)]
     let capture = capture && !OWNED_SEAL_CANDIDATES.get();
     let workflow = initial["command"]["command_id"]
