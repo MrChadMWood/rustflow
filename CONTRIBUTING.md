@@ -33,3 +33,23 @@ extras and are not required by RustFlow itself.
 The [local native artifact smoke](docs/development/native-package-smoke.md)
 checks a committed cut outside the checkout. It is not a distribution or release
 command.
+
+## Before integrating changes
+
+Run these checks on the intended committed source, with locked dependencies
+provisioned separately. For an offline run, append `--offline` to Cargo's
+build, test and Clippy commands.
+
+```sh
+python3 -B tools/project.py check-contracts
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+python3 -B tools/project.py test-tools --list
+```
+
+Use the prepared Python test interpreter described in the development dependency
+instructions. Run the selected current and explicit compatibility cases, not
+just enumeration. Strict docs and the native artifact smoke use their separate
+instructions above. Report failures and missing prerequisites against the source
+cut actually checked; a local smoke is not remote CI or branch protection.
