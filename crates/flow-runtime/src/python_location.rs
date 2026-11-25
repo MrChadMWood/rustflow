@@ -232,3 +232,7 @@ impl Tree {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "python_location_tests.rs"]
+mod tests;

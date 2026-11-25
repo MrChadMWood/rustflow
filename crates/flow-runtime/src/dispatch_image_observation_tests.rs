@@ -109,15 +109,45 @@ fn relocated_image_pins_startup_tree_and_rechecks_before_exec() {
     assert_eq!(observed, Some(Error("INTERPRETER_LOCATION_MISMATCH")));
     assert_eq!(gate, observed);
 
-    // A same-size change tests the approved content, not just the layout or total size.
-    let module = root.join("lib/python3.13/this.py");
-    let original = std::fs::read(&module).unwrap();
-    let mut changed = original.clone();
-    changed[0] ^= 1;
-    std::fs::write(&module, changed).unwrap();
-    let gate = interpreter_image(&launch).err();
-    std::fs::write(&module, original).unwrap();
-    assert_eq!(gate, Some(Error("INTERPRETER_LOCATION_MISMATCH")));
+    // Reuse the request built from the unchanged tree. Each control still
+    // passes interpreter/argv validation: it must fail at the gate's recheck.
+    let gate_rejection = || {
+        crate::supervisor::validate_request(&launch).unwrap();
+        interpreter_image(&launch).err()
+    };
+    let library = root.join("lib/libtcl9.0.so");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&library)
+        .unwrap();
+    use std::os::unix::fs::FileExt;
+    let offset = file.metadata().unwrap().len() - 1;
+    let mut byte = [0];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    file.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+    let changed = gate_rejection();
+    file.write_all_at(&byte, offset).unwrap();
+    assert_eq!(changed, Some(Error("INTERPRETER_LOCATION_MISMATCH")));
+
+    // Keep the original bytes and names. Following either link would see the
+    // same content; reject the link itself, not an extra or a missing file.
+    for entry in [library, root.join("lib/python3.13/lib-dynload")] {
+        let moved = root
+            .parent()
+            .unwrap()
+            .join(crate::python::event("command").unwrap());
+        std::fs::rename(&entry, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &entry).unwrap();
+        let linked = gate_rejection();
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::rename(moved, &entry).unwrap();
+        assert_eq!(
+            linked,
+            Some(Error("INTERPRETER_LOCATION_MISMATCH")),
+            "{entry:?}"
+        );
+    }
     assert!(interpreter_image(&launch).is_ok());
 }
 
