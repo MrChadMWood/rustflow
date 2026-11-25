@@ -1148,11 +1148,13 @@ fn read_initial_candidate(
     let generation_readiness = declared_expansions::verify_initial_parts_with_identity(
         c,
         p,
-        &command,
-        &construction,
-        &task_commands,
-        &sequence_value,
-        roles,
+        declared_expansions::InitialRoleInputs {
+            command: &command,
+            construction: &construction,
+            commands: &task_commands,
+            sequence: &sequence_value,
+            roles,
+        },
         used_source,
         definition_identity.as_ref(),
     )?;

@@ -81,17 +81,20 @@ fn verify(
     candidate: &Value,
     offered: Option<&WorkflowInitialView>,
 ) -> Result<(), Error> {
-    verify_initial_parts(
+    verify_initial_parts_with_identity(
         c,
         p,
-        &candidate["command"],
-        &source.construction_proof()?,
-        &candidate["task_commands"],
-        &candidate["committed_sequence"],
-        candidate
-            .get("declared_expansions")
-            .map(json::FieldRead::Value),
+        InitialRoleInputs {
+            command: &candidate["command"],
+            construction: &source.construction_proof()?,
+            commands: &candidate["task_commands"],
+            sequence: &candidate["committed_sequence"],
+            roles: candidate
+                .get("declared_expansions")
+                .map(json::FieldRead::Value),
+        },
         offered,
+        None,
     )
     .map(|_| ())
 }

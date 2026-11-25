@@ -360,7 +360,8 @@ impl PreparedDeclaration {
     }
 }
 
-pub(super) fn verify_initial(
+#[cfg(test)]
+fn verify_initial(
     c: &Connection,
     p: &OperationalProfile,
     initial: &WorkflowInitialView,
@@ -372,60 +373,38 @@ pub(super) fn verify_initial(
     )>,
     Error,
 > {
-    verify_initial_parts(
-        c,
-        p,
-        &initial["command"],
-        &initial.construction_proof()?,
-        &initial["task_commands"],
-        &initial["committed_sequence"],
-        initial
-            .get("declared_expansions")
-            .map(json::FieldRead::Value),
-        source,
-    )
-}
-
-/// Verify candidate roles against the independently authenticated construction
-/// and the command map checked at the original selected-path gate. Raw metadata
-/// remains DATA throughout; only the native derivative supplies reservations.
-pub(super) fn verify_initial_parts(
-    c: &Connection,
-    p: &OperationalProfile,
-    command: &Value,
-    construction: &read_operation::ReadValue,
-    commands: &Value,
-    sequence: &Value,
-    roles: Option<json::FieldRead<'_>>,
-    source: Option<&WorkflowInitialView>,
-) -> Result<
-    Option<(
-        std::sync::Arc<flow_model::keyed_expansions::GenerationReadiness>,
-        read_operation::CohortOrigin,
-    )>,
-    Error,
-> {
     verify_initial_parts_with_identity(
         c,
         p,
-        command,
-        construction,
-        commands,
-        sequence,
-        roles,
+        InitialRoleInputs {
+            command: &initial["command"],
+            construction: &initial.construction_proof()?,
+            commands: &initial["task_commands"],
+            sequence: &initial["committed_sequence"],
+            roles: initial
+                .get("declared_expansions")
+                .map(json::FieldRead::Value),
+        },
         source,
         None,
     )
 }
 
+pub(super) struct InitialRoleInputs<'a> {
+    pub command: &'a Value,
+    pub construction: &'a read_operation::ReadValue,
+    pub commands: &'a Value,
+    pub sequence: &'a Value,
+    pub roles: Option<json::FieldRead<'a>>,
+}
+
+/// Verify candidate roles against the independently authenticated construction
+/// and the command map checked at the original selected-path gate. Raw metadata
+/// remains DATA throughout; only the native derivative supplies reservations.
 pub(super) fn verify_initial_parts_with_identity(
     c: &Connection,
     p: &OperationalProfile,
-    command: &Value,
-    construction: &read_operation::ReadValue,
-    commands: &Value,
-    sequence: &Value,
-    roles: Option<json::FieldRead<'_>>,
+    inputs: InitialRoleInputs<'_>,
     source: Option<&WorkflowInitialView>,
     identity: Option<&flow_model::keyed_expansions::ConstructionDefinitionIdentity>,
 ) -> Result<
@@ -435,6 +414,13 @@ pub(super) fn verify_initial_parts_with_identity(
     )>,
     Error,
 > {
+    let InitialRoleInputs {
+        command,
+        construction,
+        commands,
+        sequence,
+        roles,
+    } = inputs;
     let definition = &construction["definition"];
     let generation = definition["payload"]["keyed_expansions"]["format_version"] == 2;
     let mut readiness = None;

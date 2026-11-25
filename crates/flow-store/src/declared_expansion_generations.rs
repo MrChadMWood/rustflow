@@ -715,15 +715,18 @@ mod tests {
         let c = role_audit_table();
         let op = read_operation::Operation::begin(&c, &p, std::time::Instant::now()).unwrap();
         let verify = |roles: Option<FieldRead<'_>>| {
-            super::super::verify_initial_parts(
+            super::super::verify_initial_parts_with_identity(
                 &c,
                 &p,
-                &initial["command"],
-                &construction,
-                &initial["task_commands"],
-                &initial["committed_sequence"],
-                roles,
+                super::super::InitialRoleInputs {
+                    command: &initial["command"],
+                    construction: &construction,
+                    commands: &initial["task_commands"],
+                    sequence: &initial["committed_sequence"],
+                    roles,
+                },
                 Some(&initial),
+                None,
             )
             .map(|readiness| readiness.is_some())
         };
