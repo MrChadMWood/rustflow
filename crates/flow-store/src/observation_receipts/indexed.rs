@@ -457,6 +457,13 @@ fn continuation_view(
     })
 }
 
+struct TurnDisposition<'a> {
+    source: &'a Value,
+    status: &'a str,
+    retry: &'a Value,
+    disposition: &'a Value,
+}
+
 /// Semantic prerequisites shared by authoritative admission and cold reading.
 /// Retry values remain opaque stored values: full equality distinguishes absent
 /// members from explicit null even when a candidate lookup hashes null. A lookup
@@ -464,13 +471,16 @@ fn continuation_view(
 fn check_turn_disposition(
     c: &Connection,
     p: &OperationalProfile,
-    source: &Value,
-    status: &str,
-    retry: &Value,
-    disposition: &Value,
+    turn: TurnDisposition<'_>,
     birth: i64,
     b: &mut Budget,
 ) -> Result<(), Error> {
+    let TurnDisposition {
+        source,
+        status,
+        retry,
+        disposition,
+    } = turn;
     let id = disposition.as_str().ok_or(Error("INVALID_OBSERVATION"))?;
     let previous = older(c, p, id, birth, "ITURN", b)?;
     let d = data(&previous);
@@ -808,10 +818,12 @@ pub(super) fn validate_native(
                 check_turn_disposition(
                     c,
                     p,
-                    &d["source_intent"],
-                    model::text(&d["status"])?,
-                    &d["retry_key"],
-                    &d["disposition_intent"],
+                    TurnDisposition {
+                        source: &d["source_intent"],
+                        status: model::text(&d["status"])?,
+                        retry: &d["retry_key"],
+                        disposition: &d["disposition_intent"],
+                    },
                     birth,
                     b,
                 )?;
@@ -1880,10 +1892,12 @@ impl Store<'_> {
             check_turn_disposition(
                 &self.connection,
                 self.profile,
-                source_id,
-                status,
-                &retry,
-                disposition.as_ref().unwrap_or(&Value::Null),
+                TurnDisposition {
+                    source: source_id,
+                    status,
+                    retry: &retry,
+                    disposition: disposition.as_ref().unwrap_or(&Value::Null),
+                },
                 birth,
                 b,
             )?;
