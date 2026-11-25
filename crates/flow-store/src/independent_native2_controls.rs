@@ -82,6 +82,7 @@ fn logical(c: &Connection) -> Vec<(String, String)> {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_current_exact_native_selection() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -117,6 +118,7 @@ fn dependency_current_exact_native_selection() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_all_effective_profile_fields() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -167,6 +169,7 @@ fn dependency_all_effective_profile_fields() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_actual_other_root_database() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -196,6 +199,7 @@ fn dependency_actual_other_root_database() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_connection_and_later_operation() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -219,6 +223,7 @@ fn dependency_connection_and_later_operation() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_rollback_same_cut_changes() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -241,6 +246,7 @@ fn dependency_rollback_same_cut_changes() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_external_data_version_same_cut() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -272,6 +278,7 @@ fn dependency_external_data_version_same_cut() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn public_exact_receipt() {
     let (path, p, workflow, command, fact) = setup();
     let snapshot = Snapshot::open(&path, &p).unwrap();
@@ -286,6 +293,7 @@ fn public_exact_receipt() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn public_absent_after_full_proof() {
     let (path, p, workflow, _, _) = setup();
     let snapshot = Snapshot::open(&path, &p).unwrap();
@@ -300,6 +308,7 @@ fn public_absent_after_full_proof() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn held_selected_membership_late_slot_promotion_barrier() {
     let (path, p, workflow, command, fact) = setup();
     let root = Root::open(&path, false).unwrap();
@@ -405,11 +414,13 @@ fn corrupted_public(sequence: i64, field: &str) {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn public_later_allocation_slot_wrong_workflow() {
     corrupted_public(34, "slot_workflow");
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn public_binding_wrong_cohort() {
     corrupted_public(32, "cohort");
 }
@@ -613,23 +624,28 @@ fn held_physical(case: &str) {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn held_same_size_mutation() {
     held_physical("mutation");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn held_content_replacement() {
     held_physical("replacement");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn held_truncation() {
     held_physical("truncation");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn fresh_samebytes_replacement() {
     held_physical("fresh_samebytes");
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn dependency_native_selected_command_substitution() {
     let (path, p, workflow, _, _) = setup();
     let root = Root::open(&path, false).unwrap();

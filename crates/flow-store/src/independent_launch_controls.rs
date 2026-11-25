@@ -85,6 +85,7 @@ fn reload(
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn historical_pristine_reload_exact_body() {
     let (root, c, p, id, body) = setup();
     let loaded = reload(&root, &c, &p, &id).expect("PRISTINE_HISTORICAL_RELOAD_UNREACHED");
@@ -145,6 +146,7 @@ fn corrupt(c: &Connection, p: &OperationalProfile, id: &str, body: &mut Value) {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn persisted_admission_copy_and_metadata_matrix() {
     let (root, c, p, id, original) = setup();
     let mut outcomes = Vec::new();
@@ -218,6 +220,7 @@ fn persisted_admission_copy_and_metadata_matrix() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn persisted_launch_request_digest_join() {
     let (root, c, p, id, mut body) = setup();
     body["launch_request_digest"] = format!("sha256:{}", "0".repeat(64)).into();
@@ -230,6 +233,7 @@ fn persisted_launch_request_digest_join() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn persisted_resource_copy_mismatch() {
     let (root, c, p, id, mut body) = setup();
     let old = body["resources"]["memory_bytes"]
@@ -267,6 +271,7 @@ fn context(
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn admitted_history_origin_same_id_offered_profile() {
     let (root, c, p, _, _) = setup();
     let before = logical(&c);
@@ -290,6 +295,7 @@ fn admitted_history_origin_same_id_offered_profile() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn admitted_history_origin_root_connection_finished_operation() {
     let (root, c, p, _, _) = setup();
     let other_root = Root::open(
@@ -329,6 +335,7 @@ fn admitted_history_origin_root_connection_finished_operation() {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn admitted_history_origin_sql_rollback() {
     let (root, c, p, _, _) = setup();
     let before = logical(&c);
@@ -408,18 +415,22 @@ fn physical(case: &str) {
 }
 
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn historical_reload_physical_same_size_mutation() {
     physical("mutation");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn historical_reload_physical_secure_replacement() {
     physical("replacement");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn historical_reload_physical_truncation() {
     physical("truncation");
 }
 #[test]
+#[ignore = "requires explicit native history; use tools/project.py test-native"]
 fn historical_reload_physical_fresh_same_bytes() {
     physical("samebytes");
 }
