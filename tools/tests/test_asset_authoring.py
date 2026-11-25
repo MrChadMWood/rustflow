@@ -9,17 +9,15 @@ import sys
 import unittest
 from test_environment_store import content_id
 
-import test_source_cli as fixture
+import source_journey as fixture
 import test_native_checks as check_fixture
-from current_cli import build_current_cli
 from store_fixtures import database
 
 
 class AssetAuthoring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.observations = []
-        cls.flow = build_current_cli(fixture.ROOT, release=True)
+        fixture.build_journey_cli(cls, release=True)
 
     def tearDown(self):
         self.observations.append(dict(case=self.id(), scope="SHARED_ASSET_AUTHORING"))
@@ -39,12 +37,12 @@ class AssetAuthoring(unittest.TestCase):
                 )
                 stream.write("\n")
 
-    setUp = fixture.SourceCli.setUp
-    call = fixture.SourceCli.call
+    setUp = fixture.setup_workspace
+    call = fixture.call_source
     check = check_fixture.NativeChecks.check
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        args = fixture.SourceCli.argv(self, operation, intent, trust, interpreter)
+        args = fixture.source_argv(self, operation, intent, trust, interpreter)
         if operation != "inspect" and getattr(self, "prepared", False):
             args.append("--prepared-project")
         return args

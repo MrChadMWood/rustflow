@@ -4,57 +4,20 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 import shutil
 import select
 import time
 import hashlib
-from current_cli import build_current_cli
+from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 
-ROOT=Path(__file__).resolve().parents[2]
-PROFILE=ROOT/'profiles/candidates/builder-linux.json'
-
-
 class SourceCli(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.observations=[]
-        cls.flow=build_current_cli(ROOT)
+    setUpClass = classmethod(build_journey_cli)
+    argv = source_argv
+    call = call_source
 
-    def setUp(self):
-        temp=tempfile.TemporaryDirectory(prefix='source-cli-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target'));self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name);self.workspace=self.root/'workspace';self.source=self.root/'ordinary source.py';self.marker=self.root/'body'
-        initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
-        self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
-        self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task
-@task
-def produce():
-    Path('''+repr(str(self.marker))+''').open('a').write('produce\\n')
-    return 7
-@task
-def consume(value):
-    Path('''+repr(str(self.marker))+''').open('a').write('consume\\n')
-    return value+1
-with DAG('ordinary') as workflow:
-    consume(produce())
-''')
-
-    def argv(self,operation='run',intent=None,trust=True,interpreter=None):
-        argv=[str(self.flow),operation]
-        if operation!='inspect':argv += [str(self.source),'--interpreter',interpreter or sys.executable]
-        argv += ['--workspace',str(self.workspace),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--intent',intent or 'command:r128:'+'b'*32,'--json']
-        if trust and operation!='inspect':argv += ['--trust-project']
-        return getattr(self,'command_prefix',[])+argv
-
-    def call(self,operation='run',intent=None,trust=True,interpreter=None):
-        argv=self.argv(operation,intent,trust,interpreter)
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=20,
-            env={'PATH':'/nonexistent','HOME':str(self.root)} if operation=='inspect' else getattr(self,'environment',None))
-        self.observations.append({'case':self.id(),'argv':argv,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
-        return result
+    setUp = setup_workspace
 
     @classmethod
     def tearDownClass(cls):

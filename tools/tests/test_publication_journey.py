@@ -12,7 +12,7 @@ import sys
 import time
 import unittest
 
-import test_source_cli as fixture
+import source_journey as fixture
 from test_environment_store import content_id
 from current_cli import build_current_example
 from store_fixtures import database
@@ -21,10 +21,10 @@ from store_fixtures import database
 class PublicationJourney(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixture.SourceCli.setUpClass.__func__(cls)
+        fixture.build_journey_cli(cls)
         cls.api = build_current_example(fixture.ROOT, "flow-store", "publication_api")
 
-    call = fixture.SourceCli.call
+    call = fixture.call_source
 
     @classmethod
     def tearDownClass(cls):
@@ -45,13 +45,13 @@ class PublicationJourney(unittest.TestCase):
                 stream.write("\n")
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
-        args = fixture.SourceCli.argv(self, operation, intent, trust, interpreter)
+        args = fixture.source_argv(self, operation, intent, trust, interpreter)
         if getattr(self, "prepared", False) and operation != "inspect":
             args.append("--prepared-project")
         return args
 
     def setUp(self):
-        fixture.SourceCli.setUp(self)
+        fixture.setup_workspace(self)
         self.profile = fixture.PROFILE
         self.counter = 100
         self.scope = dict(

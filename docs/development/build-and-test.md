@@ -65,6 +65,9 @@ has no local `target` directory.
 Keep harness-only development dependencies outside the relocated interpreter
 tree. The journey preparation helpers pass `-B` explicitly so their isolated
 Python invocations do not add bytecode to the admitted runtime tree.
+SOURCE, publication, and asset tests share workspace setup and command
+transport through `tools/tests/source_journey.py`; keep case-specific assertions
+in the suites rather than importing a test class for these mechanics.
 The frontend corpus test verifies its immutable manifest against the five
 exact oracle sources retained under `tests/fixtures/yaml/oracles`. The v1
 manifest's historical locators are provenance, not required paths.
