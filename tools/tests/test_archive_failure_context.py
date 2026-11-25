@@ -21,12 +21,9 @@ class ArchiveFailureContext(unittest.TestCase):
         original = json.loads(members[0])
         foreign = json.loads(unpack(ordinary.read_bytes())[1][0])
         foreign_id = foreign["initial"]["construction"]["bindings"]["source_id"]
-        directory = Path(
-            tempfile.mkdtemp(
-                prefix="failure-context-", dir=ROOT / "ownlogs/passive-archives-native"
-            )
-        )
-        print(f"failure_context_evidence={directory}", flush=True)
+        scratch = tempfile.TemporaryDirectory(prefix="failure-context-")
+        self.addCleanup(scratch.cleanup)
+        directory = Path(scratch.name)
         for case, expected in (
             ("intact", None),
             ("absent-foreign-source", "TASK_FAILURE_SOURCE_MISMATCH"),
