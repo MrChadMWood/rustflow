@@ -449,7 +449,7 @@ pub(super) fn verify_initial_parts_with_identity(
             definition,
             commands,
         };
-        let derived = if read_operation::generation_scope_available(c)? {
+        if read_operation::generation_scope_available(c)? {
             let (profile_owner, origin) = read_operation::generation_source(c, p)?;
             let selected = generations::selected_commands(&profile_owner, commands, &mut |n| {
                 read_operation::step(c, n)
@@ -505,8 +505,7 @@ pub(super) fn verify_initial_parts_with_identity(
                 None if roles.is_none() => Vec::new(),
                 None => return Err(Error("CORRUPT_STORE")),
             }
-        };
-        derived
+        }
     } else {
         let expected = derive(c, p, command, definition, commands)?;
         if !json::optional_equals(roles, expected.as_ref().map(json::FieldRead::Value))? {

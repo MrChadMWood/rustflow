@@ -1757,7 +1757,7 @@ fn verify_task_scope_with_selectors(
     let _cohort = if authored {
         None
     } else {
-        expansion_publication::enter_initial_dependency(c, p, &value)?
+        expansion_publication::enter_initial_dependency(c, p, value)?
     };
     if !authored {
         expansion_children::verify_task_for_task_command(
@@ -1813,7 +1813,7 @@ fn verify_task_scope_with_selectors(
         child_template = expansion_children::template_for_task_command(c, p, command)?;
         child_template.as_str()
     };
-    let partition = task_partition(c, &value, template_path)?;
+    let partition = task_partition(c, value, template_path)?;
     let read_cut = cut
         .ok_or(Error("CORRUPT_STORE"))?
         .text(Error("CORRUPT_STORE"))?
@@ -1840,7 +1840,7 @@ fn verify_task_scope_with_selectors(
         Some(reference) => reference.member("owner_generation")?,
         None => Some(JsonRead::Value(&value["owner_generation"])),
     };
-    if !scope_matches(c, &value, scope, p, read_cut)?
+    if !scope_matches(c, value, scope, p, read_cut)?
         || !indexed_equals(owner, expected_owner)?
         || !indexed_matches(incarnation, &value["incarnation"])?
         || !indexed_matches(command.member("workspace")?, &value["command"]["workspace"])?
@@ -2021,7 +2021,7 @@ pub(super) fn scope_for_task_with_deadline(
         loaded = task_views(c, p, &value)?;
         loaded
             .iter()
-            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(receipt)))
             .collect()
     };
     require_task_ready(
@@ -2980,7 +2980,7 @@ fn verify_completed_tasks<'raw>(
             .as_ref()
             .ok_or(Error("CORRUPT_STORE"))?
             .iter()
-            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(&**receipt)))
+            .map(|(path, receipt)| (path.as_str(), json::FieldRead::Value(receipt)))
             .collect()
     };
     if views.len() != candidate_count {
