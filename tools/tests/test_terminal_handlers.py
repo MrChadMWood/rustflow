@@ -15,6 +15,7 @@ from unittest.mock import patch
 import test_collection_data as collection
 import test_python_file_workflow as files
 import trusted_builder_fixture
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
 
 
@@ -335,16 +336,15 @@ with DAG('invalid_late_root') as workflow:
         self.construct_handlers()
         result = self.run_workflow()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        predecessor = files.ROOT / "target/lf-dx009-handler-predecessor-v1"
+        predecessor = provisioned_path("RUSTFLOW_DX009_PRE_HANDLER_READER", directory=True)
         receipt = json.loads((predecessor / "receipt.json").read_text())
-        binary = predecessor / "flow"
         self.assertEqual(
             receipt["product_sha256"],
             "d305dd93ff1c183e96cf95aa93d045d3d73cea2ea895ef140a4f8a5b4bf743c3",
         )
-        self.assertEqual(
-            hashlib.sha256(binary.read_bytes()).hexdigest(), receipt["binaries"]["flow"]
-        )
+        self.assertEqual(receipt["binaries"]["flow"],
+                         "95ba4be6a01ad0fe452acead7b75f7a2e265b85565f328212ecf0bc114b36a18")
+        binary = historical_executable(predecessor / "flow", receipt["binaries"]["flow"])
         marker = self.task_marker.read_text()
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
@@ -622,7 +622,7 @@ with DAG('success_join') as workflow:
         self.check_root_refusal(True, "all_done_min_one_success")
 
     def test_matched_asset_terminal1_reader_refuses_new_required_join_label(self):
-        predecessor = Path("/tmp/opencode/dx009-all-done-success-predecessor-20261030-v1")
+        predecessor = provisioned_path("RUSTFLOW_DX009_PRE_MIN_ONE_SUCCESS_READER", directory=True)
         binding = json.loads((predecessor / "binding.json").read_text())
         self.assertEqual(
             binding["scope"],
@@ -639,10 +639,7 @@ with DAG('success_join') as workflow:
             "37a56644a347e8c1b3c0f4109facc7963875d2fc3d7b787375f0db0ea8dbb015",
         )
         for name in ("flow", "python_workflow"):
-            self.assertEqual(
-                hashlib.sha256((predecessor / name).read_bytes()).hexdigest(),
-                binding["binaries"][name]["sha256"],
-            )
+            historical_executable(predecessor / name, binding["binaries"][name]["sha256"])
 
         def inspect():
             return subprocess.run(
@@ -927,7 +924,7 @@ with DAG('one_failed_workers') as workflow:
         self.check_yaml_rule_parity("one_failed")
 
     def test_actual_current_four_rule_reader_accepts_old_join_refuses_one_failed_without_mutation(self):
-        predecessor = Path("/tmp/opencode/dx009-one-failed-predecessor-20261030-v1")
+        predecessor = provisioned_path("RUSTFLOW_DX009_PRE_ONE_FAILED_READER", directory=True)
         binding = json.loads((predecessor / "binding.json").read_text())
         self.assertEqual(binding["scope"], "ACTUAL_MATCHED_FOUR_RULE_PRE_ONE_FAILED_READER_CURRENT_CAPTURE")
         self.assertTrue(binding["source_files_matched_main_at_capture"])
@@ -938,7 +935,7 @@ with DAG('one_failed_workers') as workflow:
         }
         for name, digest in expected.items():
             self.assertEqual(binding["binaries"][name]["sha256"], digest)
-            self.assertEqual(hashlib.sha256((predecessor / name).read_bytes()).hexdigest(), digest)
+            historical_executable(predecessor / name, digest)
         def inspect():
             return subprocess.run(
                 [str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
@@ -1050,7 +1047,7 @@ with DAG('one_failed_workers') as workflow:
         self.check_yaml_rule_parity("one_done")
 
     def test_actual_five_rule_reader_accepts_one_failed_refuses_early_pair_without_mutation(self):
-        predecessor = Path("/tmp/opencode/dx009-early-completion-predecessor-20261030-v1")
+        predecessor = provisioned_path("RUSTFLOW_DX009_PRE_EARLY_COMPLETION_READER", directory=True)
         binding = json.loads((predecessor / "binding.json").read_text())
         self.assertEqual(binding["scope"], "ACTUAL_MATCHED_FIVE_RULE_PRE_EARLY_COMPLETION_PAIR_READER_CURRENT_CAPTURE")
         self.assertTrue(binding["source_files_matched_main_at_capture"])
@@ -1060,7 +1057,7 @@ with DAG('one_failed_workers') as workflow:
             "python_workflow": "68a71534454eab5b1d4540bdd309fed896e784721fa3c010e07810f26fd5ee90",
         }.items():
             self.assertEqual(binding["binaries"][name]["sha256"], digest)
-            self.assertEqual(hashlib.sha256((predecessor / name).read_bytes()).hexdigest(), digest)
+            historical_executable(predecessor / name, digest)
 
         def inspect():
             return subprocess.run(

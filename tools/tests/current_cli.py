@@ -7,8 +7,12 @@ from pathlib import Path
 import subprocess
 
 
-def build_current_cli(root: Path, *, release: bool = False) -> Path:
+def build_current_cli(root: Path, *, release: bool = False, legacy_setting: str | None = None) -> Path:
     setting = 'RUSTFLOW_CURRENT_' + ('RELEASE' if release else 'DEBUG') + '_CLI'
+    if legacy_setting and any(key in os.environ for key in (legacy_setting, legacy_setting + '_SHA256')):
+        if any(key in os.environ for key in (setting, setting + '_SHA256')):
+            raise AssertionError(f'Supply only one of {setting} and {legacy_setting}')
+        setting = legacy_setting
     path, digest = os.environ.get(setting), os.environ.get(setting + '_SHA256')
     if path is not None or digest is not None:
         if not path or not digest or not Path(path).is_absolute():

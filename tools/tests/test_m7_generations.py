@@ -1,6 +1,7 @@
 """AUTHOR M7 public-writer/real-worker controls. No positive history SQL."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import unittest
 
 import test_declared_expansion as declared
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,7 +118,11 @@ class GenerationWorkers(declared.DeclaredExpansion):
         self.assertFalse(self.task_marker.exists())
 
     def test_matched_predecessor_workspace_inspection_refuses_required_gen(self):
-        predecessor = Path('/tmp/opencode/dx009-generation-native-cohorts-authority-repair-build-v3/debug/flow')
+        setting = 'RUSTFLOW_DX009_PRE_GENERATION_READER'
+        predecessor = provisioned_path(setting)
+        digest = os.environ.get(setting + '_SHA256')
+        self.assertTrue(digest, f'Set {setting}_SHA256 to the digest of the retained predecessor')
+        predecessor = historical_executable(predecessor, digest)
         def inspect(executable):
             return subprocess.run([str(executable), 'inspect', '--workspace', str(self.workspace),
                 '--profile', str(self.profile), '--candidate-profile', '--intent',

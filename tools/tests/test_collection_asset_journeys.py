@@ -1,9 +1,4 @@
-"""Four bounded real-worker controls; unrun author contribution, not approval.
-
-Install beside test_collection_data.py in the coordinator's private source.
-Requires explicitly selected prepared binaries; never builds or enables product
-capabilities. Positive cases require the separately reviewed native guard change.
-"""
+"""Real-worker collection asset journeys and the separately provisioned reader fence."""
 
 from collections import Counter
 import hashlib
@@ -16,10 +11,8 @@ import unittest
 import test_asset_registry as registry
 import test_python_file_workflow as files
 from test_collection_data import CollectionData
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
-
-
-PREDECESSOR = Path("/tmp/opencode/dx009-asset-prejoin-reader-20261030-v1")
 
 
 class CollectionAssetJourneys(CollectionData):
@@ -33,36 +26,6 @@ class CollectionAssetJourneys(CollectionData):
         if selected is not None:
             self.profile_path = Path(selected).resolve(strict=True)
         super().setUp()
-
-    @classmethod
-    def setUpClass(cls):
-        selected = os.environ.get("COLLECTION_PREPARED_BINARIES")
-        if not selected:
-            raise RuntimeError("COLLECTION_PREPARED_BINARIES is required; no build fallback")
-        target = Path(selected)
-        names = ["flow"] + ["examples/" + name for name in (
-            "trusted_builder", "gated_command", "source_capture", "task_context",
-            "sibling_workers", "execution_policy", "python_bootstrap", "python_workflow",
-        )]
-        cls.preflight_hashes = {}
-        for name in names:
-            binary = target / name
-            if not binary.is_file() or not os.access(binary, os.X_OK):
-                raise RuntimeError("Missing prepared executable: " + str(binary))
-            cls.preflight_hashes[str(binary)] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        binding = json.loads((PREDECESSOR / "binding.json").read_text())
-        if not binding["source_files_match_current_main"]:
-            raise RuntimeError("Predecessor capture is not the matched reviewed operator cut")
-        for name in ("flow", "python_workflow"):
-            binary = PREDECESSOR / name
-            actual = hashlib.sha256(binary.read_bytes()).hexdigest()
-            if actual != binding["binaries"][name]["sha256"]:
-                raise RuntimeError("Predecessor executable hash mismatch: " + name)
-            if binary.stat().st_size != binding["binaries"][name]["size_bytes"]:
-                raise RuntimeError("Predecessor executable size mismatch: " + name)
-            if not os.access(binary, os.X_OK):
-                raise RuntimeError("Predecessor executable is not executable: " + name)
-        super().setUpClass()
 
     def construct_asset(self, *, empty=False, capability=True):
         rows = b"" if empty else (
@@ -308,11 +271,18 @@ with DAG('collection_assets') as workflow:
         self.collection_test_passed = True
 
     def test_actual_prejoin_reader_refuses_new_capability_without_mutation(self):
+        predecessor = provisioned_path("RUSTFLOW_DX009_ASSET_PREJOIN_READER", directory=True)
+        binding = json.loads((predecessor / "binding.json").read_text())
+        self.assertTrue(binding["source_files_match_current_main"],
+                        "Predecessor capture is not the matched reviewed operator cut")
+        for name in ("flow", "python_workflow"):
+            binary = historical_executable(predecessor / name, binding["binaries"][name]["sha256"])
+            self.assertEqual(binary.stat().st_size, binding["binaries"][name]["size_bytes"], name)
         self.construct_asset()
         before = self.image()
         format_before = (self.workspace / "format.json").read_bytes()
         refused = subprocess.run([
-            str(PREDECESSOR / "flow"), "inspect", "--workspace", str(self.workspace),
+            str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
             "--profile", str(self.profile), "--candidate-profile", "--json",
         ], env={"PATH": "/nonexistent", "HOME": str(self.root)},
             capture_output=True, text=True, timeout=20)

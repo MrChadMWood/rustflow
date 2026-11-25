@@ -15,6 +15,7 @@ import unittest
 import python_workflow_fixture as fixtures
 from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -1909,12 +1910,15 @@ with DAG('failed_closed_evidence') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
     def invocation_clock_predecessor(self, name):
-        root = ROOT / 'target/lf-dx009-invocation-clock-predecessor-v1'
+        root = provisioned_path('RUSTFLOW_DX009_PRE_INVOCATION_CLOCK_READER', directory=True)
         receipt = json.loads((root / 'receipt.json').read_text())
-        binary = root / name
-        self.assertEqual(hashlib.sha256(binary.read_bytes()).hexdigest(), receipt['binaries'][name])
         self.assertEqual(receipt['product_sha256'], '60611c599fc1b59d738d260c430b657d1eedeb2ebfcc2c660d804aca9b83ab4c')
-        return binary
+        expected = {
+            'flow': 'ebfed5db8a39e4bc8738c39f338f6227dc4aed2f63470ea27ba143799475234c',
+            'python_workflow': '6d5ea15fa705c56bf3bcc052d8c3ca2fda990b533cff09d12e6e46abc8e32d10',
+        }[name]
+        self.assertEqual(receipt['binaries'][name], expected)
+        return historical_executable(root / name, expected)
 
     def test_current_reader_preserves_actual_pre_offset_invocation_budget_intent(self):
         # This control needs a genuine predecessor-compatible genesis, not a
@@ -2711,18 +2715,18 @@ def consume(label):
             self.assertFalse(validator.is_valid(value), value)
 
     def pre_family_driver(self):
-        predecessor = ROOT / 'target/lf-dx009-family-predecessor-v1'
+        predecessor = provisioned_path('RUSTFLOW_DX009_PRE_FAMILY_READER', directory=True)
         receipt = json.loads((predecessor / 'receipt.json').read_text())
-        driver = predecessor / 'python_workflow'
-        self.assertEqual(hashlib.sha256(driver.read_bytes()).hexdigest(), receipt['binaries']['python_workflow'])
-        return driver
+        digest = 'f9ec70c74d2513ce08bb833203857b5ec913fb79bd0f36b776da1d0f3ea1e40d'
+        self.assertEqual(receipt['binaries']['python_workflow'], digest)
+        return historical_executable(predecessor / 'python_workflow', digest)
 
     def pre_recovery_driver(self):
-        predecessor = ROOT / 'target/lf-dx009-recovery-predecessor-v1'
+        predecessor = provisioned_path('RUSTFLOW_DX009_PRE_RECOVERY_READER', directory=True)
         receipt = json.loads((predecessor / 'receipt.json').read_text())
-        driver = predecessor / 'python_workflow'
-        self.assertEqual(hashlib.sha256(driver.read_bytes()).hexdigest(), receipt['binaries']['python_workflow'])
-        return driver
+        digest = '4260ee6e4bfb0ef1c9dd6debae65d3430046b4594f86b7e2a3482582cdf0f8bc'
+        self.assertEqual(receipt['binaries']['python_workflow'], digest)
+        return historical_executable(predecessor / 'python_workflow', digest)
 
     def test_candidate_native_children_commit_real_results_and_passive_inspection(self):
         self.construct_keyed_rows()
@@ -2778,7 +2782,9 @@ def consume(label):
         # own compiler/SDK, then use the current public passive reader.
         predecessor = self.pre_family_driver().with_name('flow')
         receipt = json.loads((predecessor.parent / 'receipt.json').read_text())
-        self.assertEqual(hashlib.sha256(predecessor.read_bytes()).hexdigest(), receipt['binaries']['flow'])
+        digest = '8d852cd6e839686152e095875e15145b35473ab8c33f6e545b390eaa58dc3ac3'
+        self.assertEqual(receipt['binaries']['flow'], digest)
+        historical_executable(predecessor, digest)
         workspace = self.root / 'pre-family-workspace'
         source = self.root / 'pre-family-source.py'
         source.write_text('''from flow_sdk import DAG,task,TaskContext,ManagedInputFile
@@ -2940,10 +2946,11 @@ with DAG('pre_family') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 4)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED'").fetchone()[0], 1)
-        predecessor = ROOT / 'target/lf-dx009-control-join-predecessor-v1'
+        predecessor = provisioned_path('RUSTFLOW_DX009_PRE_CONTROL_JOIN_READER', directory=True)
         binding = json.loads((predecessor / 'receipt.json').read_text())
-        driver = predecessor / 'python_workflow'
-        self.assertEqual(hashlib.sha256(driver.read_bytes()).hexdigest(), binding['binaries']['python_workflow'])
+        digest = '18872c8ee13d9b08ac981b91695d20a9ec55c40a50107df7f522ee17980f6592'
+        self.assertEqual(binding['binaries']['python_workflow'], digest)
+        driver = historical_executable(predecessor / 'python_workflow', digest)
         inspect_input = self.root / 'control-join-inspect.json'
         inspect_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent'}))
         before = {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}

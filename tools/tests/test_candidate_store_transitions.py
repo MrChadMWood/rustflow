@@ -8,6 +8,7 @@ import subprocess
 import unittest
 
 import test_store_cli as stores
+from historical_inputs import provisioned_path
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -66,6 +67,7 @@ class CandidateStoreTransitions(unittest.TestCase):
             self.assertEqual(after.get('metadata.sqlite-wal',b''),b'')
 
     def test_retained_native_readers_create_stores_current_reader_refuses_without_mutation(self):
+        packet_root = provisioned_path('RUSTFLOW_CANDIDATE_TRANSITION_PACKETS', directory=True)
         matrix=json.loads(MATRIX.read_text())
         self.assertEqual(hashlib.sha256((ROOT/'crates/flow-store/src/schema.sql').read_bytes()).hexdigest(),matrix['current_ddl_source_sha256'])
         for candidate in matrix['retained_candidates']:
@@ -76,10 +78,10 @@ class CandidateStoreTransitions(unittest.TestCase):
                     sql=sql.replace('CHECK(length(CAST(output_name AS BLOB)) BETWEEN 1 AND 1024)',"CHECK(output_name='result')")
                 else:self.assertEqual(candidate['sql_reconstruction'],'EXACT')
                 self.assertEqual(hashlib.sha256(sql.encode()).hexdigest(),candidate['schema_sha256'])
-                receipt=json.loads((ROOT/candidate['reader_receipt']).read_text())
+                receipt=json.loads((packet_root/candidate['reader_receipt']).read_text())
                 self.assertTrue(receipt['checks_passed'])
                 artifact=next(item for item in receipt['binaries'] if item['name']=='flow')
-                archived=ROOT/artifact['path']
+                archived=packet_root/artifact['path']
                 # Archives intentionally remain non-executable and immutable;
                 # run a verified private copy in this disposable fixture.
                 reader=Path(self.temp.name)/('reader-'+candidate['name'])

@@ -20,6 +20,7 @@ from flow_sdk import DAG, definition_from_manifest
 from flow_sdk.prepare import prepare, prepare_yaml
 
 import test_blueprints as blueprints
+from historical_inputs import historical_executable, provisioned_path
 from test_identity_cli import reference
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -404,13 +405,13 @@ class FrontendIdentity(unittest.TestCase):
 
     def test_predecessor_records_replay_and_predecessor_reader_refuses_successor(self):
         # Exact delivered pre-repair reader, not a rebuilt imitation of old code.
-        binding_path = Path(os.environ.get('FRONTEND_IDENTITY_PREDECESSOR_BINDING',
-            str(ROOT / 'ownlogs/management-20261111/frontend-identity01/result/binding-after.json')))
-        binding = json.loads(binding_path.read_text())
-        name, digest = next((name, digest) for name, digest in binding['artifacts'].items()
-                            if name.endswith('/debug/flow'))
-        previous = Path(os.environ.get('FRONTEND_IDENTITY_PREDECESSOR_FLOW', name))
-        self.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(), digest)
+        digest = '561ee74bd8eac1dd138a70ace9323cdb3dc6733cd28debb58d987f3fb8a2d814'
+        if 'FRONTEND_IDENTITY_PREDECESSOR_BINDING' in os.environ:
+            binding_path = provisioned_path('FRONTEND_IDENTITY_PREDECESSOR_BINDING')
+            binding = json.loads(binding_path.read_text())
+            self.assertEqual([sha for name, sha in binding['artifacts'].items()
+                              if name.endswith('/debug/flow')], [digest])
+        previous = historical_executable(provisioned_path('FRONTEND_IDENTITY_PREDECESSOR_FLOW'), digest)
         old = self.root / 'prior-flow'
         old.write_bytes(previous.read_bytes())
         old.chmod(0o700)

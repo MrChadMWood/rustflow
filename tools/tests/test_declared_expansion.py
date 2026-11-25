@@ -17,6 +17,7 @@ from current_cli import build_current_example
 from source_journey import PROFILE, source_argv
 import test_asset_authoring as asset_authoring
 import test_source_finalization_repeat as source_recovery
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
 
 
@@ -197,11 +198,11 @@ with DAG('declared') as workflow:
 
     def test_matched_handler_predecessor_refuses_declared_contract_without_mutation(self):
         self.construct_declared()
-        predecessor = files.ROOT / 'target/lf-dx009-declared-predecessor-v1'
+        predecessor = provisioned_path('RUSTFLOW_DX009_PRE_DECLARED_READER', directory=True)
         receipt = json.loads((predecessor / 'receipt.json').read_text())
-        binary = predecessor / 'flow'
         self.assertEqual(receipt['product_sha256'], 'c601bee4de1761ded787416074df3a40ff6a759e81201a966e5cd33ea86fad0a')
-        self.assertEqual(hashlib.sha256(binary.read_bytes()).hexdigest(), receipt['binaries']['flow'])
+        self.assertEqual(receipt['binaries']['flow'], 'ab42d2eb84c5e932e36ad3d781039808886939bf31a0d8d37504988b588d17da')
+        binary = historical_executable(predecessor / 'flow', receipt['binaries']['flow'])
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = list(connection.iterdump())
         argv = source_argv(self, operation='inspect')

@@ -1,7 +1,6 @@
 """Isolated real-worker collection DATA journeys, not full operator qualification."""
 
 import json
-import hashlib
 import os
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ from pathlib import Path
 import unittest
 
 import test_python_file_workflow as files
+from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
 
 
@@ -20,9 +20,7 @@ class CollectionData(files.FileWorkflow):
 
         def preserve_failed():
             if not self.collection_test_passed:
-                destination = (
-                    files.ROOT / "target" / ("collection-data-failed-" + self.root.name)
-                )
+                destination = self.root.parent / ("collection-data-failed-" + self.root.name)
                 shutil.copytree(self.root, destination)
                 print(
                     "collection_data_failed_evidence=" + str(destination),
@@ -39,19 +37,24 @@ class CollectionData(files.FileWorkflow):
             files.FileWorkflow.setUpClass.__func__(cls)
             return
         target = Path(os.environ["COLLECTION_PREPARED_BINARIES"])
+        selected = {
+            "flow": "flow",
+            "driver": "examples/trusted_builder",
+            "gate": "examples/gated_command",
+            "source_inspector": "examples/source_capture",
+            "task_driver": "examples/task_context",
+            "sibling_driver": "examples/sibling_workers",
+            "policy_driver": "examples/execution_policy",
+            "bootstrap_driver": "examples/python_bootstrap",
+            "workflow_driver": "examples/python_workflow",
+        }
+        for name in selected.values():
+            binary = target / name
+            if not binary.is_file() or not os.access(binary, os.X_OK):
+                raise RuntimeError("Missing prepared executable: " + str(binary))
         cls.observations = []
-        cls.flow = target / "flow"
-        for field, name in {
-            "driver": "trusted_builder",
-            "gate": "gated_command",
-            "source_inspector": "source_capture",
-            "task_driver": "task_context",
-            "sibling_driver": "sibling_workers",
-            "policy_driver": "execution_policy",
-            "bootstrap_driver": "python_bootstrap",
-            "workflow_driver": "python_workflow",
-        }.items():
-            setattr(cls, field, target / "examples" / name)
+        for field, name in selected.items():
+            setattr(cls, field, target / name)
 
     def construct_collection(
         self,
@@ -395,16 +398,15 @@ producers:
         self.construct_collection()
         result = self.run_workflow("schedule-sealed-family")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        predecessor = files.ROOT / "target/lf-dx009-collection-predecessor-v1"
+        predecessor = provisioned_path("RUSTFLOW_DX009_PRE_COLLECTION_READER", directory=True)
         receipt = json.loads((predecessor / "receipt.json").read_text())
-        binary = predecessor / "flow"
         self.assertEqual(
             receipt["product_sha256"],
             "0946c4709590b767aca7849586f47d343fa20d71ab9baf90095b528a622592ab",
         )
-        self.assertEqual(
-            hashlib.sha256(binary.read_bytes()).hexdigest(), receipt["binaries"]["flow"]
-        )
+        self.assertEqual(receipt["binaries"]["flow"],
+                         "f9a6e84019f1e5d718dc1fd6ad7f27004c3ebd4dd483fa4e9f3541f6fc3e3f8b")
+        binary = historical_executable(predecessor / "flow", receipt["binaries"]["flow"])
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
         refused = subprocess.run(

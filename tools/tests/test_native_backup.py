@@ -10,6 +10,8 @@ import tempfile
 import time
 import unittest
 
+from historical_inputs import historical_executable, provisioned_path
+
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = Path(os.environ.get("FLOW_BINARY", ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/flow"))
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
@@ -374,8 +376,8 @@ with DAG('running-backup') as workflow:
             self.command("restore", "--input", self.directory / name, "--output", self.directory / (name + "-restored"), *common)
 
     def test_actual_predecessor_reader_refuses_restore_without_mutation(self):
-        old = Path(os.environ.get("FLOW_BACKUP_OLD_FLOW", "/tmp/opencode/capability-integration-20261117/debug/flow"))
-        self.assertEqual(hashlib.sha256(old.read_bytes()).hexdigest(), "bf36f7c4e37658810f45593d4fae7f10a1c213403d6794e0cbd193e59011d76d")
+        old = historical_executable(provisioned_path("FLOW_BACKUP_OLD_FLOW"),
+                                    "bf36f7c4e37658810f45593d4fae7f10a1c213403d6794e0cbd193e59011d76d")
         common = ["--profile", PROFILE, "--candidate-profile"]
         self.command("init", "--workspace", self.directory / "source", *common, "--intent", "command:r128:" + "1" * 32)
         self.command("backup", "--workspace", self.directory / "source", "--output", self.directory / "backup", *common)

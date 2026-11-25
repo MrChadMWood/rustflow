@@ -24,14 +24,7 @@ _spec.loader.exec_module(reference)
 class NativeIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if selected := os.environ.get('FLOW_BINARY'):
-            cls.binary = Path(selected).resolve(strict=True)
-            with cls.binary.open('rb') as stream:
-                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
-            if actual != os.environ.get('FLOW_BINARY_SHA256'):
-                raise AssertionError('Explicit FLOW_BINARY must match FLOW_BINARY_SHA256')
-            return
-        cls.binary = build_current_cli(ROOT)
+        cls.binary = build_current_cli(ROOT, legacy_setting='FLOW_BINARY')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rustflow-identity-')

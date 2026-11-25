@@ -1,13 +1,13 @@
 """Explicit V2 controls; V1/default tests remain in test_frontend_identity."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 import unittest
 
 import test_frontend_identity as frontend
 from flow_sdk.prepare import prepare
+from historical_inputs import historical_executable, provisioned_path
 
 
 class CallableLayout(frontend.FrontendIdentity):
@@ -152,11 +152,9 @@ class CallableLayout(frontend.FrontendIdentity):
                                '--intent', 'command:r128:' + 'c' * 32, '--trust-project',
                                '--interpreter', sys.executable, *common])
         self.assertEqual(json.loads(refused.stdout)['error']['code'], 'INACTIVE_WORKSPACE')
-        binding = json.loads((frontend.ROOT / 'ownlogs/management-20261111/semantic-identity-integration01/result/binding-after.json').read_text())
-        name, expected = next((name, digest) for name, digest in binding['artifacts'].items()
-                              if name.endswith('/debug/flow'))
-        predecessor = Path(os.environ.get('FRONTEND_LAYOUT_V1_READER', name))
-        self.assertEqual(hashlib.sha256(predecessor.read_bytes()).hexdigest(), expected)
+        # Pin taken from the reviewed semantic-identity integration binding.
+        predecessor = historical_executable(provisioned_path('FRONTEND_LAYOUT_V1_READER'),
+                                            '9b80f98209f418d591ca5dbb26ab6b967843ffabc21539ded285dd0db7f33b1b')
         def image():
             return {str(path.relative_to(workspace)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in workspace.rglob('*') if path.is_file()}
