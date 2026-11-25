@@ -79,10 +79,11 @@ Use an isolated `CARGO_TARGET_DIR` for parallel builds. Both ordinary and
 opt-in libtest cases are run by exact name. A filtered-out or ignored result
 is not a pass; each selector must execute and pass exactly once.
 
-Independent native2 and independent launch admission controls are opt-in:
-the ordinary workspace suite does not provision their historical inputs.
-Run them through `test-native` with the required exact fixtures. An ignored
-entry in the workspace suite does not satisfy either compatibility check.
+Independent native2, independent launch admission, and archive running-cut
+controls are opt-in: the ordinary workspace suite does not provision their
+historical inputs or the running-cut CLI and Python. Run them through
+`test-native` with the inputs below. An ignored entry in the workspace suite
+does not satisfy any of these checks.
 
 | Cases | Supply |
 | --- | --- |

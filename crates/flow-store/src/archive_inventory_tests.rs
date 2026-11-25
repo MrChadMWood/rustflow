@@ -76,12 +76,14 @@ impl Drop for Running {
 }
 
 #[test]
+#[ignore = "requires a selected current-source CLI and Python; use tools/project.py test-native"]
 fn running_cut_ignores_later_terminal_and_refuses_corrupt_old_reference() {
     running_cut(false, "builder-linux.json");
     running_cut(true, "builder-linux.json");
 }
 
 #[test]
+#[ignore = "requires a selected current-source CLI and Python; use tools/project.py test-native"]
 fn existing_200k_profile_preserves_running_cut_and_guard_lifetime() {
     // Separate matched-profile observation; the original 100k obligation above
     // remains unchanged and must not be relabeled by this positive.
