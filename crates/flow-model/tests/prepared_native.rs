@@ -22,6 +22,69 @@ fn source(manifest: &Value) -> String {
 }
 
 #[test]
+fn archive_and_resource_hex_preserve_identity_across_hash_chunks() {
+    // Empty, just below, exactly on, and just above the 4 KiB scratch boundary,
+    // then multiple full chunks plus a tail. Vary bytes on both sides of it.
+    for len in [0, 4095, 4096, 4097, 8193] {
+        let archive: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let resource: Vec<u8> = archive.iter().map(|byte| !byte).collect();
+        let mut manifest = fixture();
+        manifest["archive_hex"] = identity::hex(&archive).into();
+        manifest["archive_digest"] = identity::blob_digest(&archive).into();
+        manifest["resources"][0]["hex"] = identity::hex(&resource).into();
+        manifest["resources"][0]["digest"] = identity::blob_digest(&resource).into();
+        manifest["extensions"][0]["digest"] = manifest["resources"][0]["digest"].clone();
+
+        let parsed = prepared_project::parse(&source(&manifest), limits())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed, manifest, "length {len}");
+        assert_eq!(prepared_project::archive_bytes(&parsed).unwrap(), archive);
+    }
+}
+
+#[test]
+fn archive_and_resource_hex_keep_lexical_and_digest_failure_order() {
+    let mut manifest = fixture();
+    // Leave the original digests in place: even the valid prefix hashes to
+    // something different. A late invalid digit must still beat a mismatch.
+    let prefix = "ab".repeat(4096);
+    for suffix in ["0F", "g0", "a"] {
+        let malformed = format!("{prefix}{suffix}");
+        manifest["archive_hex"] = malformed.clone().into();
+        assert_eq!(
+            prepared_project::parse(&source(&manifest), limits()),
+            Err(Error("INVALID_PREPARED_PROJECT"))
+        );
+        assert_eq!(
+            prepared_project::archive_bytes(&manifest),
+            Err(Error("INVALID_PREPARED_PROJECT"))
+        );
+
+        manifest["archive_hex"] = "61726368697665".into();
+        manifest["resources"][0]["hex"] = malformed.into();
+        assert_eq!(
+            prepared_project::parse(&source(&manifest), limits()),
+            Err(Error("INVALID_PREPARED_PROJECT"))
+        );
+
+        manifest["archive_hex"] = prefix.clone().into();
+        assert_eq!(
+            prepared_project::parse(&source(&manifest), limits()),
+            Err(Error("PREPARED_ARCHIVE_MISMATCH"))
+        );
+    }
+
+    manifest["archive_hex"] = "61726368697665".into();
+    manifest["resources"][0]["hex"] = prefix.into();
+    manifest["modules"] = Value::Null;
+    assert_eq!(
+        prepared_project::parse(&source(&manifest), limits()),
+        Err(Error("PREPARED_RESOURCE_MISMATCH"))
+    );
+}
+
+#[test]
 fn native_manifest_binds_explicit_members_and_dependency_identity_not_elf_execution() {
     // This native model boundary admits structure/digests, not ELF loading.
     // Actual ELF and archive membership admission is separately reached by Python.
