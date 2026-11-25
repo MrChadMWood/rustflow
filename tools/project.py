@@ -342,21 +342,53 @@ def run_baseline_validator(root: Path, script: str) -> dict:
     return report
 
 
-def run_tests(directory: Path) -> int:
-    """Do not let unittest's otherwise-successful skipped suite masquerade as complete."""
-    suite = unittest.defaultTestLoader.discover(str(directory), pattern='test_*.py')
+def run_suite(suite: unittest.TestSuite, scope: str) -> int:
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
                 not result.expectedFailures and not result.unexpectedSuccesses)
     print(json.dumps({
-        'scope': ('DEVELOPER_AND_NATIVE_BOUNDARY_TESTS' if directory.name == 'tests' and directory.parent.name == 'tools'
-                  else 'DEVELOPER_DOCUMENT_REFERENCE_TESTS_ONLY'),
+        'scope': scope,
         'status': 'PASS' if complete else 'INCOMPLETE_OR_FAILED',
         'tests_run': result.testsRun, 'failures': len(result.failures),
         'errors': len(result.errors), 'skips': len(result.skipped),
         'product_qualification': 'NOT_RUN',
     }, indent=2))
     return 0 if complete else 2
+
+
+def run_tests(directory: Path) -> int:
+    """Do not let unittest's otherwise-successful skipped suite masquerade as complete."""
+    suite = unittest.TestLoader().discover(str(directory), pattern='test_*.py')
+    scope = ('DEVELOPER_AND_NATIVE_BOUNDARY_TESTS' if directory.name == 'tests' and directory.parent.name == 'tools'
+             else 'DEVELOPER_DOCUMENT_REFERENCE_TESTS_ONLY')
+    return run_suite(suite, scope)
+
+
+def run_selected_tools(root: Path, names: list[str] | None, compatibility: bool, list_only: bool) -> int:
+    """Accept exact method names; never expand into implicit historical or duplicate cases."""
+    manifest = root / 'tests/fixtures/compatibility/cases.txt'
+    compatibility_names = manifest.read_text(encoding='utf-8').splitlines()
+    names = compatibility_names if compatibility else (names or [])
+    if (not names or len(names) != len(set(names)) or
+            any(not re.fullmatch(r'test_\w+\.\w+\.test_\w+', name) for name in names)):
+        raise ValueError('Select exact unique tests as module.Class.test_method')
+    if not compatibility and set(names).intersection(compatibility_names):
+        raise ValueError('Historical reader cases require --compatibility')
+    scope = 'EXPLICIT_COMPATIBILITY_CASES' if compatibility else 'EXPLICIT_CURRENT_CASES'
+    if list_only:
+        print(json.dumps({'scope': scope, 'cases': names, 'product_qualification': 'NOT_RUN'}, indent=2))
+        return 0
+    paths = sys.path.copy()
+    sys.path.insert(0, str(root / 'tools/tests'))
+    try:
+        loader = unittest.TestLoader()
+        selected = [loader.loadTestsFromName(name) for name in names]
+        if loader.errors or any(s.countTestCases() != 1 for s in selected):
+            raise ValueError('Selected test lookup failed: ' + '\n'.join(loader.errors))
+        print(json.dumps({'scope': scope, 'cases': names}, indent=2), flush=True)
+        return run_suite(unittest.TestSuite(selected), scope)
+    finally:
+        sys.path[:] = paths
 
 
 WORK_ITEMS = 'contracts/work-items.json'
@@ -477,7 +509,11 @@ def main(argv: list[str] | None = None) -> int:
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
     commands.add_parser('test-baseline', help='run all inherited reference tests; skips exit nonzero')
-    commands.add_parser('test-tools', help='run the developer helper tests; skips exit nonzero')
+    tools = commands.add_parser('test-tools', help='run developer tests; skips exit nonzero')
+    selection = tools.add_mutually_exclusive_group()
+    selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
+    selection.add_argument('--compatibility', action='store_true', help='select the separate compatibility manifest')
+    tools.add_argument('--list', action='store_true', help='list the explicit selection without importing tests')
     commands.add_parser('doctor', help='report local paths and tool availability; no installs or qualification claims')
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -492,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
             }, indent=2))
             return 0
         if args.command == 'test-tools':
+            if args.case or args.compatibility or args.list:
+                return run_selected_tools(root, args.case, args.compatibility, args.list)
             return run_tests(root / 'tools/tests')
         if args.command == 'test-baseline':
             errors = baseline_errors(root)

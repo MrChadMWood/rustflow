@@ -58,14 +58,17 @@ record; an implementing agent cannot synthesize it from a passing fixture suite.
 ## Native commands and finite inputs
 
 ```sh
-CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p xtask
-target/debug/xtask performance check --decision docs/decisions/B01.json --evidence-root . --draft
+cargo build --locked --offline -p xtask
+target/debug/xtask performance check --decision benchmarks/protocols/performance-v22.draft-decision.json --evidence-root . --draft
 ```
 
-Draft mode returns DRAFT_STRUCTURE_ONLY and unresolved bindings. Without --draft,
-the actual registration returns exit 4, PROTOCOL_APPROVAL_REQUIRED. No benchmark
-or approval is executed. The prospective join additionally needs --campaign PATH
-and --expectation PATH; synthetic E0 inputs require --document-fixture.
+First create the draft decision with the preparer above. Draft mode checks its
+structure and reports unresolved bindings; it does not execute a benchmark or
+record approval. The old pointer in `docs/decisions/B01.json` still selects
+immutable v21, whose analysis manifest is stale for the current binary. Do not
+use that pointer as a current draft or silently update it. The prospective join
+also needs `--campaign PATH` and `--expectation PATH`; synthetic E0 inputs require
+`--document-fixture`.
 
 The independently selected expectation pins protocol/approval/direction digests,
 campaign/build/source, machine, target, engine and features. Do not derive it
@@ -93,14 +96,14 @@ b02_closed and approval_authenticity_proven. Exit zero is necessary structure/
 prospective joins, not statistical sufficiency or authentic approval. Genuine
 confirmation still needs reviewed method/targets, real measurements and independent
 critical review. Forty-six native governance controls exercise the intended predicates;
-their E0 data never qualify performance. `tools/record_performance_progress.py`
-retains actual draft/blocked results, test observations and four shared manifests.
+their E0 data never qualify performance. The historical progress recorder assumes
+the old pointer is checkable; it is not a current registration route.
 
 ## Pinned exact analysis artifact
 
-`analysis-v8.json` pins the actual compiled math, probability helper, governing
-budget/reader and [method specification](analysis-v1.md). The current draft V10
-references it. The checker compares its full contents with the compiled source
+`analysis-v9.json` pins the current compiled math, probability helper, governing
+budget/reader and [method specification](analysis-v1.md). Older drafts keep their
+original manifest references. The checker compares the contents with the compiled source
 identity and verifies each referenced file; changed or rehashed weaker methods
 reject as STALE_ANALYSIS_ARTIFACT. A source change requires a new immutable
 manifest/protocol revision, never automatic resealing of an approved artifact.
