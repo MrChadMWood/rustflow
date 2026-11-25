@@ -310,6 +310,7 @@ impl ValidatedHistory {
         read_operation::step(c, std::mem::size_of::<read_operation::ReadValue>())?;
         receipt.map(|data| data.shared_read_value(c)).transpose()
     }
+    #[cfg(test)]
     pub(in crate::workspace) fn completion_ref(
         &self,
         c: &Connection,

@@ -370,6 +370,7 @@ pub(super) fn read(
 /// native INTENDED checks and the original post-load operation check complete
 /// before its header/state refusal. Other pending consumers retain the ordinary
 /// owned read, and COMMITTED results still require full graph/native validation.
+#[cfg(test)]
 pub(super) fn read_for_workflow_initial(
     connection: &Connection,
     profile: &OperationalProfile,

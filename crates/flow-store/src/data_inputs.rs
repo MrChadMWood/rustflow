@@ -204,6 +204,7 @@ pub(super) struct VerifiedInputs {
 
 // Mirrors materialize's resolution scope plus the borrowed comparison target.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn verify_materialized(
     connection: &Connection,
     profile: &OperationalProfile,

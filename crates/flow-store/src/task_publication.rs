@@ -223,6 +223,7 @@ impl Authority {
         Ok(authority)
     }
 
+    #[cfg(test)]
     pub(super) fn for_completion(
         c: &Connection,
         p: &OperationalProfile,

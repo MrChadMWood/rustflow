@@ -1567,6 +1567,7 @@ pub(super) fn require_allocated_before_task_command(
 
 /// Verify the reader's reference by borrowing the current native proof. An
 /// encoding snapshot never substitutes for loading that proof in this operation.
+#[cfg(test)]
 pub(super) fn verify_allocation_reference(
     c: &Connection,
     p: &OperationalProfile,

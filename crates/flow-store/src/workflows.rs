@@ -618,6 +618,7 @@ pub(super) fn check_task_namespace(
     }
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn verify_initial_construction_header(
     construction: json::FieldRead<'_>,
     initial: &Value,

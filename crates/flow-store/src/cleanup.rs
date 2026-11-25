@@ -301,6 +301,7 @@ pub(super) fn review_task(
 
 /// A later declaration does not rewrite the authority of an earlier completed
 /// attempt. Fresh review/permission still applies the current reservation.
+#[cfg(test)]
 pub(super) fn verify_historical_admission(
     c: &Connection,
     p: &OperationalProfile,

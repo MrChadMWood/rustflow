@@ -778,6 +778,7 @@ pub(super) fn context(
 
 // Same native context scope as construction, with a borrowed comparison target.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn verify_context(
     c: &Connection,
     p: &OperationalProfile,
