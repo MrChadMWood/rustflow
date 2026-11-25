@@ -724,6 +724,7 @@ impl BuilderSession {
                 .as_ref()
                 .ok_or(Error("INVALID_CANDIDATE_SLOT"))?
                 .read(&proposal["payload"], || self.tick())?;
+            drop(candidate_slot);
             let object = proposal
                 .as_object_mut()
                 .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?;
@@ -806,7 +807,7 @@ impl BuilderSession {
             return Err(Error("BUILDER_BINDING_MISMATCH"));
         }
         let mut candidate = flow_core::blueprint::bind(
-            proposal["definition"].clone(),
+            proposal["definition"].take(),
             source,
             capture.record()["record_id"]
                 .as_str()
@@ -880,7 +881,8 @@ impl BuilderSession {
             &resources,
             profile,
         );
-        let mapping = object!({"schema_version":1,"record_type":"source_map","record_id":identity::content_id("source_map",&proposal["source_map"],profile.limits)?,"payload":proposal["source_map"]});
+        let mut mapping = object!({"schema_version":1,"record_type":"source_map","record_id":identity::content_id("source_map",&proposal["source_map"],profile.limits)?});
+        mapping["payload"] = proposal["source_map"].take();
         let payload = match normalization {
             Ok(payload) => payload,
             Err((rejection, candidate)) => {
