@@ -110,7 +110,7 @@ fn receipt(
         .as_str()
         .ok_or(Error("CORRUPT_STORE"))?
         .to_owned();
-    if body["committed_sequence"] != sequence.to_string()
+    if !exact_sequence(body.get("committed_sequence"), sequence)
         || lookup_registration_receipt(c, id, Ok(digest), operation, sequence, p)? != body
     {
         return Err(Error("CORRUPT_STORE"));

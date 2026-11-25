@@ -524,7 +524,9 @@ fn read_uncached(
             "lookup_keys",
         ],
     )?;
-    if receipt["intent_id"] != intent || receipt["committed_sequence"] != sequence.to_string() {
+    if receipt["intent_id"] != intent
+        || !exact_sequence(receipt.get("committed_sequence"), sequence)
+    {
         return Err(Error("CORRUPT_STORE"));
     }
     let request = context_request_digest(OP, id, p)?;
@@ -2085,7 +2087,7 @@ impl Snapshot<'_> {
                 b.structured(cursor.len())?;
                 let v = json::parse(cursor.as_bytes(), self.profile.limits)?;
                 model::fields(&v, &["incarnation", "cut", "after"])?;
-                if v["incarnation"] != incarnation || v["cut"] != cut.to_string() {
+                if v["incarnation"] != incarnation || !exact_sequence(v.get("cut"), cut) {
                     return Err(Error("INVALID_OBSERVATION_CURSOR"));
                 }
                 let after = i64::try_from(model::count(&v["after"])?)

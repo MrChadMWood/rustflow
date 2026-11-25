@@ -863,7 +863,7 @@ impl Store<'_> {
                 return Err(Error("ADMISSION_BINDING_MISMATCH"));
             }
             let approval = &view["approval"];
-            if approval["owner_generation"] != self.stamp.generation.to_string()
+            if !exact_sequence(approval.get("owner_generation"), self.stamp.generation)
                 || approval["incarnation"] != self.stamp.incarnation
                 || approval["subject"] != subject(&admission["context"], self.profile)?
                 || approval["command_digest"]
