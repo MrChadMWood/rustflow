@@ -59,9 +59,6 @@ impl Budget {
 fn field<'a>(value: FieldRead<'a>, name: &str, error: Error) -> Result<FieldRead<'a>, Error> {
     value.member(name)?.ok_or(error)
 }
-fn text<'a>(value: FieldRead<'a>, name: &str, error: Error) -> Result<Cow<'a, str>, Error> {
-    field(value, name, error)?.text(error)
-}
 fn matches(value: FieldRead<'_>, name: &str, expected: &Value) -> Result<bool, Error> {
     flow_model::json::indexed_matches(value.member(name)?, expected)
 }
