@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
-AUTHORITY=ROOT/'docs/baseline/authority/trs/validation'
+REQUIREMENTS=ROOT/'contracts/qualification-requirements-v1.json'
+EVIDENCE_SCHEMA=ROOT/'schemas/qualification-record.schema.json'
 
 
 def sha(raw): return hashlib.sha256(raw).hexdigest()
@@ -18,12 +19,15 @@ class EvidenceChecker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
+        environment = dict(os.environ)
+        if (ROOT/'.cargo-home').is_dir():
+            environment.setdefault('CARGO_HOME', str(ROOT/'.cargo-home'))
         build=subprocess.run(['cargo','build','--locked','--offline','-p','xtask'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=environment,capture_output=True,text=True)
         if build.returncode: raise AssertionError(build.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/xtask'
-        cls.schema_sha=sha((AUTHORITY/'qualification-record_FINAL.schema.json').read_bytes())
-        cls.requirement=next(row for row in json.loads((AUTHORITY/'requirements_FINAL.json').read_text()) if row['requirement_id']=='LF-VER-011')
+        cls.schema_sha=sha(EVIDENCE_SCHEMA.read_bytes())
+        cls.requirement=next(row for row in json.loads(REQUIREMENTS.read_text()) if row['requirement_id']=='LF-VER-011')
 
     @classmethod
     def tearDownClass(cls):
@@ -34,7 +38,7 @@ class EvidenceChecker(unittest.TestCase):
                 json.dump({'scope':'REAL_NATIVE_CHECKER_SYNTHETIC_INPUT_CONTROLS','commands':cls.observations},stream,indent=2); stream.write('\n')
 
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix='evidence-native-',dir=ROOT/'target'); self.addCleanup(self.temp.cleanup)
+        self.temp=tempfile.TemporaryDirectory(prefix='evidence-native-'); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name); self.record_path=self.root/'receipt.json'; self.context_path=self.root/'context.json'
         r=self.requirement
         self.context={'schema_version':2,'requirement_id':r['requirement_id'],'verification_case':r['verification_case'],
@@ -104,7 +108,7 @@ class EvidenceChecker(unittest.TestCase):
         result=self.coverage([])
         self.assertEqual(result.returncode,1,result.stdout+result.stderr)
         report=json.loads(result.stdout)
-        rows=json.loads((AUTHORITY/'requirements_FINAL.json').read_text())
+        rows=json.loads(REQUIREMENTS.read_text())
         required={row['requirement_id'] for row in rows if row['priority']=='MANDATORY'}
         self.assertEqual({item['requirement_id'] for item in report['missing']},required)
         self.assertEqual(report['required_count'],228)
@@ -239,7 +243,7 @@ class EvidenceChecker(unittest.TestCase):
         selection={key:self.context[key] for key in ('build_identity','source_sha256','profile',
             'selected_store','target','features','tool_identity','evidence_schema_sha256')}
         declaration={'schema_version':1,'declaration_kind':'CANDIDATE_SELECTION_ONLY',
-            'registry_sha256':sha((AUTHORITY/'requirements_FINAL.json').read_bytes()),
+            'registry_sha256':sha(REQUIREMENTS.read_bytes()),
             'selection':selection,'declared_by':'synthetic selection author; not an approver',
             'declared_at':'2026-10-17T10:00:00Z','shipped_extensions':{
                 name:name in selection['features'] for name in ('reusable_workers','legacy_blueprint_importer')}}
@@ -259,7 +263,7 @@ class EvidenceChecker(unittest.TestCase):
         self.assertEqual(report['applicability_provenance']['sha256'],self.applicability()['applicability']['sha256'])
 
     def test_applicability_matrix_never_excludes_unconditional_requirements(self):
-        r1={row['requirement_id'] for row in json.loads((AUTHORITY/'requirements_FINAL.json').read_text())
+        r1={row['requirement_id'] for row in json.loads(REQUIREMENTS.read_text())
             if row['priority']=='MANDATORY' and row['scope']=='R1'}
         self.assertEqual(len(r1),225)
         for store in ('SQLITE_WAL','SQLITE_ROLLBACK','REDB_SNAPSHOT'):
@@ -319,7 +323,7 @@ class EvidenceChecker(unittest.TestCase):
 
     def full_fixture_coverage(self):
         entries=[]
-        for row in json.loads((AUTHORITY/'requirements_FINAL.json').read_text()):
+        for row in json.loads(REQUIREMENTS.read_text()):
             if row['priority']!='MANDATORY':continue
             for key in ('requirement_id','verification_case'):
                 self.receipt[key]=row[key]; self.context[key]=row[key]; self.manifests['observations'][key]=row[key]
@@ -561,7 +565,7 @@ class EvidenceChecker(unittest.TestCase):
 
     def test_supplied_reference_checker_accepts_same_explicit_e0_fixture(self):
         import importlib.util
-        spec=importlib.util.spec_from_file_location('frozen_evidence_reference',AUTHORITY/'validate_evidence.py')
+        spec=importlib.util.spec_from_file_location('frozen_evidence_reference',Path(__file__).with_name('evidence_reference.py'))
         reference=importlib.util.module_from_spec(spec); spec.loader.exec_module(reference)
         self.write()
         errors=reference.validate_record(self.receipt,[self.requirement],self.root,qualification=False)
@@ -570,7 +574,7 @@ class EvidenceChecker(unittest.TestCase):
 
     def test_native_schema_matches_reference_on_canonical_json_boundary_corpus(self):
         import importlib.util
-        spec=importlib.util.spec_from_file_location('frozen_schema_oracle',AUTHORITY/'validate_evidence.py')
+        spec=importlib.util.spec_from_file_location('frozen_schema_oracle',Path(__file__).with_name('evidence_reference.py'))
         reference=importlib.util.module_from_spec(spec); spec.loader.exec_module(reference)
         self.write(); original=json.loads(json.dumps(self.receipt)); corpus=[('valid',original)]
         for key in reference.SCHEMA['required']:

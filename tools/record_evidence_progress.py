@@ -22,7 +22,8 @@ from record_gate_progress import snapshot, git
 from record_slice import archive_binary
 
 ROOT=Path(__file__).resolve().parents[1]
-AUTHORITY=ROOT/'docs/baseline/authority/trs/validation'
+REQUIREMENTS=ROOT/'contracts/qualification-requirements-v1.json'
+EVIDENCE_SCHEMA=ROOT/'schemas/qualification-record.schema.json'
 
 
 def main():
@@ -89,14 +90,14 @@ def main():
         build_identity='xtask:sha256:'+artifact['sha256'] if artifact else None
         fixture_identity='tests:sha256:'+sha(ROOT/'tools/tests/test_evidence_cli.py')
         timestamp=datetime.now(timezone.utc).isoformat()
-        requirement=next(row for row in json.loads((AUTHORITY/'requirements_FINAL.json').read_text()) if row['requirement_id']=='LF-VER-011')
+        requirement=next(row for row in json.loads(REQUIREMENTS.read_text()) if row['requirement_id']=='LF-VER-011')
         reviewer='OpenCode implementation agent; self-review only'
         case_command=shlex.join(commands[4])
         context={'schema_version':2,'requirement_id':'LF-VER-011','verification_case':requirement['verification_case'],
             'build_identity':build_identity,'source_sha256':source_digest,'fixture_identity':fixture_identity,
             'profile':'NATIVE_EVIDENCE_CHECKER_LOCAL_SNAPSHOT','selected_store':'SQLITE_WAL','target':platform.platform(),
             'features':['native_receipt_check','content_addressed_evidence_writer','native_requirement_coverage','candidate_applicability_joins','native_public_claim_joins'],'tool_identity':rustc,
-            'observation_kind':'REAL_NATIVE_TEST','evidence_schema_sha256':sha(AUTHORITY/'qualification-record_FINAL.schema.json'),
+            'observation_kind':'REAL_NATIVE_TEST','evidence_schema_sha256':shaEVIDENCE_SCHEMA,
             'command':case_command,'executed_at':timestamp,'reviewer':reviewer}
         selected={key:context[key] for key in ('build_identity','source_sha256','profile','selected_store',
             'target','features','tool_identity','evidence_schema_sha256')}
@@ -142,7 +143,7 @@ def main():
                 dirty_tree=dirty,clean_build_directory=True,binary_artifact=artifact,cargo_lock_sha256=sha(ROOT/'Cargo.lock')),
             'fixture_manifest':dict(fixture_identity=fixture_identity,observation_kind='REAL_NATIVE_TEST',synthetic=False,
                 fixture_source='tools/tests/test_evidence_cli.py',inputs='SYNTHETIC_E0_AND_FORGED_RECEIPT_CONTROLS',
-                schema_source='docs/baseline/authority/trs/validation/qualification-record_FINAL.schema.json'),
+                schema_source='schemas/qualification-record.schema.json'),
             'profile_manifest':dict(profile=context['profile'],selected_store=context['selected_store'],target=context['target'],features=context['features'],
                 synthetic=False,scope='BOUNDED_DEVELOPMENT_CHECKER_ONLY',checker_limits={'json_bytes':1048576,'raw_file_bytes':8388608,'aggregate_raw_bytes':33554432})}
         for role,body in manifests.items():
