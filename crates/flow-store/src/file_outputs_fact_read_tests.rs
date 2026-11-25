@@ -1,5 +1,6 @@
 //! Admission equivalence only: self-consistent fact DATA is not native authority.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{cell::Cell, time::Instant};
 
 // Retained original semantic kernel, deliberately independent of the new shared
@@ -48,11 +49,8 @@ fn fixture(test: impl FnOnce(&Connection, &OperationalProfile, i64, &str, &str, 
         true,
     )
     .unwrap();
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("fact-read-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("fact-read");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
     let mut store = Store::open(&root, &p).unwrap();
     let record = flow_model::asset::AssetPayload::parse(

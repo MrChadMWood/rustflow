@@ -1,10 +1,12 @@
 //! Genuine native root/cut and complete inherited-operation predecessor controls.
 use super::*;
+use crate::test_scratch::Scratch;
 use flow_core::partition::predecessor::PredecessorRange;
 use flow_model::partition::window::LocalGrain;
 use std::time::Instant;
 
 pub(super) struct Fixture {
+    _scratch: Scratch,
     pub(super) path: std::path::PathBuf,
     pub(super) owner: OwnerStamp,
     pub(super) binding: String,
@@ -31,14 +33,8 @@ pub(super) fn fixture_with_tzif(
     start: i64,
     end: i64,
 ) -> Fixture {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "predecessor-native-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("predecessor-native");
+    let path = scratch.path().join("workspace");
     let event = |n| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), p).unwrap();
     let mut store = Store::open(&path, p).unwrap();
@@ -74,6 +70,7 @@ pub(super) fn fixture_with_tzif(
         .register_asset_record(&owner, &event(3), &binding)
         .unwrap();
     Fixture {
+        _scratch: scratch,
         path,
         owner,
         binding: binding["record_id"].as_str().unwrap().into(),

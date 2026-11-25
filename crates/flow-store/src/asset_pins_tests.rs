@@ -1,8 +1,9 @@
 //! Exact registry proof, historical cutoff and direct commit-bypass controls.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn fixture() -> (PathBuf, OperationalProfile, Value) {
+fn fixture() -> (Scratch, PathBuf, OperationalProfile, Value) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
         true,
@@ -14,11 +15,8 @@ fn fixture() -> (PathBuf, OperationalProfile, Value) {
         .unwrap();
     let manifest: Value =
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("pin-proof-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("pin-proof");
+    let root = scratch.path().join("workspace");
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, entry) in manifest["files"].as_object().unwrap() {
@@ -31,12 +29,12 @@ fn fixture() -> (PathBuf, OperationalProfile, Value) {
         fs::write(root.join(name), bytes).unwrap();
         fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (root, p, manifest)
+    (scratch, root, p, manifest)
 }
 
 #[test]
 fn cached_pins_never_admit_future_birth_and_public_validation_inherits_work() {
-    let (root, p, manifest) = fixture();
+    let (_scratch, root, p, manifest) = fixture();
     {
         let store = Store::open(&root, &p).unwrap();
         let targets = &manifest["targets"];
@@ -93,7 +91,7 @@ fn cached_pins_never_admit_future_birth_and_public_validation_inherits_work() {
 
 #[test]
 fn shared_reference_constraints_do_not_mask_new_context_producer_provenance() {
-    let (root, p, manifest) = fixture();
+    let (_scratch, root, p, manifest) = fixture();
     {
         let store = Store::open(&root, &p).unwrap();
         let owner = store.stamp();
@@ -173,7 +171,7 @@ fn shared_reference_constraints_do_not_mask_new_context_producer_provenance() {
 
 #[test]
 fn direct_native_construction_commit_cannot_bypass_pin_validation() {
-    let (root, p, manifest) = fixture();
+    let (_scratch, root, p, manifest) = fixture();
     let mut limited = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
         true,

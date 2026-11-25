@@ -1,8 +1,9 @@
 //! AUTHOR-owned negative authority controls on real V1 history. New-kind rows
 //! below are deliberate corruptions, never a valid native2 recovery fixture.
 use super::*;
+use crate::test_scratch::Scratch;
 
-fn fixture() -> (OperationalProfile, std::path::PathBuf) {
+fn fixture() -> (Scratch, OperationalProfile, std::path::PathBuf) {
     use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
@@ -13,12 +14,9 @@ fn fixture() -> (OperationalProfile, std::path::PathBuf) {
         .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
     let manifest: Value =
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
-    let fixtures =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/authority-lane-fixtures");
-    fs::create_dir_all(&fixtures).unwrap();
+    let scratch = Scratch::new("authority-lane-fixtures");
+    let fixtures = scratch.path();
     let path = fixtures
-        .canonicalize()
-        .unwrap()
         .join(event_id("command").unwrap());
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -33,12 +31,12 @@ fn fixture() -> (OperationalProfile, std::path::PathBuf) {
         fs::write(path.join(name), bytes).unwrap();
         fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (p, path)
+    (scratch, p, path)
 }
 
 #[test]
 fn author_new_lane_is_not_absence_or_a_warm_ordinary_terminal_fallback() {
-    let (p, path) = fixture();
+    let (_scratch, p, path) = fixture();
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id: String = c
@@ -86,7 +84,7 @@ fn author_new_lane_is_not_absence_or_a_warm_ordinary_terminal_fallback() {
 
 #[test]
 fn author_authority_without_any_workflow_intention_is_not_unknown_absence() {
-    let (p, path) = fixture();
+    let (_scratch, p, path) = fixture();
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id = event_id("command").unwrap();

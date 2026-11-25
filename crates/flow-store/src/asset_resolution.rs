@@ -122,6 +122,7 @@ impl Snapshot<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_scratch::Scratch;
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -187,14 +188,8 @@ mod tests {
     #[test]
     fn virtual_resolution_retains_cut_deadline_work_rows_reply_and_fresh_retry() {
         let p = profile();
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "virtual-resolution-{}",
-                event_id("command").unwrap()
-            ));
+        let scratch = Scratch::new("virtual-resolution");
+        let path = scratch.path().join("workspace");
         initialize(&path, "command:r128:00000000000000000000000000000001", &p).unwrap();
         {
             let mut store = Store::open(&path, &p).unwrap();

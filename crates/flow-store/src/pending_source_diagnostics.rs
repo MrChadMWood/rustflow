@@ -1,5 +1,6 @@
 //! Passive reconstruction only: no stale-owner recovery or durable completion.
 use super::*;
+use crate::test_scratch::Scratch;
 
 #[test]
 #[ignore = "passive pending SOURCE preparation through append preflight, not finalization/recovery/qualification"]
@@ -45,14 +46,7 @@ fn diagnose_pending_predecessor_source_without_owner_resume() {
         .checked_add(1)
         .unwrap();
     let before = image(c);
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "pending-predecessor-source-{}",
-            event_id("command").unwrap()
-        ));
+    let out = Scratch::new("pending-predecessor-source").retain().join("output");
     fs::create_dir(&out).unwrap();
     fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
     eprintln!("pending_predecessor_source_directory={}", out.display());

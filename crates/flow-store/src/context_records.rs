@@ -639,6 +639,7 @@ mod birth_fact_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::test_scratch::Scratch;
     use super::*;
     use std::time::Instant;
 
@@ -773,14 +774,8 @@ mod tests {
             true,
         )
         .unwrap();
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "context-receipt-bound-{}",
-                event_id("command").unwrap()
-            ));
+        let scratch = Scratch::new("context-receipt-bound");
+        let root = scratch.path().join("workspace");
         initialize(&root, &event_id("command").unwrap(), &p).unwrap();
         let mut store = Store::open(&root, &p).unwrap();
         let record = flow_model::asset::AssetPayload::parse(
@@ -862,11 +857,8 @@ mod tests {
                     "launch-collision",
                     "capture-orphan",
                 ] {
-                    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../target")
-                        .canonicalize()
-                        .unwrap()
-                        .join(format!("context-content-{}", event_id("command").unwrap()));
+                    let scratch = Scratch::new("context-content");
+                    let path = scratch.path().join("workspace");
                     let event = |n| format!("command:r128:{n:032x}");
                     initialize(&path, &event(1), &p).unwrap();
                     {

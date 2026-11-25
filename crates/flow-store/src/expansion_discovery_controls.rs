@@ -1396,8 +1396,7 @@ fn seal_controls(store: &mut Store<'_>, workflow: &str, discovery: &str) {
     assert_eq!(reader.summary().unwrap(), earlier);
     if let Ok(destination) = std::env::var("RUSTFLOW_SEAL_RECORD") {
         let destination = std::path::PathBuf::from(destination);
-        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
+        let scratch = std::env::temp_dir()
             .canonicalize()
             .unwrap();
         assert!(
@@ -1406,7 +1405,8 @@ fn seal_controls(store: &mut Store<'_>, workflow: &str, discovery: &str) {
                 .unwrap()
                 .canonicalize()
                 .unwrap()
-                .starts_with(target)
+                .starts_with(scratch),
+            "RUSTFLOW_SEAL_RECORD must be under the test runner's temporary directory"
         );
         let file = fs::OpenOptions::new()
             .write(true)

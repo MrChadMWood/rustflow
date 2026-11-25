@@ -1,5 +1,6 @@
 //! Fresh-owned Store query boundaries; copied history supplies command shape only.
 use super::*;
+use crate::test_scratch::Scratch;
 
 fn profile() -> OperationalProfile {
     flow_model::profile::parse(
@@ -9,8 +10,8 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn fresh_missing_query(p: &OperationalProfile) -> (Store<'_>, Value) {
-    let (_, history, _) = fixture();
+fn fresh_missing_query(p: &OperationalProfile) -> (Scratch, Store<'_>, Value) {
+    let (_history_scratch, _, history, _) = fixture();
     let reader = Snapshot::open(&history, p).unwrap();
     let raw: Vec<u8> = reader
         .connection
@@ -24,14 +25,8 @@ fn fresh_missing_query(p: &OperationalProfile) -> (Store<'_>, Value) {
     drop(reader);
     // Never activate the copied history. This is a new empty, owned workspace;
     // its unresolved construction references grant no execution authority.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "store-completion-query-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("store-completion-query");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), p).unwrap();
     let store = Store::open(&root, p).unwrap();
     command["command_id"] = event_id("command").unwrap().into();
@@ -46,7 +41,7 @@ fn fresh_missing_query(p: &OperationalProfile) -> (Store<'_>, Value) {
             .unwrap(),
         0
     );
-    (store, command)
+    (scratch, store, command)
 }
 
 #[test]
@@ -54,7 +49,7 @@ fn store_completion_owner_prefix_returns_raw_resource_refusal() {
     let p = profile();
     let mut one = profile();
     one.payload["limits"]["parser_work"] = "1".into();
-    let (store, command) = fresh_missing_query(&p);
+    let (_scratch, store, command) = fresh_missing_query(&p);
     let c = &store.connection;
     let before = image(c);
     let changes = c.total_changes();
@@ -75,7 +70,7 @@ fn store_completion_missing_query_keeps_exact_short_and_none_semantics() {
     let mut short = profile();
     let mut zero = profile();
     zero.payload["limits"]["parser_work"] = "0".into();
-    let (mut store, command) = fresh_missing_query(&p);
+    let (_scratch, mut store, command) = fresh_missing_query(&p);
     let c = &store.connection;
     let before_image = image(c);
     let changes = c.total_changes();
@@ -114,7 +109,7 @@ fn store_completion_public_size_preflight_does_not_cap_private_authentication() 
     let p = profile();
     let mut exact = profile();
     let mut short = profile();
-    let (mut store, command) = fresh_missing_query(&p);
+    let (_scratch, mut store, command) = fresh_missing_query(&p);
     // Deliberately unauthenticated projection: this tests only gate order on an
     // already-open fresh owner, not successful replay or Store::open recovery.
     let bytes = vec![b' '; p.query_bytes + 1];

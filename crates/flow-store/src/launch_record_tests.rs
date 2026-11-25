@@ -1,5 +1,6 @@
 //! A real terminal receipt: bounded join, one owned body, and unchanged proofs.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
 // Complete-body positives use the genuine parent SOURCE wrappers, not a test
@@ -19,7 +20,7 @@ fn at_cut(
 
 #[test]
 fn fixed_parts_match_original_value_validation_before_source_comparison() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let stored = load(&reader.connection, &id, &p).unwrap();
     let mut cases = vec![stored.body.clone(), Value::Null, object!([])];
@@ -140,7 +141,7 @@ fn fixed_parts_match_original_value_validation_before_source_comparison() {
 
 #[test]
 fn origin_observations_compare_data_without_materializing_unknown_containers() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let stored = load(&reader.connection, &id, &p).unwrap();
     let expected = object!({"kind":"SOURCE_INVOCATION_MEMBER:1","source_command_id":"command", "role":"launch",
@@ -175,7 +176,7 @@ fn origin_observations_compare_data_without_materializing_unknown_containers() {
     fs::remove_dir_all(path).unwrap();
 }
 
-fn fixture() -> (OperationalProfile, PathBuf, String) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf, String) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
@@ -185,10 +186,8 @@ fn fixture() -> (OperationalProfile, PathBuf, String) {
         .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
     let manifest: Value =
         serde_json::from_slice(&fs::read(input.join("manifest.json")).unwrap()).unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("launch-join");
+    let parent = scratch.path();
     let path = parent.join(format!("launch-join-{}", event_id("command").unwrap()));
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -206,7 +205,7 @@ fn fixture() -> (OperationalProfile, PathBuf, String) {
     let reader = Snapshot::open(&path, &p).unwrap();
     let id = reader.connection.query_row("SELECT launch_id FROM launches WHERE state='QUIESCENT' ORDER BY last_sequence DESC LIMIT 1", [], |r| r.get(0)).unwrap();
     drop(reader);
-    (p, path, id)
+    (scratch, p, path, id)
 }
 
 fn exported() -> usize {
@@ -215,7 +214,7 @@ fn exported() -> usize {
 
 #[test]
 fn joined_metadata_must_not_preempt_body_length_mismatch() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     reader
@@ -295,7 +294,7 @@ fn json_string_storage(value: &Value) -> (usize, usize, usize) {
 #[test]
 #[ignore = "exploratory synthetic body-size scaling, not execution or charge/profile calibration"]
 fn diagnose_launch_authentication_body_size_scaling() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let original: Vec<u8> = reader
@@ -466,7 +465,7 @@ fn diagnose_launch_authentication_body_size_scaling() {
 
 #[test]
 fn terminal_join_exports_one_body_and_preserves_exact_work_and_history() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let before = state(&reader.connection).unwrap();
     let original: Vec<u8> = reader
@@ -529,7 +528,7 @@ fn terminal_join_exports_one_body_and_preserves_exact_work_and_history() {
 
 #[test]
 fn historical_join_keeps_semantic_prevalidation_and_canonical_authentication() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let (sequence, original): (i64, Vec<u8>) = reader.connection.query_row(
@@ -611,7 +610,7 @@ fn historical_join_keeps_semantic_prevalidation_and_canonical_authentication() {
 
 #[test]
 fn terminal_join_refuses_projection_fact_metadata_and_semantic_corruption() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     // Only the test fault injector has a writable connection; production
     // snapshot/SQLite security and schema constraints are unchanged.
@@ -874,7 +873,7 @@ fn terminal_join_refuses_projection_fact_metadata_and_semantic_corruption() {
 
 #[test]
 fn terminal_join_keeps_document_admission_before_export_and_expired_outer_failure() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let bytes: i64 = reader
         .connection
@@ -935,7 +934,7 @@ fn terminal_join_keeps_document_admission_before_export_and_expired_outer_failur
 
 #[test]
 fn historical_source_check_uses_selected_body_not_discarded_latest() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     assert!(!source_invocations::enabled(&reader.connection, &p).unwrap());
@@ -1011,7 +1010,7 @@ fn historical_source_check_uses_selected_body_not_discarded_latest() {
 
 #[test]
 fn historical_and_source_lookup_phase_expiry_prevents_full_body_return() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let sequence: i64 = reader.connection.query_row(
         "SELECT sequence FROM facts WHERE entity_id=?1 AND kind='LAUNCH_TRANSITION' AND json_extract(CAST(canonical_body AS TEXT),'$.state')='REGISTERED' ORDER BY sequence LIMIT 1",
@@ -1065,7 +1064,7 @@ fn historical_and_source_lookup_phase_expiry_prevents_full_body_return() {
 
 #[test]
 fn native_fact_authentication_rejects_stale_digest_before_parse_and_keeps_canonical_guard() {
-    let (p, path, id) = fixture();
+    let (_scratch, p, path, id) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let (sequence, original, digest): (i64, Vec<u8>, String) = reader
@@ -1145,7 +1144,7 @@ fn native_fact_authentication_rejects_stale_digest_before_parse_and_keeps_canoni
 
 #[test]
 fn native_authentication_phase_expiry_blocks_later_work_and_successful_return() {
-    let (mut p, path, id) = fixture();
+    let (_scratch, mut p, path, id) = fixture();
     p.payload["limits"]["reader_lifetime_ms"] = "200".into();
     let reader = Snapshot::open(&path, &p).unwrap();
     let sequence: i64 = reader
@@ -1208,7 +1207,7 @@ fn native_authentication_phase_expiry_blocks_later_work_and_successful_return() 
 
 #[test]
 fn context_content_authentication_refuses_each_expired_native_phase_and_reloads() {
-    let (mut p, path, _) = fixture();
+    let (_scratch, mut p, path, _) = fixture();
     p.payload["limits"]["reader_lifetime_ms"] = "200".into();
     let reader = Snapshot::open(&path, &p).unwrap();
     let id: String = reader
@@ -1266,7 +1265,7 @@ fn context_content_authentication_refuses_each_expired_native_phase_and_reloads(
 
 #[test]
 fn context_single_encoding_preserves_digest_canonical_and_identity_refusals() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let (id, original, digest): (String, Vec<u8>, String) = reader.connection.query_row(

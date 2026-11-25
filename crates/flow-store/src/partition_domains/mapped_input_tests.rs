@@ -1,6 +1,7 @@
 //! Exact registered pair proofs only, not a physical mapped workflow witness.
 use super::*;
-use std::{path::PathBuf, time::Instant};
+use crate::test_scratch::Scratch;
+use std::time::Instant;
 
 #[test]
 fn mapped_pair_proofs_keep_direction_membership_time_pins_and_original_cut() {
@@ -9,11 +10,8 @@ fn mapped_pair_proofs_keep_direction_membership_time_pins_and_original_cut() {
         true,
     )
     .unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("mapped-pair-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("mapped-pair");
+    let path = scratch.path().join("workspace");
     let event = |n| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), &p).unwrap();
     let mut store = Store::open(&path, &p).unwrap();

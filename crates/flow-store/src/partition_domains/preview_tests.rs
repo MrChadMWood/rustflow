@@ -1,5 +1,6 @@
 //! Genuine registered records and passive snapshots; no worker testimony.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::time::Instant;
 
 #[test]
@@ -9,10 +10,8 @@ fn mapping_preview_inherits_complete_operation_proof_and_reconstruction_budgets(
         true,
     )
     .unwrap();
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("mapping-preview");
+    let parent = scratch.path();
     let path = parent.join(format!("mapping-preview-{}", event_id("command").unwrap()));
     let event = |n: usize| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), &profile).unwrap();

@@ -2,6 +2,7 @@
 //! All workflow intentions, cancellations and recovery history use public writers.
 //! Only the existing matched V1 contract fixture helper configures the empty store.
 use super::*;
+use crate::test_scratch::Scratch;
 
 pub(in crate::workspace) fn profile() -> OperationalProfile {
     flow_model::profile::parse(
@@ -14,14 +15,9 @@ pub(in crate::workspace) fn profile() -> OperationalProfile {
 pub(super) fn pending(
     p: &OperationalProfile,
     finish: impl FnOnce(&mut Store<'_>, &Value),
-) -> (std::path::PathBuf, Value) {
-    let parent =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../evidence/fixtures");
-    std::fs::create_dir_all(&parent).unwrap();
-    let path = parent
-        .canonicalize()
-        .unwrap()
-        .join(event_id("command").unwrap());
+) -> (Scratch, std::path::PathBuf, Value) {
+    let scratch = Scratch::new("routing-controls");
+    let path = scratch.path().join("workspace");
     initialize(&path, &event_id("command").unwrap(), p).unwrap();
     let mut store = Store::open(&path, p).unwrap();
     invocation_segments::controls::enable(&store);
@@ -131,11 +127,11 @@ pub(super) fn pending(
         path.display()
     );
     finish(&mut store, &command);
-    (path, command)
+    (scratch, path, command)
 }
 
-pub(in crate::workspace) fn recovered(p: &OperationalProfile) -> (std::path::PathBuf, Value) {
-    let (path, command) = pending(p, |store, command| {
+pub(in crate::workspace) fn recovered(p: &OperationalProfile) -> (Scratch, std::path::PathBuf, Value) {
+    let (scratch, path, command) = pending(p, |store, command| {
         let owner = store.stamp();
         store
             .cancel_unstarted_workflow_task(&owner, command["command_id"].as_str().unwrap(), "up")
@@ -180,5 +176,5 @@ pub(in crate::workspace) fn recovered(p: &OperationalProfile) -> (std::path::Pat
         "INDEPENDENT_FIXTURE {} recovered public V1 writer",
         path.display()
     );
-    (path, command)
+    (scratch, path, command)
 }

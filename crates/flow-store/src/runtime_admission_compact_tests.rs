@@ -1,5 +1,5 @@
 use super::*;
-use std::path::PathBuf;
+use crate::test_scratch::Scratch;
 
 #[test]
 fn owned_scope_compaction_is_metered_atomic_and_restored_on_encoding_refusal() {
@@ -8,11 +8,8 @@ fn owned_scope_compaction_is_metered_atomic_and_restored_on_encoding_refusal() {
         true,
     )
     .unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("compact-scope-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("compact-scope");
+    let path = scratch.path().join("workspace");
     initialize(&path, &event_id("command").unwrap(), &p).unwrap();
     {
         let store = Store::open(&path, &p).unwrap();

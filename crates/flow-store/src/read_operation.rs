@@ -2580,6 +2580,7 @@ fn memo_prepared_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_scratch::Scratch;
     use std::time::Duration;
 
     #[test]
@@ -4616,7 +4617,6 @@ mod tests {
     }
 
     fn registered_proof_pressure(diagnostic_work: Option<usize>) {
-        use std::os::unix::fs::PermissionsExt;
 
         let p = if diagnostic_work.is_none() {
             flow_model::profile::parse(
@@ -4646,32 +4646,15 @@ mod tests {
             )
         );
         assert_eq!(p.query_rows, 128);
-        let diagnostic_directory = diagnostic_work.map(|_| {
-            let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target")
-                .canonicalize()
-                .unwrap()
-                .join(format!(
-                    "proof-pressure-diagnostic-{}",
-                    event_id("command").unwrap()
-                ));
-            std::fs::create_dir(&directory).unwrap();
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-            eprintln!(
-                "proof_pressure_diagnostic_directory={}",
-                directory.display()
-            );
-            directory
-        });
+        let diagnostic_directory =
+            diagnostic_work.map(|_| Scratch::new("proof-pressure-diagnostic").retain());
+        let scratch = diagnostic_directory
+            .is_none()
+            .then(|| Scratch::new("genuine-proof-pressure"));
         let path = diagnostic_directory
-            .as_ref()
-            .map(|out| out.join("workspace"))
-            .unwrap_or_else(|| {
-                std::env::current_dir().unwrap().join(format!(
-                    "genuine-proof-pressure-{}",
-                    event_id("command").unwrap()
-                ))
-            });
+            .as_deref()
+            .unwrap_or_else(|| scratch.as_ref().unwrap().path())
+            .join("workspace");
         initialize(&path, "command:r128:0000000000000000000000000000d001", &p).unwrap();
         {
             let mut store = Store::open(&path, &p).unwrap();

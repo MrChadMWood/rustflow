@@ -1,6 +1,7 @@
 //! Genuine store contracts/permissions/completions with controller-synthetic
 //! process and SDK observations. Not evidence of actual Python worker execution.
 use super::*;
+use crate::test_scratch::Scratch;
 use flow_model::{
     capture_policy,
     environment::Selection,
@@ -1265,14 +1266,8 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
     let mut closure_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
     let mut proposal_short_response = flow_model::profile::parse(profile_bytes, true).unwrap();
     let mut proposal_exact_response = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
-    let path = parent.join(format!(
-        "dependency-budget-{}",
-        event_id("command").unwrap()
-    ));
+    let scratch = Scratch::new("dependency-budget");
+    let path = scratch.path().join("workspace");
     initialize(&path, &event("command", 1), &p).unwrap();
     'native_fixture: {
         let mut store = Store::open(&path, &p).unwrap();

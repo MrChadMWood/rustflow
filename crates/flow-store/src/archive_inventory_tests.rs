@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{
     fs,
     path::PathBuf,
@@ -47,15 +48,14 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let binary = std::env::var_os("FLOW_ARCHIVE_TEST_BINARY")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/opencode/warchive-build/debug/flow"));
-    assert!(binary.is_file(), "build the current-source flow CLI first");
-    let root = std::env::var_os("FLOW_ARCHIVE_TEST_OUTPUT_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("ownlogs/passive-archives-native"))
-        .join(format!("cut-{}", event_id("command").unwrap()));
-    fs::create_dir_all(&root).unwrap();
+    let binary = configured_file("FLOW_ARCHIVE_TEST_BINARY", "current-source flow CLI");
+    let interpreter = configured_file("FLOW_ARCHIVE_TEST_PYTHON", "Python interpreter");
+    let output = std::env::var_os("FLOW_ARCHIVE_TEST_OUTPUT_ROOT");
+    let scratch = match &output {
+        Some(parent) => Scratch::in_dir(Path::new(parent), "archive-cut"),
+        None => Scratch::new("archive-cut"),
+    };
+    let root = scratch.path();
     let profile_path = repo.join("profiles/candidates").join(profile_name);
     let profile = flow_model::profile::parse(&fs::read(&profile_path).unwrap(), true).unwrap();
     let workspace = root.join("workspace");
@@ -83,7 +83,7 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
             .arg(&profile_path)
             .arg("--candidate-profile")
             .arg("--interpreter")
-            .arg(repo.join(".venv-dev/bin/python"))
+            .arg(interpreter)
             .arg("--trust-project")
             .arg("--intent")
             .arg(event_id("command").unwrap())
@@ -201,6 +201,17 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
             Some(Error("GC_BUSY"))
         );
     }
+    if output.is_some() {
+        scratch.retain();
+    }
+}
+
+fn configured_file(name: &str, description: &str) -> PathBuf {
+    let path = PathBuf::from(
+        std::env::var_os(name).unwrap_or_else(|| panic!("set {name} to the selected {description}")),
+    );
+    assert!(path.is_absolute() && path.is_file(), "{name}: {}", path.display());
+    path
 }
 
 #[test]

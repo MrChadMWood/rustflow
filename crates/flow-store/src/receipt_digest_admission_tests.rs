@@ -1,5 +1,6 @@
 //! Receipt digest export is separate from namespace and body admission.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{cell::Cell, path::PathBuf, time::Instant};
 
 #[path = "receipt_metadata_tests.rs"]
@@ -76,22 +77,16 @@ pub(super) fn mark_digest(bytes: usize) {
     });
 }
 
-fn fixture() -> (OperationalProfile, PathBuf) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "receipt-digest-admission-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("receipt-digest-admission");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
-    (p, root)
+    (scratch, p, root)
 }
 
 struct Registered {
@@ -170,7 +165,7 @@ fn receipt(
 
 #[test]
 fn receipt_digest_bad_byte_lengths_refuse_before_owned_export_both_paths() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;
@@ -244,7 +239,7 @@ fn receipt_digest_preflight_preserves_namespace_request_and_body_priority() {
             "launch",
             "capture_orphan",
         ] {
-            let (p, root) = fixture();
+            let (_scratch, p, root) = fixture();
             let mut store = Store::open(&root, &p).unwrap();
             let mut registered = register(&mut store);
             let owner = store.stamp();
@@ -325,7 +320,7 @@ fn receipt_digest_preflight_preserves_namespace_request_and_body_priority() {
 
 #[test]
 fn receipt_digest_exact_length_body_bounds_and_native_context_path_remain_independent() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;
@@ -434,7 +429,7 @@ fn receipt_digest_exact_length_body_bounds_and_native_context_path_remain_indepe
 
 #[test]
 fn prepared_receipt_missing_binding_still_precedes_request_admission_error() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;
@@ -494,7 +489,7 @@ fn prepared_receipt_missing_binding_still_precedes_request_admission_error() {
 
 #[test]
 fn receipt_digest_text_byte_gate_and_utf8_decode_have_explicit_refusal_order() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;
@@ -529,7 +524,7 @@ fn receipt_digest_text_byte_gate_and_utf8_decode_have_explicit_refusal_order() {
 
 #[test]
 fn receipt_digest_strict_text_and_non_null_constraints_remain_authoritative() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;

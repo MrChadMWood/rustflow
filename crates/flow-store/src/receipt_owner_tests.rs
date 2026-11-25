@@ -45,7 +45,7 @@ pub(super) fn observe(owned_text_bytes: usize) {
 #[test]
 fn receipt_fact_owner_large_text_has_no_owned_export_both_routes() {
     for prepared in [false, true] {
-        let (p, root) = fixture();
+        let (_scratch, p, root) = fixture();
         let mut store = Store::open(&root, &p).unwrap();
         let registered = register(&mut store);
         let c = &store.connection;
@@ -109,7 +109,7 @@ fn receipt_fact_owner_preserves_utf8_and_final_field_refusals_both_routes() {
             "sequence",
             "sequence_number",
         ] {
-            let (p, root) = fixture();
+            let (_scratch, p, root) = fixture();
             let mut store = Store::open(&root, &p).unwrap();
             let registered = register(&mut store);
             let c = &store.connection;
@@ -178,7 +178,7 @@ fn receipt_fact_owner_decode_remains_after_body_and_exact_field_gates() {
             "fields",
             "unknown",
         ] {
-            let (p, root) = fixture();
+            let (_scratch, p, root) = fixture();
             let mut store = Store::open(&root, &p).unwrap();
             let mut registered = register(&mut store);
             let c = &store.connection;

@@ -1,6 +1,7 @@
 //! Real registered metadata, with diagnostic work observations, not calibration.
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+use crate::test_scratch::Scratch;
+use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
 fn read_case(store: &Store<'_>, record: &Value, cut: i64, mode: &str) -> Value {
     let c = &store.connection;
@@ -54,10 +55,7 @@ fn diagnose_registered_context_authentication_dimensions() {
         true,
     )
     .unwrap();
-    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let target = Scratch::new("context-authentication-dimensions").retain();
     let out = target.join(format!(
         "context-authentication-dimensions-{}",
         event_id("command").unwrap()

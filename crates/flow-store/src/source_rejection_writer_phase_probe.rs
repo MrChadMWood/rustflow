@@ -76,9 +76,9 @@ fn record(c: &Connection, phase: &'static str, capacity_only: bool) {
 
 #[test]
 fn rejection_writer_phase_probe_is_scoped_passive_and_connection_local() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let store = Store::open(&path, &p).unwrap();
-    let (other_p, other_path, _) = fixture();
+    let (_other_scratch, other_p, other_path, _) = fixture();
     let other = Store::open(&other_path, &other_p).unwrap();
     // Unarmed and wrong-connection observations need no operation and do nothing.
     mark(&other.connection, "inactive");

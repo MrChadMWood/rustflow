@@ -6,7 +6,7 @@ fn standalone_summary_observes_zero_work_and_recovers() {
     let p = profile();
     let mut zero = profile();
     zero.payload["limits"]["parser_work"] = "0".into();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let writes = snapshot.connection.total_changes();
     snapshot.profile = &zero;
@@ -27,7 +27,7 @@ fn standalone_summary_observes_zero_work_and_recovers() {
 #[test]
 fn standalone_summary_keeps_snapshot_origin_deadline() {
     let p = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     snapshot.opened_at = Instant::now()
         .checked_sub(std::time::Duration::from_millis(
@@ -47,7 +47,7 @@ fn public_summary_admits_exact_query_and_metadata_return_bytes_not_just_view_byt
     let mut short_query = profile();
     let mut exact_document = profile();
     let mut short_document = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let expected = snapshot.summary().unwrap();
     let bytes = canonical(&expected, &p).unwrap().len();
@@ -84,7 +84,7 @@ fn policy_reply_uses_its_own_return_bound_not_a_discarded_summary_report() {
     let p = profile();
     let mut exact = profile();
     let mut short = profile();
-    let (root, _, policy) = fixture(&p);
+    let (_scratch, root, _, policy) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let id = policy["record_id"].as_str().unwrap();
     let expected = snapshot.inspect_policy(id, "TASK_EXECUTION").unwrap();
@@ -114,7 +114,7 @@ fn public_summary_keeps_inherited_exact_short_and_latched_stop() {
     let p = profile();
     let mut exact = profile();
     let mut short = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let c = &snapshot.connection;
     let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
@@ -171,7 +171,7 @@ fn public_summary_reaches_exact_short_node_and_depth_return_limits() {
     let mut short_nodes = profile();
     let mut exact_depth = profile();
     let mut short_depth = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let expected = snapshot.summary().unwrap();
     let (nodes, depth) = shape(&expected);

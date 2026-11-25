@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn native_source_history_borrows_reference_while_public_outcome_keeps_one_copy() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -54,7 +54,7 @@ fn native_source_history_borrows_reference_while_public_outcome_keeps_one_copy()
 
 #[test]
 fn borrowed_definition_reference_requires_exact_native_fields_and_string_types() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -144,7 +144,7 @@ fn borrowed_definition_reference_requires_exact_native_fields_and_string_types()
 
 #[test]
 fn borrowed_native_reference_preserves_zero_weight_failure_and_phase_expiry_fences() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -223,7 +223,7 @@ fn borrowed_native_reference_preserves_zero_weight_failure_and_phase_expiry_fenc
 
 #[test]
 fn native_history_rejects_rehashed_reference_field_damage_cold_warm_and_after_repair() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     // Deliberately writable connection for fixture fault injection only. The
     // production passive Snapshot connection remains read-only.

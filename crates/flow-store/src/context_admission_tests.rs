@@ -1,21 +1,16 @@
 //! Cold asset authentication admission is independent of caller access order.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{path::PathBuf, time::Instant};
 
-fn fixture(domain: &str) -> (OperationalProfile, PathBuf, Value, i64, i64) {
+fn fixture(domain: &str) -> (Scratch, OperationalProfile, PathBuf, Value, i64, i64) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "context-admission-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("context-admission");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
     let mut store = Store::open(&root, &p).unwrap();
     let payload = match domain {
@@ -55,7 +50,7 @@ fn fixture(domain: &str) -> (OperationalProfile, PathBuf, Value, i64, i64) {
         .parse::<i64>()
         .unwrap();
     drop(store);
-    (p, root, record, birth, cut)
+    (scratch, p, root, record, birth, cut)
 }
 
 fn arm() {
@@ -93,7 +88,7 @@ fn load(
 #[test]
 fn cold_asset_admission_is_order_independent_and_precedes_export_at_short_and_zero_work() {
     for domain in ["asset_key", "partition_space"] {
-        let (p, root, record, _, cut) = fixture(domain);
+        let (_scratch, p, root, record, _, cut) = fixture(domain);
         let reader = Snapshot::open(&root, &p).unwrap();
         let c = &reader.connection;
         let owner = stamp(c).unwrap();
@@ -161,7 +156,7 @@ fn cold_asset_admission_is_order_independent_and_precedes_export_at_short_and_ze
 
 #[test]
 fn admitted_content_reuse_across_cuts_keeps_provenance_and_avoids_second_cold_charge() {
-    let (p, root, record, birth, cut) = fixture("asset_key");
+    let (_scratch, p, root, record, birth, cut) = fixture("asset_key");
     let reader = Snapshot::open(&root, &p).unwrap();
     let c = &reader.connection;
     let owner = stamp(c).unwrap();
@@ -189,7 +184,7 @@ fn admitted_content_reuse_across_cuts_keeps_provenance_and_avoids_second_cold_ch
 
 #[test]
 fn environment_document_admission_precedes_export_and_restores_native_provenance() {
-    let (p, root, _, _, _) = fixture("asset_key");
+    let (_scratch, p, root, _, _, _) = fixture("asset_key");
     let mut store = Store::open(&root, &p).unwrap();
     let payload = object!({
         "interpreter_identity": identity::content_id("fingerprint", &object!({"fixture":"metadata only"}), p.limits).unwrap(),

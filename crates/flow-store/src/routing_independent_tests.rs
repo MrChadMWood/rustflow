@@ -16,7 +16,7 @@ fn replace(c: &Connection, p: &OperationalProfile, sequence: i64, body: &Value) 
 
 fn r1(case: &str) {
     let p = profile();
-    let (path, command) = recovered(&p);
+    let (_scratch, path, command) = recovered(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id = command["command_id"].as_str().unwrap();
@@ -132,7 +132,7 @@ fn r1_acquired_owner_join() {
 #[test]
 fn recovered_publication_value_and_raw_views_keep_grammar_and_native_lane_priority() {
     let p = profile();
-    let (path, command) = recovered(&p);
+    let (_scratch, path, command) = recovered(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id = command["command_id"].as_str().unwrap();
@@ -236,7 +236,7 @@ fn recovered_publication_value_and_raw_views_keep_grammar_and_native_lane_priori
 
 fn r2(kind: &str) {
     let p = profile();
-    let (path, command) = recovered(&p);
+    let (_scratch, path, command) = recovered(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id = command["command_id"].as_str().unwrap();
@@ -304,7 +304,7 @@ fn r2_new_lane_orphan_existing_initial() {
 #[test]
 fn pending_initial_without_either_authority_is_none() {
     let p = profile();
-    let (path, command) = pending(&p, |_, _| {});
+    let (_scratch, path, command) = pending(&p, |_, _| {});
     let store = Snapshot::open(&path, &p).unwrap();
     let c = &store.connection;
     let before = cancellation_controls::image(c);

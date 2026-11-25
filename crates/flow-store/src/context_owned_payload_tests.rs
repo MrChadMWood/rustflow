@@ -1,6 +1,7 @@
 //! Payload ownership is separate from native validation and admission.
 use super::*;
-use std::{cell::Cell, path::PathBuf, time::Instant};
+use crate::test_scratch::Scratch;
+use std::{cell::Cell, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Buffers {
@@ -96,14 +97,8 @@ fn cold_context_envelope_retains_decoded_payload_buffers_in_both_read_orders() {
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "context-owned-payload-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("context-owned-payload");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
     let mut store = Store::open(&root, &p).unwrap();
     let record = flow_model::asset::AssetPayload::parse(

@@ -1,5 +1,6 @@
 //! Complete pre-copy work admission for the writer's selection-rejection body.
 use super::*;
+use crate::test_scratch::Scratch;
 
 fn expected_body(
     p: &OperationalProfile,
@@ -21,7 +22,7 @@ fn expected_body(
 
 #[test]
 fn selection_rejection_body_reserves_generic_copy_cost_before_allocation_exact_short_zero() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let args =
         object!({"targets":[{"task_path":"missing","output_name":null}],"reuse_eligible":true});
@@ -98,7 +99,7 @@ fn selection_rejection_body_reserves_generic_copy_cost_before_allocation_exact_s
 
 #[test]
 fn selection_rejection_body_preserves_caller_depth_before_any_clone() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let args = object!({"targets":[{"task_path":"missing","output_name":null}]});
     let (source, _, _) =
@@ -155,7 +156,7 @@ fn rejection_writer_copy_refusal_rolls_back_before_clone_and_terminal_dml() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let args = object!({"targets":[{"task_path":"missing","output_name":null}]});
     let (source, _, _) =
@@ -318,14 +319,7 @@ fn diagnose_rejection_writer_command_and_history_costs() {
         selected.as_ref().is_none_or(|case| allowed.contains(case)),
         "unknown diagnostic case"
     );
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "rejection-writer-dimensions-{}",
-            event_id("command").unwrap()
-        ));
+    let out = Scratch::new("rejection-writer-dimensions").retain().join("output");
     fs::create_dir(&out).unwrap();
     fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
     eprintln!("rejection_writer_dimensions_directory={}", out.display());
@@ -338,7 +332,7 @@ fn diagnose_rejection_writer_command_and_history_costs() {
             {
                 continue;
             }
-            let (p, path, manifest) = fixture();
+            let (_scratch, p, path, manifest) = fixture();
             let mut store = Store::open(&path, &p).unwrap();
             for index in 0..history {
                 let record = flow_model::asset::AssetPayload::parse(

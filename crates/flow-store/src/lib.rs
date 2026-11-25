@@ -12,6 +12,8 @@ pub mod protected_publication;
 pub mod publication_map;
 pub mod sqlite;
 pub mod storage_format;
+#[cfg(all(test, target_os = "linux"))]
+mod test_scratch;
 #[cfg(target_os = "linux")]
 mod workspace;
 #[cfg(target_os = "linux")]

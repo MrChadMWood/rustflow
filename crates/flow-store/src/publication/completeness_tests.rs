@@ -1,8 +1,9 @@
 //! Complete accepted-coverage proof and projection budgets on real public work.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn coverage_meter_fixture(task_candidate: bool) -> (PathBuf, Value) {
+fn coverage_meter_fixture(task_candidate: bool) -> (Scratch, PathBuf, Value) {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(if task_candidate {
             "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter"
@@ -13,10 +14,8 @@ fn coverage_meter_fixture(task_candidate: bool) -> (PathBuf, Value) {
         .unwrap();
     let manifest: Value =
         serde_json::from_slice(&fs::read(fixture.join("manifest.json")).unwrap()).unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("accepted-coverage");
+    let parent = scratch.path();
     let path = parent.join(format!(
         "accepted-coverage-{}",
         event_id("command").unwrap()
@@ -33,7 +32,7 @@ fn coverage_meter_fixture(task_candidate: bool) -> (PathBuf, Value) {
         fs::write(path.join(name), bytes).unwrap();
         fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (path, manifest)
+    (scratch, path, manifest)
 }
 
 // Linux diagnostic counters only, not an allocator or hard-memory oracle.
@@ -62,7 +61,7 @@ fn real_accepted_partition_coverage_inherits_complete_operation_and_response_bou
         true,
     )
     .unwrap();
-    let (path, manifest) = coverage_meter_fixture(true);
+    let (_scratch, path, manifest) = coverage_meter_fixture(true);
     for (name, input) in manifest["requests"].as_object().unwrap() {
         let snapshot = Snapshot::open(&path, &p).unwrap();
         let before = state(&snapshot.connection).unwrap();
@@ -155,7 +154,7 @@ fn diagnose_complete_accepted_coverage_operation_cost() {
         true,
     )
     .unwrap();
-    let (path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = coverage_meter_fixture(false);
     // Inject ONLY the outer cooperative budget, like the existing exact/short
     // and query-response predicates. Keep the actual snapshot profile, original
     // document/node limits, policy identities and fixture bytes unchanged. This
@@ -226,7 +225,7 @@ fn diagnose_accepted_coverage_unrelated_history_scaling() {
         true,
     )
     .unwrap();
-    let (path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = coverage_meter_fixture(false);
     let mut meter = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,
@@ -311,7 +310,7 @@ fn diagnose_accepted_coverage_publication_ancestry_scaling() {
         true,
     )
     .unwrap();
-    let (path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = coverage_meter_fixture(false);
     let mut meter = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,

@@ -1,5 +1,6 @@
 //! Genuine typed-space history plus surrounding sparse-space invocation proof.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::time::Instant;
 
 #[test]
@@ -9,10 +10,8 @@ fn closure_success_memo_cannot_replace_predecessor_owner_cut_or_receipt_proofs()
         true,
     )
     .unwrap();
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("membership-closure");
+    let parent = scratch.path();
     for damage in ["fact", "receipt", "missing_ancestor"] {
         let path = parent.join(format!(
             "membership-closure-{}",
@@ -270,10 +269,8 @@ fn typed_membership_history_and_sparse_invocation_share_complete_operation_bound
         true,
     )
     .unwrap();
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("membership-proof");
+    let parent = scratch.path();
     let path = parent.join(format!("membership-proof-{}", event_id("command").unwrap()));
     let event = |n| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), &p).unwrap();

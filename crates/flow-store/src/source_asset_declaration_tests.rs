@@ -1,8 +1,9 @@
 //! Genuine immutable native construction fixture, read-only metering controls.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn source_meter_fixture() -> (OperationalProfile, PathBuf, Value) {
+fn source_meter_fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     let profile = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
         true,
@@ -14,11 +15,8 @@ fn source_meter_fixture() -> (OperationalProfile, PathBuf, Value) {
         .unwrap();
     let manifest: Value =
         serde_json::from_slice(&fs::read(fixture.join("manifest.json")).unwrap()).unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("source-meter-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("source-meter");
+    let root = scratch.path().join("workspace");
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, entry) in manifest["files"].as_object().unwrap() {
@@ -31,12 +29,12 @@ fn source_meter_fixture() -> (OperationalProfile, PathBuf, Value) {
         fs::write(root.join(name), bytes).unwrap();
         fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (profile, root, manifest)
+    (scratch, profile, root, manifest)
 }
 
 #[test]
 fn real_source_proposal_inherits_cached_construction_work_and_fresh_scope() {
-    let (profile, root, manifest) = source_meter_fixture();
+    let (_scratch, profile, root, manifest) = source_meter_fixture();
     let request = &manifest["request"];
     let source = request["source_command_id"].as_str().unwrap();
     let intent = "command:r128:0000000000000000000000000000d701";
@@ -383,7 +381,7 @@ fn execution_view_authority_controls(
 
 #[test]
 fn native_construction_container_bound_precedes_admitted_group_verification() {
-    let (profile, root, _) = source_meter_fixture();
+    let (_scratch, profile, root, _) = source_meter_fixture();
     let store = Store::open(&root, &profile).unwrap();
     let c = &store.connection;
     let (id, length): (String, i64) = c.query_row("SELECT intent_id,length(body) FROM constructions WHERE state='COMMITTED' ORDER BY last_sequence DESC LIMIT 1", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
@@ -417,7 +415,7 @@ fn native_construction_container_bound_precedes_admitted_group_verification() {
 
 #[test]
 fn workflow_history_guard_verifies_native_terminal_without_presentation() {
-    let (profile, root, _) = source_meter_fixture();
+    let (_scratch, profile, root, _) = source_meter_fixture();
     let store = Store::open(&root, &profile).unwrap();
     let c = &store.connection;
     let (id, sequence): (String, i64) = c.query_row(
@@ -679,14 +677,8 @@ fn historical_metadata_and_new_write_documents_keep_distinct_bounds() {
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "metadata-write-boundary-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("metadata-write-boundary");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &profile).unwrap();
     let mut store = Store::open(&root, &profile).unwrap();
     let record = flow_model::asset::AssetPayload::parse(
@@ -897,7 +889,7 @@ fn historical_metadata_and_new_write_documents_keep_distinct_bounds() {
 
 #[test]
 fn construction_authorization_scalar_proof_keeps_cut_link_and_operation_checks() {
-    let (profile, root, manifest) = source_meter_fixture();
+    let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
     let mut store = Store::open(&root, &profile).unwrap();
     let (construction, birth): (String, i64) = store.connection.query_row(
@@ -1068,7 +1060,7 @@ fn construction_authorization_scalar_proof_keeps_cut_link_and_operation_checks()
 
 #[test]
 fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state() {
-    let (profile, root, manifest) = source_meter_fixture();
+    let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
     // Establish the expected complete public result through an independent
     // passive reader, not another call to the writer's finalization entry point.
@@ -1181,7 +1173,7 @@ fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state
 
 #[test]
 fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures() {
-    let (profile, root, manifest) = source_meter_fixture();
+    let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
     let mut store = Store::open(&root, &profile).unwrap();
     let (command, children, source_id, environment) = source_begin_inputs(&store, &profile, source);
@@ -1359,7 +1351,7 @@ fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures()
 
 #[test]
 fn source_begin_checks_original_owner_deadline_after_preparation() {
-    let (profile, root, manifest) = source_meter_fixture();
+    let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
     let mut store = Store::open(&root, &profile).unwrap();
     let original_start = store.owner_started;
@@ -1403,11 +1395,8 @@ fn public_view_request_envelope_is_admitted_before_registry_work() {
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("view-envelope-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("view-envelope");
+    let root = scratch.path().join("workspace");
     initialize(
         &root,
         "command:r128:0000000000000000000000000000d710",

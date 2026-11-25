@@ -30,7 +30,7 @@ fn expected(
 
 #[test]
 fn ordinary_borrowed_terminal_append_keeps_exact_bytes_absence_and_pre_growth_admission() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let (start, definition, construction, _) = inputs();
@@ -79,7 +79,7 @@ fn ordinary_borrowed_terminal_append_keeps_exact_bytes_absence_and_pre_growth_ad
 
 #[test]
 fn source_terminal_copy_reserves_complete_object_before_any_field_clone() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -126,7 +126,7 @@ fn source_terminal_copy_reserves_complete_object_before_any_field_clone() {
 
 #[test]
 fn source_terminal_owned_reference_transfers_payload_with_exact_short_and_zero_work() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -299,7 +299,7 @@ fn source_terminal_sequence_text_remains_exact_without_formatting_an_expected_st
 
 #[test]
 fn source_terminal_copy_preserves_exact_and_short_caller_depth_before_cloning() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);

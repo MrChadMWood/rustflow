@@ -1,6 +1,7 @@
 //! Complete instrumented public/native lifecycles, not calibrated resource weights.
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+use crate::test_scratch::Scratch;
+use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
 struct Case {
     name: String,
@@ -156,10 +157,7 @@ fn diagnose_nonasset_complete_authentication_paths() {
         true,
     )
     .unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let parent = Scratch::new("nonasset-authentication-dimensions").retain();
     let out = parent.join(format!(
         "nonasset-authentication-dimensions-{}",
         event_id("command").unwrap()

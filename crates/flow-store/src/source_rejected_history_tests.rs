@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn rejected_native_history_skips_expected_body_and_public_admission_but_replays_exactly() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let case = &manifest["scenarios"]["rejected"];
     let source = case["source_command_id"].as_str().unwrap();
@@ -33,7 +33,7 @@ fn rejected_native_history_skips_expected_body_and_public_admission_but_replays_
 
 #[test]
 fn selection_rejection_borrowed_validation_preserves_all_fields_and_rederivation() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let args = object!({"targets":[{"task_path":"missing","output_name":null}]});
     let (source, _, _) =
@@ -125,7 +125,7 @@ fn selection_rejection_borrowed_validation_preserves_all_fields_and_rederivation
 
 #[test]
 fn borrowed_source_selector_distinguishes_absent_targets_from_explicit_null() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -174,7 +174,7 @@ fn borrowed_source_selector_distinguishes_absent_targets_from_explicit_null() {
 
 #[test]
 fn trusted_builder_borrowed_match_keeps_exact_shape_and_phase_checks() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let start = object!({"command":{"arguments":{"source":"é.py","targets":[{"task_path":"unit","output_name":null}]}}});
@@ -203,7 +203,7 @@ fn trusted_builder_borrowed_match_keeps_exact_shape_and_phase_checks() {
 
 #[test]
 fn native_selection_rejection_rejects_rehashed_field_damage_cold_warm_and_after_repair() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let args = object!({"targets":[{"task_path":"missing","output_name":null}]});
     let (source, _, _) =

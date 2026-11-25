@@ -1,8 +1,9 @@
 //! Fresh-owned diagnostic review; inactive history supplies shape, not authority.
 use super::*;
+use crate::test_scratch::Scratch;
 
-fn missing_plan(p: &OperationalProfile) -> (Store<'_>, Value, Value) {
-    let (_, history, _) = fixture();
+fn missing_plan(p: &OperationalProfile) -> (Scratch, Store<'_>, Value, Value) {
+    let (_history_scratch, _, history, _) = fixture();
     let reader = Snapshot::open(&history, p).unwrap();
     let raw: Vec<u8> = reader
         .connection
@@ -23,14 +24,8 @@ fn missing_plan(p: &OperationalProfile) -> (Store<'_>, Value, Value) {
         .unwrap();
     let environment = json::parse(&raw, p.limits).unwrap();
     drop(reader);
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "owner-review-query-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("owner-review-query");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), p).unwrap();
     let store = Store::open(&root, p).unwrap();
     let current = state(&store.connection).unwrap();
@@ -54,7 +49,7 @@ fn missing_plan(p: &OperationalProfile) -> (Store<'_>, Value, Value) {
             .unwrap(),
         0
     );
-    (store, plan, environment)
+    (scratch, store, plan, environment)
 }
 
 fn review(store: &Store<'_>, plan: &Value, environment: &Value) -> Result<Value, Error> {
@@ -74,7 +69,7 @@ fn owner_review_prefix_returns_raw_inherited_resource_refusal() {
         true,
     )
     .unwrap();
-    let (store, plan, environment) = missing_plan(&p);
+    let (_scratch, store, plan, environment) = missing_plan(&p);
     let c = &store.connection;
     let before = image(c);
     let changes = c.total_changes();
@@ -96,7 +91,7 @@ fn owner_review_inspection_shares_parent_remaining_work() {
         true,
     )
     .unwrap();
-    let (store, plan, environment) = missing_plan(&p);
+    let (_scratch, store, plan, environment) = missing_plan(&p);
     let c = &store.connection;
     let before = image(c);
     let changes = c.total_changes();
@@ -129,7 +124,7 @@ fn owner_review_missing_query_keeps_exact_short_and_expired_parent() {
         true,
     )
     .unwrap();
-    let (store, plan, environment) = missing_plan(&p);
+    let (_scratch, store, plan, environment) = missing_plan(&p);
     let c = &store.connection;
     let before = image(c);
     let changes = c.total_changes();
@@ -175,7 +170,7 @@ fn owner_review_rechecks_workspace_directory_before_inspection() {
         true,
     )
     .unwrap();
-    let (store, plan, environment) = missing_plan(&p);
+    let (_scratch, store, plan, environment) = missing_plan(&p);
     let root = store.root.path(".");
     let before = image(&store.connection);
     let changes = store.connection.total_changes();
@@ -200,7 +195,7 @@ fn owner_review_rechecks_held_content_guard_identity() {
         true,
     )
     .unwrap();
-    let (store, plan, environment) = missing_plan(&p);
+    let (_scratch, store, plan, environment) = missing_plan(&p);
     let named = store.root.path("retention.lock");
     let saved = store.root.path("retention-test-saved.lock");
     let before = image(&store.connection);

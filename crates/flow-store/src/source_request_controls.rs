@@ -34,7 +34,7 @@ fn source_request_has_independent_budget_and_selection_oracle() {
 
 #[test]
 fn source_request_metadata_after_selection_rejection_cannot_create_child() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let extra = object!({"targets":[{"task_path":"missing","output_name":null}]});
     let (source, children, built) =

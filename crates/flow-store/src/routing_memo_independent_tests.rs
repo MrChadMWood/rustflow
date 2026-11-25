@@ -1,5 +1,6 @@
 //! Independent inspection of the existing operation cache; no new cache/permit.
 use super::*;
+use crate::test_scratch::Scratch;
 
 fn profile() -> OperationalProfile {
     flow_model::profile::parse(
@@ -9,22 +10,17 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn workspace(p: &OperationalProfile) -> std::path::PathBuf {
-    let parent =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../evidence/fixtures");
-    std::fs::create_dir_all(&parent).unwrap();
-    let path = parent
-        .canonicalize()
-        .unwrap()
-        .join(event_id("command").unwrap());
+fn workspace(p: &OperationalProfile) -> (Scratch, std::path::PathBuf) {
+    let scratch = Scratch::new("routing-memo");
+    let path = scratch.path().join("workspace");
     initialize(&path, &event_id("command").unwrap(), p).unwrap();
-    path
+    (scratch, path)
 }
 
 #[test]
 fn memo_loader_transition_must_not_admit_after_origin_binding() {
     let p = profile();
-    let path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let op = Operation::begin_at_root(c, &p, &store.root, Instant::now()).unwrap();
@@ -71,7 +67,7 @@ fn memo_loader_transition_must_not_admit_after_origin_binding() {
 #[test]
 fn memo_normal_hit_binding_bypass_error_and_unwind_cleanup() {
     let p = profile();
-    let path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let op = Operation::begin_at_root(c, &p, &store.root, Instant::now()).unwrap();
@@ -142,8 +138,8 @@ fn memo_normal_hit_binding_bypass_error_and_unwind_cleanup() {
 #[test]
 fn origin_complete_profile_identity_and_same_cut_savepoint_invalidation() {
     let p = profile();
-    let path = workspace(&p);
-    let other_path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
+    let (_other_scratch, other_path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let other = Store::open(&other_path, &p).unwrap();
     let c = &store.connection;

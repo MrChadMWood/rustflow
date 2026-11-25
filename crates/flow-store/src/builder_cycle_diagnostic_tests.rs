@@ -1,20 +1,18 @@
 //! Real native fixture, in-process writer controls after Store/schema admission.
 use super::*;
+use crate::test_scratch::Scratch;
 use flow_core::cycle_diagnostic::NativeCycleEvidence;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-fn fixture() -> (OperationalProfile, PathBuf, Value) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/store/native-cycle-diagnostic-v1");
     let p =
         flow_model::profile::parse(&fs::read(input.join("profile.json")).unwrap(), true).unwrap();
     let manifest: Value =
         serde_json::from_slice(&fs::read(input.join("manifest.json")).unwrap()).unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("cycle-writer-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("cycle-writer");
+    let path = scratch.path().join("workspace");
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, item) in manifest["files"].as_object().unwrap() {
@@ -30,7 +28,7 @@ fn fixture() -> (OperationalProfile, PathBuf, Value) {
     }
     let candidate: Value =
         serde_json::from_slice(&fs::read(input.join("candidate.json")).unwrap()).unwrap();
-    (p, path, candidate)
+    (scratch, p, path, candidate)
 }
 
 fn proof(
@@ -156,7 +154,7 @@ fn rewind_test_copy(store: &Store<'_>) {
 
 #[test]
 fn native_cycle_evidence_writer_retry_conflict_and_failed_installation_are_immutable() {
-    let (p, path, candidate) = fixture();
+    let (_scratch, p, path, candidate) = fixture();
     let mut store = original_writer(&path, &p);
     let terminal = original(&store);
     let id = terminal["command"]["command_id"].as_str().unwrap();
@@ -227,7 +225,7 @@ fn native_cycle_evidence_writer_retry_conflict_and_failed_installation_are_immut
 
 #[test]
 fn cycle_proof_never_substitutes_for_qualified_native_launch_receipt() {
-    let (p, path, candidate) = fixture();
+    let (_scratch, p, path, candidate) = fixture();
     let mut store = original_writer(&path, &p);
     let terminal = original(&store);
     rewind_test_copy(&store);

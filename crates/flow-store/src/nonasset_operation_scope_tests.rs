@@ -1,5 +1,6 @@
 //! Public nonasset reads retain one inherited/native operation boundary.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{path::PathBuf, time::Instant};
 
 #[path = "workspace_summary_tests.rs"]
@@ -13,15 +14,9 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn fixture(p: &OperationalProfile) -> (PathBuf, Value, Value) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "nonasset-operation-scope-{}",
-            event_id("command").unwrap()
-        ));
+fn fixture(p: &OperationalProfile) -> (Scratch, PathBuf, Value, Value) {
+    let scratch = Scratch::new("nonasset-operation-scope");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), p).unwrap();
     let mut store = Store::open(&root, p).unwrap();
     let payload = object!({
@@ -38,7 +33,7 @@ fn fixture(p: &OperationalProfile) -> (PathBuf, Value, Value) {
     store
         .register_task_execution_policy(&store.stamp(), &event_id("command").unwrap(), &policy)
         .unwrap();
-    (root, environment, policy)
+    (scratch, root, environment, policy)
 }
 
 fn resolve(store: &Store<'_>, environment: &Value) -> Result<Value, Error> {
@@ -57,7 +52,7 @@ fn public_nonasset_reads_start_an_operation_at_zero_work_without_an_outer_owner(
     // Scoped effective limit, not an authored/qualified successor profile.
     let mut zero = profile();
     zero.payload["limits"]["parser_work"] = "0".into();
-    let (root, environment, policy) = fixture(&p);
+    let (_scratch, root, environment, policy) = fixture(&p);
     let mut store = Store::open(&root, &p).unwrap();
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let header = state(&store.connection).unwrap();
@@ -94,7 +89,7 @@ fn public_environment_keeps_inherited_exact_short_and_expiry_refusals() {
     let p = profile();
     let mut exact = profile();
     let mut short = profile();
-    let (root, environment, _) = fixture(&p);
+    let (_scratch, root, environment, _) = fixture(&p);
     let mut store = Store::open(&root, &p).unwrap();
     let c = &store.connection;
     let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
@@ -141,7 +136,7 @@ fn public_policy_keeps_inherited_exact_short_and_expiry_refusals() {
     let p = profile();
     let mut exact = profile();
     let mut short = profile();
-    let (root, _, policy) = fixture(&p);
+    let (_scratch, root, _, policy) = fixture(&p);
     let store = Store::open(&root, &p).unwrap();
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let id = policy["record_id"].as_str().unwrap();
@@ -195,7 +190,7 @@ fn public_policy_keeps_inherited_exact_short_and_expiry_refusals() {
 #[test]
 fn public_policy_observes_snapshot_lifetime_after_early_argument_validation() {
     let p = profile();
-    let (root, _, policy) = fixture(&p);
+    let (_scratch, root, _, policy) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     snapshot.opened_at = Instant::now()
         .checked_sub(std::time::Duration::from_millis(
@@ -227,7 +222,7 @@ fn public_policy_observes_snapshot_lifetime_after_early_argument_validation() {
 #[test]
 fn guarded_policy_inspection_retains_capture_genesis_and_role_statuses() {
     let p = profile();
-    let (root, _, execution) = fixture(&p);
+    let (_scratch, root, _, execution) = fixture(&p);
     let mut store = Store::open(&root, &p).unwrap();
     let capture = flow_model::capture_policy::record(&p).unwrap();
     store
@@ -288,7 +283,7 @@ fn guarded_policy_inspection_retains_capture_genesis_and_role_statuses() {
 #[test]
 fn guarded_capture_policy_refuses_corrupt_content_receipt_and_birth_then_recovers() {
     let p = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut store = Store::open(&root, &p).unwrap();
     let capture = flow_model::capture_policy::record(&p).unwrap();
     let id = capture["record_id"].as_str().unwrap();
@@ -402,7 +397,7 @@ fn guarded_capture_policy_refuses_corrupt_content_receipt_and_birth_then_recover
 #[test]
 fn policy_inspection_missing_at_old_cut_is_not_context_read_admission() {
     let p = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let mut store = Store::open(&root, &p).unwrap();
     let snapshot = Snapshot::open(&root, &p).unwrap();
     let summary = snapshot.summary().unwrap();
@@ -443,7 +438,7 @@ fn policy_inspection_missing_at_old_cut_is_not_context_read_admission() {
 fn public_summary_build_report_queries_its_existing_connection_and_recovers() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     let p = profile();
-    let (root, _, _) = fixture(&p);
+    let (_scratch, root, _, _) = fixture(&p);
     let snapshot = Snapshot::open(&root, &p).unwrap();
     let expected_engine = sqlite::preflight().unwrap().as_json();
     let writes = snapshot.connection.total_changes();

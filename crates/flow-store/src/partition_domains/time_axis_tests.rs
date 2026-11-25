@@ -1,5 +1,6 @@
 //! Genuine new-format registry and complete inherited reader budget controls.
 use super::*;
+use crate::test_scratch::Scratch;
 
 #[test]
 fn future_calendar_pin_cannot_lend_current_registration_to_an_original_cut() {
@@ -8,11 +9,8 @@ fn future_calendar_pin_cannot_lend_current_registration_to_an_original_cut() {
         true,
     )
     .unwrap();
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("future-calendar-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("future-calendar");
+    let path = scratch.path().join("workspace");
     let event = |n| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), &p).unwrap();
     let mut store = Store::open(&path, &p).unwrap();
@@ -217,10 +215,8 @@ fn time_axis_full_operation_is_bounded_and_keeps_cut_proofs() {
         true,
     )
     .unwrap();
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
+    let scratch = Scratch::new("time-axis");
+    let parent = scratch.path();
     let path = parent.join(format!("time-axis-{}", event_id("command").unwrap()));
     let event = |n: usize| format!("command:r128:{n:032x}");
     initialize(&path, &event(1), &p).unwrap();

@@ -1,8 +1,9 @@
 //! Publication authorization is distinct from compile success and rejection.
 use super::*;
+use crate::test_scratch::{Scratch, copy_store_fixture};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn fixture() -> (OperationalProfile, PathBuf, Value) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
@@ -10,27 +11,10 @@ fn fixture() -> (OperationalProfile, PathBuf, Value) {
     .unwrap();
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/store/source-authorization-controls-v1");
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(input.join("manifest.json")).unwrap()).unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
-    let path = parent.join(format!("authorization-{}", event_id("command").unwrap()));
-    fs::create_dir(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-    for (name, item) in manifest["files"].as_object().unwrap() {
-        assert!(!name.contains('/') && !name.contains(".."));
-        let bytes = fs::read(input.join(name)).unwrap();
-        assert_eq!(
-            identity::blob_digest(&bytes),
-            format!("sha256:{}", item["sha256"].as_str().unwrap())
-        );
-        assert_eq!(bytes.len() as u64, item["size_bytes"].as_u64().unwrap());
-        fs::write(path.join(name), bytes).unwrap();
-        fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    (p, path, manifest)
+    let scratch = Scratch::new("authorization");
+    let path = scratch.path().join("workspace");
+    let manifest = copy_store_fixture(&input, &path);
+    (scratch, p, path, manifest)
 }
 
 type Image = Vec<(&'static str, Vec<Vec<rusqlite::types::Value>>)>;
@@ -457,14 +441,7 @@ fn diagnose_pending_configured_source_assembly_and_serialization() {
         .unwrap()
         + 1;
     let before = image(&reader.connection);
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "configured-source-measurement-{}",
-            event_id("command").unwrap()
-        ));
+    let out = Scratch::new("configured-source-measurement").retain().join("output");
     fs::create_dir(&out).unwrap();
     let archived_input = out.join("input-metadata.sqlite");
     reader
@@ -611,7 +588,7 @@ fn diagnose_pending_monthly_source_at_unchanged_profile() {
 
 #[test]
 fn independent_workflow_parent_uses_complete_native_history_without_source_report() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut reader = Snapshot::open(&path, &p).unwrap();
     reader.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let before = image(&reader.connection);
@@ -773,7 +750,7 @@ fn independent_workflow_request(
 
 #[test]
 fn independent_workflow_parent_preserves_rejection_and_pending_completion_fences() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let rejected = &manifest["scenarios"]["rejected"];
     let command = independent_workflow_request(
@@ -827,7 +804,7 @@ fn independent_workflow_parent_preserves_rejection_and_pending_completion_fences
 
 #[test]
 fn task_contract_entry_reserves_native_fields_and_generated_strings_before_copying() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let operation =
         read_operation::Operation::begin(&reader.connection, &p, Instant::now()).unwrap();
@@ -935,7 +912,7 @@ fn task_contract_entry_reserves_native_fields_and_generated_strings_before_copyi
 
 #[test]
 fn configuration_proof_copy_is_reserved_before_clone_and_retained_in_source() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let layers: Vec<_> = ["engine", "component", "project", "dag", "task", "invocation"].into_iter().map(|layer| {
         object!({"layer":layer,"source_id":format!("fixture:{layer}"),"pointer":format!("/{layer}"),
@@ -1100,7 +1077,7 @@ fn first_run_finalization_rolls_back_reached_write_faults_and_replays_once() {
 #[test]
 fn first_source_finalization_admits_exact_return_bytes_before_writing() {
     for (scenario, surviving) in [("compile", false), ("run", false), ("run", true)] {
-        let (p, path, manifest) = fixture();
+        let (_scratch, p, path, manifest) = fixture();
         let mut store = Store::open(&path, &p).unwrap();
         let (command, _) = prepare_live_source(&mut store, &p, &manifest, scenario);
         let source = command["command_id"].as_str().unwrap();
@@ -1197,7 +1174,7 @@ fn first_source_finalization_admits_exact_return_bytes_before_writing() {
 }
 
 fn first_finalization_control(scenario: &str) {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let (command, expected_workflow) = prepare_live_source(&mut store, &p, &manifest, scenario);
     let source = command["command_id"].as_str().unwrap();
@@ -1405,7 +1382,7 @@ fn image(c: &Connection) -> Image {
 
 #[test]
 fn compile_terminal_is_authenticated_before_operation_kind_refusal() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let scenario = &manifest["scenarios"]["compile"];
     let source = scenario["source_command_id"].as_str().unwrap();
     let construction = scenario["construction_id"].as_str().unwrap();
@@ -1485,7 +1462,7 @@ fn compile_terminal_is_authenticated_before_operation_kind_refusal() {
 
 #[test]
 fn compile_only_and_valid_rejection_refuse_authorization_cold_warm_and_exact_work() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let before = image(&reader.connection);
     let cut = publication::cut(&reader.connection).unwrap();
@@ -1578,7 +1555,7 @@ fn compile_only_and_valid_rejection_refuse_authorization_cold_warm_and_exact_wor
 
 #[test]
 fn rejected_history_is_authenticated_not_negative_cached_after_refusal_or_corruption() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let scenario = &manifest["scenarios"]["rejected"];
     let construction = scenario["construction_id"].as_str().unwrap();
     let sequence = scenario["terminal_sequence"].as_i64().unwrap();

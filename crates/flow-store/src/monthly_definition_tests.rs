@@ -1,6 +1,7 @@
 //! Direct native Definition registration and retained-read capability controls.
 //! Public API creates all positive history; SQL mutations affect private negatives only.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 fn profile() -> OperationalProfile {
@@ -11,13 +12,9 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn fixture(p: &OperationalProfile, monthly: bool) -> PathBuf {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/management-20261111/monthly-calendar-partitions01/corrections01/native-fixtures")
-        .join(event_id("command").unwrap());
-    fs::create_dir_all(&base).unwrap();
-    fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
-    let base = base.canonicalize().unwrap();
+fn fixture(p: &OperationalProfile, monthly: bool) -> (Scratch, PathBuf) {
+    let scratch = Scratch::new("monthly-definition");
+    let base = scratch.path();
     let path = base.join("workspace");
     let mut initializer = Initializer::prepare_calendar_contracts(
         &path,
@@ -31,7 +28,7 @@ fn fixture(p: &OperationalProfile, monthly: bool) -> PathBuf {
     .unwrap();
     initializer.commit().unwrap();
     initializer.finish().unwrap();
-    path
+    (scratch, path)
 }
 
 fn declaration(p: &OperationalProfile, grain: Option<&str>) -> Value {
@@ -146,7 +143,7 @@ fn observation(
 #[test]
 fn public_definition_registration_fences_months_before_writes_and_keeps_legacy_variants() {
     let p = profile();
-    let path = fixture(&p, false);
+    let (_scratch, path) = fixture(&p, false);
     let mut store = Store::open(&path, &p).unwrap();
     let owner = store.stamp();
     for grain in [None, Some("HOUR"), Some("DAY")] {
@@ -198,7 +195,7 @@ fn public_definition_registration_fences_months_before_writes_and_keeps_legacy_v
 #[test]
 fn opted_in_public_definition_registration_accepts_same_month_and_inherits_work() {
     let p = profile();
-    let path = fixture(&p, true);
+    let (_scratch, path) = fixture(&p, true);
     let mut store = Store::open(&path, &p).unwrap();
     let owner = store.stamp();
     let record = declaration(&p, Some("MONTH"));
@@ -250,7 +247,7 @@ fn opted_in_public_definition_registration_accepts_same_month_and_inherits_work(
 #[test]
 fn retained_definition_loader_refuses_undeclared_month_after_coherent_negative_substitution() {
     let p = profile();
-    let path = fixture(&p, false);
+    let (_scratch, path) = fixture(&p, false);
     let mut store = Store::open(&path, &p).unwrap();
     let owner = store.stamp();
     let hour = declaration(&p, Some("HOUR"));

@@ -166,7 +166,7 @@ fn unknown_receipt_operation_remains_after_request_body_hash_and_json_gates() {
             "canonical",
             "unknown",
         ] {
-            let (p, root) = fixture();
+            let (_scratch, p, root) = fixture();
             let mut store = Store::open(&root, &p).unwrap();
             let mut registered = register(&mut store);
             let c = &store.connection;
@@ -260,7 +260,7 @@ fn borrowed_receipt_metadata_preserves_utf8_decode_and_route_priority() {
             "operation_utf8_request",
             "operation_utf8_body",
         ] {
-            let (p, root) = fixture();
+            let (_scratch, p, root) = fixture();
             let mut store = Store::open(&root, &p).unwrap();
             let mut registered = register(&mut store);
             let c = &store.connection;
@@ -309,7 +309,7 @@ fn borrowed_receipt_metadata_preserves_utf8_decode_and_route_priority() {
 
 #[test]
 fn receipt_metadata_large_scalars_reach_heap_free_metadata_without_owned_text() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let c = &store.connection;

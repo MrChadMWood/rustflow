@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn reached_plan_meter_refusal_terminalizes_only_unstarted_source_and_preserves_use() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let (source, children, constructed) = prepare_live_source_construction(
         &mut store,

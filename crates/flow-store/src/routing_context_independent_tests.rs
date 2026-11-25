@@ -5,7 +5,7 @@ use crate::workspace::dependency_tests::routing_controls_fixture::{profile, reco
 #[test]
 fn empty_v1_context_restores_on_normal_error_unwind_and_refuses_same_cut_reinstall() {
     let p = profile();
-    let (path, command) = recovered(&p);
+    let (_scratch, path, command) = recovered(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let id = command["command_id"].as_str().unwrap();

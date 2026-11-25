@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_scratch::Scratch;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -8,11 +9,8 @@ fn external_preparation_retains_cut_work_scaling_deadline_and_reply_guards() {
         true,
     )
     .unwrap();
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("external-guards-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("external-guards");
+    let path = scratch.path().join("workspace");
     initialize(&path, "command:r128:00000000000000000000000000000001", &p).unwrap();
     {
         let mut store = Store::open(&path, &p).unwrap();

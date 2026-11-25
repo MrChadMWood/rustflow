@@ -1,18 +1,11 @@
 use super::*;
+use crate::test_scratch::Scratch;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
 #[test]
 fn database_stat_checks_reject_unsafe_objects_without_opening_sqlite_inodes() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!(
-            "lock-safe-path-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    let scratch = Scratch::new("lock-safe-path");
+    let path = scratch.path().join("workspace");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&path)

@@ -2455,6 +2455,7 @@ impl std::io::Write for PageBytes {
 
 #[cfg(test)]
 mod boundary_tests {
+    use crate::test_scratch::Scratch;
     #[test]
     fn publication_lookup_validates_exact_domain_before_copying() {
         let coordinate = format!("asset_coordinate:sha256:{}", "1".repeat(64));
@@ -2754,14 +2755,8 @@ mod boundary_tests {
             true,
         )
         .unwrap();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "publication-deadline-{}",
-                event_id("command").unwrap()
-            ));
+        let scratch = Scratch::new("publication-deadline");
+        let path = scratch.path().join("workspace");
         initialize(&path, "command:r128:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &p).unwrap();
         {
             let mut store = Store::open(&path, &p).unwrap();
@@ -2816,14 +2811,8 @@ mod boundary_tests {
             true,
         )
         .unwrap();
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "publication-boundaries-{}",
-                event_id("command").unwrap()
-            ));
+        let scratch = Scratch::new("publication-boundaries");
+        let base = scratch.path().join("workspace");
         std::fs::create_dir(&base).unwrap();
         for prefill in [0, 8, 94, 96, 98] {
             let mut sizes: Option<(usize, usize)> = None;

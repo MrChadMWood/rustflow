@@ -1,5 +1,6 @@
 //! Shared context-registration rollback after retained source installation.
 use super::*;
+use crate::test_scratch::Scratch;
 
 #[test]
 fn source_registration_late_sql_failure_preserves_installed_bytes_and_intent() {
@@ -8,11 +9,8 @@ fn source_registration_late_sql_failure_preserves_installed_bytes_and_intent() {
         true,
     )
     .unwrap();
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("source-phase-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("source-phase");
+    let path = scratch.path().join("workspace");
     initialize(
         &path,
         "command:r128:00000000000000000000000000000001",

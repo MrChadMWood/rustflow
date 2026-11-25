@@ -89,7 +89,7 @@ fn narrowed_profile() -> OperationalProfile {
 
 #[test]
 fn standalone_passive_readers_refuse_zero_work_then_recover_without_owner_activation() {
-    let (p, root, _) = fixture();
+    let (_scratch, p, root, _) = fixture();
     let mut zero = narrowed_profile();
     zero.payload["limits"]["parser_work"] = "0".into();
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
@@ -135,7 +135,7 @@ fn standalone_passive_readers_refuse_zero_work_then_recover_without_owner_activa
 
 #[test]
 fn standalone_passive_readers_keep_snapshot_origin_expiry_and_early_validation() {
-    let (p, root, _) = fixture();
+    let (_scratch, p, root, _) = fixture();
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let targets = Targets::load(&snapshot);
     let before = image(&snapshot.connection);
@@ -178,7 +178,7 @@ fn standalone_passive_readers_keep_snapshot_origin_expiry_and_early_validation()
 
 #[test]
 fn passive_readers_keep_inherited_exact_short_and_raw_refusals() {
-    let (p, root, _) = fixture();
+    let (_scratch, p, root, _) = fixture();
     for reader in [Reader::Plan, Reader::Map, Reader::Completion] {
         let mut exact = narrowed_profile();
         let mut short = narrowed_profile();

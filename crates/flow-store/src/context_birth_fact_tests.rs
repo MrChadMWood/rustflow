@@ -1,5 +1,6 @@
 //! Registration birth authentication retains its independent receipt proof.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{cell::Cell, path::PathBuf, time::Instant};
 
 pub(super) enum Phase {
@@ -46,22 +47,16 @@ pub(super) fn mark(phase: Phase) {
     });
 }
 
-fn fixture() -> (OperationalProfile, PathBuf) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "context-birth-phases-{}",
-            event_id("command").unwrap()
-        ));
+    let scratch = Scratch::new("context-birth-phases");
+    let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
-    (p, root)
+    (scratch, p, root)
 }
 
 fn register(store: &mut Store<'_>, path: &str) -> (Value, i64) {
@@ -87,7 +82,7 @@ fn register(store: &mut Store<'_>, path: &str) -> (Value, i64) {
 
 #[test]
 fn warm_content_new_cut_birth_fact_rechecks_deadline_after_each_native_phase() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let (record, birth) = register(&mut store, "first");
     let (_, cut) = register(&mut store, "later");
@@ -135,7 +130,7 @@ fn warm_content_new_cut_birth_fact_rechecks_deadline_after_each_native_phase() {
 
 #[test]
 fn birth_fact_digest_and_canonical_faults_reach_named_phase_before_receipt() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let (record, sequence) = register(&mut store, "fault");
     let c = &store.connection;

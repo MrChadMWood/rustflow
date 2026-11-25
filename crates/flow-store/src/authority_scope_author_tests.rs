@@ -1,6 +1,7 @@
 //! AUTHOR-owned scope controls over genuine initialized V1 stores. No cohort
 //! authority constructor, fabricated positive native2 history or fence bypass.
 use super::*;
+use crate::test_scratch::Scratch;
 
 fn profile() -> OperationalProfile {
     flow_model::profile::parse(
@@ -10,22 +11,19 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn workspace(p: &OperationalProfile) -> std::path::PathBuf {
-    let fixtures =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/scope-fixtures");
-    std::fs::create_dir_all(&fixtures).unwrap();
+fn workspace(p: &OperationalProfile) -> (Scratch, std::path::PathBuf) {
+    let scratch = Scratch::new("scope-fixtures");
+    let fixtures = scratch.path();
     let path = fixtures
-        .canonicalize()
-        .unwrap()
         .join(event_id("command").unwrap());
     initialize(&path, &event_id("command").unwrap(), p).unwrap();
-    path
+    (scratch, path)
 }
 
 #[test]
 fn author_nested_operation_binds_every_effective_profile_field() {
     let p = profile();
-    let path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let outer = Operation::begin(c, &p, Instant::now()).unwrap();
@@ -73,8 +71,8 @@ fn author_nested_operation_binds_every_effective_profile_field() {
 #[test]
 fn author_origin_is_bound_to_operation_connection_root_and_full_profile() {
     let p = profile();
-    let path = workspace(&p);
-    let other_path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
+    let (_other_scratch, other_path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let other = Store::open(&other_path, &p).unwrap();
     let c = &store.connection;
@@ -112,7 +110,7 @@ fn author_origin_is_bound_to_operation_connection_root_and_full_profile() {
 #[test]
 fn author_origin_refuses_same_cut_mutation_and_memo_hit_reloads() {
     let p = profile();
-    let path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let op = Operation::begin(c, &p, Instant::now()).unwrap();
@@ -144,7 +142,7 @@ fn author_origin_refuses_same_cut_mutation_and_memo_hit_reloads() {
 #[test]
 fn author_origin_refuses_another_threads_operation_and_survives_no_authority() {
     let p = profile();
-    let path = workspace(&p);
+    let (_scratch, path) = workspace(&p);
     let store = Store::open(&path, &p).unwrap();
     let op = Operation::begin(&store.connection, &p, Instant::now()).unwrap();
     let origin = CohortOrigin::capture(&store.connection, &p, &store.root).unwrap();

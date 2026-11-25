@@ -1,6 +1,7 @@
 //! AUTHOR-owned lower-boundary controls, not independent native2 qualification.
 //! No native2 initial/history factory, SQL positive, or execution-fence bypass.
 use super::*;
+use crate::test_scratch::Scratch;
 
 #[test]
 fn cohort_slot_receipt_has_a_separate_closed_mapped_field_contract() {
@@ -47,12 +48,9 @@ fn new_slot_operation_cannot_borrow_the_undeclared_task_namespace_exception() {
         true,
     )
     .unwrap();
-    let fixtures =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/author-fixtures");
-    std::fs::create_dir_all(&fixtures).unwrap();
+    let scratch = Scratch::new("author-fixtures");
+    let fixtures = scratch.path();
     let root = fixtures
-        .canonicalize()
-        .unwrap()
         .join(event_id("command").unwrap());
     initialize(&root, &event_id("command").unwrap(), &p).unwrap();
     let store = Store::open(&root, &p).unwrap();

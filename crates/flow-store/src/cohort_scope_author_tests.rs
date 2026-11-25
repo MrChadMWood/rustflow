@@ -2,6 +2,7 @@
 //! V1 scope carriers cannot authenticate a native2 seal or candidate. Native2
 //! controls borrow only fully validated native owners, never positive SQL history.
 use super::*;
+use crate::test_scratch::Scratch;
 
 #[test]
 #[ignore = "fresh private pair148 cut107 INDEPENDENT_NATIVE2_FIXTURE and unchanged INDEPENDENT_NATIVE2_PROFILE"]
@@ -15,10 +16,8 @@ fn historical_completion_bootstrap_requires_native_checked_historical_scope() {
     )
     .unwrap();
     assert_eq!(profile.limits.nodes, 200_000);
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/historical-completion-bootstrap-controls");
-    fs::create_dir_all(&parent).unwrap();
-    let parent = parent.canonicalize().unwrap();
+    let scratch = Scratch::new("historical-completion-bootstrap-controls");
+    let parent = scratch.path();
     for mode in [
         "qualification-matrix",
         "native-guard-denials",
@@ -768,9 +767,8 @@ fn foreign_initial_borrows_only_current_exact_construction() {
         true,
     )
     .unwrap();
-    let parent =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/foreign-seal-controls");
-    fs::create_dir_all(&parent).unwrap();
+    let scratch = Scratch::new("foreign-seal-controls");
+    let parent = scratch.path();
     for mode in [
         "matching",
         "stale",
@@ -784,8 +782,6 @@ fn foreign_initial_borrows_only_current_exact_construction() {
         "matching-copied-profile",
     ] {
         let path = parent
-            .canonicalize()
-            .unwrap()
             .join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -979,9 +975,8 @@ fn alternate_initial_keeps_native_selection_fallback_and_error_order() {
         true,
     )
     .unwrap();
-    let parent =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/foreign-seal-controls");
-    fs::create_dir_all(&parent).unwrap();
+    let scratch = Scratch::new("foreign-seal-controls");
+    let parent = scratch.path();
     for mode in [
         "matching",
         "absent",
@@ -996,8 +991,6 @@ fn alternate_initial_keeps_native_selection_fallback_and_error_order() {
         "earlier-seal-error",
     ] {
         let path = parent
-            .canonicalize()
-            .unwrap()
             .join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1147,10 +1140,8 @@ fn foreign_allocation_audit_keeps_independent_raw_fact_and_projection_checks() {
     )
     .unwrap();
     assert_eq!(p.limits.nodes, 200_000);
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/foreign-allocation-raw-controls");
-    fs::create_dir_all(&parent).unwrap();
-    let parent = parent.canonicalize().unwrap();
+    let scratch = Scratch::new("foreign-allocation-raw-controls");
+    let parent = scratch.path();
     for mode in [
         "positive",
         "large-fact-owner",
@@ -1578,9 +1569,8 @@ fn foreign_seal_namespace_keeps_native_authentication_and_orphan_checks() {
         true,
     )
     .unwrap();
-    let parent =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/foreign-seal-controls");
-    fs::create_dir_all(&parent).unwrap();
+    let scratch = Scratch::new("foreign-seal-controls");
+    let parent = scratch.path();
     for mode in [
         "positive",
         "record-digest",
@@ -1609,8 +1599,6 @@ fn foreign_seal_namespace_keeps_native_authentication_and_orphan_checks() {
         // Complete raw copy before any SQLite open. These are negative edits to
         // real writer history, never a positive native authority factory.
         let path = parent
-            .canonicalize()
-            .unwrap()
             .join(event_id("command").unwrap());
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2011,7 +1999,7 @@ fn foreign_seal_namespace_keeps_native_authentication_and_orphan_checks() {
     }
 }
 
-fn fixture() -> (OperationalProfile, std::path::PathBuf) {
+fn fixture() -> (Scratch, OperationalProfile, std::path::PathBuf) {
     use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
@@ -2022,12 +2010,9 @@ fn fixture() -> (OperationalProfile, std::path::PathBuf) {
         .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
     let manifest: Value =
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
-    let fixtures =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ownlogs/cohort-scope-fixtures");
-    fs::create_dir_all(&fixtures).unwrap();
+    let scratch = Scratch::new("cohort-scope-fixtures");
+    let fixtures = scratch.path();
     let path = fixtures
-        .canonicalize()
-        .unwrap()
         .join(event_id("command").unwrap());
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2042,12 +2027,12 @@ fn fixture() -> (OperationalProfile, std::path::PathBuf) {
         fs::write(path.join(name), bytes).unwrap();
         fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (p, path)
+    (scratch, p, path)
 }
 
 #[test]
 fn author_scope_nesting_restores_same_workflow_history_and_cross_workflow_on_all_exits() {
-    let (p, path) = fixture();
+    let (_scratch, p, path) = fixture();
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let op = read_operation::Operation::begin(c, &p, std::time::Instant::now()).unwrap();
@@ -2151,7 +2136,7 @@ fn author_scope_nesting_restores_same_workflow_history_and_cross_workflow_on_all
 
 #[test]
 fn author_same_cut_corruption_invalidates_context_and_cannot_reinstall_held_scope() {
-    let (p, path) = fixture();
+    let (_scratch, p, path) = fixture();
     let store = Store::open(&path, &p).unwrap();
     let c = &store.connection;
     let tree = object!({"a":[{"b":"text"}],"c":{}});

@@ -17,7 +17,7 @@ fn run(store: &mut Store<'_>, p: &OperationalProfile, command: &Value) -> Result
 
 #[test]
 fn closed_source_recovery_rolls_back_reached_owner_authority_terminal_and_projection_writes() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let (command, _) = prepare_live_source(&mut store, &p, &manifest, "run");
     // Matched test-only successor; never modify shipped manifests or fixtures.

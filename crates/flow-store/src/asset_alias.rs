@@ -355,6 +355,7 @@ impl Snapshot<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_scratch::Scratch;
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -415,11 +416,8 @@ mod tests {
     #[test]
     fn alias_proposal_retains_cut_work_deadline_reply_and_receipt_guards() {
         let p = profile();
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap()
-            .join(format!("alias-guards-{}", event_id("command").unwrap()));
+        let scratch = Scratch::new("alias-guards");
+        let path = scratch.path().join("workspace");
         initialize(&path, "command:r128:00000000000000000000000000000001", &p).unwrap();
         {
             let mut store = Store::open(&path, &p).unwrap();

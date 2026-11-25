@@ -42,7 +42,7 @@ fn fresh_with_stage<'p>(
     budgeted: bool,
     intend: bool,
 ) -> (Store<'p>, Value, Value, Value) {
-    let (retained_profile, historical, manifest) = fixture();
+    let (_scratch, retained_profile, historical, manifest) = fixture();
     assert_eq!(retained_profile.profile_id, p.profile_id);
     let old = Store::open(&historical, p).unwrap();
     let operation = read_operation::Operation::begin(&old.connection, p, Instant::now()).unwrap();

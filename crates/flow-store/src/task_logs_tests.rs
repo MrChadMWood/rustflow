@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_scratch::{Scratch, copy_store_fixture};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 pub(super) fn profile() -> OperationalProfile {
@@ -7,24 +8,6 @@ pub(super) fn profile() -> OperationalProfile {
         true,
     )
     .unwrap()
-}
-
-fn directory() -> std::path::PathBuf {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!(
-            "task-log-store-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&path)
-        .unwrap();
-    path.canonicalize().unwrap()
 }
 
 #[test]
@@ -63,7 +46,8 @@ fn attestation_checks_closed_report_not_arbitrary_worker_properties() {
 #[test]
 fn inventory_charges_empty_files_and_refuses_before_unbounded_metadata_work() {
     let p = profile();
-    let path = directory();
+    // Test-owned fixture intentionally retained for physical-boundary inspection.
+    let path = Scratch::new("task-log-inventory").retain();
     let root = Root::open(&path, false).unwrap();
     let dir = root.diagnostic_directory(true).unwrap().unwrap();
     for i in 0..p.limit("log_spool_bytes").unwrap() / RESERVATION {
@@ -78,14 +62,13 @@ fn inventory_charges_empty_files_and_refuses_before_unbounded_metadata_work() {
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .unwrap();
     assert_eq!(inventory(&root, &p).err(), Some(Error("RESOURCE_LIMIT")));
-    // Test-owned fixtures intentionally retained for physical-boundary inspection.
 }
 
 #[test]
 fn versions_share_one_spool_and_file_count_allowance_at_exact_limits() {
     let p = profile();
-    let path = directory();
-    let root = Root::open(&path, false).unwrap();
+    let scratch = Scratch::new("task-log-quota");
+    let root = Root::open(scratch.path(), false).unwrap();
     let v1 = root.diagnostic_directory(true).unwrap().unwrap();
     let v2 = root.diagnostic_directory_version(2, true).unwrap().unwrap();
     for i in 0..128 {
@@ -110,13 +93,17 @@ fn versions_share_one_spool_and_file_count_allowance_at_exact_limits() {
 }
 
 fn segment(task: &str, hex: &str) -> Vec<u8> {
+    report(task, hex, "COMPLETED_TASK_SEGMENT")
+}
+
+fn report(task: &str, hex: &str, coverage: &str) -> Vec<u8> {
     let p = profile();
-    let entry = object!({"kind":"TASK_LOG","coverage":"COMPLETED_TASK_SEGMENT","command_id":task,
+    let entry = object!({"kind":"TASK_LOG","coverage":coverage,"command_id":task,
         "log_policy":"RAW_BOUNDED_NO_CREDENTIAL_PATTERNS","log_hex":hex,"raw_log_bytes":null,
         "redacted_log_bytes":null,"discarded_log_bytes":null,"fallback_reason":null});
     let mut bytes = serde_json::to_vec(&entry).unwrap();
     bytes.push(b'\n');
-    let summary = object!({"kind":"TASK_LOG_SUMMARY","coverage":"COMPLETED_TASK_SEGMENT","reason":null,
+    let summary = object!({"kind":"TASK_LOG_SUMMARY","coverage":coverage,"reason":null,
         "observed_tasks":1,"dropped_entries":0,"dropped_log_bytes":0,"truncated":false,
         "retained_report_bytes":bytes.len(),"report_byte_limit":report_capacity(&p).unwrap()-512});
     bytes.extend(serde_json::to_vec(&summary).unwrap());
@@ -174,7 +161,7 @@ fn completed_segment_closed_grammar_and_exact_report_capacity() {
 
 // Captured by the preserved, hash-bound old public native CLI, not synthesized
 // SQL. Copy into a fresh test-owned private workspace; never change the original.
-fn legacy_workspace() -> std::path::PathBuf {
+fn legacy_workspace(target: &Path) {
     fn copy(from: &Path, to: &Path) {
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
@@ -192,22 +179,58 @@ fn legacy_workspace() -> std::path::PathBuf {
     }
     let from = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../ownlogs/management-20261111/lf-t035-completion-logs01/v1-workspace");
-    let target = directory();
-    copy(&from, &target);
-    target
+    copy(&from, target);
 }
 
 #[test]
 fn native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota() {
+    let scratch = Scratch::new("task-log-compatibility");
+    legacy_workspace(scratch.path());
+    mixed_report_controls(
+        scratch.path(),
+        "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        old_reader_sees_only_legacy_report,
+    );
+}
+
+#[test]
+fn current_native_v1_and_v2_reports_share_binding_inventory_and_quota() {
     let p = profile();
-    let path = legacy_workspace();
-    let source = "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let stale = Snapshot::open(&path, &p).unwrap();
+    let scratch = Scratch::new("task-log-current");
+    let path = scratch.path().join("workspace");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/store/source-authorization-controls-v1");
+    let manifest = copy_store_fixture(&input, &path);
+    let run = &manifest["scenarios"]["run"];
+    let source = run["source_command_id"].as_str().unwrap();
+    let task = run["public_envelope"]["data"]["workflow"]["tasks"]["unit"]["command_id"]
+        .as_str()
+        .unwrap();
+    // Real SOURCE and task completion from the checked-in producer fixture;
+    // use the current v1 writer with controller-attested diagnostic bytes.
+    let mut store = Store::open(&path, &p).unwrap();
+    let bytes = report(task, &"61".repeat(20_000), "THIS_INVOCATION");
+    let attested = ControllerAttestedTaskLogs::attest(bytes, &p).unwrap();
+    assert_eq!(
+        store.retain_task_logs(source, attested),
+        Ok("TASK_LOGS_RETAINED")
+    );
+    drop(store);
+    mixed_report_controls(&path, source, |_, _, _| {});
+}
+
+fn mixed_report_controls(
+    path: &Path,
+    source: &str,
+    compare_old_reader: impl FnOnce(&Path, &str, &Value),
+) {
+    let p = profile();
+    let stale = Snapshot::open(path, &p).unwrap();
     let legacy = stale.task_logs(source).unwrap();
     assert_eq!(legacy["association"]["format"], "rustflow-task-logs/1");
     let task = legacy["entries"][0]["command_id"].as_str().unwrap();
     let bytes = segment(task, "6869");
-    let mut store = Store::open(&path, &p).unwrap();
+    let mut store = Store::open(path, &p).unwrap();
     let native_before_optional = state(&store.connection).unwrap();
     let publish_segment = |store: &mut Store<'_>, bytes: &[u8]| {
         store.retain_completed_task_logs(
@@ -232,46 +255,17 @@ fn native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quot
     );
     assert_eq!(state(&store.connection).unwrap(), native_before_optional);
     assert_eq!(stale.task_logs(source).unwrap(), legacy); // future segment not imported
-    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let snapshot = Snapshot::open(path, &p).unwrap();
     let retained = snapshot.task_logs(source).unwrap();
     assert_eq!(retained["legacy_report"], legacy);
     assert_eq!(retained["associations"][0]["task_command_id"], task);
-    let old_flow = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/management-20261111/lf-t035-durable-logs01/retained-artifacts/flow");
-    let profile_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/candidates/builder-linux.json");
-    let old_read = std::process::Command::new(old_flow)
-        .arg("inspect")
-        .arg("--workspace")
-        .arg(&path)
-        .arg("--profile")
-        .arg(profile_path)
-        .args([
-            "--candidate-profile",
-            "--intent",
-            source,
-            "--task-logs",
-            "--json",
-        ])
-        .env_clear()
-        .env("PATH", "/nonexistent")
-        .output()
-        .unwrap();
-    assert!(
-        old_read.status.success(),
-        "{}",
-        String::from_utf8_lossy(&old_read.stdout)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&old_read.stdout).unwrap()["data"],
-        legacy
-    );
+    compare_old_reader(path, source, &legacy);
     let wrong_task = segment("command:r128:ffffffffffffffffffffffffffffffff", "");
     assert_eq!(
         publish_segment(&mut store, &wrong_task),
         Err(Error("CORRUPT_TASK_LOGS"))
     );
-    let root = Root::open(&path, false).unwrap();
+    let root = Root::open(path, false).unwrap();
     let dir = root
         .diagnostic_directory_version(2, false)
         .unwrap()
@@ -327,7 +321,7 @@ fn native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quot
         let mut bytes = serde_json::to_vec(&bad).unwrap();
         bytes.extend_from_slice(&good[split..]);
         std::fs::write(&target, bytes).unwrap();
-        let current = Snapshot::open(&path, &p).unwrap();
+        let current = Snapshot::open(path, &p).unwrap();
         assert_eq!(
             current.task_logs(source).err(),
             Some(Error("CORRUPT_TASK_LOGS")),
@@ -340,10 +334,43 @@ fn native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quot
     std::fs::write(&target, good).unwrap();
 }
 
+fn old_reader_sees_only_legacy_report(path: &Path, source: &str, legacy: &Value) {
+    let old_flow = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ownlogs/management-20261111/lf-t035-durable-logs01/retained-artifacts/flow");
+    let profile_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/candidates/builder-linux.json");
+    let old_read = std::process::Command::new(old_flow)
+        .arg("inspect")
+        .arg("--workspace")
+        .arg(path)
+        .arg("--profile")
+        .arg(profile_path)
+        .args([
+            "--candidate-profile",
+            "--intent",
+            source,
+            "--task-logs",
+            "--json",
+        ])
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(
+        old_read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&old_read.stdout)
+    );
+    assert_eq!(
+        &serde_json::from_slice::<Value>(&old_read.stdout).unwrap()["data"],
+        legacy
+    );
+}
+
 #[test]
 fn exclusive_publish_preserves_existing_objects_and_detectable_partial_write() {
-    let path = directory();
-    let root = Root::open(&path, false).unwrap();
+    let scratch = Scratch::new("task-log-publish");
+    let root = Root::open(scratch.path(), false).unwrap();
     let dir = root.diagnostic_directory(true).unwrap().unwrap();
     let name = "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.report";
     publish(&dir, name, b"header", b"payload\n").unwrap();
@@ -395,13 +422,14 @@ fn actual_file_size_limit_failure_does_not_claim_complete_publication() {
         assert_eq!(dir.read(name, 64).unwrap().unwrap(), b"h");
         return;
     }
-    let path = directory();
-    let root = Root::open(&path, false).unwrap();
+    let scratch = Scratch::new("task-log-file-size");
+    let path = scratch.path();
+    let root = Root::open(path, false).unwrap();
     root.diagnostic_directory(true).unwrap().unwrap();
     let output = std::process::Command::new("python3").args(["-B", "-c", "import os,resource,signal,sys; signal.signal(signal.SIGXFSZ,signal.SIG_IGN); resource.setrlimit(resource.RLIMIT_FSIZE,(1,1)); os.execv(sys.argv[1],sys.argv[1:])"])
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", "workspace::task_logs::tests::actual_file_size_limit_failure_does_not_claim_complete_publication", "--nocapture"])
-        .env(CHILD, &path).output().unwrap();
+        .env(CHILD, path).output().unwrap();
     assert!(
         output.status.success(),
         "{}",

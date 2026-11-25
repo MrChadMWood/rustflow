@@ -1,8 +1,9 @@
 //! Direct native fences and public reconstruction over a real reused workflow.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn fixture() -> (OperationalProfile, PathBuf, Value) {
+fn fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
@@ -12,11 +13,8 @@ fn fixture() -> (OperationalProfile, PathBuf, Value) {
         .join("../../tests/fixtures/store/workflow-members-one-reuse-meter-v2");
     let manifest: Value =
         serde_json::from_slice(&fs::read(input.join("manifest.json")).unwrap()).unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("reused-terminal-{}", event_id("command").unwrap()));
+    let scratch = Scratch::new("reused-terminal");
+    let path = scratch.path().join("workspace");
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, metadata) in manifest["files"].as_object().unwrap() {
@@ -30,7 +28,7 @@ fn fixture() -> (OperationalProfile, PathBuf, Value) {
         fs::write(path.join(name), bytes).unwrap();
         fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (p, path, manifest)
+    (scratch, p, path, manifest)
 }
 
 fn query(reader: &Snapshot<'_>, id: &str, native: bool) -> Result<(), Error> {
@@ -304,7 +302,7 @@ fn workflow_attachment_arithmetic_refuses_overflow_at_the_original_gate() {
 
 #[test]
 fn reconstructed_record_selection_keeps_count_and_identifier_errors() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let workflow: String = c
@@ -432,19 +430,16 @@ fn selected_command_errors_follow_count_then_selected_path_order() {
 // These controls use fresh private copies of a real generation-writer history.
 // The runner supplies the original profile unchanged; no positive SQL fixture
 // or production capability initializer is manufactured here.
-fn generation_fixture() -> (OperationalProfile, PathBuf) {
+fn generation_fixture() -> (Scratch, OperationalProfile, PathBuf) {
     let input = PathBuf::from(std::env::var("INDEPENDENT_NATIVE2_FIXTURE").unwrap());
     let p = flow_model::profile::parse(
         &fs::read(std::env::var("INDEPENDENT_NATIVE2_PROFILE").unwrap()).unwrap(),
         true,
     )
     .unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/generation-capacity-controls");
-    fs::create_dir_all(&parent).unwrap();
+    let scratch = Scratch::new("generation-capacity-controls");
+    let parent = scratch.path();
     let path = parent
-        .canonicalize()
-        .unwrap()
         .join(event_id("command").unwrap());
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -460,13 +455,13 @@ fn generation_fixture() -> (OperationalProfile, PathBuf) {
         )
         .unwrap();
     }
-    (p, path)
+    (scratch, p, path)
 }
 
 #[test]
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn different_selected_keys_use_full_foreign_plan_with_shared_construction() {
-    let (p, path) = generation_fixture();
+    let (_scratch, p, path) = generation_fixture();
     let mut store = Store::open(&path, &p).unwrap();
     let raw: Vec<u8> = store.connection.query_row(
         "SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED' ORDER BY sequence LIMIT 1",
@@ -532,14 +527,10 @@ fn different_selected_keys_use_full_foreign_plan_with_shared_construction() {
         "both readers are passive"
     );
     operation.finish(&store.connection, Ok(())).unwrap();
-    // Retain the actual positive producer bytes outside disposable target/.
+    // Retain the actual positive producer bytes, including on success.
     // Close the writer before copying; this is not a SQL-reconstructed history.
     drop(store);
-    let archive = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ownlogs/plan-fallback-selection-controls")
-        .join(command["command_id"].as_str().unwrap());
-    fs::create_dir_all(&archive).unwrap();
-    fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).unwrap();
+    let archive = Scratch::new("plan-fallback-selection-controls").retain();
     let history = archive.join("native-history");
     fs::create_dir(&history).unwrap();
     fs::set_permissions(&history, fs::Permissions::from_mode(0o700)).unwrap();
@@ -577,7 +568,7 @@ fn transactional_construction_handoff_reuses_only_same_snapshot_and_identity() {
         "wrong-id",
         "exhausted",
     ] {
-        let (p, path) = generation_fixture();
+        let (_scratch, p, path) = generation_fixture();
         let reader = Snapshot::open(&path, &p).unwrap();
         let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
         let c = &connection;
@@ -678,7 +669,7 @@ fn transactional_construction_handoff_reuses_only_same_snapshot_and_identity() {
 #[test]
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn composed_generation_capacity_guards_share_work_and_restore_context() {
-    let (p, path) = generation_fixture();
+    let (_scratch, p, path) = generation_fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let operation =
@@ -707,7 +698,7 @@ fn composed_generation_capacity_guards_share_work_and_restore_context() {
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn generation_progress_from_verified_initial_keeps_fresh_tasks_and_owner_checks() {
     for mode in ["positive", "stale-owner", "damaged-task"] {
-        let (p, path) = generation_fixture();
+        let (_scratch, p, path) = generation_fixture();
         let reader = Snapshot::open(&path, &p).unwrap();
         let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
         let c = &connection;
@@ -763,7 +754,7 @@ fn generation_progress_from_verified_initial_keeps_fresh_tasks_and_owner_checks(
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn terminal_capacity_receipts_are_positive_exact_and_current_only() {
     let reused = {
-        let (profile, path, _) = fixture();
+        let (_scratch, profile, path, _) = fixture();
         let reader = Snapshot::open(&path, &profile).unwrap();
         let c = &reader.connection;
         let operation =
@@ -795,7 +786,7 @@ fn terminal_capacity_receipts_are_positive_exact_and_current_only() {
         "unknown",
         "wrong-profile",
     ] {
-        let (p, path) = generation_fixture();
+        let (_scratch, p, path) = generation_fixture();
         let reader = Snapshot::open(&path, &p).unwrap();
         let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
         let c = &connection;
@@ -911,7 +902,7 @@ fn terminal_capacity_receipts_are_positive_exact_and_current_only() {
 #[test]
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn composed_generation_terminal_error_precedes_next_consumer() {
-    let (p, path) = generation_fixture();
+    let (_scratch, p, path) = generation_fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let c = &connection;
@@ -943,7 +934,7 @@ fn composed_generation_terminal_error_precedes_next_consumer() {
 #[test]
 #[ignore = "requires a private genuine generation-writer fixture and profile"]
 fn contextual_generation_initial_keeps_definition_and_sql_freshness() {
-    let (p, path) = generation_fixture();
+    let (_scratch, p, path) = generation_fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let c = &connection;
@@ -1016,7 +1007,7 @@ fn optional_static_initial_keeps_foreign_admission_and_stale_fallback() {
         "damaged-construction",
         "exhausted",
     ] {
-        let (p, path) = generation_fixture();
+        let (_scratch, p, path) = generation_fixture();
         let reader = Snapshot::open(&path, &p).unwrap();
         let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
         let c = &connection;
@@ -1109,7 +1100,7 @@ fn optional_static_initial_keeps_foreign_admission_and_stale_fallback() {
 
 #[test]
 fn historical_task_views_match_authenticated_physical_and_reuse_receipt_filter() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let workflows: Vec<String> = c
@@ -1210,7 +1201,7 @@ fn historical_task_views_match_authenticated_physical_and_reuse_receipt_filter()
 
 #[test]
 fn historical_plain_completion_borrow_and_handoff_refuse_same_cut_sql_changes() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = Connection::open(path.join("metadata.sqlite")).unwrap();
     let workflow: String = c
@@ -1254,7 +1245,7 @@ fn historical_plain_completion_borrow_and_handoff_refuse_same_cut_sql_changes() 
 
 #[test]
 fn historical_completion_metadata_never_turns_orphans_or_shifted_facts_into_absence() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let c = Connection::open(path.join("metadata.sqlite")).unwrap();
     let (id,sequence): (String,i64) = c.query_row(
         "SELECT command_id,committed_sequence FROM task_completions ORDER BY committed_sequence LIMIT 1",[],
@@ -1286,7 +1277,7 @@ fn historical_completion_metadata_never_turns_orphans_or_shifted_facts_into_abse
 
 #[test]
 fn historical_task_collection_keeps_exact_short_and_zero_inherited_work() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let workflow: String = c
@@ -1327,7 +1318,7 @@ fn historical_task_collection_keeps_exact_short_and_zero_inherited_work() {
 fn borrowed_task_reference_comparison_keeps_all_layout_fields_and_inherited_work() {
     // Layout/copy equivalence only. Genuine native receipt authority remains
     // covered by the populated workflow controls below, not these small values.
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let digest = format!("sha256:{}", "a".repeat(64));
@@ -1385,7 +1376,7 @@ fn borrowed_task_reference_comparison_keeps_all_layout_fields_and_inherited_work
 
 #[test]
 fn terminal_fact_callback_keeps_original_phase_latches_and_pending_callers() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
@@ -1425,7 +1416,7 @@ fn terminal_fact_callback_keeps_original_phase_latches_and_pending_callers() {
 
 #[test]
 fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
     let reader = Snapshot::open(&path, &p).unwrap();
     assert_eq!(
@@ -1496,7 +1487,7 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
 
 #[test]
 fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
     let connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     let (sequence, bytes): (i64, Vec<u8>) = connection.query_row(
@@ -1643,7 +1634,7 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
 
 #[test]
 fn reused_terminal_native_fence_rechecks_current_activity_after_warm_initial() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
     let current = manifest["expected"]["tasks"]["consumer"]["resolution_command_id"]
         .as_str()
@@ -1681,7 +1672,7 @@ fn reused_terminal_native_fence_rechecks_current_activity_after_warm_initial() {
 
 #[test]
 fn reused_terminal_native_and_public_paths_keep_warm_deadline() {
-    let (p, path, manifest) = fixture();
+    let (_scratch, p, path, manifest) = fixture();
     let id = manifest["workflow_id"].as_str().unwrap();
     for native in [false, true] {
         let reader = Snapshot::open(&path, &p).unwrap();

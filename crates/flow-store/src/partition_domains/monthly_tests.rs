@@ -1,6 +1,6 @@
 //! Genuine registry/Snapshot/backup controls. No fabricated workflow history.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::test_scratch::Scratch;
 
 fn record(kind: &str, payload: &Value, p: &OperationalProfile) -> Value {
     flow_model::asset::AssetPayload::parse(kind, payload, p.limits)
@@ -16,14 +16,8 @@ fn native_monthly_pin_reader_is_strict_bounded_and_keeps_snapshot_backup_interpr
         true,
     )
     .unwrap();
-    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(
-            "../../ownlogs/management-20261111/monthly-calendar-partitions01/native-unit-fixtures",
-        )
-        .join(event_id("command").unwrap());
-    std::fs::create_dir_all(&base).unwrap();
-    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let base = base.canonicalize().unwrap();
+    let scratch = Scratch::new("monthly-pin");
+    let base = scratch.path();
     let path = base.join("workspace");
     let mut initializer = Initializer::prepare_calendar_contracts(
         &path,

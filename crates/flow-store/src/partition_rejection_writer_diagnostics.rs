@@ -1,5 +1,6 @@
 //! Fresh partition-writer attribution from read-only declaration templates.
 use super::*;
+use crate::test_scratch::Scratch;
 use flow_model::source::CapturedSource;
 use std::io::Read;
 
@@ -289,11 +290,7 @@ fn diagnose_actual_partition_rejection_writer() {
         true,
     )
     .unwrap();
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap()
-        .join(format!("partition-writer-{}", event_id("command").unwrap()));
+    let parent = Scratch::new("partition-writer").retain().join("output");
     fs::create_dir(&parent).unwrap();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
     let template = load_template(&p, &parent);

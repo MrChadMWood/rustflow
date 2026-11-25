@@ -42,7 +42,7 @@ pub(super) fn mark(index: usize) {
 #[test]
 fn receipt_native_phases_recheck_inherited_expiry_and_recover_both_routes() {
     for prepared in [false, true] {
-        let (p, root) = fixture();
+        let (_scratch, p, root) = fixture();
         let mut store = Store::open(&root, &p).unwrap();
         let registered = register(&mut store);
         let c = &store.connection;
@@ -79,7 +79,7 @@ fn receipt_native_phases_recheck_inherited_expiry_and_recover_both_routes() {
 #[test]
 fn receipt_native_phase_faults_stop_before_later_authentication_both_routes() {
     for prepared in [false, true] {
-        let (p, root) = fixture();
+        let (_scratch, p, root) = fixture();
         let mut store = Store::open(&root, &p).unwrap();
         let registered = register(&mut store);
         let c = &store.connection;
@@ -142,7 +142,7 @@ fn receipt_native_phase_faults_stop_before_later_authentication_both_routes() {
 
 #[test]
 fn receipt_native_fences_do_not_require_a_new_operation() {
-    let (p, root) = fixture();
+    let (_scratch, p, root) = fixture();
     let mut store = Store::open(&root, &p).unwrap();
     let registered = register(&mut store);
     let observation = PhaseObservation::arm();

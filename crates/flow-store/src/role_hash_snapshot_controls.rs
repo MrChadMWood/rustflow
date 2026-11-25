@@ -1,5 +1,6 @@
 //! Native source witnesses only; SQL selectors below are candidate DATA.
 use super::*;
+use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
 struct Fixture {
@@ -8,15 +9,15 @@ struct Fixture {
     profile: OperationalProfile,
     workflows: Vec<String>,
     foreign: Value,
+    _scratch: Scratch,
 }
 
 impl Fixture {
     fn open(label: &str) -> Self {
         let input = PathBuf::from(std::env::var("INDEPENDENT_NATIVE2_FIXTURE").unwrap());
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../ownlogs/management-20261111/role-hash-snapshot-02-native-copies")
-            .join(format!("{label}-{}", event_id("command").unwrap()));
-        fs::create_dir_all(&path).unwrap();
+        let scratch = Scratch::new("role-hash-snapshot");
+        let path = scratch.path().join("workspace");
+        fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         for entry in fs::read_dir(input).unwrap() {
             let entry = entry.unwrap();
@@ -55,6 +56,7 @@ impl Fixture {
             profile,
             workflows,
             foreign,
+            _scratch: scratch,
         }
     }
 }

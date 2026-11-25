@@ -83,7 +83,7 @@ fn source_successor_capability_requires_execution_and_restart_safe_parent_finali
 
 #[test]
 fn source_budget_expiry_blocks_native_builder_permission_and_compile_authorization() {
-    let (p, historical, manifest) = fixture();
+    let (_scratch, p, historical, manifest) = fixture();
     let old_store = Store::open(&historical, &p).unwrap();
     let operation =
         read_operation::Operation::begin(&old_store.connection, &p, Instant::now()).unwrap();

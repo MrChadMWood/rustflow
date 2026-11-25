@@ -11,7 +11,7 @@ fn profile() -> OperationalProfile {
 
 #[test]
 fn source_append_preflight_preserves_exact_batch_and_event_guards_without_writes() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -70,7 +70,7 @@ fn source_append_preflight_preserves_exact_batch_and_event_guards_without_writes
 
 #[test]
 fn source_append_retains_admitted_wire_bytes_without_borrowing_mutable_candidate() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -107,7 +107,7 @@ fn source_append_retains_admitted_wire_bytes_without_borrowing_mutable_candidate
 
 #[test]
 fn source_append_preflight_inherits_exact_short_zero_work_and_charges_encoded_size() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let before = image(c);
@@ -163,7 +163,7 @@ fn source_append_preflight_inherits_exact_short_zero_work_and_charges_encoded_si
 
 #[test]
 fn source_append_size_walk_preserves_caller_and_inherited_structural_limits() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let value = object!({"text":["é\n",null]});
@@ -249,7 +249,7 @@ fn source_append_size_walk_preserves_caller_and_inherited_structural_limits() {
 
 #[test]
 fn borrowed_object_child_bounds_compose_to_exact_native_shape_across_sibling_depths() {
-    let (p, path, _) = fixture();
+    let (_scratch, p, path, _) = fixture();
     let reader = Snapshot::open(&path, &p).unwrap();
     let c = &reader.connection;
     let value = object!({"a":[[[true]]],"b":null,"c":{"text":["é\n",-17]},"z":"😀"});
