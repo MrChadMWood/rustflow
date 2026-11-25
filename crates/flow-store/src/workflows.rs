@@ -783,7 +783,15 @@ fn initial_uncached(
         return Err(Error("CORRUPT_STORE"));
     }
     file_outputs::with_fact_read(c, p, sequence, "WORKFLOW_INTENDED", id, |value, raw| {
-        read_initial_candidate(c, p, id, sequence, construction, source, value, raw)
+        read_initial_candidate(
+            c,
+            p,
+            id,
+            sequence,
+            construction,
+            source,
+            InitialFact { value, raw },
+        )
     })
     .map(Some)
 }
@@ -797,6 +805,11 @@ fn initial_indexed<'a>(
         .unwrap_or(json::FieldRead::Value(&Value::Null)))
 }
 
+struct InitialFact<'a> {
+    value: json::FieldRead<'a>,
+    raw: &'a [u8],
+}
+
 /// All candidate slices are scoped to the admitted fact. Only the command and
 /// the checked selected-command map become owned before the independent native
 /// consumers have finished. The public return remains the existing owned view.
@@ -807,9 +820,9 @@ fn read_initial_candidate(
     sequence: i64,
     supplied_construction: Option<&read_operation::ReadValue>,
     source: Option<&WorkflowInitialView>,
-    value: json::FieldRead<'_>,
-    raw: &[u8],
+    fact: InitialFact<'_>,
 ) -> Result<read_operation::ReadValue, Error> {
+    let InitialFact { value, raw } = fact;
     // Select the root once rather than rescanning the complete receipt for each
     // collaborator. Presence is distinct from indexed null DATA.
     let (count, fields) = value.members([
