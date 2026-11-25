@@ -18,15 +18,21 @@ WORKSPACE = ROOT.parent.parent if ROOT.parent.name == "worktrees" else ROOT.pare
 OUTPUT_ROOT = WORKSPACE / ".cache/rs-docs-tools"
 PUBLIC_PAGES = {
     "Home": "index.md",
-    "Native engine boundaries": "architecture/engine.md",
-    "Native acceptance decision": "adr/native-acceptance.md",
     "Local workflow quickstart": "runbooks/local-candidate-quickstart.md",
     "Native JSON publication": "runbooks/native-publication-candidate.md",
+    "Candidate capabilities": "reference/candidate-capabilities.md",
+    "Build and test from source": "development/build-and-test.md",
     "Command results": "formats/command-result.md",
     "Workflow reuse": "runbooks/workflow-reuse-candidate.md",
     "Prepared Python projects": "formats/prepared-python-project-v1-candidate.md",
     "Storage operations": "runbooks/storage.md",
     "Native records": "formats/native-record.md",
+    "Native engine boundaries": "architecture/engine.md",
+    "SDK-first integration decision": "adr/sdk-first.md",
+    "Native acceptance decision": "adr/native-acceptance.md",
+    "Operational profiles decision": "adr/operational-profiles.md",
+    "Lifecycle authority decision": "adr/lifecycle-authority.md",
+    "Identity and compatibility decision": "adr/identity-and-compatibility.md",
 }
 MEMORY_PROJECT = "rustflow-public-docs"
 
