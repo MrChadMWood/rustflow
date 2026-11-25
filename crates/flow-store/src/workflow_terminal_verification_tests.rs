@@ -1434,7 +1434,7 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
         let cost = start - read_operation::remaining_work(&reader.connection);
         operation.finish(&reader.connection, Ok(())).unwrap();
         costs.push(cost);
-        for allowed in [cost, cost - 1, 0] {
+        for allowed in [cost + 1, cost, cost - 1, 0] {
             let reader = Snapshot::open(&path, &p).unwrap();
             let operation =
                 read_operation::Operation::begin(&reader.connection, &p, Instant::now()).unwrap();
@@ -1443,7 +1443,7 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
             let result = operation.finish(&reader.connection, result);
             assert_eq!(
                 result,
-                if allowed == cost {
+                if allowed >= cost {
                     Ok(())
                 } else {
                     Err(Error("RESOURCE_LIMIT"))
@@ -1458,7 +1458,7 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
         "native proof must avoid only actual report assembly"
     );
     let bytes = canonical(&manifest["expected"], &p).unwrap().len();
-    for cap in [bytes, bytes - 1] {
+    for cap in [bytes + 1, bytes, bytes - 1] {
         let mut bounded = flow_model::profile::parse(
             include_bytes!("../../../profiles/candidates/builder-linux.json"),
             true,
@@ -1470,7 +1470,7 @@ fn reused_terminal_native_fence_keeps_exact_work_and_public_response_bounds() {
         let result = reader.workflow_outcome(id);
         assert_eq!(
             result,
-            if cap == bytes {
+            if cap >= bytes {
                 Ok(Some(manifest["expected"].clone()))
             } else {
                 Err(Error("RESOURCE_LIMIT"))
@@ -1554,6 +1554,7 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
     let mut changed = original.clone();
     changed["unexpected_header"] = object!({"unselected":[{"nested":{}},{"nested":[]}]});
     changes.push(changed);
+    let late_case = changes.len() - 1;
     for (case, changed) in changes.into_iter().enumerate() {
         for warm in [false, true] {
             for native in [false, true] {
@@ -1605,6 +1606,23 @@ fn reused_terminal_rederives_all_references_and_header_cold_and_warm() {
                     "case={case} warm={warm} native={native}"
                 );
                 assert_eq!(reader.connection.total_changes(), writes);
+                if case == late_case {
+                    // The malformed fact is admitted above. With no inherited
+                    // work left the same caller must refuse at the resource
+                    // gate, without classifying its invalid terminal header.
+                    let operation =
+                        read_operation::Operation::begin(&reader.connection, &p, Instant::now())
+                            .unwrap();
+                    let remaining = read_operation::remaining_work(&reader.connection);
+                    read_operation::step(&reader.connection, remaining).unwrap();
+                    let result = query(&reader, id, native);
+                    assert_eq!(
+                        operation.finish(&reader.connection, result),
+                        Err(Error("RESOURCE_LIMIT")),
+                        "exhausted late-header case warm={warm} native={native}"
+                    );
+                    assert_eq!(reader.connection.total_changes(), writes);
+                }
                 reader
                     .connection
                     .execute_batch("ROLLBACK TO terminal_damage; RELEASE terminal_damage")
