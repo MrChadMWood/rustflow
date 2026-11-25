@@ -6,9 +6,8 @@ use crate::{
 use flow_model::{Error, Limits, identity};
 use serde_json::{Value, json};
 
-pub const ARTIFACT: &str = "benchmarks/fixtures/handoff-v4.json";
-pub const REFERENCE_PAIR: &str =
-    "qualification/progress/LF-T044/handoff-reference-files/actual-handoff-reference-pair.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/handoff-v5.json";
+pub const REFERENCE_PAIR: &str = "benchmarks/fixtures/handoff-reference-pair-v1.json";
 
 pub fn manifest() -> Value {
     let files: &[(&str, &[u8])] = &[
@@ -40,9 +39,7 @@ pub fn manifest() -> Value {
         ),
         (
             REFERENCE_PAIR,
-            include_bytes!(
-                "../../qualification/progress/LF-T044/handoff-reference-files/actual-handoff-reference-pair.json"
-            ),
+            include_bytes!("../../benchmarks/fixtures/handoff-reference-pair-v1.json"),
         ),
     ];
     let sources: Vec<_> = files.iter().map(|(path, bytes)| {

@@ -1,0 +1,130 @@
+{
+  "artifact_path": "benchmarks/fixtures/mapping-v4.json",
+  "definition": {
+    "arbitrary_typed_keys": "NOT_QUALIFIED",
+    "cross_product_dimensions": [
+      "1000",
+      "1000"
+    ],
+    "duplicate_lookup": "DISCLOSED_BOUNDED_SECOND_READ",
+    "index_bytes": 125000,
+    "key_encoding": "ASCII_K_PLUS_7_DECIMAL_DOMAIN_0_999999",
+    "maximum_rows": "1000000",
+    "native_lifecycle": "NOT_RUN",
+    "payload_buffer_bound_bytes": 65536,
+    "row_bytes": 8,
+    "source_order": "FILE_ROW_ORDINAL",
+    "strata": [
+      "0",
+      "1",
+      "100",
+      "10000",
+      "1000000"
+    ],
+    "variants": [
+      "ORDERED",
+      "REVERSED",
+      "LATE_DUPLICATE",
+      "CROSS_PRODUCT",
+      "EXPLICIT_CONTROL"
+    ]
+  },
+  "dispatch_authorized": false,
+  "fixture_identity": "fixture:sha256:1b79e135e82f738afce16b6112ab40e37af22dcf536a6b8a84128d100dca3cfe",
+  "fixture_kind": "PB05_FINITE_ASCII_KEY_SPOOL_NOT_NATIVE_LIFECYCLE",
+  "measurement_boundary": {
+    "approval_authenticity_proven": false,
+    "buffer_and_index_bounds_are_not_rss_limits": true,
+    "full_pb05": "NOT_QUALIFIED",
+    "native_sealed_expansion": "NOT_RUN",
+    "native_workers": "NOT_RUN",
+    "rss_qualified": false,
+    "scope": "FINITE_ASCII_REFERENCE_ADMISSION_ONLY"
+  },
+  "native_mapping_qualified": false,
+  "performance_qualified": false,
+  "reference_cases_source": "benchmarks/fixtures/mapping-reference-cases-v1.json",
+  "reference_spools": [
+    {
+      "expected_status": "VALIDATED_REFERENCE_KEYS",
+      "label": "million",
+      "row_count": "1000000",
+      "sha256": "92705aebc29411f53ee55d585ba9c1724c4fc515a710c4dfa659a10eacde9035",
+      "size_bytes": "8000000"
+    },
+    {
+      "duplicate_row_ordinal": "999999",
+      "expected_error": "MAPPING_DUPLICATE_KEY",
+      "expected_status": "REJECTED",
+      "first_row_ordinal": "0",
+      "label": "late-duplicate",
+      "row_count": "1000000",
+      "sha256": "87a076cca5aa4bd5c4e3de907ae31eebc461cdc063e01201628ec6a0a5554cff",
+      "size_bytes": "8000000"
+    },
+    {
+      "expected_status": "VALIDATED_REFERENCE_KEYS",
+      "label": "cross-product",
+      "row_count": "1000000",
+      "sha256": "92705aebc29411f53ee55d585ba9c1724c4fc515a710c4dfa659a10eacde9035",
+      "size_bytes": "8000000"
+    },
+    {
+      "expected_status": "VALIDATED_REFERENCE_KEYS",
+      "label": "reverse",
+      "row_count": "10000",
+      "sha256": "d52c551d633bb45115a95c724af43d8ad2059e75acb4e436e7eca72a1b9582ea",
+      "size_bytes": "80000"
+    },
+    {
+      "expected_status": "VALIDATED_REFERENCE_KEYS",
+      "label": "empty",
+      "row_count": "0",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": "0"
+    }
+  ],
+  "schema_version": 1,
+  "source_files": [
+    {
+      "path": "xtask/src/performance_mapping_fixture.rs",
+      "sha256": "f2e191dc6d9bc9cccabffdbba4aa3fbac69cbe0af412b2a3d91020d5df0f37f9",
+      "size_bytes": 5160
+    },
+    {
+      "path": "xtask/src/performance_fixture.rs",
+      "sha256": "41382f9de8bdd5ca7d3b7730475fc9a653365ce5f7b3562e25c34b25825ad659",
+      "size_bytes": 16279
+    },
+    {
+      "path": "xtask/src/performance.rs",
+      "sha256": "cd538795ebb6544c7af1c91be918dc5ca7cf2cc2fb9a9934ec1aa8b4c4c7c26f",
+      "size_bytes": 26207
+    },
+    {
+      "path": "xtask/src/evidence_io.rs",
+      "sha256": "2081371d0db7576f7173e0b7ec4f0fe392731bd2b5220ce3771dc7754482ca86",
+      "size_bytes": 9651
+    },
+    {
+      "path": "benchmarks/mapping/reference.py",
+      "sha256": "f0ee7af46f8bbab1bf4f83222a3cccec33b9840797a86a33caf4958e5ffec455",
+      "size_bytes": 15910
+    },
+    {
+      "path": "benchmarks/fixtures/mapping-v1.md",
+      "sha256": "d8ce658efd313cd6def9d9ba719d8a03c94cbde78dddb8802cff5703c0d1e208",
+      "size_bytes": 3139
+    },
+    {
+      "path": "tools/prepare_mapping_fixture.py",
+      "sha256": "804b128e68c2b9ac8eb99dbadf7d9f564df6b69e5e5748e63d8a09d652341309",
+      "size_bytes": 2057
+    },
+    {
+      "path": "benchmarks/fixtures/mapping-reference-cases-v1.json",
+      "sha256": "54a2b20b0f0eb39ae1cc30fb3bdce652c92676fba26e391305222b5fa699f609",
+      "size_bytes": 5951
+    }
+  ]
+}

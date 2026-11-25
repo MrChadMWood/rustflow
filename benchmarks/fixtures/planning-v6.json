@@ -1,0 +1,51 @@
+{
+  "artifact_path": "benchmarks/fixtures/planning-v6.json",
+  "definition": {
+    "dense_affected_nodes": 10000,
+    "dense_control_seed": 0,
+    "edge_count": 20000,
+    "edge_encoding": "SORTED_LE_U16_PAIR",
+    "graph_bytes": 80000,
+    "graph_sha256": "e57dff39c4d87f3407022778b4928536a33f8b22513cd28e4ee2f2c8c0b3615e",
+    "history_record_bytes": 8,
+    "history_strata": [
+      1000,
+      10000,
+      100000,
+      1000000
+    ],
+    "history_tag": 1431196236,
+    "index_cut_kind": "REFERENCE_CUT_NOT_NATIVE_C04_FACT_CUT",
+    "node_count": 10000,
+    "projector": "PB02_REFERENCE_FRONTIER_V1",
+    "tail_affected_nodes": 100,
+    "tail_control_seed": 9900,
+    "topology": "CHAIN_PLUS_DISTANCE_TWO_PLUS_0_TO_3_4_5",
+    "work_scope": "REFERENCE_CLOSURE_NOT_INCLUSIVE_QUERY_OR_NATIVE_PERFORMANCE"
+  },
+  "fixture_identity": "fixture:sha256:c77e14f6b9e9be17080deffde9a100937f80327fac6cbeed2703101a4b9b84ec",
+  "fixture_kind": "PB02_REFERENCE_GRAPH_NOT_NATIVE_PLANNING",
+  "schema_version": 1,
+  "source_files": [
+    {
+      "path": "xtask/src/performance_planning_fixture.rs",
+      "sha256": "514ae7088274e59e1fb5a6d6bf1d91b154dca55778dbf97ebef89bb68554d1ce",
+      "size_bytes": 13418
+    },
+    {
+      "path": "benchmarks/fixtures/planning-v1.md",
+      "sha256": "9a3ed18a60f96d8d649aa0e405c42f5f4ed6b5760b99ba98c4b017445fd83922",
+      "size_bytes": 2724
+    },
+    {
+      "path": "xtask/src/performance.rs",
+      "sha256": "cd538795ebb6544c7af1c91be918dc5ca7cf2cc2fb9a9934ec1aa8b4c4c7c26f",
+      "size_bytes": 26207
+    },
+    {
+      "path": "xtask/src/evidence_io.rs",
+      "sha256": "2081371d0db7576f7173e0b7ec4f0fe392731bd2b5220ce3771dc7754482ca86",
+      "size_bytes": 9651
+    }
+  ]
+}

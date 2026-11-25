@@ -3,9 +3,7 @@
 use flow_model::Error;
 use serde_json::Value;
 
-pub const SCHEMA: &str = include_str!(
-    "../../docs/baseline/authority/trs/validation/qualification-record_FINAL.schema.json"
-);
+pub const SCHEMA: &str = include_str!("../../schemas/qualification-record.schema.json");
 pub fn schema_sha256() -> String {
     flow_model::identity::blob_digest(SCHEMA.as_bytes())[7..].to_owned()
 }

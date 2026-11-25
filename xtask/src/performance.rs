@@ -12,12 +12,10 @@ use std::{
     process::ExitCode,
 };
 
-const OPERATOR: &str =
-    include_str!("../../docs/baseline/authority/performance/01_OPERATOR_DECISIONS.md");
-const AMENDMENTS: &str =
-    include_str!("../../docs/baseline/supporting/amendments/AMENDMENTS_FINAL.md");
-const CATALOG: &str =
-    include_str!("../../docs/baseline/authority/performance/benchmark_catalog.csv");
+// Historical identifiers only. Current numerical rules are defined below.
+const OPERATOR_SHA256: &str = "8b17a2d76a14909bafbfb2f96dd2381a2fe388c02a31e046b5a11729a3555682";
+const AMENDMENTS_SHA256: &str = "7434fb190912db37af0d86dc7bb5b299a1c8aa7d0b4b39825fa8a3e8fc587b88";
+const CATALOG_SHA256: &str = "b9dd6359ffcf51c0a238a4a8436b3865e0da6498788a2e00f19f4ed6cb0db376";
 pub(crate) const METRICS: &[(&str, &str, u64, u64, &str, &str)] = &[
     ("startup", "startup", 50, 25, "ms", "PB-01"),
     ("planning", "planning", 250, 100, "ms", "PB-02"),
@@ -285,8 +283,8 @@ fn check(
         &reuse(),
         "DIRECTION_VALUES_MISMATCH",
     )?;
-    if decision["baseline_operator_sha256"] != hash(OPERATOR.as_bytes())
-        || decision["amendment_register_sha256"] != hash(AMENDMENTS.as_bytes())
+    if decision["baseline_operator_sha256"] != OPERATOR_SHA256
+        || decision["amendment_register_sha256"] != AMENDMENTS_SHA256
     {
         return Err(Error("PERFORMANCE_AUTHORITY_MISMATCH"));
     }
@@ -324,7 +322,7 @@ fn check(
     text(&protocol["protocol_id"])?;
     text(&protocol["author"])?;
     let registered = timestamp(&protocol["registered_at"])?;
-    if protocol["catalog_sha256"] != hash(CATALOG.as_bytes()) {
+    if protocol["catalog_sha256"] != CATALOG_SHA256 {
         return Err(Error("PERFORMANCE_AUTHORITY_MISMATCH"));
     }
     equal(&protocol["rules"], &rules(), "INVALID_PERFORMANCE_RULES")?;

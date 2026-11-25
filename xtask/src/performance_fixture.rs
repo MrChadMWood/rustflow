@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
 };
-pub const ARTIFACT: &str = "benchmarks/fixtures/pb22-v7.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/pb22-v8.json";
 
 fn sha(bytes: &[u8]) -> String {
     identity::blob_digest(bytes)[7..].to_owned()

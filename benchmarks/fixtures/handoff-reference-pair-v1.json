@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "scope": "ACTUAL_LOGICAL_1MIB_5GIB_REFERENCE_IO_NOT_NATIVE_HANDOFF",
+  "checks_passed": true,
+  "scratch_directory_removed": true,
+  "cases": [
+    {
+      "size_bytes": 1048576,
+      "generation": {
+        "sha256": "ef01cc2afdfd59af98b2bd228be4dacf25e62ce5aff44c2ddac4b99c64eb7f40",
+        "payload_bytes_hashed": 1048576
+      },
+      "verification": {
+        "sha256": "ef01cc2afdfd59af98b2bd228be4dacf25e62ce5aff44c2ddac4b99c64eb7f40",
+        "payload_bytes_hashed": 1048576
+      },
+      "independent_digest": {
+        "sha256": "ef01cc2afdfd59af98b2bd228be4dacf25e62ce5aff44c2ddac4b99c64eb7f40",
+        "payload_bytes_hashed": 1048576
+      },
+      "cleanup": {
+        "absence_observed": true
+      }
+    },
+    {
+      "size_bytes": 5368709120,
+      "generation": {
+        "sha256": "98c9238861d2297ff8259e1ce895abce1904aee0bb48303b75be50b4228dd683",
+        "payload_bytes_hashed": 5368709120
+      },
+      "verification": {
+        "sha256": "98c9238861d2297ff8259e1ce895abce1904aee0bb48303b75be50b4228dd683",
+        "payload_bytes_hashed": 5368709120
+      },
+      "independent_digest": {
+        "sha256": "98c9238861d2297ff8259e1ce895abce1904aee0bb48303b75be50b4228dd683",
+        "payload_bytes_hashed": 5368709120
+      },
+      "cleanup": {
+        "absence_observed": true
+      }
+    }
+  ]
+}

@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
 };
 
-pub const ARTIFACT: &str = "benchmarks/fixtures/planning-v5.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/planning-v6.json";
 const N: usize = 10000;
 const HISTORY_TAG: u32 = 0x554e524c;
 fn sha(bytes: &[u8]) -> String {

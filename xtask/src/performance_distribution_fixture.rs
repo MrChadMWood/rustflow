@@ -6,9 +6,9 @@ use crate::{
 use flow_model::{Error, Limits, identity};
 use serde_json::{Value, json};
 
-pub const NATIVE_ARTIFACT: &str = "benchmarks/fixtures/distribution-native-v2.json";
-pub const WEB_ARTIFACT: &str = "benchmarks/fixtures/distribution-web-v2.json";
-pub const REFERENCE_CASES: &str = "qualification/progress/LF-T044/distribution-reference-inventory/actual-distribution-reference-cases.json";
+pub const NATIVE_ARTIFACT: &str = "benchmarks/fixtures/distribution-native-v3.json";
+pub const WEB_ARTIFACT: &str = "benchmarks/fixtures/distribution-web-v3.json";
+pub const REFERENCE_CASES: &str = "benchmarks/fixtures/distribution-reference-cases-v1.json";
 
 pub fn manifest(web: bool) -> Value {
     let files: &[(&str, &[u8])] = &[
@@ -36,16 +36,16 @@ pub fn manifest(web: bool) -> Value {
         ),
         (
             REFERENCE_CASES,
-            include_bytes!(
-                "../../qualification/progress/LF-T044/distribution-reference-inventory/actual-distribution-reference-cases.json"
-            ),
+            include_bytes!("../../benchmarks/fixtures/distribution-reference-cases-v1.json"),
         ),
     ];
     let sources: Vec<_> = files.iter().map(|(path, bytes)| {
         json!({"path":path,"sha256":&identity::blob_digest(bytes)[7..],"size_bytes":bytes.len()})
     }).collect();
-    let observed = evidence_io::parse(include_bytes!("../../qualification/progress/LF-T044/distribution-reference-inventory/actual-distribution-reference-cases.json"))
-        .expect("fixed bounded reviewed synthetic archive observations");
+    let observed = evidence_io::parse(include_bytes!(
+        "../../benchmarks/fixtures/distribution-reference-cases-v1.json"
+    ))
+    .expect("fixed bounded reviewed synthetic archive observations");
     let case = &observed["cases"][usize::from(web)];
     let checked = &case["verification"];
     let mut roles = vec![

@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const REGISTRY: &str =
-    include_str!("../../docs/baseline/authority/trs/validation/requirements_FINAL.json");
+    include_str!("../../contracts/qualification-requirements-v1.json");
 fn invalid<T>() -> Result<T, Error> {
     Err(Error("INVALID_EVIDENCE"))
 }

@@ -6,7 +6,7 @@ use crate::{
 use flow_model::{Error, Limits, identity};
 use serde_json::{Value, json};
 
-pub const ARTIFACT: &str = "benchmarks/fixtures/coordinator-v5.json";
+pub const ARTIFACT: &str = "benchmarks/fixtures/coordinator-v6.json";
 
 pub fn manifest() -> Value {
     let units: Vec<_> = (0..100)
