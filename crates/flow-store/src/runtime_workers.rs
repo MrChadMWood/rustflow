@@ -615,6 +615,15 @@ pub struct TaskExecutionPermit<'a, 'p> {
     process: Value,
     permission: Value,
 }
+/// Inputs already read by the preparation caller; this bundle grants no permit.
+struct PreparationInputs<'a> {
+    construction: &'a read_operation::ReadValue,
+    task: &'a Value,
+    history: Option<&'a workflows::ValidatedHistory>,
+    current: Option<&'a runtime_admissions::CurrentAdmission<runtime_admissions::RawAdmissionData>>,
+    current_launch: Option<&'a launch::CurrentLaunch>,
+}
+
 impl TaskExecutionPermit<'_, '_> {
     pub fn invocation_deadline(&self) -> Result<Option<InvocationDeadline>, Error> {
         owner_current(self.store, &self.admitted)?;
@@ -762,11 +771,13 @@ impl TaskExecutionPermit<'_, '_> {
                     };
                     let (prepared, monitor) = self.prepare_inputs_inner(
                         profile,
-                        &construction,
-                        task.as_ref(),
-                        history.as_ref(),
-                        current.as_ref(),
-                        current_launch.as_ref(),
+                        PreparationInputs {
+                            construction: &construction,
+                            task: task.as_ref(),
+                            history: history.as_ref(),
+                            current: current.as_ref(),
+                            current_launch: current_launch.as_ref(),
+                        },
                         !final_authorization,
                     )?;
                     let result = consume(
@@ -790,15 +801,16 @@ impl TaskExecutionPermit<'_, '_> {
     fn prepare_inputs_inner(
         &self,
         profile: &OperationalProfile,
-        construction: &read_operation::ReadValue,
-        task: &Value,
-        history: Option<&workflows::ValidatedHistory>,
-        current: Option<
-            &runtime_admissions::CurrentAdmission<runtime_admissions::RawAdmissionData>,
-        >,
-        current_launch: Option<&launch::CurrentLaunch>,
+        inputs: PreparationInputs<'_>,
         export_inputs: bool,
     ) -> Result<(Value, Option<InvocationDeadline>), Error> {
+        let PreparationInputs {
+            construction,
+            task,
+            history,
+            current,
+            current_launch,
+        } = inputs;
         if current.is_some() {
             // Current scope/readiness below checks the actual segment clock;
             // final authorization reobserves it before returning permission.

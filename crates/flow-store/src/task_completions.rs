@@ -1231,6 +1231,12 @@ impl Snapshot<'_> {
     }
 }
 
+struct CompletionEvidence<'a> {
+    proposal: &'a Value,
+    process: &'a Value,
+    driver_proof: Option<&'a ControllerAttestedDriverReport>,
+}
+
 impl Store<'_> {
     pub fn task_completion(&self, command: &Value) -> Result<Option<Value>, Error> {
         let operation = read_operation::Operation::begin(
@@ -1354,11 +1360,13 @@ impl Store<'_> {
         let result = self.commit_task_completion_bounded(
             operation.created_profile().unwrap_or(self.profile),
             token,
-            proposal,
-            process,
+            CompletionEvidence {
+                proposal,
+                process,
+                driver_proof,
+            },
             installed,
             retained,
-            driver_proof,
         );
         operation.finish(&self.connection, result)
     }
@@ -1367,12 +1375,15 @@ impl Store<'_> {
         &mut self,
         offered_profile: &OperationalProfile,
         token: &AdmittedTask,
-        proposal: &Value,
-        process: &Value,
+        evidence: CompletionEvidence<'_>,
         installed: &mut std::collections::BTreeMap<String, InstalledBlob>,
         retained: &std::collections::BTreeMap<String, RetainedTaskStage>,
-        driver_proof: Option<&ControllerAttestedDriverReport>,
     ) -> Result<Value, Error> {
+        let CompletionEvidence {
+            proposal,
+            process,
+            driver_proof,
+        } = evidence;
         // Phase 1: establish owner/admission/credential authority and immutable
         // proposal/replay equality. No completion metadata has been changed.
         let current_initial = token.receipt()["command"]["arguments"]["workflow_id"]
