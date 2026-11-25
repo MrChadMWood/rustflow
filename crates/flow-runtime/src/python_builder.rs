@@ -933,7 +933,10 @@ impl BuilderSession {
             }
             return Err(error);
         }
-        let definition = object!({"schema_version":1,"record_type":"definition","record_id":identity::content_id("definition",&payload,profile.limits)?,"payload":payload});
+        let record_id = identity::content_id("definition", &payload, profile.limits)?;
+        let mut definition =
+            object!({"schema_version":1,"record_type":"definition","record_id":record_id});
+        definition["payload"] = payload;
         if mapping["payload"]["source_snapshot_ids"]
             .as_array()
             .ok_or(Error("INVALID_RECORD"))?
@@ -1019,8 +1022,11 @@ impl BuilderOutput {
             prepared.install()?;
             prepared.commit()?;
         }
-        let mut proposal = object!({"definition":self.definition,"source_map":self.mapping,"implementation_identity":self.implementation_id,
-            "implementation_descriptor":self.implementation_descriptor,"process_receipt":process["receipt"]});
+        let mut proposal = object!({"process_receipt":process["receipt"]});
+        proposal["definition"] = self.definition;
+        proposal["source_map"] = self.mapping;
+        proposal["implementation_identity"] = self.implementation_id.into();
+        proposal["implementation_descriptor"] = self.implementation_descriptor;
         if self.configuration_resolutions != object!({}) {
             proposal["configuration_resolutions"] = self.configuration_resolutions;
         }

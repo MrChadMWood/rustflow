@@ -72,8 +72,15 @@ fn definition_inner(
     profile: &OperationalProfile,
     cycle_paths: &mut Vec<String>,
 ) -> Result<(), Error> {
-    let envelope = object!({"schema_version":1,"record_type":"definition","record_id":identity::content_id("definition",payload,profile.limits)?,"payload":payload});
-    if let Err(rejection) = definition::validate_graph_detailed(&envelope, profile) {
+    let record_id = identity::content_id("definition", payload, profile.limits)?;
+    let mut envelope =
+        object!({"schema_version":1,"record_type":"definition","record_id":record_id});
+    // Keep the full envelope checks without serializing a second payload tree.
+    // Restore ownership even on rejection so cycle diagnostics see the proposal.
+    envelope["payload"] = payload.take();
+    let validation = definition::validate_graph_detailed(&envelope, profile);
+    *payload = envelope["payload"].take();
+    if let Err(rejection) = validation {
         *cycle_paths = rejection.cycle_paths;
         return Err(rejection.error);
     }
