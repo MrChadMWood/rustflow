@@ -20,6 +20,14 @@ fn profile() -> profile::OperationalProfile {
 
 // Fresh private copies, independent LFAR resealing. No profile identity changes.
 fn resealed(input: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    resealed_manifest(input, change, |_| {})
+}
+
+fn resealed_manifest(
+    input: &[u8],
+    change: impl FnOnce(&mut Value),
+    change_manifest: impl FnOnce(&mut Value),
+) -> Vec<u8> {
     let p = profile();
     let length = u64::from_be_bytes(input[8..16].try_into().unwrap()) as usize;
     let mut manifest: Value = serde_json::from_slice(&input[16..16 + length]).unwrap();
@@ -40,6 +48,7 @@ fn resealed(input: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
             .keys()
             .collect::<Vec<_>>()
     );
+    change_manifest(&mut manifest);
     let header = identity::canonical(&manifest, p.limits).unwrap();
     let mut bytes = b"LFAR1\r\n\x1a".to_vec();
     bytes.extend((header.len() as u64).to_be_bytes());
@@ -58,6 +67,31 @@ fn resealed(input: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
 
 fn read(input: &[u8]) -> Result<Value, Error> {
     archive::read(input, &profile(), BUDGET)
+}
+
+#[test]
+fn required_record_ids_match_exact_order_length_and_string_type() {
+    assert!(read(ORDINARY).is_ok());
+    for case in ["swap", "truncate", "replace", "number"] {
+        let bytes = resealed_manifest(
+            ORDINARY,
+            |_| {},
+            |manifest| {
+                let ids = manifest["required_records"].as_array_mut().unwrap();
+                assert!(ids.len() >= 2);
+                match case {
+                    "swap" => ids.swap(0, 1),
+                    "truncate" => {
+                        ids.pop();
+                    }
+                    "replace" => ids[0] = ids[1].clone(),
+                    "number" => ids[0] = json!(1),
+                    _ => unreachable!(),
+                }
+            },
+        );
+        assert_eq!(read(&bytes), Err(Error("ARCHIVE_INTEGRITY")), "{case}");
+    }
 }
 
 #[test]

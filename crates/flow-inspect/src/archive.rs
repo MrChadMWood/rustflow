@@ -217,6 +217,7 @@ pub fn write_with_final_check(
         }
         inventory.push(object!({"path":path,"size":size.to_string(),"digest":digest}));
     }
+    drop(names);
     validate_view(
         view,
         &inventory,
@@ -406,6 +407,7 @@ pub fn read(
     if entries[0]["path"] != "records/view.json" {
         return Err(Error("INVALID_ARCHIVE"));
     }
+    drop(names);
     let mut view = None;
     let mut buffer = [0u8; 65536];
     for (index, entry) in entries.iter().enumerate() {
@@ -468,19 +470,21 @@ pub fn read(
         return Err(Error("INVALID_ARCHIVE"));
     }
     let view = view.ok_or(Error("INVALID_ARCHIVE"))?;
-    let expected_ids = object!(
-        view["records"]
-            .as_object()
-            .ok_or(Error("INVALID_ARCHIVE"))?
-            .keys()
-            .collect::<Vec<_>>()
-    );
+    let records = view["records"]
+        .as_object()
+        .ok_or(Error("INVALID_ARCHIVE"))?;
     if manifest["source_workspace_id"] != view["workspace"]["workspace_id"]
         || manifest["source_incarnation"] != view["workspace"]["incarnation"]
         || manifest["read_cut"] != view["workspace"]["read_cut"]
         || manifest["capabilities"] != view["capabilities"]
         || manifest["payload_inventory"] != view["payloads"]
-        || manifest["required_records"] != expected_ids
+        || !manifest["required_records"].as_array().is_some_and(|ids| {
+            ids.len() == records.len()
+                && ids
+                    .iter()
+                    .zip(records.keys())
+                    .all(|(id, key)| id.as_str() == Some(key))
+        })
         || manifest["capture_policy"]
             != object!({"environment":"METADATA_ONLY","logs":"OMITTED","source":"EXPLICIT_INVENTORY","redaction":"NO_TRANSFORMATION"})
     {
