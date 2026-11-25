@@ -1534,9 +1534,11 @@ impl Store<'_> {
         let (mut context, history) = self.review_construction_task_with_history(
             expected,
             spec.command,
-            spec.selection.interpreter_identity,
-            spec.selection.interpreter_digest,
-            spec.selection.abi,
+            super::task_context::ReviewedInterpreter {
+                interpreter_identity: spec.selection.interpreter_identity,
+                interpreter_digest: spec.selection.interpreter_digest,
+                abi: spec.selection.abi,
+            },
             Some(&binding),
             profile,
         )?;

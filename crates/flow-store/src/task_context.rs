@@ -6,6 +6,12 @@ use flow_model::{
 };
 use std::time::{Duration, Instant};
 
+pub(super) struct ReviewedInterpreter<'a> {
+    pub interpreter_identity: &'a str,
+    pub interpreter_digest: &'a str,
+    pub abi: &'a str,
+}
+
 pub(super) const CONTEXT_REQUIRED_FIELDS: [&str; 44] = [
     "status",
     "admission_status",
@@ -131,35 +137,16 @@ impl Store<'_> {
         abi: &str,
         runtime_binding: Option<&Value>,
     ) -> Result<Value, Error> {
-        self.review_construction_task_with_profile(
-            expected,
-            command,
-            interpreter_identity,
-            interpreter_digest,
-            abi,
-            runtime_binding,
-            self.profile,
-        )
-    }
-
-    pub(super) fn review_construction_task_with_profile(
-        &self,
-        expected: &OwnerStamp,
-        command: &Value,
-        interpreter_identity: &str,
-        interpreter_digest: &str,
-        abi: &str,
-        runtime_binding: Option<&Value>,
-        profile: &OperationalProfile,
-    ) -> Result<Value, Error> {
         self.review_construction_task_with_history(
             expected,
             command,
-            interpreter_identity,
-            interpreter_digest,
-            abi,
+            ReviewedInterpreter {
+                interpreter_identity,
+                interpreter_digest,
+                abi,
+            },
             runtime_binding,
-            profile,
+            self.profile,
         )
         .map(|(report, _)| report)
     }
@@ -168,9 +155,7 @@ impl Store<'_> {
         &self,
         expected: &OwnerStamp,
         command: &Value,
-        interpreter_identity: &str,
-        interpreter_digest: &str,
-        abi: &str,
+        interpreter: ReviewedInterpreter<'_>,
         runtime_binding: Option<&Value>,
         profile: &OperationalProfile,
     ) -> Result<(Value, Option<workflows::ValidatedHistory>), Error> {
@@ -404,9 +389,9 @@ impl Store<'_> {
         environment::match_selection(
             &environment,
             &Selection {
-                interpreter_identity,
-                interpreter_digest,
-                abi,
+                interpreter_identity: interpreter.interpreter_identity,
+                interpreter_digest: interpreter.interpreter_digest,
+                abi: interpreter.abi,
                 profile_id: &profile.profile_id,
             },
             profile.limits,
