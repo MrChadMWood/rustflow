@@ -451,7 +451,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         // shares the same ordinary worker pipeline. Never
                         // treat an active family as its reserved template.
                         if !self.in_flight.is_empty() {
-                            continue;
+                            break;
                         }
                         return match step {
                             flow_store::ExpansionFamilyStep::Run {
@@ -486,10 +486,12 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         self.profile,
                     )?;
                     let Ok(total) = used.checked_add(&requested) else {
-                        continue;
+                        break;
                     };
                     if !total.within(self.profile)? {
-                        continue;
+                        // Drain running work rather than allowing younger ready
+                        // tasks to repeatedly consume this task's capacity.
+                        break;
                     }
                     match self.dispatch(&progress, path, task) {
                         Ok(flight) => {

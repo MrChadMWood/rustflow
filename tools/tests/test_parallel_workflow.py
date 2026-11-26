@@ -246,6 +246,40 @@ with DAG('native-admission') as workflow:
         )
         self.assertLessEqual(first[1], second[0])
 
+    def test_oldest_blocked_reservation_drains_before_younger_work(self):
+        self.select_profile(2, 2)
+        self.source.write_text("""import time
+from flow_sdk import DAG, task
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def a():
+    start = time.monotonic_ns()
+    time.sleep(0.7)
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':2, 'memory_bytes':16777216, 'log_bytes':16384})
+def b():
+    start = time.monotonic_ns()
+    time.sleep(0.2)
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def c():
+    start = time.monotonic_ns()
+    return {'start': start, 'end': time.monotonic_ns()}
+with DAG('fair-drain') as workflow:
+    a()
+    b()
+    c()
+""")
+        run = self.call()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        tasks = json.loads(run.stdout)['data']['workflow']['tasks']
+        intervals = {}
+        for name in ('a', 'b', 'c'):
+            value = tasks[name]['outputs']['result']['result']['payload']['value']['entries']
+            intervals[name] = tuple(int(value[key]['decimal']) for key in ('start', 'end'))
+            self.assertTrue(tasks[name]['resources_released'])
+        self.assertLessEqual(intervals['a'][1], intervals['b'][0], str(intervals))
+        self.assertLessEqual(intervals['b'][1], intervals['c'][0], str(intervals))
+
     def test_overlapping_managed_file_producers_keep_exact_ports_and_stages(self):
         self.select_profile(2, 2)
         self.source.write_text("""import time

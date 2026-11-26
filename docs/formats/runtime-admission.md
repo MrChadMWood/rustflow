@@ -67,6 +67,13 @@ unfinished child's actual permitted worker and launch. Missing completion retain
 capacity; a mutable terminal label cannot release it. Foreign unfinished work,
 malformed projections or exceeded capacity refuse before admission writes.
 
+The workflow coordinator visits the deterministic ready order and drains active
+children at the first request that does not fit, rather than admitting younger
+work around it. This conservative head-of-line policy may leave capacity idle;
+progress requires active children to reach durable completion before the original
+invocation deadline. The Store remains the authoritative atomic capacity check.
+This is not a cross-invocation fairness or performance qualification.
+
 Revision 3 removes both physical singleton indexes (active admission and unfinished
 launch), replacing them with nonunique active-state indexes. This is an explicit
 physical and required-semantic successor, without migration. Exact pre-parallel
