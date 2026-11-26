@@ -22,6 +22,13 @@ pub struct Success {
     pub outcomes: Value,
 }
 
+/// Dispatch metadata, separate from domain data and existing handler results.
+/// Only read-only handlers may opt in after loading their own profile.
+pub struct Output {
+    pub success: Success,
+    pub output_limit: Option<usize>,
+}
+
 pub fn operation(args: &[OsString]) -> &'static str {
     match args.first().and_then(|s| s.to_str()) {
         Some("help" | "--help") => "help",
@@ -54,7 +61,14 @@ pub fn operation(args: &[OsString]) -> &'static str {
     }
 }
 
-pub fn execute(args: &[OsString]) -> Result<Success, Error> {
+pub fn execute(args: &[OsString]) -> Result<Output, Error> {
+    execute_inner(args).map(|success| Output {
+        success,
+        output_limit: None,
+    })
+}
+
+fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
     #[cfg(target_os = "linux")]
     if operation == "serve" {
