@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import socket
+import threading
 import tracemalloc
 import unittest
 from unittest.mock import patch
@@ -96,6 +97,47 @@ class PreparedArchiveReceiver(unittest.TestCase):
         with patch("time.monotonic", side_effect=[0, 0, 0, 4]):
             with self.assertRaisesRegex(ValueError, "SDK_HANDLE_REFUSED"):
                 self.transfer(b"deadline")
+
+    def test_deadline_between_multiple_reads_closes_received_descriptor(self):
+        calls = []
+        original = os.pread
+
+        def observed(fd, count, offset):
+            calls.append(offset)
+            return original(fd, count, offset)
+
+        with patch("time.monotonic", side_effect=[0, 0, 0, 0, 4]):
+            with self.assertRaisesRegex(ValueError, "SDK_HANDLE_REFUSED"):
+                self.transfer(b"x" * (3 * 65536), pread=observed)
+        self.assertEqual(calls, [0, 65536])
+
+    def test_concurrent_write_and_resize_cannot_change_verified_bytes(self):
+        original = os.pread
+        payload = bytes(range(256)) * 2048
+        attempted = threading.Event()
+        failures = []
+
+        def concurrent(fd, count, offset):
+            if not attempted.is_set():
+                def mutate():
+                    for operation in (lambda: os.pwrite(fd, b"z", 0),
+                                      lambda: os.ftruncate(fd, 1),
+                                      lambda: os.ftruncate(fd, len(payload) + 1)):
+                        try:
+                            operation()
+                        except OSError:
+                            failures.append(True)
+                    attempted.set()
+                thread = threading.Thread(target=mutate)
+                thread.start()
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+            return original(fd, count, offset)
+
+        fd = self.transfer(payload, pread=concurrent)
+        self.assertTrue(attempted.is_set())
+        self.assertEqual(len(failures), 3)
+        self.assertEqual(original(fd, len(payload), 0), payload)
 
 
 if __name__ == "__main__":
