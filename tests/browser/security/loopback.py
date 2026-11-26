@@ -8,6 +8,7 @@ Stdout contains only safe outcomes and fixture paths, never session capabilities
 import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -15,14 +16,70 @@ import socket
 import sqlite3
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
 FLOW = Path(os.environ["FLOW_BINARY"])
 PYTHON = Path(os.environ.get("FLOW_PYTHON", ROOT / ".venv-dev/bin/python"))
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 HOSTILE = b"<html><script>globalThis.flowStoredXss=1</script><body>artifact sentinel</body></html>"
+SESSION_LITERALS = []
+FIXTURE_DIRECTORY = None
+
+# Independent process: literals enter only via stdin, never argv or output.
+SCAN_PROCESS = '''import json, os, pathlib, sys
+data = json.load(sys.stdin)
+needles = [s.encode() for s in data["tokens"]]
+found = any(s in data["output"] for s in data["tokens"])
+for root, dirs, files in os.walk(data["directory"], followlinks=False):
+    dirs[:] = [d for d in dirs if not (pathlib.Path(root) / d).is_symlink()]
+    for name in files:
+        path = pathlib.Path(root) / name
+        if not path.is_symlink():
+            with path.open("rb") as stream:
+                overlap = b""
+                while True:
+                    block = stream.read(65536)
+                    if not block: break
+                    block = overlap + block
+                    if any(needle in block for needle in needles): found = True
+                    overlap = block[-max([len(n) for n in needles] + [1]):]
+print("FOUND" if found else "CLEAN")
+'''
+
+
+def independent_scan(directory, output=''):
+    result = subprocess.run([sys.executable, '-I', '-S', '-c', SCAN_PROCESS],
+        input=json.dumps({'directory': str(directory), 'tokens': SESSION_LITERALS, 'output': output}),
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and result.stdout.strip() in ('FOUND', 'CLEAN')
+    return result.stdout.strip() == 'FOUND'
+
+
+def artifacts_contain_session(directory):
+    # Only scan this invocation's owned fixture. Do not follow fixture symlinks
+    # or report matching paths/bytes; private capability files must already be gone.
+    for root, dirs, files in os.walk(directory, followlinks=False):
+        dirs[:] = [name for name in dirs if not (Path(root) / name).is_symlink()]
+        for name in files:
+            path = Path(root) / name
+            if path.is_symlink():
+                continue
+            content = path.read_bytes()
+            if any(token.encode() in content for token in SESSION_LITERALS):
+                return True
+    return False
+
+
+def fill_capability(page, token, selector='#capability', timeout=30000):
+    # Playwright's call log can embed fill arguments. Never propagate it.
+    try:
+        page.locator(selector).fill(token, timeout=timeout)
+    except Exception:
+        raise RuntimeError('Capability entry failed') from None
 
 # Delay delivery only after the real listener's JSON has been decoded.
 HOLD_RESPONSE = '''(() => {
@@ -65,7 +122,7 @@ def assert_no_browser_credential(page, context, token):
 
 def credential_lifecycle(page, context, token, expect):
     def authenticate():
-        page.locator('#capability').fill(token)
+        fill_capability(page, token)
         page.locator('#login button').click()
         expect(page.locator('#status')).to_contain_text('AUTHENTICATED')
         assert page.locator('#capability').input_value() == ''
@@ -131,7 +188,7 @@ def credential_browser_cases(directory, workspace):
             context.route("**/*", route)
             page = context.new_page()
             page.goto(origin)
-            page.locator("#capability").fill(token)
+            fill_capability(page, token)
             page.locator("#login button").click()
             expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
             assert page.locator("#capability").input_value() == ""
@@ -142,6 +199,47 @@ def credential_browser_cases(directory, workspace):
     assert_passive(before, state(workspace))
     assert oracle(workspace) == before_oracle
     return "PASS: real Chromium credential lifecycle and pending summary responses"
+
+
+def failure_diagnostic_case(directory, workspace):
+    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if not executable:
+        return "NOT_RUN: prepared Chromium and playwright required"
+    from playwright.sync_api import sync_playwright
+    captured = io.StringIO()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable, headless=True,
+            args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
+        context = browser.new_context(service_workers="block")
+        try:
+            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                try:
+                    with server(directory, workspace, 30000) as (port, token):
+                        page = context.new_page()
+                        page.goto(f"http://127.0.0.1:{port}")
+                        # Force a real Playwright fill timeout, escaping the server
+                        # context exceptionally so native cleanup is exercised.
+                        fill_capability(page, token, '#no-such-capability-field', 100)
+                except RuntimeError:
+                    traceback.print_exc()
+                else:
+                    raise AssertionError('induced fill failure did not occur')
+        finally:
+            context.close()
+            browser.close()
+    assert 'Capability entry failed' in captured.getvalue()
+    assert all(token not in captured.getvalue() for token in SESSION_LITERALS)
+    # Positive control proves the scanner can detect a literal, without retaining it.
+    marker = directory / 'private-scan-control'
+    try:
+        marker.write_text(token)
+        assert artifacts_contain_session(directory)
+        assert independent_scan(directory)
+    finally:
+        marker.unlink(missing_ok=True)
+    assert not artifacts_contain_session(directory)
+    assert not independent_scan(directory, captured.getvalue())
+    return 'PASS: induced fill failure, captured diagnostics and exceptional listener cleanup scanned'
 
 
 def command(directory, *args):
@@ -189,11 +287,13 @@ def server(directory, workspace, milliseconds=10000):
         "--session-ms", str(milliseconds), "--request-ms", "2500", "--cursor-ms", "1024", "--max-requests", "1000"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=dict(os.environ, PATH="/nonexistent"))
+    private = None
     try:
         for _ in range(500):
             if cap.exists() and cap.stat().st_size:
                 try:
                     private = json.loads(cap.read_bytes())
+                    SESSION_LITERALS.append(private["capability"])
                     break
                 except json.JSONDecodeError:
                     pass
@@ -210,7 +310,8 @@ def server(directory, workspace, milliseconds=10000):
         out, err = process.communicate(timeout=6)
         assert process.returncode == 0, err.decode()
         assert not cap.exists(), "private capability not deleted"
-        assert private["capability"].encode() not in out + err
+        if private is not None:
+            assert private["capability"].encode() not in out + err
         assert b"STOPPED" in out
         with socket.socket() as probe:
             assert probe.connect_ex(("127.0.0.1", port)) != 0
@@ -367,6 +468,9 @@ def tcp_cases(directory, workspace, workflow):
         started = time.monotonic()
         while True:
             result = json.loads(request(port, token, data=page)[2])
+            if "rows" not in result:
+                print(json.dumps({"pagination_failure": {"error": "STALE_CURSOR" if result.get("error") == "STALE_CURSOR" else "OTHER",
+                    "completed_pages": len(records), "elapsed_ms": round((time.monotonic() - started) * 1000)}}), flush=True)
             assert "rows" in result, {"error": result.get("error"), "completed_pages": len(records),
                                       "elapsed_ms": round((time.monotonic() - started) * 1000)}
             records.extend(result["rows"])
@@ -440,7 +544,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             context.route("**/*", route)
             page = context.new_page()
             page.goto(origin)
-            page.locator("#capability").fill(token)
+            fill_capability(page, token)
             page.locator("#capability").press("Tab")
             page.keyboard.press("Enter")
             expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
@@ -486,7 +590,9 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
 
 
 def main():
+    global FIXTURE_DIRECTORY
     directory = Path(tempfile.mkdtemp(prefix="wi-", dir=os.environ.get("FLOW_INSPECT_TEST_OUTPUT_ROOT")))
+    FIXTURE_DIRECTORY = directory
     source = directory / "workflow.py"
     source.write_text("from flow_sdk import DAG,task,Output,TaskContext\n"
         "@task(outputs={'data':Output(codec='file')},max_bytes=1024)\n"
@@ -506,6 +612,7 @@ def main():
               "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
     (directory / "fixture-inputs-before.json").write_text(json.dumps(inputs, indent=2))
     native_before = oracle(workspace)
+    print(json.dumps({"diagnostic_control": failure_diagnostic_case(directory, workspace)}), flush=True)
     credential_browser = credential_browser_cases(directory, workspace)
     print(json.dumps({"credential_browser": credential_browser}), flush=True)
     lifecycle_cases(directory, workspace)
@@ -523,4 +630,30 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Never emit third-party exception text or tracebacks: Playwright and HTTP
+    # diagnostics can contain request headers or input values. Report failure
+    # only after scanning this run's retained files, including exceptional exits.
+    failed = False
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+        try:
+            main()
+        except BaseException:
+            failed = True
+            print('FAIL: test raised an exception; sensitive diagnostics suppressed')
+        try:
+            if FIXTURE_DIRECTORY is not None:
+                assert not artifacts_contain_session(FIXTURE_DIRECTORY)
+                assert not independent_scan(FIXTURE_DIRECTORY, captured.getvalue())
+                print('PASS: in-process and independent retained fixture/output literal scans')
+        except BaseException:
+            failed = True
+            print('FAIL: retained fixture literal scan')
+    if any(token in captured.getvalue() for token in SESSION_LITERALS):
+        failed = True
+        print('FAIL: captured output literal scan; output suppressed')
+    else:
+        print(captured.getvalue(), end='')
+        print('PASS: captured output literal scan')
+    if failed:
+        raise SystemExit(1)
