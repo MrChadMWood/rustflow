@@ -284,12 +284,12 @@ with DAG('data') as workflow:
             source = directory / "workflow.py"
             source.write_text(
                 "from flow_sdk import DAG, task\n"
-                "@task\ndef produce():\n    return 7\n"
+                "@task\ndef produce():\n    return '<script>alert(1)</script>'\n"
                 "@task\ndef consume(value):\n    "
                 + (
-                    "raise ValueError('retained failure <script>alert(1)</script>')"
+                    "raise ValueError('retained failure')"
                     if fail
-                    else "return value + 1"
+                    else "return value + '!'"
                 )
                 + "\nwith DAG('archive') as workflow:\n    consume(produce())\n"
             )
@@ -407,10 +407,9 @@ with DAG('data') as workflow:
                 (directory / "first/report.html").read_bytes(),
                 (directory / "regenerated/report.html").read_bytes(),
             )
-            if fail:
-                html = (directory / "first/report.html").read_text()
-                self.assertNotIn("<script>", html)
-                self.assertIn("&lt;script&gt;", html)
+            html = (directory / "first/report.html").read_text()
+            self.assertNotIn("<script>", html)
+            self.assertIn("&lt;script&gt;", html)
             if not fail:
                 self.hostile_archives(archive_dir / "archive.lfar", directory)
 
