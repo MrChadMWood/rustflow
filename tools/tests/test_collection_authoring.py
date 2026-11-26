@@ -106,6 +106,33 @@ def producer(path, callable_name, bindings=None):
 
 
 class CollectionAuthoringTests(unittest.TestCase):
+    def test_output_names_are_selectable_and_do_not_mutate_graph(self):
+        with DAG("ports") as graph:
+            single = scalar()
+            ports = named()
+            exports = exported()
+            before = state(graph)
+            self.assertEqual(single.output_names, ("result",))
+            self.assertEqual(ports.output_names, ("left", "right"))
+            self.assertEqual(ports["right"].collect().output_names, ("right",))
+            self.assertEqual(exports.output_names, ("first", "second"))
+            for name in exports.output_names:
+                exports[name]
+            self.assertEqual(state(graph), before)
+            consume(ports["right"])
+        self.assertEqual(graph.definition(context())["tasks"][-1]["bindings"]["rows"]["output_name"], "right")
+
+    def test_output_names_reject_escaped_rolled_back_reference(self):
+        escaped.clear()
+        with DAG("rollback") as graph:
+            with self.assertRaises(AuthoringError):
+                invalid_export()
+            before = state(graph)
+            with self.assertRaises(AuthoringError):
+                _ = escaped[-1].output_names
+            self.assertEqual(state(graph), before)
+            self.assertEqual(scalar().task_path, "scalar")
+
     def test_import_is_isolated_and_public(self):
         self.assertEqual(
             Path(flow_sdk.__file__).resolve().parent,

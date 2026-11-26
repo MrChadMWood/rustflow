@@ -22,6 +22,14 @@ required managed json/version 1 declarations; unknown codec labels have no objec
 serialization/pickle fallback. Built-in file output declaration/execution and typed
 runtime context are not implemented by this construction increment.
 
+For a live task reference, `ref.output_names` returns an immutable tuple of names
+selectable with `ref[name]`. For example, a task declared with
+`outputs={"rows": Output(), "count": Output()}` can wire `consume(ref["rows"])`;
+`ref.output_names` lists `("count", "rows")`. Graph-asset references list their
+export names, and a collection reference lists only its selected port. Reading the
+property does not add tasks or edges; stale references are rejected. These are
+declared ports, not evidence that an output exists or was accepted at runtime.
+
 Python records proposals only. Rust rechecks the compiled schema, native-bound
 implementation/environment/policy/resources, finite graph caps, endpoints/ports,
 exact DATA-edge/binding correspondence, duplicates and acyclicity. Tasks and edges

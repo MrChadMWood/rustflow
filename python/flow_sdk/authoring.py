@@ -250,6 +250,14 @@ class TaskRef:
                 and self._dag._call_tokens.get(self.task_path) is self._identity
             )
 
+    @property
+    def output_names(self) -> tuple[str, ...]:
+        """Names selectable on this live reference, in deterministic order."""
+        self._validate()
+        if self._symbolic:
+            return (self.output_name,)
+        return self._dag._output_names[self.task_path]
+
     def output(self, name):
         self._validate()
         _identifier(name)
@@ -380,6 +388,13 @@ class OutputRef(TaskRef):
         self.output_name = name
         self.mapping_relation_id = None
 
+    @property
+    def output_names(self) -> tuple[str, ...]:
+        if self.mapping_relation_id is not None:
+            self._validate()
+            return (self.output_name,)
+        return super().output_names
+
     def collect(self) -> "CollectionRef":
         """Select this output's sealed family as ordered collection DATA.
 
@@ -454,6 +469,11 @@ class CollectionRef(TaskRef):
         _require(_identifier(name) == self.output_name)
         return self
 
+    @property
+    def output_names(self) -> tuple[str, ...]:
+        self._validate()
+        return (self.output_name,)
+
     __getitem__ = output
 
     def mapped(self, mapping_relation_id: str):
@@ -479,6 +499,11 @@ class _GraphOutputs(TaskRef):
         _identifier(name)
         _require(name in self._exports)
         return OutputRef(self._dag, self.task_path, self._exports[name])
+
+    @property
+    def output_names(self) -> tuple[str, ...]:
+        self._validate()
+        return tuple(self._exports)
 
     __getitem__ = output
 

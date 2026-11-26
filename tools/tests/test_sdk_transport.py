@@ -18,6 +18,19 @@ class SdkTransport(unittest.TestCase):
     setUpClass = classmethod(existing.NamedOutputs.setUpClass.__func__)
     setUp = existing.NamedOutputs.setUp
 
+    def test_output_names_installed_and_verified_bundle_parity(self):
+        source = '''from flow_sdk import DAG, Output, task
+@task(outputs={'answer': Output(), 'other': Output()})
+def produce(): return {'answer': 7, 'other': 1}
+@task(output_name='total')
+def consume(value): return value + 1
+with DAG('sdk_package') as workflow:
+    ports = produce()
+    assert ports.output_names == ('answer', 'other')
+    consume(ports[ports.output_names[0]])
+'''
+        self.check_package_transport(source)
+
     @classmethod
     def tearDownClass(cls):
         destination = os.environ.get('RUSTFLOW_SDK_TRANSPORT_EVIDENCE')
