@@ -33,6 +33,7 @@
     byId("detail-title").focus();
   }
   byId("return-row").addEventListener("click", () => {
+    supersedeScalarDetail();
     selectedRow?.focus();
     setDetail("No selection");
   });
@@ -274,11 +275,13 @@
     byId("lineage-fields").textContent = "";
   }
   byId("return-publication").addEventListener("click", () => {
+    supersedeScalarDetail();
     resetLineage();
     byId("publication-inputs").focus();
   });
   byId("publication-inputs").addEventListener("click", async () => {
     if (!publicationBinding || lineageRequest) return;
+    supersedeScalarDetail();
     const binding = publicationBinding;
     const request = new AbortController();
     lineageRequest = request;

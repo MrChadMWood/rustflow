@@ -10,6 +10,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 from publication_navigation import Fixture, coordinate_id, native, write
+from workflow_navigation import HOLD_BODY
 
 
 ENTRY = '''from flow_sdk import DAG, Output, task
@@ -144,13 +145,14 @@ def journey(fixture, first, second, dependencies, policy):
     directory, workspace = fixture.directory, fixture.workspace
     files, tables = native.state(workspace), native.oracle(workspace)
     write(directory / 'before.json', {'files': files, 'tables': tables})
-    traffic, steps = [], []
+    traffic, steps, scalar_navigation = [], [], []
     with sync_playwright() as playwright, native.server(directory, workspace, 30000) as (port, token):
         origin = f'http://127.0.0.1:{port}'
         browser = playwright.chromium.launch(executable_path=os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE'],
             headless=True, args=['--disable-background-networking', '--disable-component-update', '--no-first-run'])
         context = browser.new_context(forced_colors='active', service_workers='block')
         context.add_init_script(HOLD)
+        context.add_init_script(HOLD_BODY)
         blocked = []
 
         def local_only(route):
@@ -238,6 +240,45 @@ def journey(fixture, first, second, dependencies, policy):
         expect(page.locator('#status')).to_contain_text('AUTHENTICATED')
         assert traffic == [{}]
         mid = select('#publication-first', first)
+        for outcome in ('success', 'error'):
+            for successor in ('open-lineage', 'return-publication'):
+                if successor == 'return-publication':
+                    read('#publication-inputs', {'query': 'materialization-dependencies', 'id': mid}, dependencies[mid])
+                    expect(page.locator('#lineage-fields')).to_be_visible()
+                page.locator('#query').select_option('summary' if outcome == 'success' else 'task')
+                if outcome == 'error':
+                    page.locator('#entity').fill('invalid-task-id')
+                page.evaluate("Object.assign(bodyGate, {method: 'json', release: null})")
+                request = {'query': 'summary'} if outcome == 'success' else {'query': 'task', 'id': 'invalid-task-id'}
+                with page.expect_response(lambda response: response.url == origin + '/query') as pending:
+                    page.locator('#inspect button').press('Enter')
+                response = pending.value
+                body = response.json()
+                if outcome == 'success':
+                    assert body['data']['workspace_id']
+                else:
+                    assert body == {'error': 'INVALID_QUERY'}
+                steps.append({'request': request, 'response': body, 'bytes': len(response.body())})
+                page.wait_for_function('bodyGate.release !== null')
+                if successor == 'open-lineage':
+                    read('#publication-inputs', {'query': 'materialization-dependencies', 'id': mid}, dependencies[mid])
+                    expect(page.locator('#lineage-fields')).to_be_visible()
+                    focus = '#lineage-title'
+                else:
+                    page.locator('#return-publication').press('Enter')
+                    expect(page.locator('#publication-lineage')).to_be_hidden()
+                    focus = '#publication-inputs'
+                expect(page.locator(focus)).to_be_focused()
+                detail = page.locator('#detail').inner_text()
+                status = page.locator('#status').inner_text()
+                page.evaluate('bodyGate.release()')
+                expect(page.locator('#inspect button')).to_be_enabled()
+                expect(page.locator(focus)).to_be_focused()
+                expect(page.locator('#detail')).to_have_text(detail)
+                expect(page.locator('#status')).to_have_text(status)
+                scalar_navigation.append({'held_scalar': outcome, 'successor': successor, 'result': 'PASS'})
+                if successor == 'open-lineage':
+                    page.locator('#return-publication').press('Enter')
         drill(mid)
         drill(mid, hold=True)
         mid = select('#publication-next', second, first['next_after'], first['head_acceptance'])
@@ -279,6 +320,7 @@ def journey(fixture, first, second, dependencies, policy):
     native.assert_passive(native_after_write[0], after)
     assert native.oracle(workspace) == native_after_write[1]
     write(directory / 'browser.json', {'assets': asset_hashes, 'steps': steps, 'traffic': traffic,
+          'scalar_navigation': scalar_navigation,
           'retired_after': ['publication page change', 'Forget'], 'listener_stopped': True,
           'passive': True, 'forced_colors': True})
     write(directory / 'after.json', {'files': after, 'tables': native.oracle(workspace)})

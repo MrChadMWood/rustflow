@@ -211,6 +211,8 @@ its late result or error cannot replace the current detail or status, even if
 the selection is changed back. Existing displayed detail remains until another
 read or selection action replaces it. `tests/browser/views/workflow_navigation.py`
 includes delayed-body controls for these races and for forget/reconnect.
+Returning to a row or opening or leaving publication lineage also supersedes
+pending scalar reads, so their late completion cannot move focus back to detail.
 
 `tests/browser/views/publication_navigation.py` uses the same prepared browser
 and native listener. It checks two one-row pages against native capture,

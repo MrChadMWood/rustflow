@@ -425,8 +425,11 @@ def controlled_races(directory, workspace, oracle):
                 page.close()
 
         for outcome in ("success", "error"):
-            for successor in ("row", "page-input", "forget"):
+            for successor in ("row", "return-row", "page-input", "forget"):
                 page = setup()
+                row = page.get_by_role("button", name="Show detail: downstream", exact=True)
+                if successor == "return-row":
+                    row.press("Enter")
                 if outcome == "error":
                     page.locator("#query").select_option("task")
                     page.locator("#entity").fill("invalid-task-id")
@@ -439,11 +442,15 @@ def controlled_races(directory, workspace, oracle):
                 else:
                     assert body["data"]["workspace_id"]
                 page.wait_for_function("bodyGate.release !== null")
-                row = page.get_by_role("button", name="Show detail: downstream", exact=True)
                 if successor == "row":
                     row.press("Enter")
                     expect(page.locator("#detail-title")).to_have_text("Task detail: downstream")
                     focus = "#detail-title"
+                elif successor == "return-row":
+                    page.locator("#return-row").press("Enter")
+                    expect(row).to_be_focused()
+                    expect(page.locator("#detail")).to_have_text('"No selection"')
+                    focus = None
                 elif successor == "page-input":
                     page.locator("#limit").press("ArrowDown")
                     expect(page.locator("#page-info")).to_have_text("Selection changed. Read the first page.")
@@ -452,14 +459,14 @@ def controlled_races(directory, workspace, oracle):
                     page.locator("#forget").press("Enter")
                     expect(page.locator("#status")).to_have_text("Capability forgotten")
                     focus = "#capability"
-                expect(page.locator(focus)).to_be_focused()
+                expect(row if focus is None else page.locator(focus)).to_be_focused()
                 raw = page.locator("#detail").inner_text()
                 status = page.locator("#status").inner_text()
                 info = page.locator("#page-info").inner_text()
                 page.evaluate("bodyGate.release()")
                 # The action's finally runs only after the resumed success/error path.
                 expect(page.locator("#inspect button")).to_be_enabled()
-                expect(page.locator(focus)).to_be_focused()
+                expect(row if focus is None else page.locator(focus)).to_be_focused()
                 expect(page.locator("#detail")).to_have_text(raw)
                 expect(page.locator("#status")).to_have_text(status)
                 expect(page.locator("#page-info")).to_have_text(info)
@@ -468,7 +475,7 @@ def controlled_races(directory, workspace, oracle):
                     expect(page.locator("#return-row")).to_be_focused()
                     page.keyboard.press("Enter")
                     expect(row).to_be_focused()
-                else:
+                elif successor != "return-row":
                     expect(page.locator("#rows tr")).to_have_count(0)
                     expect(page.locator("#return-row")).to_be_hidden()
                 results.append({"held_scalar": outcome, "successor": successor, "focus": focus, "result": "PASS"})
