@@ -340,6 +340,31 @@ mod tests {
         sync::{Arc, Barrier},
     };
 
+    mod exact_fixture {
+        use std::{fs, io::Read};
+
+        pub(super) fn load() -> Vec<u8> {
+            const INPUT: &str = "FLOW_ARCHIVE_100K_FIXTURE";
+            const LEN: usize = 53_044;
+            let path = std::env::var_os(INPUT).expect("missing FLOW_ARCHIVE_100K_FIXTURE");
+            let metadata = fs::metadata(&path).expect("stat FLOW_ARCHIVE_100K_FIXTURE");
+            assert!(metadata.is_file(), "{INPUT} must name a regular file");
+            assert_eq!(metadata.len(), LEN as u64, "{INPUT} length");
+            let file = fs::File::open(path).expect("open FLOW_ARCHIVE_100K_FIXTURE");
+            let mut bytes = Vec::with_capacity(LEN + 1);
+            file.take((LEN + 1) as u64)
+                .read_to_end(&mut bytes)
+                .expect("read FLOW_ARCHIVE_100K_FIXTURE");
+            assert_eq!(bytes.len(), LEN, "{INPUT} length");
+            assert_eq!(
+                flow_model::identity::blob_digest(&bytes),
+                "sha256:61ea676cc20972d97fd2f340039b6de3e3a3759dc196e722f2a1cfee9f34a6fc",
+                "{INPUT} SHA-256"
+            );
+            bytes
+        }
+    }
+
     fn base() -> PathBuf {
         base_under(&std::env::temp_dir().canonicalize().unwrap())
     }
@@ -352,9 +377,21 @@ mod tests {
         disk::DirBuilder::new().mode(0o700).create(&path).unwrap();
         path
     }
-    fn bytes(name: &str) -> &'static [u8] {
+    // Publication treats the archive as opaque. Exercise writes of the same
+    // size with deterministic binary data, without needing an LFAR reader.
+    static OPAQUE_ARCHIVE: [u8; 53_044] = {
+        let mut bytes = [0; 53_044];
+        let mut i = 0;
+        while i < bytes.len() {
+            bytes[i] = (i ^ (i >> 8)) as u8;
+            i += 1;
+        }
+        bytes
+    };
+
+    fn bytes<'a>(name: &str, archive: &'a [u8]) -> &'a [u8] {
         if name == "archive.lfar" {
-            include_bytes!("../../../tests/fixtures/archive/native-ordinary.lfar")
+            archive
         } else {
             b"<!doctype html><title>Passive report</title><p>retained</p>"
         }
@@ -369,6 +406,17 @@ mod tests {
 
     #[test]
     fn both_formats_keep_early_open_create_callback_seal_and_sync_failures_private() {
+        check_early_failures(&OPAQUE_ARCHIVE);
+    }
+
+    #[test]
+    #[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
+    fn both_formats_keep_early_open_create_callback_seal_and_sync_failures_private_with_exact_100k_archive()
+     {
+        check_early_failures(&exact_fixture::load());
+    }
+
+    fn check_early_failures(archive: &[u8]) {
         for name in ["archive.lfar", "report.html"] {
             for fault in [
                 Gate::AfterMkdir,
@@ -385,7 +433,7 @@ mod tests {
                         name,
                         None,
                         |file| {
-                            file.write_all(bytes(name)).unwrap();
+                            file.write_all(bytes(name, archive)).unwrap();
                             Ok(())
                         },
                         |at, stage| {
@@ -421,6 +469,17 @@ mod tests {
 
     #[test]
     fn whole_directory_publication_preserves_exact_bytes_and_validated_inodes() {
+        check_whole_directory_publication(&OPAQUE_ARCHIVE);
+    }
+
+    #[test]
+    #[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
+    fn whole_directory_publication_preserves_exact_bytes_and_validated_inodes_with_exact_100k_archive()
+     {
+        check_whole_directory_publication(&exact_fixture::load());
+    }
+
+    fn check_whole_directory_publication(archive: &[u8]) {
         for name in ["archive.lfar", "report.html"] {
             let base = base();
             let parent = base.join("parent");
@@ -433,7 +492,7 @@ mod tests {
                 name,
                 None,
                 |file| {
-                    file.write_all(bytes(name)).unwrap();
+                    file.write_all(bytes(name, archive)).unwrap();
                     Ok(())
                 },
                 |at, stage| {
@@ -459,7 +518,7 @@ mod tests {
                 ),
                 identity.unwrap()
             );
-            assert_eq!(disk::read(output.join(name)).unwrap(), bytes(name));
+            assert_eq!(disk::read(output.join(name)).unwrap(), bytes(name, archive));
             assert_eq!(disk::read_dir(&base).unwrap().count(), 1);
             remove_output(&output, name);
             disk::remove_dir(parent).unwrap();
@@ -469,6 +528,17 @@ mod tests {
 
     #[test]
     fn preexisting_and_last_barrier_colliders_are_never_adopted_or_removed() {
+        check_colliders(&OPAQUE_ARCHIVE);
+    }
+
+    #[test]
+    #[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
+    fn preexisting_and_last_barrier_colliders_are_never_adopted_or_removed_with_exact_100k_archive()
+    {
+        check_colliders(&exact_fixture::load());
+    }
+
+    fn check_colliders(archive: &[u8]) {
         for name in ["archive.lfar", "report.html"] {
             for kind in ["file", "symlink", "empty", "nonempty"] {
                 for late in [false, true] {
@@ -500,7 +570,7 @@ mod tests {
                             None,
                             |file| {
                                 assert!(late);
-                                file.write_all(bytes(name)).unwrap();
+                                file.write_all(bytes(name, archive)).unwrap();
                                 Ok(())
                             },
                             |at, _| {
@@ -542,6 +612,17 @@ mod tests {
 
     #[test]
     fn public_replacement_before_sync_error_preserves_replacement_and_complete_orphan() {
+        check_public_replacement(&OPAQUE_ARCHIVE);
+    }
+
+    #[test]
+    #[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
+    fn public_replacement_before_sync_error_preserves_replacement_and_complete_orphan_with_exact_100k_archive()
+     {
+        check_public_replacement(&exact_fixture::load());
+    }
+
+    fn check_public_replacement(archive: &[u8]) {
         for name in ["archive.lfar", "report.html"] {
             let base = base();
             let output = base.join("output");
@@ -552,7 +633,7 @@ mod tests {
                     name,
                     None,
                     |file| {
-                        file.write_all(bytes(name)).unwrap();
+                        file.write_all(bytes(name, archive)).unwrap();
                         Ok(())
                     },
                     |at, _| {
@@ -571,7 +652,7 @@ mod tests {
                 ),
                 Err(Error("ARCHIVE_PUBLICATION_UNCERTAIN"))
             );
-            assert_eq!(disk::read(moved.join(name)).unwrap(), bytes(name));
+            assert_eq!(disk::read(moved.join(name)).unwrap(), bytes(name, archive));
             assert_eq!(
                 disk::read(output.join("user-data")).unwrap(),
                 b"replacement"

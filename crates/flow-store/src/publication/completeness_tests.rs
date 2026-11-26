@@ -1,19 +1,59 @@
 //! Complete accepted-coverage proof and projection budgets on real public work.
 use super::*;
 use crate::test_scratch::Scratch;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-fn coverage_meter_fixture(task_candidate: bool) -> (Scratch, PathBuf, Value) {
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(if task_candidate {
-            "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter"
-        } else {
-            "../../tests/fixtures/store/workflow-members-one-completeness-meter"
+fn fixture_file(path: &Path, size: u64) -> Vec<u8> {
+    let metadata = fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("fixture file {}: {error}", path.display()));
+    assert!(metadata.is_file(), "not a fixture file: {}", path.display());
+    assert_eq!(
+        metadata.len(),
+        size,
+        "fixture file size mismatch: {}",
+        path.display()
+    );
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(size.checked_add(1).unwrap())
+                .read_to_end(&mut bytes)
         })
-        .canonicalize()
-        .unwrap();
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(fixture.join("manifest.json")).unwrap()).unwrap();
+        .unwrap_or_else(|error| panic!("fixture file {}: {error}", path.display()));
+    assert_eq!(
+        bytes.len() as u64,
+        size,
+        "fixture read size mismatch: {}",
+        path.display()
+    );
+    bytes
+}
+
+fn coverage_meter_fixture(
+    manifest_path: &Path,
+    pinned_digest: Option<&str>,
+) -> (Scratch, PathBuf, Value) {
+    let bytes = if pinned_digest.is_some() {
+        fixture_file(manifest_path, 4_069)
+    } else {
+        fs::read(manifest_path).unwrap()
+    };
+    if let Some(digest) = pinned_digest {
+        assert_eq!(
+            identity::blob_digest(&bytes),
+            digest,
+            "completeness fixture manifest digest mismatch: {}",
+            manifest_path.display()
+        );
+    }
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    let fixture = manifest_path.parent().unwrap();
     let scratch = Scratch::new("accepted-coverage");
     let parent = scratch.path();
     let path = parent.join(format!(
@@ -23,16 +63,30 @@ fn coverage_meter_fixture(task_candidate: bool) -> (Scratch, PathBuf, Value) {
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, item) in manifest["files"].as_object().unwrap() {
-        assert!(!name.contains('/') && !name.contains(".."));
-        let bytes = fs::read(fixture.join(name)).unwrap();
+        assert!(!name.is_empty() && name != "." && !name.contains('/') && !name.contains(".."));
+        let bytes = fixture_file(&fixture.join(name), item["size_bytes"].as_u64().unwrap());
         assert_eq!(
             identity::blob_digest(&bytes),
-            format!("sha256:{}", item["sha256"].as_str().unwrap())
+            format!("sha256:{}", item["sha256"].as_str().unwrap()),
+            "completeness fixture file digest mismatch: {name}"
         );
         fs::write(path.join(name), bytes).unwrap();
         fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
     (scratch, path, manifest)
+}
+
+fn historical_coverage_meter_fixture() -> (Scratch, PathBuf, Value) {
+    let manifest_path = PathBuf::from(
+        std::env::var_os("FLOW_COMPLETENESS_100K_FIXTURE")
+            .expect("FLOW_COMPLETENESS_100K_FIXTURE must name the exact historical manifest file"),
+    );
+    // Archive custody includes SQLite sidecars, but the original consumers
+    // open only copies of the files bound by this manifest.
+    coverage_meter_fixture(
+        &manifest_path,
+        Some("sha256:3c7b7c8b6b6571c7f51223d4f8729420f817032600a2bd838ce01a3c0ef9bd09"),
+    )
 }
 
 // Linux diagnostic counters only, not an allocator or hard-memory oracle.
@@ -61,7 +115,10 @@ fn real_accepted_partition_coverage_inherits_complete_operation_and_response_bou
         true,
     )
     .unwrap();
-    let (_scratch, path, manifest) = coverage_meter_fixture(true);
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter/manifest.json",
+    );
+    let (_scratch, path, manifest) = coverage_meter_fixture(&manifest_path, None);
     for (name, input) in manifest["requests"].as_object().unwrap() {
         let snapshot = Snapshot::open(&path, &p).unwrap();
         let before = state(&snapshot.connection).unwrap();
@@ -147,14 +204,14 @@ fn real_accepted_partition_coverage_inherits_complete_operation_and_response_bou
 }
 
 #[test]
-#[ignore = "exploratory injected operation budgets, not profile qualification"]
+#[ignore = "requires FLOW_COMPLETENESS_100K_FIXTURE; exploratory operation budgets, not profile qualification"]
 fn diagnose_complete_accepted_coverage_operation_cost() {
     let p = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,
     )
     .unwrap();
-    let (_scratch, path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = historical_coverage_meter_fixture();
     // Inject ONLY the outer cooperative budget, like the existing exact/short
     // and query-response predicates. Keep the actual snapshot profile, original
     // document/node limits, policy identities and fixture bytes unchanged. This
@@ -218,14 +275,14 @@ fn diagnose_complete_accepted_coverage_operation_cost() {
 }
 
 #[test]
-#[ignore = "exploratory unrelated-history scaling, not profile qualification"]
+#[ignore = "requires FLOW_COMPLETENESS_100K_FIXTURE; exploratory unrelated-history scaling, not profile qualification"]
 fn diagnose_accepted_coverage_unrelated_history_scaling() {
     let p = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,
     )
     .unwrap();
-    let (_scratch, path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = historical_coverage_meter_fixture();
     let mut meter = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,
@@ -303,14 +360,14 @@ fn diagnose_accepted_coverage_unrelated_history_scaling() {
 }
 
 #[test]
-#[ignore = "exploratory accepted-ancestry scaling, not profile qualification"]
+#[ignore = "requires FLOW_COMPLETENESS_100K_FIXTURE; exploratory accepted-ancestry scaling, not profile qualification"]
 fn diagnose_accepted_coverage_publication_ancestry_scaling() {
     let p = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,
     )
     .unwrap();
-    let (_scratch, path, manifest) = coverage_meter_fixture(false);
+    let (_scratch, path, manifest) = historical_coverage_meter_fixture();
     let mut meter = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux.json"),
         true,

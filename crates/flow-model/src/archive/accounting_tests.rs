@@ -1,17 +1,45 @@
 use super::*;
 
+mod exact_fixture {
+    use std::{fs, io::Read};
+
+    pub(super) fn load() -> Vec<u8> {
+        const INPUT: &str = "FLOW_ARCHIVE_100K_FIXTURE";
+        const LEN: usize = 53_044;
+        let path = std::env::var_os(INPUT).expect("missing FLOW_ARCHIVE_100K_FIXTURE");
+        let metadata = fs::metadata(&path).expect("stat FLOW_ARCHIVE_100K_FIXTURE");
+        assert!(metadata.is_file(), "{INPUT} must name a regular file");
+        assert_eq!(metadata.len(), LEN as u64, "{INPUT} length");
+        let file = fs::File::open(path).expect("open FLOW_ARCHIVE_100K_FIXTURE");
+        let mut bytes = Vec::with_capacity(LEN + 1);
+        file.take((LEN + 1) as u64)
+            .read_to_end(&mut bytes)
+            .expect("read FLOW_ARCHIVE_100K_FIXTURE");
+        assert_eq!(bytes.len(), LEN, "{INPUT} length");
+        assert_eq!(
+            crate::identity::blob_digest(&bytes),
+            "sha256:61ea676cc20972d97fd2f340039b6de3e3a3759dc196e722f2a1cfee9f34a6fc",
+            "{INPUT} SHA-256"
+        );
+        bytes
+    }
+}
+
 fn fixture() -> (Value, OperationalProfile) {
-    let bytes = include_bytes!("../../../../tests/fixtures/archive/native-ordinary.lfar");
+    let bytes = exact_fixture::load();
     let header = u64::from_be_bytes(bytes[8..16].try_into().unwrap()) as usize;
     let offset = 16 + header;
     let count = u64::from_be_bytes(bytes[offset..offset + 8].try_into().unwrap()) as usize;
     let view = serde_json::from_slice(&bytes[offset + 8..offset + 8 + count]).unwrap();
-    let profile = crate::profile::parse(
+    (view, profile())
+}
+
+fn profile() -> OperationalProfile {
+    crate::profile::parse(
         include_bytes!("../../../../profiles/candidates/builder-linux.json"),
         true,
     )
-    .unwrap();
-    (view, profile)
+    .unwrap()
 }
 
 #[test]
@@ -38,9 +66,42 @@ fn file_inventory_preserves_order_limit_and_refusals() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn constructed_plan_keeps_envelope_and_semantic_gates() {
     let (view, p) = fixture();
-    let record = &view["initial"]["records"]["plan"];
+    assert_plan_gates(&view["initial"]["records"]["plan"], &p);
+}
+
+#[test]
+fn synthetic_plan_keeps_envelope_and_semantic_gates() {
+    let p = profile();
+    let event = |domain| format!("{domain}:r128:{:032x}", 1);
+    let content = |domain| format!("{domain}:sha256:{:064x}", 1);
+    // A shape-valid passive Plan; no native references are dereferenced here.
+    let payload = json!({
+        "workspace_id": event("workspace"),
+        "incarnation": event("incarnation"),
+        "definition_id": content("definition"),
+        "source_map_id": content("source_map"),
+        "environment_id": content("environment"),
+        "baseline_acceptance_event": event("acceptance"),
+        "request_id": event("command"),
+        "selected_units": [],
+        "units": [],
+        "observation_ids": [],
+        "approval_ids": [],
+        "profile_id": p.profile_id,
+        "expansion_contract_ids": [],
+        "effect_scope_ids": [],
+        "expires_policy_id": content("policy"),
+    });
+    let record = json!({"schema_version": 1, "record_type": "plan",
+        "record_id": identity::content_id("plan", &payload, p.limits).unwrap(),
+        "payload": payload});
+    assert_plan_gates(&record, &p);
+}
+
+fn assert_plan_gates(record: &Value, p: &OperationalProfile) {
     let payload = &record["payload"];
     let construct = |payload: &Value, limits| {
         crate::plan::construct_for_archive(payload, limits, &mut |_| Ok(()))
@@ -77,6 +138,7 @@ fn constructed_plan_keeps_envelope_and_semantic_gates() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn portable_scope_never_flattens_blueprint_proof_or_ignores_required_references() {
     let (view, p) = fixture();
     let command = &view["initial"]["command"];
@@ -114,12 +176,49 @@ fn result(index: usize, p: &OperationalProfile) -> Value {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn individually_valid_small_records_exhaust_one_shared_archive_gate() {
     let (mut view, p) = fixture();
+    let batch = individually_admitted_results(&p);
+    for record in &batch {
+        let id = record["record_id"].as_str().unwrap().to_owned();
+        view["records"]
+            .as_object_mut()
+            .unwrap()
+            .insert(id, record.clone());
+    }
+    assert!(view["records"].as_object().unwrap().len() <= p.query_rows);
+    assert_shared_result_batch_refuses(&batch, &p);
+    let mut left = p.limit("parser_work").unwrap();
+    let mut refused_at_shared_gate = false;
+    let error = validate(&view, &p, &mut |n| {
+        let Some(next) = left.checked_sub(n) else {
+            refused_at_shared_gate = true;
+            return Err(Error("RESOURCE_LIMIT"));
+        };
+        left = next;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error, Error("RESOURCE_LIMIT"));
+    assert!(
+        refused_at_shared_gate,
+        "must not be an unrelated per-record quota"
+    );
+}
+
+#[test]
+fn individually_admitted_synthetic_results_exhaust_a_shared_meter() {
+    let p = profile();
+    let batch = individually_admitted_results(&p);
+    assert_shared_result_batch_refuses(&batch, &p);
+}
+
+fn individually_admitted_results(p: &OperationalProfile) -> Vec<Value> {
     let maximum = p.limit("parser_work").unwrap();
     let mut batch = Vec::new();
     for index in 0..64 {
-        let record = result(index, &p);
+        let record = result(index, p);
         let mut left = maximum;
         let mut charge = |n| {
             left = left.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
@@ -133,16 +232,17 @@ fn individually_valid_small_records_exhaust_one_shared_archive_gate() {
             record["record_id"]
         );
         assert!(left > 0);
-        batch.push(record.clone());
-        let id = record["record_id"].as_str().unwrap().to_owned();
-        view["records"].as_object_mut().unwrap().insert(id, record);
+        batch.push(record);
     }
-    assert!(view["records"].as_object().unwrap().len() <= p.query_rows);
+    batch
+}
+
+fn assert_shared_result_batch_refuses(batch: &[Value], p: &OperationalProfile) {
     // Unlike the full retained fixture's separately reported quota obligation,
     // this batch starts empty, admits real members, and fails only on their sum.
-    let mut batch_left = maximum;
+    let mut batch_left = p.limit("parser_work").unwrap();
     let mut accepted = 0;
-    for record in &batch {
+    for record in batch {
         let mut charge = |n| {
             batch_left = batch_left.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
             Ok(())
@@ -170,27 +270,11 @@ fn individually_valid_small_records_exhaust_one_shared_archive_gate() {
         accepted > 0 && accepted < batch.len(),
         "shared batch accepted {accepted}"
     );
-    let mut left = maximum;
-    let mut refused_at_shared_gate = false;
-    let error = validate(&view, &p, &mut |n| {
-        let Some(next) = left.checked_sub(n) else {
-            refused_at_shared_gate = true;
-            return Err(Error("RESOURCE_LIMIT"));
-        };
-        left = next;
-        Ok(())
-    })
-    .unwrap_err();
-    assert_eq!(error, Error("RESOURCE_LIMIT"));
-    assert!(
-        refused_at_shared_gate,
-        "must not be an unrelated per-record quota"
-    );
 }
 
 #[test]
 fn deadline_expires_inside_nested_compiled_schema_validation() {
-    let (_, p) = fixture();
+    let p = profile();
     let mut record = result(0, &p);
     record["payload"]["value"] = json!({"tag":"list","items":(0..256).map(|_| json!({"tag":"int","decimal":"7"})).collect::<Vec<_>>()});
     let mut full_callbacks = 0;
@@ -220,6 +304,7 @@ fn deadline_expires_inside_nested_compiled_schema_validation() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn retained_fixture_reports_actual_composed_portable_work() {
     let (view, p) = fixture();
     let mut observed = 0usize;

@@ -11,9 +11,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/tests"))
 
+RETIRED_COVERAGE_METER = "workflow-members-one-completeness-meter"
+RETIRED_COVERAGE_MESSAGE = (
+    "The historical 100k completeness meter is not generated in source; "
+    "supply its exact manifest via FLOW_COMPLETENESS_100K_FIXTURE"
+)
+
 
 def copy_store(case, name):
     destination = ROOT / "tests/fixtures/store" / name
+    if destination.name == RETIRED_COVERAGE_METER:
+        raise ValueError(RETIRED_COVERAGE_MESSAGE)
     destination.mkdir()
     manifest = json.loads((case.workspace / "format.json").read_bytes()[5:])
     assert (
@@ -132,13 +140,13 @@ def prepare_source(prefix):
 
 def prepare_coverage(
     prefix,
-    profile="profiles/candidates/prepared-python-linux.json",
+    profile="profiles/candidates/prepared-python-linux-dx008.json",
 ):
     # A fresh current-CLI run cannot reproduce the archived contract cuts.
-    if prefix not in ("workflow-members-one", "workflow-members-one-dx008"):
-        raise ValueError(
-            "Only the retained workflow-members completeness meters are supported"
-        )
+    if prefix + "-completeness-meter" == RETIRED_COVERAGE_METER:
+        raise ValueError(RETIRED_COVERAGE_MESSAGE)
+    if prefix != "workflow-members-one-dx008":
+        raise ValueError("Only the DX008 completeness meter is generated in source")
     import test_partition_completeness as coverage_fixture
 
     coverage_fixture.PartitionCompleteness.setUpClass()
@@ -208,21 +216,16 @@ def prepare_coverage(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", choices=("completeness",))
-    parser.add_argument("--workflow-construction", action="store_true")
+    parser.add_argument(
+        "--workflow-construction", action="store_true", help=argparse.SUPPRESS
+    )
     parser.add_argument("--dx008-envelope", action="store_true")
     options = parser.parse_args()
-    if not (options.workflow_construction or options.dx008_envelope):
-        parser.error("select --workflow-construction or --dx008-envelope")
-    prefix = (
-        "workflow-members-one-dx008"
-        if options.dx008_envelope
-        else "workflow-members-one"
-    )
+    if options.workflow_construction:
+        parser.error(RETIRED_COVERAGE_MESSAGE)
+    if not options.dx008_envelope:
+        parser.error("select --dx008-envelope")
+    prefix = "workflow-members-one-dx008"
     if (ROOT / "tests/fixtures/store" / f"{prefix}-completeness-meter").exists():
         raise FileExistsError("completeness")
-    prepare_coverage(
-        prefix,
-        "profiles/candidates/prepared-python-linux-dx008.json"
-        if options.dx008_envelope
-        else "profiles/candidates/prepared-python-linux.json",
-    )
+    prepare_coverage(prefix)

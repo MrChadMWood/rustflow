@@ -527,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     tools.add_argument('--historical', action='store_true', help='opt in to archived recipes and evidence cases')
     tools.add_argument('--bind-source', action='store_true', help='include clean committed source identity for exact current cases')
     tools.add_argument('--list', action='store_true', help='list test IDs without executing tests')
-    native = commands.add_parser('test-native', help='run exact fixture-dependent flow-store controls')
+    native = commands.add_parser('test-native', help='run exact fixture-dependent Rust controls')
     native.add_argument('--case', action='append', help='exact Rust test selector; repeat for shared inputs')
     native.add_argument('--list', action='store_true', help='list selectors and required inputs without building')
     native.add_argument('--input', action='append', default=[], metavar='NAME=PATH',

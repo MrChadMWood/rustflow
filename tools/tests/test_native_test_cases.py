@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tools import native_test_cases as native
@@ -32,6 +33,10 @@ class NativeTestRouting(unittest.TestCase):
                 native.LAUNCH,
             'workspace::task_logs::tests::native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota':
                 native.TASK_LOG_V1,
+            'archive::retained_native_fixture_roundtrips_and_regenerates_escaped_report':
+                native.ARCHIVE_100K,
+            'workspace::publication::completeness_tests::diagnose_complete_accepted_coverage_operation_cost':
+                native.COMPLETENESS_100K,
         }
         for case, required in cases.items():
             with self.subTest(case=case):
@@ -92,3 +97,32 @@ class NativeTestRouting(unittest.TestCase):
                              (passed.replace('... ok', '... ignored'), 0), ('running 0 tests', 0)]:
             with self.subTest(output=output, code=code):
                 self.assertFalse(native.exact_pass(SELECTOR, subprocess.CompletedProcess([], code, output)))
+
+    def test_mixed_target_dispatch_uses_bare_integration_selector_and_keeps_failure(self):
+        inspect_cases = [case for case, route in native.SPECIALIZED_TARGETS.items() if route[0] == 'inspect'][:2]
+        model_case = next(case for case, route in native.SPECIALIZED_TARGETS.items() if route[0] == 'model')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / 'fixture.lfar'
+            fixture.touch()
+            args = SimpleNamespace(case=[*inspect_cases, model_case], list=False,
+                                   input=[f'FLOW_ARCHIVE_100K_FIXTURE={fixture}'], offline=True, release=False)
+
+            def run(command, **kwargs):
+                selector = command[2]
+                self.assertIn('--show-output', command)
+                self.assertEqual(kwargs['env']['FLOW_ARCHIVE_100K_FIXTURE'], str(fixture))
+                if Path(command[0]).name == 'inspect':
+                    self.assertIn(f'archive::{selector}', inspect_cases)
+                    return subprocess.CompletedProcess(command, 101, 'running 1 test\n', '')
+                self.assertEqual(selector, model_case)
+                output = f'running 1 test\ntest {selector} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;'
+                return subprocess.CompletedProcess(command, 0, output, '')
+
+            with (patch.object(native, 'cargo_executable', side_effect=lambda root, harness, flags: root / harness) as build,
+                  patch.object(native, 'executable_identity', return_value={}),
+                  patch.object(native.subprocess, 'run', side_effect=run) as invoked,
+                  patch('sys.stdout'), patch('sys.stderr')):
+                self.assertEqual(native.run_native_cases(root, args), 2)
+            self.assertEqual([call.kwargs['harness'] for call in build.call_args_list], ['inspect', 'model'])
+            self.assertEqual(invoked.call_count, 3)

@@ -5,18 +5,46 @@ use flow_inspect::{
 use flow_model::{Error, profile};
 use std::io::{self, Write};
 
-const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/archive/native-ordinary.lfar");
+mod exact_fixture {
+    use std::{fs, io::Read};
 
-#[test]
-fn mismatched_frame_size_refuses_before_member_validation() {
-    let p = profile::parse(
+    pub(super) fn load() -> Vec<u8> {
+        const INPUT: &str = "FLOW_ARCHIVE_100K_FIXTURE";
+        const LEN: usize = 53_044;
+        let path = std::env::var_os(INPUT).expect("missing FLOW_ARCHIVE_100K_FIXTURE");
+        let metadata = fs::metadata(&path).expect("stat FLOW_ARCHIVE_100K_FIXTURE");
+        assert!(metadata.is_file(), "{INPUT} must name a regular file");
+        assert_eq!(metadata.len(), LEN as u64, "{INPUT} length");
+        let file = fs::File::open(path).expect("open FLOW_ARCHIVE_100K_FIXTURE");
+        let mut bytes = Vec::with_capacity(LEN + 1);
+        file.take((LEN + 1) as u64)
+            .read_to_end(&mut bytes)
+            .expect("read FLOW_ARCHIVE_100K_FIXTURE");
+        assert_eq!(bytes.len(), LEN, "{INPUT} length");
+        assert_eq!(
+            flow_model::identity::blob_digest(&bytes),
+            "sha256:61ea676cc20972d97fd2f340039b6de3e3a3759dc196e722f2a1cfee9f34a6fc",
+            "{INPUT} SHA-256"
+        );
+        bytes
+    }
+}
+
+fn profile() -> profile::OperationalProfile {
+    profile::parse(
         include_bytes!("../../../profiles/candidates/builder-linux.json"),
         true,
     )
-    .unwrap();
-    let (header, view) = fixture_parts();
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
+fn mismatched_frame_size_refuses_before_member_validation() {
+    let p = profile();
+    let mut fixture = exact_fixture::load();
+    let (header, view) = fixture_parts(&fixture);
     assert!(!view.is_empty());
-    let mut fixture = FIXTURE.to_vec();
     let offset = 16 + header.len();
     fixture[offset..offset + 8].fill(0);
     assert_eq!(
@@ -25,25 +53,21 @@ fn mismatched_frame_size_refuses_before_member_validation() {
     );
 }
 
-fn fixture_parts() -> (&'static [u8], &'static [u8]) {
-    let header_len = u64::from_be_bytes(FIXTURE[8..16].try_into().unwrap()) as usize;
+fn fixture_parts(fixture: &[u8]) -> (&[u8], &[u8]) {
+    let header_len = u64::from_be_bytes(fixture[8..16].try_into().unwrap()) as usize;
     let offset = 16 + header_len;
-    let view_len = u64::from_be_bytes(FIXTURE[offset..offset + 8].try_into().unwrap()) as usize;
+    let view_len = u64::from_be_bytes(fixture[offset..offset + 8].try_into().unwrap()) as usize;
     (
-        &FIXTURE[16..offset],
-        &FIXTURE[offset + 8..offset + 8 + view_len],
+        &fixture[16..offset],
+        &fixture[offset + 8..offset + 8 + view_len],
     )
 }
 
 // Independent container resealing: negative controls must pass checksum gates.
-fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
+fn resealed(fixture: &[u8], mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
     use flow_model::identity;
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    let (header, member) = fixture_parts();
+    let p = profile();
+    let (header, member) = fixture_parts(fixture);
     let mut manifest: serde_json::Value = serde_json::from_slice(header).unwrap();
     let mut view: serde_json::Value = serde_json::from_slice(member).unwrap();
     change(&mut view);
@@ -75,12 +99,10 @@ fn resealed(mut change: impl FnMut(&mut serde_json::Value)) -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn resealed_required_receipt_semantics_reject_at_portable_gates() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
+    let p = profile();
+    let fixture = exact_fixture::load();
     for case in [
         "foreign-workflow",
         "unknown-outcome",
@@ -92,7 +114,7 @@ fn resealed_required_receipt_semantics_reject_at_portable_gates() {
         "unknown-initial-field",
         "construction-digest-conflict",
     ] {
-        let bytes = resealed(|view| match case {
+        let bytes = resealed(&fixture, |view| match case {
             "foreign-workflow" => {
                 view["terminal"]["workflow_id"] =
                     "command:r128:ffffffffffffffffffffffffffffffff".into()
@@ -137,7 +159,7 @@ fn resealed_required_receipt_semantics_reject_at_portable_gates() {
     }
     assert!(
         archive::read(
-            resealed(|_| {}).as_slice(),
+            resealed(&fixture, |_| {}).as_slice(),
             &p,
             BudgetPolicy::Development20261116
         )
@@ -146,12 +168,10 @@ fn resealed_required_receipt_semantics_reject_at_portable_gates() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn every_declared_record_domain_has_closed_payload_semantics() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
+    let p = profile();
+    let fixture = exact_fixture::load();
     for domain in [
         "result",
         "policy",
@@ -168,7 +188,7 @@ fn every_declared_record_domain_has_closed_payload_semantics() {
         "source_map",
         "profile",
     ] {
-        let bytes = resealed(|view| {
+        let bytes = resealed(&fixture, |view| {
             let records = view["records"].as_object_mut().unwrap();
             let original = records
                 .values()
@@ -202,13 +222,11 @@ fn every_declared_record_domain_has_closed_payload_semantics() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn retained_native_fixture_roundtrips_and_regenerates_escaped_report() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    let view = archive::read(FIXTURE, &p, BudgetPolicy::Development20261116).unwrap();
+    let p = profile();
+    let fixture = exact_fixture::load();
+    let view = archive::read(fixture.as_slice(), &p, BudgetPolicy::Development20261116).unwrap();
     assert_eq!(view["terminal"]["execution"], "SUCCEEDED");
     assert_eq!(view["capabilities"]["logical_replay"], "UNAVAILABLE");
     assert_eq!(view["capabilities"]["captured_sources"], "UNAVAILABLE");
@@ -222,7 +240,7 @@ fn retained_native_fixture_roundtrips_and_regenerates_escaped_report() {
     )
     .unwrap();
     assert_eq!(size, encoded.len());
-    assert_eq!(encoded, FIXTURE);
+    assert_eq!(encoded, fixture);
     let mut one = Vec::new();
     let mut two = Vec::new();
     report::write(&mut one, &view, &p).unwrap();
@@ -276,14 +294,12 @@ impl Write for Exhausted {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn injected_enospc_and_interruption_never_leave_a_complete_transport() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    let view = archive::read(FIXTURE, &p, BudgetPolicy::Development20261116).unwrap();
-    for after in [0, 8, 16, 1024, FIXTURE.len() - 33, FIXTURE.len() - 1] {
+    let p = profile();
+    let fixture = exact_fixture::load();
+    let view = archive::read(fixture.as_slice(), &p, BudgetPolicy::Development20261116).unwrap();
+    for after in [0, 8, 16, 1024, fixture.len() - 33, fixture.len() - 1] {
         let mut output = Exhausted {
             bytes: Vec::new(),
             remaining: after,
@@ -324,13 +340,11 @@ fn injected_enospc_and_interruption_never_leave_a_complete_transport() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn mandatory_metadata_and_reproduction_claims_are_checked_before_output() {
-    let p = profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    let view = archive::read(FIXTURE, &p, BudgetPolicy::Development20261116).unwrap();
+    let p = profile();
+    let fixture = exact_fixture::load();
+    let view = archive::read(fixture.as_slice(), &p, BudgetPolicy::Development20261116).unwrap();
     let mut forged = view.clone();
     forged["capabilities"]["logical_replay"] = "AVAILABLE".into();
     let mut output = Vec::new();
@@ -365,13 +379,19 @@ fn mandatory_metadata_and_reproduction_claims_are_checked_before_output() {
 }
 
 #[test]
+#[ignore = "requires the exact LFAR in FLOW_ARCHIVE_100K_FIXTURE"]
 fn closed_scope_refuses_branch_effect_expansion_reuse_and_absent_null_fields() {
     // Only the scope predicate is under test here. Decode the trusted test data
     // directly; the roundtrip test still requires the metered archive reader.
-    let (_, member) = fixture_parts();
+    let fixture = exact_fixture::load();
+    let (_, member) = fixture_parts(&fixture);
     let view: serde_json::Value = serde_json::from_slice(member).unwrap();
     let command = &view["initial"]["command"];
     let definition = &view["initial"]["construction"]["definition"];
+    assert_closed_scope(command, definition);
+}
+
+fn assert_closed_scope(command: &serde_json::Value, definition: &serde_json::Value) {
     assert_eq!(
         flow_model::archive::validate_scope(command, definition, false, false),
         Ok(())
@@ -409,4 +429,86 @@ fn closed_scope_refuses_branch_effect_expansion_reuse_and_absent_null_fields() {
             "{change}"
         );
     }
+}
+
+#[test]
+fn synthetic_manifest_distinguishes_size_mismatch_from_missing_member() {
+    let p = profile();
+    let member = b"{}";
+    let header = flow_model::identity::canonical(
+        &serde_json::json!({
+            "schema_version": 1,
+            "scope": "ordinary-workflow/1",
+            "budget_policy": "source-profile",
+            "source_profile_id": p.profile_id,
+            "members": [{"path": "records/view.json", "size": "2",
+                         "digest": flow_model::identity::blob_digest(member)}],
+            "source_workspace_id": null,
+            "source_incarnation": null,
+            "read_cut": null,
+            "capabilities": {},
+            "required_records": [],
+            "capture_policy": {},
+            "payload_inventory": [],
+        }),
+        p.limits,
+    )
+    .unwrap();
+    let mut bytes = b"LFAR1\r\n\x1a".to_vec();
+    bytes.extend_from_slice(&(header.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(&header);
+    for (size, error) in [(2u64, "ARCHIVE_INCOMPLETE"), (0, "INVALID_ARCHIVE")] {
+        let mut framed = bytes.clone();
+        framed.extend_from_slice(&size.to_be_bytes());
+        assert_eq!(
+            archive::read(framed.as_slice(), &p, BudgetPolicy::SourceProfile),
+            Err(Error(error))
+        );
+    }
+}
+
+#[test]
+fn report_escapes_synthetic_data_in_table_and_canonical_view() {
+    let p = profile();
+    let view = serde_json::json!({
+        "workflow_id": "command:r128:00000000000000000000000000000001",
+        "terminal": {"execution": "SUCCEEDED"},
+        "initial": {"task_commands": {"<script>&": "command:r128:00000000000000000000000000000002"}},
+        "tasks": {"<script>&": {"execution": "SUCCEEDED"}},
+        "capability_reasons": ["</pre><script>alert('data')</script>&"],
+    });
+    let render = || {
+        let mut output = Vec::new();
+        report::write(&mut output, &view, &p).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    let output = render();
+    assert_eq!(output, render());
+    assert!(output.contains("<tr><td>&lt;script&gt;&amp;</td>"));
+    assert!(output.contains("&lt;/pre&gt;&lt;script&gt;alert('data')&lt;/script&gt;&amp;"));
+    assert!(!output.contains("<script"));
+}
+
+#[test]
+fn closed_scope_classifies_synthetic_requests() {
+    // Exercise the predicate only, not record identity or native authority.
+    let command = serde_json::json!({"arguments": {"targets": ["task"]}});
+    let definition = serde_json::json!({"payload": {
+        "component_lock_ids": [],
+        "construction_observation_ids": [],
+        "partition_policy_ids": [],
+        "schedule_id": null,
+        "tasks": [{
+            "control_rule": "all_success",
+            "implementation": {"kind": "python"},
+            "effect_contract": {"kind": "PURE"},
+            "required_validator_ids": [],
+            "mapping_id": null,
+            "partition_policy_id": null,
+            "branch_contract_id": null,
+            "continuation_contract_id": null,
+            "bindings": {"x": {"kind": "literal"}}
+        }],
+    }});
+    assert_closed_scope(&command, &definition);
 }

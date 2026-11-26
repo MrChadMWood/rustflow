@@ -17,7 +17,10 @@ NATIVE2 = ('INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_PROFILE')
 LAUNCH = ('LAUNCH_CONTROL_FIXTURE', 'LAUNCH_CONTROL_PROFILE')
 ARCHIVE = ('FLOW_ARCHIVE_TEST_PYTHON',)
 TASK_LOG_V1 = ('FLOW_TASK_LOGS_V1_READER', 'FLOW_TASK_LOGS_V1_WORKSPACE')
+ARCHIVE_100K = ('FLOW_ARCHIVE_100K_FIXTURE',)
+COMPLETENESS_100K = ('FLOW_COMPLETENESS_100K_FIXTURE',)
 CASES: dict[str, tuple[str, ...]] = {}
+SPECIALIZED_TARGETS: dict[str, tuple[str, str]] = {}
 
 
 def register(module: str, inputs: tuple[str, ...], methods: str) -> None:
@@ -67,6 +70,43 @@ register('archive_inventory::tests', ('FLOW_ARCHIVE_INVENTORY_FIXTURE',),
 register('task_logs::tests', TASK_LOG_V1,
          'native_v1_compatibility_v2_binding_duplicates_stale_inventory_and_shared_quota')
 
+
+def register_fixture(prefix, inputs, methods, target='store'):
+    for method in methods.split():
+        case = f'{prefix}::{method}'
+        if case in CASES:
+            raise ValueError(f'Duplicate native case: {case}')
+        CASES[case] = inputs
+        SPECIALIZED_TARGETS[case] = (target, method if target == 'inspect' else case)
+
+
+register_fixture('archive', ARCHIVE_100K, '''
+    mismatched_frame_size_refuses_before_member_validation
+    closed_scope_refuses_branch_effect_expansion_reuse_and_absent_null_fields
+    every_declared_record_domain_has_closed_payload_semantics
+    injected_enospc_and_interruption_never_leave_a_complete_transport
+    mandatory_metadata_and_reproduction_claims_are_checked_before_output
+    resealed_required_receipt_semantics_reject_at_portable_gates
+    retained_native_fixture_roundtrips_and_regenerates_escaped_report
+''', 'inspect')
+register_fixture('archive::portable::accounting_tests', ARCHIVE_100K, '''
+    constructed_plan_keeps_envelope_and_semantic_gates
+    portable_scope_never_flattens_blueprint_proof_or_ignores_required_references
+    individually_valid_small_records_exhaust_one_shared_archive_gate
+    retained_fixture_reports_actual_composed_portable_work
+''', 'model')
+register_fixture('protected_publication::tests', ARCHIVE_100K, '''
+    both_formats_keep_early_open_create_callback_seal_and_sync_failures_private_with_exact_100k_archive
+    whole_directory_publication_preserves_exact_bytes_and_validated_inodes_with_exact_100k_archive
+    preexisting_and_last_barrier_colliders_are_never_adopted_or_removed_with_exact_100k_archive
+    public_replacement_before_sync_error_preserves_replacement_and_complete_orphan_with_exact_100k_archive
+''')
+register_fixture('workspace::publication::completeness_tests', COMPLETENESS_100K, '''
+    diagnose_complete_accepted_coverage_operation_cost
+    diagnose_accepted_coverage_unrelated_history_scaling
+    diagnose_accepted_coverage_publication_ancestry_scaling
+''')
+
 WORKSPACES = {'INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_OTHER_ROOT',
               'LAUNCH_CONTROL_FIXTURE', 'LAUNCH_CONTROL_OTHER_ROOT', 'FLOW_ARCHIVE_INVENTORY_FIXTURE'}
 ROUTED_ENV = {name for names in CASES.values() for name in names} | {
@@ -97,6 +137,9 @@ def resolve_inputs(required: set[str], specifications: list[str]) -> dict[str, P
         elif name == 'FLOW_TASK_LOGS_V1_READER':
             if not path.is_file() or not os.access(path, os.X_OK):
                 raise ValueError(f'{name}: expected an executable predecessor reader: {path}')
+        elif name in (*ARCHIVE_100K, *COMPLETENESS_100K):
+            if not path.is_file() or path.is_symlink() or not os.access(path, os.R_OK):
+                raise ValueError(f'{name}: expected a readable regular fixture file: {path}')
         elif not path.is_file() or not os.access(path, os.R_OK):
             raise ValueError(f'{name}: expected a readable profile file: {path}')
     for fixture, other in (('INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_OTHER_ROOT'),
@@ -126,7 +169,7 @@ def case_environment(case: str, artifacts: dict[str, Path], scratch: Path, cli: 
             # Require a frozen tree of only regular files and directories.
             # copytree makes independent copies, including any WAL sidecars.
             shutil.copytree(source, target, symlinks=True, ignore=check_workspace_members)
-        elif name in ARCHIVE or name in TASK_LOG_V1:
+        elif name in (*ARCHIVE, *TASK_LOG_V1, *ARCHIVE_100K, *COMPLETENESS_100K):
             # The v1 test hashes its predecessor and copies only its own
             # named, hash-bound members, not an entire historical tree.
             target = source
@@ -140,13 +183,22 @@ def case_environment(case: str, artifacts: dict[str, Path], scratch: Path, cli: 
     return env
 
 
-def cargo_executable(root: Path, *, test: bool, flags: list[str]) -> Path:
-    if test:
+def cargo_executable(root: Path, *, harness: str, flags: list[str]) -> Path:
+    test = harness != 'flow'
+    if harness == 'store':
         command = ['test', '-p', 'flow-store', '--lib', '--no-run']
         kind, name, source = 'lib', 'flow_store', 'crates/flow-store/src/lib.rs'
-    else:
+    elif harness == 'model':
+        command = ['test', '-p', 'flow-model', '--lib', '--no-run']
+        kind, name, source = 'lib', 'flow_model', 'crates/flow-model/src/lib.rs'
+    elif harness == 'inspect':
+        command = ['test', '-p', 'flow-inspect', '--test', 'archive', '--no-run']
+        kind, name, source = 'test', 'archive', 'crates/flow-inspect/tests/archive.rs'
+    elif harness == 'flow':
         command = ['build', '-p', 'flow-cli', '--bin', 'flow']
         kind, name, source = 'bin', 'flow', 'crates/flow-cli/src/main.rs'
+    else:
+        raise ValueError(f'Unknown native Cargo target: {harness}')
     build = subprocess.run(['cargo', *command, '--locked', '--message-format=json-render-diagnostics', *flags],
                            cwd=root, stdout=subprocess.PIPE, text=True)
     executables = []
@@ -190,10 +242,13 @@ def run_native_cases(root: Path, args) -> int:
     required = {name for case in cases for name in CASES[case]}
     artifacts = resolve_inputs(required, args.input)
     flags = [flag for flag, enabled in (('--offline', args.offline), ('--release', args.release)) if enabled]
-    harness = cargo_executable(root, test=True, flags=flags)
-    cli = cargo_executable(root, test=False, flags=flags) if required.intersection(ARCHIVE) else None
+    routes = {case: SPECIALIZED_TARGETS.get(case, ('store', case)) for case in cases}
+    harnesses = {target: cargo_executable(root, harness=target, flags=flags)
+                 for target in sorted({target for target, _ in routes.values()})}
+    cli = cargo_executable(root, harness='flow', flags=flags) if required.intersection(ARCHIVE) else None
     print(json.dumps({'scope': SCOPE, 'cases': cases, 'cargo_flags': flags,
-                      'harness': executable_identity(harness), 'flow': executable_identity(cli) if cli else None,
+                      'harnesses': {name: executable_identity(path) for name, path in harnesses.items()},
+                      'flow': executable_identity(cli) if cli else None,
                       'inputs': {name: str(path) for name, path in artifacts.items()},
                       'product_qualification': 'NOT_RUN'}, indent=2), flush=True)
 
@@ -201,11 +256,15 @@ def run_native_cases(root: Path, args) -> int:
     for case in cases:
         with tempfile.TemporaryDirectory(prefix='rustflow-native-case-') as folder:
             env = case_environment(case, artifacts, Path(folder), cli)
-            command = [str(harness), '--exact', case, '--include-ignored', '--format', 'pretty', '--color', 'never']
+            target, selector = routes[case]
+            command = [str(harnesses[target]), '--exact', selector, '--include-ignored',
+                       '--format', 'pretty', '--color', 'never']
+            if case in SPECIALIZED_TARGETS:
+                command.append('--show-output')
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, errors='replace')
         print(result.stdout, end='', flush=True)
         print(result.stderr, end='', file=sys.stderr)
-        if exact_pass(case, result):
+        if exact_pass(selector, result):
             passed += 1
         else:
             print(f'Native case did not pass exactly once (exit {result.returncode}): {case}', file=sys.stderr)

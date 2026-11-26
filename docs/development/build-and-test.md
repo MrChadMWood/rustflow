@@ -180,12 +180,24 @@ The Store DX008 completeness control reads the checked-in
 `tests/fixtures/store/workflow-members-one-dx008-completeness-meter` fixture
 under the original DX008 profile. Its recorded source and interpreter paths
 are synthetic provenance; the control does not need those paths to exist.
-The separate ordinary 100k fixture is unchanged and is not qualified by the
-DX008 result. Use the original cut for historical replay of the prior DX008
-image.
+The separate ordinary-profile 100k diagnostics are not qualified by the DX008
+result. Provision the exact original completeness `manifest.json` with its
+named member files alongside it. The diagnostics pin the manifest at SHA-256
+`3c7b7c8b6b6571c7f51223d4f8729420f817032600a2bd838ce01a3c0ef9bd09` and
+check the selected files before opening a disposable copy. Use
+`--input FLOW_COMPLETENESS_100K_FIXTURE=/absolute/path/to/manifest.json`.
+Use the original cut for replay of the previous DX008 image.
+
+The original 100k native LFAR is also a specialized input. Supply it with
+`--input FLOW_ARCHIVE_100K_FIXTURE=/absolute/path/to/native-ordinary.lfar`.
+The tests verify the exact bytes listed in `tests/fixtures/archive/README.md`.
+The original codec assertions still apply, including cases currently blocked
+by `RESOURCE_LIMIT`. The checked-in 200k pair has dedicated tests and cannot
+satisfy missing 100k inputs or assertions. Ordinary Cargo builds and tests
+do not require either external 100k fixture.
 
 Use `python3 -B tools/project.py test-native --list` to list the supported
-`flow-store` selectors and their exact `--input NAME=PATH` requirements. For
+Rust selectors and their exact `--input NAME=PATH` requirements. For
 example, with the original workspace and matching profile provisioned:
 
 ```sh
@@ -197,7 +209,7 @@ python3 -B tools/project.py test-native --offline --release \
 
 Repeat `--case` to run cases that can use the same supplied artifacts. Inputs
 are explicit; similarly named environment variables are not a fallback. The
-command builds the selected checkout's locked Cargo test harness and, for the
+command builds each selected locked Cargo test harness once and, for the
 running-cut cases, its `flow` CLI. It prints their paths and SHA-256 digests.
 Use an isolated `CARGO_TARGET_DIR` for parallel builds. Both ordinary and
 opt-in libtest cases are run by exact name. A filtered-out or ignored result
@@ -225,9 +237,11 @@ does not satisfy any of these checks.
 
 Supply trusted, frozen workspace directories with `format.json`,
 `metadata.sqlite`, and all associated native files. Do not copy from a live
-writer or synthesize a positive with SQL. The runner copies each workspace and
-profile separately for every case, preserving file modes, and removes the
-disposable copy afterward. Workspace symlinks and special files are rejected.
+writer or synthesize a positive with SQL. For native2 and launch controls the
+runner copies each workspace and profile per case, preserving file modes, and
+removes the disposable copy afterward. Workspace symlinks and special files
+are rejected. It passes the exact 100k archive and completeness manifest by
+path so the Rust harnesses can check the bytes they consume.
 The runner does not acquire fixtures, validate their provenance, or qualify a
 release. If a required artifact is unavailable, report that case as unverified.
 

@@ -291,7 +291,11 @@ the old datasets remain exploratory and are not retroactively strengthened.
 ## Coverage query cost, charging attribution and accumulated history
 
 Three explicitly ignored diagnostics now live in
-`crates/flow-store/src/publication/completeness_tests.rs`. The original controlling
+`crates/flow-store/src/publication/completeness_tests.rs`. Replay their exact
+ordinary-profile inputs through `tools/project.py test-native` with
+`FLOW_COMPLETENESS_100K_FIXTURE` supplied as a named `--input`; see
+[fixture-dependent native controls](build-and-test.md#fixture-dependent-native-controls).
+The checked-in DX008 input does not replace this history. The original controlling
 test retains its original profile, expectations and exact/short/zero controls; its
 hash-checked fixture setup is extracted without changing the copied inputs. The
 diagnostics **inject only an outer cooperative-work budget** into the existing
@@ -458,10 +462,10 @@ initialize and populate fresh workspaces with their pinned readers; these
 retired images are not reader inputs. Six earlier completeness meters likewise
 remain in private custody and Git history, not in the current source tree.
 Store controls still use the two workflow-members completeness meters. The
-fixture preparer retains their `--workflow-construction` and `--dx008-envelope`
-routes for fresh generation, not historical reproduction. The staged
-registered-target SOURCE recipe still uses its packaging helper. Both retained
-completeness meters and terminal v3 are unchanged.
+ordinary-profile meter is supplied explicitly for specialized replay; the
+fixture preparer retains `--dx008-envelope` for fresh DX008 generation, not
+historical reproduction. The registered-target SOURCE recipe still uses its
+packaging helper. The completeness inputs and terminal v3 are unchanged.
 
 The original v2 terminal campaign established these controls in
 `workflow_terminal_verification_tests.rs`; the v3 controls derive their exact
