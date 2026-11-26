@@ -474,7 +474,8 @@ fn report_escapes_synthetic_data_in_table_and_canonical_view() {
         "workflow_id": "command:r128:00000000000000000000000000000001",
         "terminal": {"execution": "SUCCEEDED"},
         "initial": {"task_commands": {"<script>&": "command:r128:00000000000000000000000000000002"}},
-        "tasks": {"<script>&": {"execution": "SUCCEEDED"}},
+        "tasks": {"<script>&": {"execution": "SUCCEEDED", "outputs": {}}},
+        "payloads": [],
         "capability_reasons": ["</pre><script>alert('data')</script>&"],
     });
     let render = || {
