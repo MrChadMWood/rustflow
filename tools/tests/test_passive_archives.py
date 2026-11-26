@@ -10,8 +10,10 @@ separately reported profile; the default remains the original 100k profile.
 
 import json
 import hashlib
+from html.parser import HTMLParser
 import copy
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +26,80 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILE = Path(os.environ.get(
     "FLOW_PASSIVE_ARCHIVE_PROFILE", ROOT / "profiles/candidates/builder-linux.json"
 ))
+
+
+class ReportParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables = []
+        self.headings = []
+        self.active = []
+        self.csp = []
+        self.current = None
+        self.row = None
+        self.cell = None
+        self.capture = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and attrs.get("http-equiv", "").lower() == "content-security-policy":
+            self.csp.append(attrs.get("content"))
+        if tag in {"script", "style", "iframe", "object", "embed", "link", "img", "video", "audio", "source", "form", "base"} or (tag == "meta" and attrs.get("http-equiv", "").lower() == "refresh") or any(k.startswith("on") or k in {"src", "href", "action", "srcset", "style"} for k in attrs):
+            self.active.append((tag, attrs))
+        if tag in {"h1", "h2", "caption"}:
+            self.capture = [tag, ""]
+        if tag == "table":
+            self.current = {"caption": None, "headers": [], "rows": []}
+            self.tables.append(self.current)
+        if tag == "tr":
+            self.row = []
+        if tag in {"td", "th"}:
+            self.cell = [tag, attrs, ""]
+
+    def handle_data(self, data):
+        if self.capture is not None:
+            self.capture[1] += data
+        if self.cell is not None:
+            self.cell[2] += data
+
+    def handle_endtag(self, tag):
+        if self.capture is not None and tag == self.capture[0]:
+            if tag == "caption":
+                self.current["caption"] = self.capture[1]
+            else:
+                self.headings.append(self.capture[1])
+            self.capture = None
+        if tag in {"td", "th"}:
+            self.row.append(self.cell)
+            self.cell = None
+        if tag == "tr" and self.row:
+            if self.row[0][0] == "th":
+                self.current["headers"] = self.row
+            else:
+                self.current["rows"].append([cell[2] for cell in self.row])
+            self.row = None
+
+
+def assert_report_rows(test, html, view):
+    parsed = ReportParser()
+    parsed.feed(html)
+    test.assertFalse(parsed.active)
+    test.assertEqual(parsed.csp, ["default-src 'none'"])
+    test.assertIn("Recorded outputs", parsed.headings)
+    test.assertIn("Capture inventory", parsed.headings)
+    tables = {table["caption"]: table for table in parsed.tables}
+    outputs = tables["Recorded output identities"]
+    inventory = tables["Included and omitted payloads"]
+    for table, names in ((outputs, ["Task", "Slot", "Presence", "Result identity"]),
+                         (inventory, ["Role", "Path", "Digest", "Bytes", "Capture", "Reason"])):
+        test.assertEqual([cell[2] for cell in table["headers"]], names)
+        test.assertTrue(all(cell[1].get("scope") == "col" for cell in table["headers"]))
+    expected = [[path, name, slot["presence"], (slot.get("result") or {}).get("record_id", "—")]
+                for path, task in view["tasks"].items() for name, slot in task["outputs"].items()]
+    test.assertCountEqual(outputs["rows"], expected)
+    expected = [[p["role"], p["path"], p["digest"], p["size"],
+                 "INCLUDED" if p["included"] else "OMITTED", p["reason"]] for p in view["payloads"]]
+    test.assertCountEqual(inventory["rows"], expected)
 
 
 def unpack(raw):
@@ -408,10 +484,33 @@ with DAG('data') as workflow:
                 (directory / "regenerated/report.html").read_bytes(),
             )
             html = (directory / "first/report.html").read_text()
+            _, report_members = unpack((archive_dir / "archive.lfar").read_bytes())
+            report_view = json.loads(report_members[0])
+            assert_report_rows(self, html, report_view)
+            if fail:
+                self.assertEqual(report_view["tasks"]["consume"]["outputs"], {})
             self.assertNotIn("<script>", html)
             self.assertIn("&lt;script&gt;", html)
             if not fail:
                 self.hostile_archives(archive_dir / "archive.lfar", directory)
+
+    def test_regeneration_with_network_namespace_denied(self):
+        unshare = shutil.which("unshare")
+        if not unshare or subprocess.run([unshare, "-n", "true"], capture_output=True).returncode:
+            self.skipTest("network namespace isolation unavailable")
+        fixture = ROOT / "tests/fixtures/archive/native-ordinary-200k.lfar"
+        profile = ROOT / "profiles/candidates/builder-linux-dx008.json"
+        args = ["archive", "report", "--input", str(fixture), "--profile", str(profile),
+                "--candidate-profile", "--archive-budget", "development-20261116"]
+        code, result = self.command(*args, "--output", self.directory / "normal", path="/nonexistent")
+        self.assertEqual(code, 0, result)
+        env = dict(os.environ, PATH="/nonexistent")
+        result = subprocess.run([unshare, "-n", str(self.flow), *args, "--output",
+                                 str(self.directory / "isolated"), "--json"],
+                                env=env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.directory / "normal/report.html").read_bytes(),
+                         (self.directory / "isolated/report.html").read_bytes())
 
     def hostile_archives(self, archive, directory):
         raw = archive.read_bytes()
@@ -535,12 +634,12 @@ with DAG('data') as workflow:
 
     def test_file_payload_capture_and_missing_selected_payload(self):
         source = self.directory / "workflow.py"
-        source.write_text("""from flow_sdk import DAG,task,Output,TaskContext
-@task(outputs={'data':Output(codec='file')},max_bytes=1024)
+        source.write_text("""from flow_sdk import DAG,task,Output,TaskContext,ABSENT
+@task(outputs={'data':Output(codec='file'),'optional':Output(optional=True)},max_bytes=1024)
 def produce(*,context:TaskContext):
     with context.output_file('data').open() as stream:
         stream.write(b'passive payload')
-    return {'data':context.output_file('data')}
+    return {'data':context.output_file('data'), 'optional':ABSENT}
 with DAG('files') as workflow:
     produce()
 """)
@@ -599,6 +698,12 @@ with DAG('files') as workflow:
             )
             self.assertEqual(code, 0, report)
             html = (self.directory / (kind + "-report/report.html")).read_text()
+            assert_report_rows(self, html, view)
+            self.assertEqual(view["tasks"]["produce"]["outputs"]["optional"]["presence"], "ABSENT")
+            parser = ReportParser()
+            parser.feed(html)
+            output_table = next(t for t in parser.tables if t["caption"] == "Recorded output identities")
+            self.assertIn(["produce", "optional", "ABSENT", "—"], output_table["rows"])
             self.assertIn(slot["result"]["record_id"], html)
             self.assertIn("<td>" + capture + "</td>", html)
             self.assertIn("Recorded output identities", html)

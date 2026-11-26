@@ -189,3 +189,67 @@ pub fn write(output: impl Write, view: &Value, profile: &OperationalProfile) -> 
         .and_then(|()| output.flush())
         .map_err(|_| Error("ARCHIVE_IO"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn profile() -> OperationalProfile {
+        flow_model::profile::parse(
+            include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hostile_cell_text_is_escaped_as_data() {
+        // Renderer-only adversarial input, not an admitted portable archive.
+        let hostile = "<img src=\"x\" onerror=\"x\">&";
+        let view = json!({"workflow_id":"w", "terminal":null,
+            "initial":{"task_commands":{}},
+            "tasks":{hostile:{"outputs":{hostile:{"presence":hostile,"result":{"record_id":hostile}}}}},
+            "payloads":[{"role":hostile,"path":hostile,"digest":hostile,"size":hostile,"included":false,"reason":hostile}]});
+        let mut output = Vec::new();
+        write(&mut output, &view, &profile()).unwrap();
+        let html = String::from_utf8(output).unwrap();
+        assert!(!html.contains(hostile));
+        assert!(
+            html.matches("&lt;img src=&quot;x&quot; onerror=&quot;x&quot;&gt;&amp;")
+                .count()
+                >= 8
+        );
+    }
+
+    #[test]
+    fn repeated_rows_are_admitted_before_any_output() {
+        // Synthetic renderer control: the unchanged original preflight would
+        // admit this bound; repeated path and row overhead must also be charged.
+        let path = "x".repeat(1000);
+        let slots: serde_json::Map<String, Value> = (0..150)
+            .map(|n| {
+                (
+                    format!("slot{n}"),
+                    json!({"presence":"ABSENT","result":null}),
+                )
+            })
+            .collect();
+        let payloads: Vec<Value> = (0..150).map(|n| json!({"role":"output","path":format!("p{n}"),"digest":"d","size":"0","included":false,"reason":"CAPTURE_POLICY_OMITTED"})).collect();
+        for view in [
+            json!({"workflow_id":"w","terminal":null,"initial":{"task_commands":{}},
+                "tasks":{path:{"outputs":slots}},"payloads":[]}),
+            json!({"workflow_id":"w","terminal":null,"initial":{"task_commands":{}},
+                "tasks":{},"payloads":payloads}),
+        ] {
+            let before = view.clone();
+            let mut p = profile();
+            let old_bound = identity::canonical(&view, p.limits).unwrap().len() * 12 + 4096;
+            p.payload["limits"]["staging_bytes"] = (old_bound + 1).to_string().into();
+            let mut output = Vec::new();
+            assert_eq!(write(&mut output, &view, &p), Err(Error("RESOURCE_LIMIT")));
+            assert!(output.is_empty());
+            assert_eq!(view, before);
+        }
+    }
+}
