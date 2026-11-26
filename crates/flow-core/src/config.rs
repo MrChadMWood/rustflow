@@ -402,7 +402,7 @@ impl Resolver<'_> {
     fn leaves(
         &mut self,
         schema: FieldRead<'_>,
-        current: Option<&Value>,
+        current: Option<&mut Value>,
         path: &str,
         result: &mut Map<String, Value>,
         depth: usize,
@@ -414,23 +414,37 @@ impl Resolver<'_> {
             result.insert(path.into(), record);
             return Ok(());
         };
-        let entries = current["entries"]
+        let leaf = current["entries"]
             .as_object()
-            .filter(|_| current["tag"] == "map");
-        if entries.is_none_or(|values| values.is_empty()) && !path.is_empty() {
+            .filter(|_| current["tag"] == "map")
+            .is_none_or(|values| values.is_empty());
+        if leaf && !path.is_empty() {
             let mut record = self
                 .origins
-                .get(path)
-                .ok_or(Error("INVALID_CONFIG_ORIGIN"))?
-                .clone();
-            record["value"] = current.clone();
+                .remove(path)
+                .ok_or(Error("INVALID_CONFIG_ORIGIN"))?;
+            // Each leaf origin is used only here. Move both owned values into
+            // the record so its original whole-record gate precedes the copy.
+            record["value"] = std::mem::take(current);
             self.budget.reserve(&record)?;
+            *current = record["value"].clone();
             result.insert(path.into(), record);
         }
+        let is_map = current["tag"] == "map";
+        let entries = current
+            .get_mut("entries")
+            .and_then(Value::as_object_mut)
+            .filter(|_| is_map);
         if let Some(entries) = entries {
             props(schema)?.visit_object(&mut |key, child_schema| {
                 let child = self.budget.pointer(path, key)?;
-                self.leaves(child_schema, entries.get(key), &child, result, depth + 1)
+                self.leaves(
+                    child_schema,
+                    entries.get_mut(key),
+                    &child,
+                    result,
+                    depth + 1,
+                )
             })?;
         }
         Ok(())
@@ -583,7 +597,7 @@ pub fn resolve_read(request: FieldRead<'_>, limits: Limits, work: usize) -> Resu
         0,
     )?;
     let mut leaves = Map::new();
-    resolver.leaves(schema, Some(&effective), "", &mut leaves, 0)?;
+    resolver.leaves(schema, Some(&mut effective), "", &mut leaves, 0)?;
     let presence: Map<String, Value> = leaves
         .iter()
         .map(|(path, record)| (path.clone(), record["presence"].clone()))

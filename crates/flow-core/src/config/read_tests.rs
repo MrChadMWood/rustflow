@@ -51,6 +51,50 @@ fn values(request: &mut Value, layer: usize, entries: Value) {
 }
 
 #[test]
+fn leaf_record_is_admitted_before_effective_value_copy() {
+    let origin = json!({"origin":{"layer":"engine","source_id":"fixture","pointer":"/x"},"presence":"DEFAULTED"});
+    let value = json!({"tag":"text","value":"a large leaf".repeat(100)});
+    let mut record = origin.clone();
+    record["value"] = value.clone();
+    let size = identity::canonical(&record, limits()).unwrap().len();
+    let schema = json!({"type":"string"});
+    for available in [size - 1, size] {
+        let mut resolver = Resolver {
+            budget: Budget {
+                limits: limits(),
+                work: 1,
+                bytes: available,
+                schema_defaults: false,
+            },
+            allow: &[],
+            origins: BTreeMap::from([(String::from("/x"), origin.clone())]),
+        };
+        let mut current = value.clone();
+        let mut result = Map::new();
+        let outcome = resolver.leaves(
+            FieldRead::Value(&schema),
+            Some(&mut current),
+            "/x",
+            &mut result,
+            0,
+        );
+        if available < size {
+            assert_eq!(outcome, Err(Error("RESOURCE_LIMIT")));
+            // The owned value was moved into the refused record, not cloned
+            // back into effective data before the byte gate.
+            assert_eq!(current, Value::Null);
+            assert!(result.is_empty());
+            assert_eq!(resolver.budget.bytes, available);
+        } else {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(current, value);
+            assert_eq!(result["/x"], record);
+            assert_eq!(resolver.budget.bytes, 0);
+        }
+    }
+}
+
+#[test]
 fn delivered_cfg_controls_and_exact_occurrence_budget_parity() {
     for name in ["layers", "defaults"] {
         let request = fixture(name);
