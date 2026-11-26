@@ -377,6 +377,53 @@ def controlled_races(directory, workspace, oracle):
             expect(page.locator("#page-title")).to_have_text("Page 1 results")
             return page
 
+        # Hold a real scalar body after consumption, then change each selector
+        # or leave it alone. Check both success and native error delivery.
+        for outcome in ("success", "error"):
+            for successor in ("unchanged", "query", "entity", "query-return", "entity-return", "forget-reconnect"):
+                page = setup()
+                page.locator("#query").select_option("task")
+                page.locator("#entity").fill(oracle["task_commands"]["fail"] if outcome == "success" else "invalid-task-id")
+                page.evaluate("bodyGate.method = 'json'")
+                with page.expect_response(lambda r: r.url == origin + "/query") as pending:
+                    page.locator("#inspect button").press("Enter")
+                body = pending.value.json()
+                if outcome == "error":
+                    assert body == {"error": "INVALID_QUERY"}
+                else:
+                    assert body["data"] == oracle["terminal"]["tasks"]["fail"]
+                page.wait_for_function("bodyGate.release !== null")
+                if successor in ("query", "query-return"):
+                    page.locator("#query").select_option("summary")
+                    if successor == "query-return":
+                        page.locator("#query").select_option("task")
+                elif successor in ("entity", "entity-return"):
+                    page.locator("#entity").fill("different-task-id")
+                    if successor == "entity-return":
+                        page.locator("#entity").fill(oracle["task_commands"]["fail"] if outcome == "success" else "invalid-task-id")
+                elif successor == "forget-reconnect":
+                    page.locator("#forget").press("Enter")
+                    page.locator("#capability").fill(token)
+                    page.locator("#login button").press("Enter")
+                    expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
+                raw = page.locator("#detail").inner_text()
+                status = page.locator("#status").inner_text()
+                page.evaluate("bodyGate.release()")
+                expect(page.locator("#inspect button")).to_be_enabled()
+                if successor == "unchanged":
+                    if outcome == "success":
+                        expect(page.locator("#status")).to_have_text("Native read complete")
+                        assert json.loads(page.locator("#detail").inner_text()) == body
+                        expect(page.locator("#detail-title")).to_be_focused()
+                    else:
+                        expect(page.locator("#detail")).to_have_text(raw)
+                        expect(page.locator("#status")).to_have_text("INVALID_QUERY")
+                else:
+                    expect(page.locator("#detail")).to_have_text(raw)
+                    expect(page.locator("#status")).to_have_text(status)
+                results.append({"held_scalar": outcome, "successor": successor, "result": "PASS"})
+                page.close()
+
         for outcome in ("success", "error"):
             for successor in ("row", "page-input", "forget"):
                 page = setup()

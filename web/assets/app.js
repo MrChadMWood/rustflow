@@ -93,9 +93,12 @@
     detail(data); status("Native read complete");
   }, {scalarDetail: true});
   function supersedeScalarDetail() {
-    // The page or row owns subsequent changes to detail and its read status,
-    // even if an earlier scalar transport finishes successfully.
+    // A newer selection, page or row owns detail and its read status, even if
+    // an earlier scalar transport finishes successfully.
     detailGeneration += 1;
+  }
+  for (const id of ["query", "entity"]) {
+    byId(id).addEventListener("input", supersedeScalarDetail);
   }
   function resetPage(message) {
     supersedeScalarDetail();

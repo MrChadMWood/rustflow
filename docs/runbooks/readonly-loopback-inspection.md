@@ -206,6 +206,12 @@ keyboard authentication/detail, stored-script text rendering, download and rejec
 cross-origin fetch. It installs nothing. Without prepared automation it records a
 precise NOT_RUN prerequisite; TCP never substitutes for browser qualification.
 
+Changing the scalar view or entity ID invalidates an outstanding scalar read;
+its late result or error cannot replace the current detail or status, even if
+the selection is changed back. Existing displayed detail remains until another
+read or selection action replaces it. `tests/browser/views/workflow_navigation.py`
+includes delayed-body controls for these races and for forget/reconnect.
+
 `tests/browser/views/publication_navigation.py` uses the same prepared browser
 and native listener. It checks two one-row pages against native capture,
 acceptance and CLI page receipts, exercises a policy-only successor and explicit
