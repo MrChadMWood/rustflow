@@ -62,6 +62,10 @@ pub fn operation(args: &[OsString]) -> &'static str {
 }
 
 pub fn execute(args: &[OsString]) -> Result<Output, Error> {
+    let operation = operation(args);
+    if matches!(operation, "config" | "bindings") {
+        return config::execute(operation, &args[1..]);
+    }
     execute_inner(args).map(|success| Output {
         success,
         output_limit: None,
@@ -97,9 +101,6 @@ fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     }
     if matches!(operation, "validate-yaml" | "validate-schema") {
         return frontend::execute(operation, &args[1..]);
-    }
-    if matches!(operation, "config" | "bindings") {
-        return config::execute(operation, &args[1..]);
     }
     if matches!(operation, "run" | "compile" | "plan")
         || (operation == "inspect" && crate::global_args::has_option(args, "--intent"))

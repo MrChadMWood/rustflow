@@ -1,9 +1,9 @@
 //! Explicit offline CFG-1 inspection; never imports code or owns execution.
-use super::Success;
+use super::{Output, Success};
 use flow_model::{Error, command, json};
 use std::{ffi::OsString, io::Read, path::PathBuf};
 
-pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
+pub fn execute(operation: &str, args: &[OsString]) -> Result<Output, Error> {
     let mut args = args.iter();
     let input = PathBuf::from(args.next().ok_or(Error("INVALID_ARGUMENTS"))?);
     let mut profile = None;
@@ -78,8 +78,11 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
         }
         data = serde_json::json!({"text": text.trim_end()});
     }
-    Ok(Success {
-        data,
-        outcomes: command::no_domain_outcomes(),
+    Ok(Output {
+        success: Success {
+            data,
+            outcomes: command::no_domain_outcomes(),
+        },
+        output_limit: explain.then_some(profile.query_bytes),
     })
 }

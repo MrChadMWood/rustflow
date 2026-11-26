@@ -15,9 +15,11 @@ Paths are caller-supplied schema metadata and are displayed, so do not put
 credentials or secret values in field names. Origins are caller assertions, not
 proof of source authority. The explanation resolves only the explicit request;
 it does not extract configuration from a project or resolve secret references.
-The explanation text is limited by the smaller of `query_bytes` and
-`metadata_document_bytes`; this does not bound the JSON envelope, JSON escaping,
-or trailing newline. Do not treat it as a complete stdout size bound.
+The explanation text is constructed within the smaller of `query_bytes` and
+`metadata_document_bytes`. The complete successful stdout, including JSON
+envelope and escaping when selected and the final newline in either mode, must
+also fit `query_bytes`. Excess produces `RESOURCE_LIMIT` (exit 8), without a
+partial success. The essential error diagnostic is not subject to that cap.
 
 The request is documented by `schemas/config-request.schema.json`; a runnable
 input is `tests/fixtures/config/literal-layers.json`. There are exactly six explicit
