@@ -1,6 +1,7 @@
 """Real partitioned acceptance and observed consumer for passive repair evidence."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -65,6 +66,7 @@ with DAG('repair_fixture') as workflow:
                 coverage=request, source_intent=intent,
                 producer=producer["record_id"], producer_command=tasks["produce"]["command_id"],
                 consumer_command=tasks["consume"]["command_id"],
+                cli_sha256=hashlib.sha256(self.flow.read_bytes()).hexdigest(),
             )))
         consumer = self.capture("consumer", 45102, source_intent=intent)
         observed = self.asset("impact", producer["record_id"])["data"]

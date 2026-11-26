@@ -19,6 +19,7 @@ ARCHIVE = ('FLOW_ARCHIVE_TEST_PYTHON',)
 TASK_LOG_V1 = ('FLOW_TASK_LOGS_V1_READER', 'FLOW_TASK_LOGS_V1_WORKSPACE')
 ARCHIVE_100K = ('FLOW_ARCHIVE_100K_FIXTURE',)
 COMPLETENESS_100K = ('FLOW_COMPLETENESS_100K_FIXTURE',)
+REPAIR = ('FLOW_REPAIR_FIXTURE',)
 CASES: dict[str, tuple[str, ...]] = {}
 SPECIALIZED_TARGETS: dict[str, tuple[str, str]] = {}
 
@@ -106,11 +107,14 @@ register_fixture('workspace::publication::completeness_tests', COMPLETENESS_100K
     diagnose_accepted_coverage_unrelated_history_scaling
     diagnose_accepted_coverage_publication_ancestry_scaling
 ''')
+register_fixture('workspace::publication::repair_tests', REPAIR, '''
+    accepted_member_observed_edge_cut_proof_and_joint_budget
+''')
 
 WORKSPACES = {'INDEPENDENT_NATIVE2_FIXTURE', 'INDEPENDENT_NATIVE2_OTHER_ROOT',
               'LAUNCH_CONTROL_FIXTURE', 'LAUNCH_CONTROL_OTHER_ROOT', 'FLOW_ARCHIVE_INVENTORY_FIXTURE'}
 ROUTED_ENV = {name for names in CASES.values() for name in names} | {
-    'FLOW_ARCHIVE_TEST_BINARY', 'FLOW_ARCHIVE_TEST_OUTPUT_ROOT',
+    'FLOW_ARCHIVE_TEST_BINARY', 'FLOW_ARCHIVE_TEST_OUTPUT_ROOT', 'FLOW_REPAIR_CLI',
 }
 SCOPE = 'EXACT_NATIVE_FIXTURE_CONTROLS'
 
@@ -131,6 +135,11 @@ def resolve_inputs(required: set[str], specifications: list[str]) -> dict[str, P
                     any(not (path / member).is_file() or (path / member).is_symlink()
                         for member in ('format.json', 'metadata.sqlite'))):
                 raise ValueError(f'{name}: expected a native workspace with format.json and metadata.sqlite: {path}')
+        elif name in REPAIR:
+            if (not path.is_dir() or path.is_symlink() or
+                    any(not (path / member).is_file() or (path / member).is_symlink()
+                        for member in ('fixture.json', 'workspace/format.json', 'workspace/metadata.sqlite'))):
+                raise ValueError(f'{name}: expected a generated repair fixture directory: {path}')
         elif name in ARCHIVE:
             if not path.is_file() or not os.access(path, os.X_OK):
                 raise ValueError(f'{name}: expected an executable interpreter: {path}')
@@ -163,7 +172,7 @@ def case_environment(case: str, artifacts: dict[str, Path], scratch: Path, cli: 
     for name in CASES[case]:
         source = artifacts[name]
         target = scratch / name
-        if name in WORKSPACES:
+        if name in WORKSPACES or name in REPAIR:
             if scratch.resolve().is_relative_to(source.resolve()):
                 raise ValueError(f'{name}: temporary directory must be outside {source}')
             # Require a frozen tree of only regular files and directories.
@@ -180,6 +189,10 @@ def case_environment(case: str, artifacts: dict[str, Path], scratch: Path, cli: 
         assert cli is not None
         env['FLOW_ARCHIVE_TEST_BINARY'] = str(cli)
         env['FLOW_ARCHIVE_TEST_OUTPUT_ROOT'] = str(scratch)
+    if 'FLOW_REPAIR_FIXTURE' in CASES[case]:
+        assert cli is not None
+        env['FLOW_REPAIR_CLI'] = str(cli)
+        env['FLOW_NATIVE_TEST_FIXTURE_ROOT'] = str(scratch)
     return env
 
 
@@ -245,7 +258,15 @@ def run_native_cases(root: Path, args) -> int:
     routes = {case: SPECIALIZED_TARGETS.get(case, ('store', case)) for case in cases}
     harnesses = {target: cargo_executable(root, harness=target, flags=flags)
                  for target in sorted({target for target, _ in routes.values()})}
-    cli = cargo_executable(root, harness='flow', flags=flags) if required.intersection(ARCHIVE) else None
+    cli = cargo_executable(root, harness='flow', flags=flags) if required.intersection((*ARCHIVE, *REPAIR)) else None
+    if required.intersection(REPAIR):
+        assert cli is not None
+        try:
+            expected = json.loads((artifacts['FLOW_REPAIR_FIXTURE'] / 'fixture.json').read_bytes())['cli_sha256']
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ValueError('FLOW_REPAIR_FIXTURE: invalid source-binding manifest') from error
+        if not isinstance(expected, str) or expected != executable_identity(cli)['sha256']:
+            raise ValueError('FLOW_REPAIR_FIXTURE: generating CLI does not match current Cargo CLI')
     print(json.dumps({'scope': SCOPE, 'cases': cases, 'cargo_flags': flags,
                       'harnesses': {name: executable_identity(path) for name, path in harnesses.items()},
                       'flow': executable_identity(cli) if cli else None,

@@ -15,6 +15,7 @@ from tools import native_test_cases as native
 
 PROJECT = Path(__file__).resolve().parents[1] / 'project.py'
 SELECTOR = 'workspace::independent_native2_controls::held_same_size_mutation'
+REPAIR_SELECTOR = 'workspace::publication::repair_tests::accepted_member_observed_edge_cut_proof_and_joint_budget'
 
 
 class NativeTestRouting(unittest.TestCase):
@@ -37,6 +38,7 @@ class NativeTestRouting(unittest.TestCase):
                 native.ARCHIVE_100K,
             'workspace::publication::completeness_tests::diagnose_complete_accepted_coverage_operation_cost':
                 native.COMPLETENESS_100K,
+            REPAIR_SELECTOR: native.REPAIR,
         }
         for case, required in cases.items():
             with self.subTest(case=case):
@@ -97,6 +99,29 @@ class NativeTestRouting(unittest.TestCase):
                              (passed.replace('... ok', '... ignored'), 0), ('running 0 tests', 0)]:
             with self.subTest(output=output, code=code):
                 self.assertFalse(native.exact_pass(SELECTOR, subprocess.CompletedProcess([], code, output)))
+
+    def test_repair_runner_requires_current_cli_and_private_fixture_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / 'fixture'
+            (fixture / 'workspace').mkdir(parents=True)
+            (fixture / 'workspace' / 'format.json').touch()
+            (fixture / 'workspace' / 'metadata.sqlite').touch()
+            (fixture / 'fixture.json').write_text(json.dumps({'cli_sha256': 'wrong'}))
+            artifacts = native.resolve_inputs(set(native.REPAIR), [f'FLOW_REPAIR_FIXTURE={fixture}'])
+            args = SimpleNamespace(case=[REPAIR_SELECTOR], list=False,
+                                   input=[f'FLOW_REPAIR_FIXTURE={fixture}'], offline=True, release=True)
+            with (patch.object(native, 'cargo_executable', side_effect=lambda root, harness, flags: root / harness),
+                  patch.object(native, 'executable_identity', return_value={'sha256': 'current'})):
+                with self.assertRaisesRegex(ValueError, 'does not match current Cargo CLI'):
+                    native.run_native_cases(root, args)
+            scratch = root / 'scratch'
+            scratch.mkdir()
+            with patch.dict(os.environ, {'FLOW_REPAIR_CLI': '/ambient'}):
+                env = native.case_environment(REPAIR_SELECTOR, artifacts, scratch, root / 'flow')
+            self.assertEqual(env['FLOW_REPAIR_CLI'], str(root / 'flow'))
+            self.assertNotEqual(Path(env['FLOW_REPAIR_FIXTURE']), fixture)
+            self.assertEqual(Path(env['FLOW_NATIVE_TEST_FIXTURE_ROOT']), scratch)
 
     def test_mixed_target_dispatch_uses_bare_integration_selector_and_keeps_failure(self):
         inspect_cases = [case for case, route in native.SPECIALIZED_TARGETS.items() if route[0] == 'inspect'][:2]

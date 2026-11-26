@@ -193,6 +193,29 @@ check the selected files before opening a disposable copy. Use
 `--input FLOW_COMPLETENESS_100K_FIXTURE=/absolute/path/to/manifest.json`.
 Use the original cut for replay of the previous DX008 image.
 
+The passive repair member edge control requires a freshly generated fixture and
+the exact current-source CLI that generated it. With the prepared test Python,
+an existing scratch root and a **new**, nonexistent fixture output path, run:
+
+```sh
+CARGO_TARGET_DIR=/absolute/scratch/target FLOW_NATIVE_TEST_FIXTURE_ROOT=/absolute/scratch \
+  FLOW_REPAIR_FIXTURE=/absolute/scratch/repair-fixture PYTHONPATH=tools/tests \
+  /absolute/prepared/python -B -m unittest -v \
+  test_repair_member_evidence.RepairMemberEvidence.test_partitioned_accepted_producer_has_exact_observed_consumer
+python3 -B tools/project.py test-native --offline --release \
+  --case workspace::publication::repair_tests::accepted_member_observed_edge_cut_proof_and_joint_budget \
+  --input FLOW_REPAIR_FIXTURE=/absolute/scratch/repair-fixture
+```
+
+Use the same `CARGO_TARGET_DIR` and checkout for both commands. The journey
+builds the release CLI and records its SHA-256 in the generated fixture; the
+native runner builds its own current Cargo CLI and refuses a different digest.
+It copies the fixture into per-case scratch, never modifies the supplied tree,
+and routes the current CLI rather than an ambient executable. The fixture has
+native partitioned acceptance and a completed consumer, with consumer capture
+performed only by the native control after pinning its old snapshot. This is a
+focused test fixture, not a compatibility reader or release qualification.
+
 The original 100k native LFAR is also a specialized input. Supply it with
 `--input FLOW_ARCHIVE_100K_FIXTURE=/absolute/path/to/native-ordinary.lfar`.
 The tests verify the exact bytes listed in `tests/fixtures/archive/README.md`.
