@@ -26,6 +26,12 @@ interpreter image/ABI and consumes a fresh subject/owner/deadline/byte check. It
 sends those exact owned bytes, never a project pathname to reopen. Rewriting the
 original file after capture therefore cannot replace the consumed source.
 
+For a prepared archive, the shared builder/task receiver checks the sealed file's
+size and hashes bounded reads before retaining its descriptor. It does not keep
+a second full archive buffer during that verification. This does not establish a
+joint builder memory bound or a hard process-memory limit; the original native
+admission, per-read limits and deadlines remain authoritative.
+
 ## Protocol, identity and validation
 
 The finite I03 authoring protocol uses length-prefixed strict JSON: initialization,

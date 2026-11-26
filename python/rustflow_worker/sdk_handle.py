@@ -137,15 +137,25 @@ def _receive_sealed(connection, expected_digest, size, retain=False):
         # The prepared Python build omits these names. Rust-created real seals
         # and hostile unsealed handles qualify this explicit Linux-only ABI.
         check(fcntl.fcntl(fd, 1034) & 0x0F == 0x0F)
-        raw = bytearray()
-        while len(raw) < size:
+        # Retained archives are consumed through the sealed descriptor. Hash
+        # each bounded read rather than retaining a second complete archive.
+        raw = None if retain else bytearray()
+        digest = hashlib.sha256() if retain else None
+        offset = 0
+        while offset < size:
             check(time.monotonic() < deadline)
-            part = os.pread(fd, min(65536, size - len(raw)), len(raw))
+            part = os.pread(fd, min(65536, size - offset), offset)
             check(bool(part))
-            raw.extend(part)
+            offset += len(part)
+            if retain:
+                digest.update(part)
+            else:
+                raw.extend(part)
         check(
             time.monotonic() < deadline
-            and "sha256:" + hashlib.sha256(raw).hexdigest() == expected_digest
+            and "sha256:"
+            + (digest if retain else hashlib.sha256(raw)).hexdigest()
+            == expected_digest
         )
         if retain:
             result, fd = fd, None
