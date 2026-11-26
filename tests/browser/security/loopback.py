@@ -1,8 +1,9 @@
 """Actual native TCP/browser journey. No package/browser installation or mocks.
 
 FLOW_BINARY, FLOW_PYTHON and optional PLAYWRIGHT_CHROMIUM_EXECUTABLE select
-prepared artifacts. Fixtures are private, retained under /tmp/opencode; stdout
-contains only safe outcomes and fixture paths, never session capabilities.
+prepared artifacts. Fixtures are private and retained under the system temporary
+directory unless FLOW_INSPECT_TEST_OUTPUT_ROOT selects existing writable scratch.
+Stdout contains only safe outcomes and fixture paths, never session capabilities.
 """
 import contextlib
 import hashlib
@@ -363,7 +364,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
 
 
 def main():
-    directory = Path(tempfile.mkdtemp(prefix="wi-", dir=os.environ.get("FLOW_INSPECT_TEST_OUTPUT_ROOT", "/tmp/opencode")))
+    directory = Path(tempfile.mkdtemp(prefix="wi-", dir=os.environ.get("FLOW_INSPECT_TEST_OUTPUT_ROOT")))
     source = directory / "workflow.py"
     source.write_text("from flow_sdk import DAG,task,Output,TaskContext\n"
         "@task(outputs={'data':Output(codec='file')},max_bytes=1024)\n"

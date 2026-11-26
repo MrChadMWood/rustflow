@@ -198,6 +198,9 @@ release defaults. The fixed static assets are embedded at build time.
 `tests/browser/security/loopback.py` exercises a fresh real native file-output
 workflow, exact-Origin handshake/read, pages, HTML attachment, malformed HTTP,
 cursor expiry, native/independent table state, stop and private-file cleanup.
+It retains private fixtures under the system temporary directory by default;
+set `FLOW_INSPECT_TEST_OUTPUT_ROOT` to an existing writable scratch directory
+on a supported filesystem if the default is unsuitable.
 With an explicitly prepared Playwright/Chromium path it also drives the real page,
 keyboard authentication/detail, stored-script text rendering, download and rejected
 cross-origin fetch. It installs nothing. Without prepared automation it records a
