@@ -7734,7 +7734,7 @@
       "design_ids": [
         "RF-DATAOPS-001"
       ],
-      "deliverable": "Make the additive contract, task/acceptance joins, source-closure manifests and tiered developer verification work through the existing helper and root ledger.",
+      "deliverable": "Make the additive contract, task/acceptance joins, source-closure manifests and tiered developer verification work through the existing helper and explicit coordinator-supplied state.",
       "oracle": "Missing amendment, unknown task/test join, changed build input, or a skipped required test fails closed; a prose-only handoff does not require rebuilding a source-identical product.",
       "cleanup": "Release only owned resources with observed termination or an explicit durable independent-job handoff. Keep failed outcomes and prior receipts. Do not delete source, user data, historical worktrees or original evidence.",
       "qualification_ids": [],

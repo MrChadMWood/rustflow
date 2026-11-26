@@ -62,4 +62,4 @@ These are local development facts, not a supported product matrix. No product
 performance or physical qualification result was obtained by this review.
 
 Reviewer: OpenCode implementation agent (self-review, not independent release
-review). Current progress and the next concrete action belong only in `todo.md`.
+review). At that cut, progress and the next action were recorded in `todo.md`.

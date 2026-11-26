@@ -18,6 +18,6 @@ decision. Installed Rust/Cargo and Python may be used for the original bootstrap
 tools. Dependency preparation and offline verification remain separate stages.
 
 This is acquisition/build authorization, not a statement of source ownership,
-namespace clearance, target support or distribution approval. MPL-2.0 remains
-the recorded direction. Exact inventories and changed-input requalification
+namespace clearance, target support or distribution approval. For the current
+source license, see [NOTICE.md](../../NOTICE.md). Exact inventories and changed-input requalification
 belong to LF-T002; final distributable clearance remains LF-T045/B03.

@@ -3,7 +3,7 @@
 **Status:** User-supplied engineering direction and targets recorded; detailed
 protocol/profile registration and actual qualification remain task work.
 
-**Source:** Root [`Decisions.md`](../../Decisions.md), explicitly brought to the
+**Source:** The former root `Decisions.md`, [preserved byte-for-byte](history/operator-input-2026-10-17.md), explicitly brought to the
 agent's attention by the user on 2026-10-17. Reviewed Git blob identity:
 `b3e5df5e62aa8af6294f1978293099a3d03c1b21` (file bytes, not a commit).
 The user-authored file is preserved as supplied. This record joins it to live
@@ -61,7 +61,12 @@ evidence. The current Linux/CPython 3.13.15 candidate is not promoted by this fi
 Affected: B02; LF-T006/LF-T036/LF-T042/LF-T043/LF-T048; D02/D08/D17/D19/D20;
 LF-OPS-001/010/012 and LF-VER-010; AT-X17, Q33, VT-INT-009 and existing platform joins.
 
-## B03 — License and public identity
+## B03 — Historical licensing direction and public identity
+
+This section records the historical clarification, not current licensing
+authority. [NOTICE.md](../../NOTICE.md) states the later owner-selected
+`AGPL-3.0-or-later` terms for original RustFlow code. Release and redistribution
+clearance remain open.
 
 The file expresses a copyleft direction compatible with proprietary workflows.
 After the file was recorded, the user explicitly clarified: **“AGPL2 was the
@@ -88,7 +93,7 @@ LF-SEC-014, LF-ENG-003/009 and LF-VER-010; Q31 and existing license/install join
 ## Gate and evidence disposition
 
 B01–B03 remain OPEN for their recorded qualification/clearance exits. Their table
-references now point here and to Decisions.md; the general directional questions
+references point here and to the preserved operator input; the general directional questions
 need not be repeated. No baseline requirement or acceptance procedure is waived.
 
 Decisions.md appeared during the LF-T006 task-context verification run. All checks

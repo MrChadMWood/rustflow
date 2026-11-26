@@ -19,7 +19,8 @@ class PreparePerformanceProtocol(unittest.TestCase):
         cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/xtask'
         if not cls.binary.is_file():
             raise AssertionError('Build the current xtask before running this suite')
-        cls.files = {Path('Decisions.md'), Path('benchmarks/protocols/analysis-v9.json')}
+        decision = json.loads((ROOT / 'docs/decisions/B01.json').read_bytes())
+        cls.files = {Path(decision['direction_source']['path']), Path('benchmarks/protocols/analysis-v9.json')}
         manifests = [prepare.native(ROOT, cls.binary, 'performance', 'analysis-identity')]
         for command in prepare.FIXTURE_COMMANDS.values():
             manifest = prepare.native(ROOT, cls.binary, 'performance-fixture', command)
@@ -39,7 +40,7 @@ class PreparePerformanceProtocol(unittest.TestCase):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.root / path)
         self.decision_path = self.root / 'docs/decisions/B01.json'
-        self.decision_path.parent.mkdir(parents=True)
+        self.decision_path.parent.mkdir(parents=True, exist_ok=True)
         decision = json.loads((ROOT / 'docs/decisions/B01.json').read_bytes())
         self.previous_path = self.root / decision['protocol']['path']
         previous = json.loads((ROOT / decision['protocol']['path']).read_bytes())

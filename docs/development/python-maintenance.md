@@ -21,7 +21,8 @@ After preparation the checks can run offline. Hash-locked acquisition is distinc
 from test execution; it does not install packages into runtime workers or the
 prepared `.venv-dev` environment. The selected Linux Ruff wheel's hash is checked
 against PyPI release metadata. Development-tool licensing does not resolve the
-product's AGPL2 exact-text/redistribution gate, LF-T045.
+product's remaining redistribution gate, LF-T045. See [NOTICE.md](../../NOTICE.md)
+for the selected source license.
 
 `ruff.toml` selects maintained SDK/workers and the changed recovery suites, not
 frozen evidence, baseline copies, archived readers or all legacy tests. Its only

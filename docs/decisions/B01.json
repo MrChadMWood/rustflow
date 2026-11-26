@@ -4,7 +4,7 @@
   "status": "DRAFT_NOT_APPROVED",
   "synthetic": false,
   "direction_source": {
-    "path": "Decisions.md",
+    "path": "docs/decisions/history/operator-input-2026-10-17.md",
     "sha256": "b264d6a81c48f3300718bb319bdf895e1ab39da537bb83df2a2f99f6a52dce8f",
     "size_bytes": 3499
   },

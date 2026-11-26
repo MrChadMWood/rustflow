@@ -92,7 +92,7 @@ def prepare(root, binary, revision, analysis, pilots):
         raise ValueError('Previous protocol binding changed')
     protocol = json.loads(previous)
     exclusions = pilot_exclusions(root, protocol['excluded_pilots'], pilots)
-    direction = Path('Decisions.md')
+    direction = Path(decision['direction_source']['path'])
     if reference(direction, read(root, direction)) != decision['direction_source']:
         raise ValueError('Maintained directions changed; reconcile authority before drafting')
 

@@ -9304,7 +9304,7 @@
     {
       "acceptance_id": "DX-AT-002",
       "title": "Integrate effective contracts and efficient verification boundaries",
-      "procedure": "Make the additive contract, task/acceptance joins, source-closure manifests and tiered developer verification work through the existing helper and root ledger.",
+      "procedure": "Make the additive contract, task/acceptance joins, source-closure manifests and tiered developer verification work through the existing helper and explicit coordinator-supplied state.",
       "oracle": "Missing amendment, unknown task/test join, changed build input, or a skipped required test fails closed; a prose-only handoff does not require rebuilding a source-identical product.",
       "evidence_required": "One effective navigation surface and one live ledger; independently versioned product, verification and control manifests; targeted/integration/qualification run modes.",
       "level": "See workload/profile-specific E1/E2/E3/E4 requirements; documentation-only adoption is not runtime qualification.",
