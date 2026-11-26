@@ -1,6 +1,6 @@
 # Native-owned candidate output slot — RF-A17 transfer prerequisite
 
-The accepted transfer-only cutb3e98bdd… predates the later
+The accepted transfer-only cut `b3e98bdd` predates the later
 [construction-members contract](../decisions/RF-SDK-FIRST-002/CONSTRUCTION_MEMBERS.md).
 Its recorded store refusals retain that source scope. Use source-bound successor
 evidence for the commit representation and capacity; transfer success alone
@@ -36,12 +36,18 @@ binding/source/environment fields and carries only payload SHA256/positive size.
 The worker hashes and writes through a read-only view of its encoding buffer,
 without copying the whole payload or each write slice. It uses bounded
 positional writes, retries interrupted/short writes, applies
-SEAL/WRITE/GROW/SHRINK seals, releases the buffer, then sends the prepared frame.
+SEAL/WRITE/GROW/SHRINK seals, releases the encoding buffer and construction
+locals, then sends the prepared frame. The source-map observer consumes its
+reference to the emitted definition during map assembly. This does not remove
+references held elsewhere by the worker or project code.
 Write, seal and actual-send failures cannot become qualified authoring refusals.
 
 Native validates exact response fields and subjects before reading its own known
 slot. It verifies all required seals **before** the metadata/size snapshot, then
 regular type, exact final size, CLOEXEC, bounded positional reads and SHA256.
+After verifying the digest, the receiver closes its descriptor and decodes the
+owned snapshot. The worker can still hold the backing until it leaves its
+slot context; the receiver does not wait for worker exit before decoding.
 Restricted JSON rejects duplicate keys, trailing input, and invalid values.
 The decoder enforces depth from root depth zero and stops retaining payload
 values when the key-inclusive node limit is exceeded. It keeps exact keys for
@@ -75,24 +81,25 @@ honest incomplete-operation fences. Construction effects remain NOT_RECONCILED.
 
 ## Evidence scope
 
-Focused native/public controls establish complete12/16/100task and prepared bulk
-candidates passing native validation and observed exit, then encountering existing
-store-capacity refusal: no SOURCE rejection or committed Definition. A large cycle
-separately proves GRAPH_CYCLE/NATIVE_DEFINITION; malformed subjects, changed bytes,
-wrong size, unsealed completion, write/seal failures and nonzero exit do not acquire
-terminal recovery. Positional read controls alter the sender's shared offset.
+On the transfer-only cut, focused controls reached native validation and
+observed exit, then encountered Store-capacity refusal with no SOURCE
+rejection or committed Definition. The maintained controls now separately
+exercise a prepared bulk commit and a 12-task bulk commit with source-free
+replay. A large cycle proves `GRAPH_CYCLE` / `NATIVE_DEFINITION`; malformed
+subjects, changed bytes, wrong size, unsealed completion, write/seal failures
+and nonzero exit do not acquire terminal recovery. Positional read controls
+alter the sender's shared offset.
 Receiver fixtures exercise extra/truncated rights, credentials, wrong marker,
 pipe/read-only/nonempty/partially sealed inputs and descriptor-set cleanup.
 
-Six-task inline compile/source-free replay remains valid; seven/eight tasks and
-dense128outputs retain their separate store refusal. The descriptor-disabled
+Six-task inline compile/source-free replay remains valid. The earlier
+seven/eight-task and dense 128-output refusals describe the earlier Store
+representation, not the current maintained assertions. The descriptor-disabled
 live_descriptors1 profile tests corrected compile/replay only: the existing task
 stage floor4 prevents execution there. Genuine default-profile1,024task bulk
 overflow retains the complete refusal→corrected RUN→source-free replay→ordinary
 use journey. It still exceeds the stock1MiB/key-inclusive-node budget.
 
-RF-A17 remains OPEN for the declared full-scale public authoring/transfer/dense
-output/native commit/inspection journey. These larger valid candidates still
-return the later store RESOURCE_LIMIT and may retain pending SOURCE; this transfer
-increment does not qualify store recovery or change transaction capacity. The
-original observer history and source-specific review packets retain their scope.
+The transfer-only result does not qualify the full-scale RF-A17 public
+authoring, dense output, native commit, or inspection journey. The original
+observer history and source-specific conclusions retain their scope.
