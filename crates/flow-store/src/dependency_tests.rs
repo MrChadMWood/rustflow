@@ -2198,7 +2198,9 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
                                 .map(|name| (*name).to_owned())
                                 .collect::<Vec<_>>(),
                         );
-                        if collection_controls::requested() {
+                        if collection_controls::requested()
+                            || discovery_controls::membership_witness_requested()
+                        {
                             break 'native_fixture;
                         }
                     }

@@ -1,6 +1,40 @@
 //! Genuine native managed-file completion, not a fabricated producer claim.
 use super::*;
 
+thread_local! {
+    static MEMBERSHIP_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn membership_witness_requested() -> bool {
+    MEMBERSHIP_WITNESS.with(|requested| requested.get())
+}
+
+#[test]
+fn fresh_sealed_family_rejects_forged_later_member_without_caching_prefix() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MEMBERSHIP_WITNESS.with(|requested| requested.set(false));
+        }
+    }
+    MEMBERSHIP_WITNESS.with(|requested| assert!(!requested.replace(true)));
+    let _reset = Reset;
+    genuine_fixture_configured(FixtureSettings {
+        pure: false,
+        value_len: 64,
+        file_completion_abort: Some(false),
+        mapped: false,
+        diagnostic_budget: None,
+        completion_scope: false,
+        task_candidate: true,
+        cancellation_controls: false,
+        sealing: true,
+        guard_measurement: false,
+        discovery: Some((b"{\"key\":\"a\",\"inputs\":{\"label\":{\"tag\":\"text\",\"value\":\"one\"}}}\n{\"key\":\"b\",\"inputs\":{\"label\":{\"tag\":\"text\",\"value\":\"two\"}}}\n", None)),
+        discovery_inputs: &["label"],
+    });
+}
+
 #[test]
 fn committed_producer_file_is_required_for_complete_keyed_discovery() {
     for case in [
@@ -203,6 +237,10 @@ pub(super) fn check<'a>(
     graph_profiles: &'a [OperationalProfile; 7],
     inputs: &[String],
 ) {
+    if membership_witness_requested() {
+        membership_witness(store, completion, inputs);
+        return;
+    }
     let DiscoveryControlCase {
         bytes,
         expected,
@@ -348,6 +386,122 @@ pub(super) fn check<'a>(
             sealing,
         );
     }
+}
+
+fn membership_witness(store: &mut Store<'_>, completion: &Value, inputs: &[String]) {
+    use super::cancellation_controls::image;
+    let owner = store.stamp.clone();
+    let producer = completion["command"]["command_id"].as_str().unwrap();
+    let workflow = completion["command"]["arguments"]["workflow_id"]
+        .as_str()
+        .unwrap();
+    let discovery = event("command", 241);
+    let prepared = store
+        .prepare_keyed_discovery(producer, "result", inputs)
+        .unwrap();
+    store
+        .publish_keyed_discovery(&owner, &discovery, prepared)
+        .unwrap();
+    let requests = [
+        KeyedExpansionRequest {
+            template_path: "down",
+            discovery_intent: &discovery,
+        },
+        KeyedExpansionRequest {
+            template_path: "unused",
+            discovery_intent: &discovery,
+        },
+    ];
+    let prepared = store
+        .prepare_workflow_keyed_expansions(workflow, &requests)
+        .unwrap();
+    let seal = event("command", 250);
+    store
+        .seal_workflow_keyed_expansions(&owner, &seal, prepared)
+        .unwrap();
+    enable_family_fixture(store, true);
+    let allocate = |store: &mut Store<'_>, command: &str, ordinal| {
+        store
+            .allocate_workflow_expansion_child(
+                &owner,
+                ExpansionChildRequest {
+                    workflow_id: workflow,
+                    seal_intent: &seal,
+                    template_path: "down",
+                    ordinal,
+                    command_id: command,
+                },
+            )
+            .unwrap()
+    };
+    let first = allocate(store, &event("command", 270), 0);
+    let second = allocate(store, &event("command", 271), 1);
+    let before = image(&store.connection);
+    store
+        .connection
+        .execute_batch("SAVEPOINT later_pending_member;")
+        .unwrap();
+    let mut forged = second.clone();
+    forged["child"]["row"]["inputs"]["label"] = object!({"tag":"text","value":"forged-later"});
+    forged["child"]["task"]["bindings"]["label"]["value"] =
+        object!({"tag":"text","value":"forged-later"});
+    let allocation = second["committed_sequence"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    for (sequence, projection) in [
+        (allocation, "workflow-expansion-child"),
+        (allocation + 1, "workflow-expansion-child-slot"),
+    ] {
+        forged["committed_sequence"] = sequence.to_string().into();
+        let bytes = canonical(&forged, store.profile).unwrap();
+        let digest = identity::blob_digest(&bytes);
+        store
+            .connection
+            .execute(
+                "UPDATE facts SET canonical_body=?1,body_digest=?2 WHERE sequence=?3",
+                params![&bytes, &digest, sequence],
+            )
+            .unwrap();
+        store.connection.execute("UPDATE read_projection_versions SET body=?1,body_digest=?2 WHERE projection_name=?3 AND valid_from=?4", params![&bytes, &digest, projection, sequence]).unwrap();
+    }
+    let operation =
+        read_operation::Operation::begin(&store.connection, store.profile, Instant::now()).unwrap();
+    let stored = expansion_children::read_child(
+        &store.connection,
+        store.profile,
+        second["child"]["command_id"].as_str().unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        stored["child"]["row"]["inputs"]["label"]["value"],
+        "forged-later"
+    );
+    operation.finish(&store.connection, Ok(())).unwrap();
+    let corrupt = image(&store.connection);
+    let operation =
+        read_operation::Operation::begin(&store.connection, store.profile, Instant::now()).unwrap();
+    assert_eq!(
+        store.workflow_expansion_step(workflow, "down").err(),
+        Some(Error("CORRUPT_STORE"))
+    );
+    assert!(
+        !expansion_children::verified_candidate_cached(
+            &store.connection,
+            store.profile,
+            first["child"]["command_id"].as_str().unwrap()
+        )
+        .unwrap()
+    );
+    operation.finish(&store.connection, Ok(())).unwrap();
+    assert_eq!(image(&store.connection), corrupt);
+    store
+        .connection
+        .execute_batch("ROLLBACK TO later_pending_member; RELEASE later_pending_member;")
+        .unwrap();
+    assert_eq!(image(&store.connection), before);
 }
 
 fn publication_controls<'a>(
