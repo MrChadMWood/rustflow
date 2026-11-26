@@ -280,6 +280,56 @@ with DAG('fair-drain') as workflow:
         self.assertLessEqual(intervals['a'][1], intervals['b'][0], str(intervals))
         self.assertLessEqual(intervals['b'][1], intervals['c'][0], str(intervals))
 
+    def test_drain_target_survives_new_lexically_earlier_ready_tasks(self):
+        self.select_profile(3, 3)
+        self.source.write_text("""import time
+from flow_sdk import DAG, task
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def a():
+    start = time.monotonic_ns()
+    time.sleep(2.0)
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def b1():
+    start = time.monotonic_ns()
+    time.sleep(0.2)
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def b2(previous):
+    start = time.monotonic_ns()
+    time.sleep(0.2)
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
+def b3(previous):
+    start = time.monotonic_ns()
+    return {'start': start, 'end': time.monotonic_ns()}
+@task(resources={'cpu_units':3, 'memory_bytes':16777216, 'log_bytes':16384})
+def z():
+    start = time.monotonic_ns()
+    time.sleep(0.2)
+    return {'start': start, 'end': time.monotonic_ns()}
+with DAG('fair-persistent-drain') as workflow:
+    a()
+    b3(b2(b1()))
+    z()
+""")
+        run = self.call()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        tasks = json.loads(run.stdout)['data']['workflow']['tasks']
+        intervals = {}
+        for name in ('a', 'b1', 'b2', 'b3', 'z'):
+            value = tasks[name]['outputs']['result']['result']['payload']['value']['entries']
+            intervals[name] = tuple(int(value[key]['decimal']) for key in ('start', 'end'))
+            self.assertTrue(tasks[name]['resources_released'])
+        print('persistent-drain intervals_ns:', json.dumps(intervals, sort_keys=True), file=sys.stderr)
+        self.assertLess(intervals['b1'][1], intervals['a'][1], str(intervals))
+        self.assertLessEqual(intervals['a'][1], intervals['z'][0], str(intervals))
+        self.assertLessEqual(intervals['z'][1], intervals['b2'][0], str(intervals))
+        self.assertLessEqual(intervals['b2'][1], intervals['b3'][0], str(intervals))
+        # Wall-time window includes durable completion/dispatch overhead; it is
+        # not a direct measurement of the instant b2 becomes ready.
+        self.assertGreater(intervals['a'][1] - intervals['b1'][1], 500_000_000, str(intervals))
+
     def test_overlapping_managed_file_producers_keep_exact_ports_and_stages(self):
         self.select_profile(2, 2)
         self.source.write_text("""import time

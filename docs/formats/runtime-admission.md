@@ -67,12 +67,15 @@ unfinished child's actual permitted worker and launch. Missing completion retain
 capacity; a mutable terminal label cannot release it. Foreign unfinished work,
 malformed projections or exceeded capacity refuse before admission writes.
 
-The workflow coordinator visits the deterministic ready order and drains active
-children at the first request that does not fit, rather than admitting younger
-work around it. This conservative head-of-line policy may leave capacity idle;
-progress requires active children to reach durable completion before the original
-invocation deadline. The Store remains the authoritative atomic capacity check.
-This is not a cross-invocation fairness or performance qualification.
+The workflow coordinator visits the deterministic ready order and retains one
+invocation-local drain target when a request cannot fit or a sequential family
+must wait. It retries that target ahead of newly ready paths on subsequent steps;
+it discards the target when it is no longer ready or has been dispatched or
+handled. This is not a reservation or durable queue. This conservative
+head-of-line policy may leave capacity idle; progress requires active children to
+reach durable completion before the original invocation deadline. The Store
+remains the authoritative atomic capacity check. This is not a cross-invocation
+fairness or performance qualification.
 
 Revision 3 removes both physical singleton indexes (active admission and unfinished
 launch), replacing them with nonunique active-state indexes. This is an explicit

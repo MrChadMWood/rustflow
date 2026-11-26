@@ -47,6 +47,8 @@ pub struct PythonWorkflow<'a, 'p> {
     branches_declared: bool,
     grants: crate::secrets::EnvironmentGrants,
     in_flight: BTreeMap<String, Flight>,
+    // One bounded, invocation-local priority; never a durable reservation.
+    drain_target: Option<String>,
     stop: Arc<AtomicBool>,
     deadline: Instant,
 }
@@ -164,6 +166,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
             branches_declared,
             grants,
             in_flight: BTreeMap::new(),
+            drain_target: None,
             stop: Arc::new(AtomicBool::new(false)),
             deadline,
         })
@@ -439,7 +442,19 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                     used = used.checked_add(&flight.task.resources)?;
                 }
                 let mut eligible = false;
-                for path in frontier.ready() {
+                if self.drain_target.as_ref().is_some_and(|target| {
+                    !frontier.ready().contains(target) || self.in_flight.contains_key(target)
+                }) {
+                    self.drain_target = None;
+                }
+                let target = self.drain_target.clone();
+                let ready = target.iter().chain(
+                    frontier
+                        .ready()
+                        .iter()
+                        .filter(|path| Some(*path) != target.as_ref()),
+                );
+                for path in ready {
                     if self.in_flight.contains_key(path) {
                         continue;
                     }
@@ -451,8 +466,10 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         // shares the same ordinary worker pipeline. Never
                         // treat an active family as its reserved template.
                         if !self.in_flight.is_empty() {
+                            self.drain_target = Some(path.clone());
                             break;
                         }
+                        self.drain_target = None;
                         return match step {
                             flow_store::ExpansionFamilyStep::Run {
                                 seal_intent,
@@ -473,6 +490,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         };
                     }
                     if self.in_flight.len() >= self.profile.limit("worker_count")? {
+                        self.drain_target = Some(path.clone());
                         break;
                     }
                     let task = definition["payload"]["tasks"]
@@ -486,19 +504,27 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         self.profile,
                     )?;
                     let Ok(total) = used.checked_add(&requested) else {
+                        self.drain_target = Some(path.clone());
                         break;
                     };
                     if !total.within(self.profile)? {
                         // Drain running work rather than allowing younger ready
                         // tasks to repeatedly consume this task's capacity.
+                        self.drain_target = Some(path.clone());
                         break;
                     }
                     match self.dispatch(&progress, path, task) {
                         Ok(flight) => {
+                            if self.drain_target.as_ref() == Some(path) {
+                                self.drain_target = None;
+                            }
                             self.in_flight.insert(path.clone(), flight);
                             used = total;
                         }
-                        Err(Error("RESOURCE_BUSY")) if !self.in_flight.is_empty() => break,
+                        Err(Error("RESOURCE_BUSY")) if !self.in_flight.is_empty() => {
+                            self.drain_target = Some(path.clone());
+                            break;
+                        }
                         Err(error) => return Err(error),
                     }
                     if self.stop.load(Ordering::Acquire) {
