@@ -103,6 +103,11 @@ evaluation time minus the authorized testimony's `observed_at`. It measures the
 age of that observation, not event-time lag or an independently verified source
 delay. Unknown testimony has no reported lag; in particular, an observation
 after the evaluation time is not treated as a zero-lag observation.
+This additive candidate response extension precedes the command grammar's
+public freeze; it does not claim that existing clients accept it. A legacy reader
+that enforces a closed freshness object may reject the additional field even
+though the version-1 command envelope leaves `data` unconstrained. No exact
+prior freshness-response client has been qualified for this extension.
 
 The operation authenticates accepted coverage before interpreting any marker;
 integrity and resource refusals propagate. Historical acceptance is selected
