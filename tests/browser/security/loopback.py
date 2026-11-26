@@ -24,6 +24,88 @@ PYTHON = Path(os.environ.get("FLOW_PYTHON", ROOT / ".venv-dev/bin/python"))
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 HOSTILE = b"<html><script>globalThis.flowStoredXss=1</script><body>artifact sentinel</body></html>"
 
+# Delay delivery only after the real listener's JSON has been decoded.
+HOLD_RESPONSE = '''(() => {
+  const gate = window.securityGate = {armed: false, release: null, drained: false, signal: null};
+  const nativeFetch = window.fetch;
+  window.fetch = function(path, options) {
+    if (gate.armed && path === '/query' && JSON.parse(options.body).query === 'summary')
+      gate.signal = options.signal;
+    return nativeFetch.apply(this, arguments);
+  };
+  const decode = Response.prototype.json;
+  Response.prototype.json = async function() {
+    const data = await decode.call(this);
+    if (gate.armed && data.data && data.data.workspace_id) {
+      gate.armed = false;
+      await new Promise(resolve => { gate.release = () => {
+        resolve(); setTimeout(() => { gate.drained = true; }, 0);
+      }; });
+    }
+    return data;
+  };
+})();'''
+
+
+def assert_no_browser_credential(page, context, token):
+    # Compare inside the browser; never print or retain the value or storage dump.
+    assert not page.evaluate('''async token => {
+      const has = value => JSON.stringify(value).includes(token);
+      if (!indexedDB.databases) throw new Error('IndexedDB inventory unavailable');
+      const databases = await indexedDB.databases();
+      const cachesPresent = await caches.keys();
+      return has(location.href) || has(history.state) || has(document.cookie) ||
+        has(Object.entries(localStorage)) || has(Object.entries(sessionStorage)) ||
+        databases.length !== 0 || cachesPresent.length !== 0;
+    }''', token)
+    assert not any(token in json.dumps(cookie) for cookie in context.cookies())
+    history = context.new_cdp_session(page).send('Page.getNavigationHistory')
+    assert not any(token in json.dumps(entry) for entry in history['entries'])
+
+
+def credential_lifecycle(page, context, token, expect):
+    def authenticate():
+        page.locator('#capability').fill(token)
+        page.locator('#login button').click()
+        expect(page.locator('#status')).to_contain_text('AUTHENTICATED')
+        assert page.locator('#capability').input_value() == ''
+        assert_no_browser_credential(page, context, token)
+
+    def pending_summary():
+        page.evaluate('Object.assign(securityGate, {armed: true, release: null, drained: false, signal: null})')
+        page.locator('#query').select_option('summary')
+        page.locator('#inspect button').click()
+        page.wait_for_function('securityGate.release !== null')
+        assert not page.evaluate('securityGate.signal.aborted')
+
+    def release():
+        assert page.evaluate('securityGate.signal.aborted')
+        page.evaluate('securityGate.release()')
+        page.wait_for_function('securityGate.drained')
+        expect(page.locator('#detail')).to_have_text('"No selection"')
+        assert_no_browser_credential(page, context, token)
+
+    # Positive control proves the read renders before testing its retirement.
+    page.locator('#inspect button').click()
+    expect(page.locator('#detail')).to_contain_text('workspace_id')
+    pending_summary()
+    page.locator('#forget').click()
+    expect(page.locator('#status')).to_have_text('Capability forgotten')
+    release()
+    page.locator('#inspect button').click()
+    expect(page.locator('#status')).to_contain_text('Enter the session capability first')
+    authenticate()
+    pending_summary()
+    # Reconnecting is itself a new session, even with the same native token.
+    authenticate()
+    release()
+    expect(page.locator('#status')).to_contain_text('AUTHENTICATED')
+    page.locator('#inspect button').click()
+    expect(page.locator('#detail')).to_contain_text('workspace_id')
+    page.locator('#forget').click()
+    expect(page.locator('#detail')).to_have_text('"No selection"')
+    assert_no_browser_credential(page, context, token)
+
 
 def command(directory, *args):
     result = subprocess.run([str(FLOW), *map(str, args), "--json"], capture_output=True, text=True, timeout=40)
@@ -306,14 +388,15 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
         browser = playwright.chromium.launch(executable_path=executable, headless=True,
             args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
         context = browser.new_context(accept_downloads=True)
-        with server(directory, workspace) as (port, token):
+        context.add_init_script(HOLD_RESPONSE)
+        with server(directory, workspace, 30000) as (port, token):
             origin = f"http://127.0.0.1:{port}"
             external = []
             def route(request):
                 if request.request.url.startswith(origin + "/"):
                     request.continue_()
                 else:
-                    external.append(request.request.url)
+                    external.append('non-fixture request')
                     request.abort()
             context.route("**/*", route)
             page = context.new_page()
@@ -356,11 +439,11 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             denied = hostile.evaluate("async origin => {try {await fetch(origin+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"query\":\"summary\"}'});return false}catch{return true}}", origin)
             assert denied
             assert not external, external
-            page.locator("#forget").click()
+            credential_lifecycle(page, context, token, expect)
             assert page.locator("#status").inner_text() == "Capability forgotten"
         browser.close()
     assert_passive(before, state(workspace))
-    return "PASS: prepared Chromium positive static/auth/query/page/attachment, keyboard detail, null-origin fetch"
+    return "PASS: prepared Chromium static/auth/query/page/attachment, keyboard, null-origin and credential lifecycle"
 
 
 def main():
