@@ -1,10 +1,10 @@
 //! Native immutable asset registry/candidate inspection; no provider execution.
-use super::Success;
+use super::{Output, Success};
 use flow_model::{Error, asset, command, json, value};
 use serde_json::json as object;
 use std::{ffi::OsString, io::Read, path::PathBuf};
 
-pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
+pub fn execute(arguments: &[OsString]) -> Result<Output, Error> {
     if arguments
         .first()
         .and_then(|value| value.to_str())
@@ -15,7 +15,10 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
             )
         })
     {
-        return super::publication::execute(arguments);
+        return super::publication::execute(arguments).map(|success| Output {
+            success,
+            output_limit: None,
+        });
     }
     let mut args = arguments.iter();
     let action = args
@@ -326,8 +329,11 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
     if flow_model::identity::canonical(&data, profile.limits)?.len() > profile.query_bytes {
         return Err(Error("RESOURCE_LIMIT"));
     }
-    Ok(Success {
-        data,
-        outcomes: command::no_domain_outcomes(),
+    Ok(Output {
+        success: Success {
+            data,
+            outcomes: command::no_domain_outcomes(),
+        },
+        output_limit: (action == "repair-evidence").then_some(profile.query_bytes),
     })
 }

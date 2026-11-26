@@ -66,6 +66,9 @@ pub fn execute(args: &[OsString]) -> Result<Output, Error> {
     if matches!(operation, "config" | "bindings") {
         return config::execute(operation, &args[1..]);
     }
+    if operation == "asset" {
+        return asset::execute(&args[1..]);
+    }
     execute_inner(args).map(|success| Output {
         success,
         output_limit: None,
@@ -92,9 +95,6 @@ fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     }
     if operation == "cleanup" {
         return cleanup::execute(&args[1..]);
-    }
-    if operation == "asset" {
-        return asset::execute(&args[1..]);
     }
     if operation == "check" {
         return check::execute(&args[1..]);

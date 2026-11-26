@@ -80,6 +80,9 @@ observed registered-materialization consumers at one snapshot read cut and under
 one operation budget. The acceptance evidence cut may be older: consumers can be
 registered after acceptance. For a missing member, impact is null. Errors and
 resource limits refuse the whole assessment rather than return partial impact.
+The final emitted JSON envelope (or text-mode response), including its trailing
+newline, must fit the loaded profile's `query_bytes`; refusal emits no partial
+success. This is separate from the store's inherited read-operation limits.
 Observed consumers are not a complete dependency or repair closure. The response
 does not assess validity, availability or reuse, compute a repair plan, run checks,
 authorize execution or publish; membership alone does not prove valid data.

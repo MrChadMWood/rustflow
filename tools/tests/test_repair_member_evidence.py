@@ -11,6 +11,7 @@ import unittest
 
 import test_partition_completeness as coverage_fixture
 import test_asset_authoring as authoring
+from current_cli import build_current_example
 from test_environment_store import content_id
 
 ROOT = coverage_fixture.ROOT
@@ -152,6 +153,15 @@ with DAG('repair_fixture') as workflow:
         before = self.application_state()
         path = self.root / "repair-many.json"
         path.write_text(json.dumps(dict(coverage=coverage, member_index=0)))
+        probe = build_current_example(ROOT, "flow-store", "repair_member_probe")
+        native = subprocess.run([str(probe), str(self.workspace), str(self.profile), str(path)],
+                                capture_output=True)
+        self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
+        native_data = json.loads(native.stdout)
+        self.assertEqual(native_data["coverage"]["read_cut"], impact["read_cut"])
+        self.assertEqual({edge["materialization_id"] for edge in native_data["direct_observed_impact"]["consumers"]}, ids)
+        if cap := os.environ.get("FLOW_REPAIR_GATE_PROFILE_CAP"):
+            self.assertLess(len(json.dumps(native_data, sort_keys=True, separators=(",", ":")).encode()), int(cap))
         result = subprocess.run([str(self.flow), "asset", "repair-evidence", str(path),
                                  "--workspace", str(self.workspace), "--profile", str(self.profile),
                                  "--candidate-profile", "--json"], capture_output=True)
@@ -172,6 +182,7 @@ with DAG('repair_fixture') as workflow:
             return
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = json.loads(result.stdout)["data"]
+        self.assertEqual(data, native_data)
         edges = data["direct_observed_impact"]["consumers"]
         self.assertEqual({edge["materialization_id"] for edge in edges}, ids)
         self.assertEqual(len(edges), len(ids))
@@ -183,4 +194,5 @@ with DAG('repair_fixture') as workflow:
         self.assertLess(data_bytes + 1, len(result.stdout))
         if cap := os.environ.get("FLOW_REPAIR_GATE_PROFILE_CAP"):
             self.assertEqual(len(result.stdout), int(cap))
+        self.assertEqual(self.application_state(), before)
         print(f"repair_many_response_bytes={len(result.stdout)} data_bytes={data_bytes} workflow_response_bytes={len(run.stdout.encode())}")
