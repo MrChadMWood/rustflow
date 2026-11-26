@@ -6,6 +6,8 @@ mod completeness;
 #[cfg(test)]
 #[path = "publication/completeness_tests.rs"]
 mod completeness_tests;
+#[path = "publication/repair.rs"]
+mod repair;
 use crate::publication_map::{self, Change, MapBudget, NodeSource, PreparedMap};
 use flow_model::{
     asset::{AssetPayload, MaterializationRecord},

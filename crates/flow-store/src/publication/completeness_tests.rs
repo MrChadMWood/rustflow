@@ -89,6 +89,73 @@ fn historical_coverage_meter_fixture() -> (Scratch, PathBuf, Value) {
     )
 }
 
+#[test]
+fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
+    let p = flow_model::profile::parse(
+        include_bytes!("../../../../profiles/candidates/prepared-python-linux-dx008.json"),
+        true,
+    )
+    .unwrap();
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter/manifest.json",
+    );
+    let (_scratch, path, manifest) = coverage_meter_fixture(&manifest_path, None);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let before = state(&snapshot.connection).unwrap();
+    let request = &manifest["requests"]["stale"];
+    let coverage = snapshot.partition_completeness(request).unwrap();
+    let missing = coverage["missing_member_indices"][0].as_u64().unwrap() as usize;
+    let result = snapshot.repair_member_evidence(request, missing).unwrap();
+    assert_eq!(result["coverage"], coverage);
+    assert_eq!(result["membership"], "MISSING");
+    assert!(result["direct_observed_impact"].is_null());
+    assert_eq!(result["validity"], "UNKNOWN");
+    assert_eq!(result["repair_plan"], "NOT_COMPUTED");
+    assert_eq!(result["repair_authorized"], false);
+    assert_eq!(
+        snapshot.repair_member_evidence(
+            request,
+            coverage["expected_count"].as_u64().unwrap() as usize
+        ),
+        Err(Error("PARTITION_MEMBER_NOT_FOUND"))
+    );
+
+    let request = &manifest["requests"]["complete"];
+    let coverage = snapshot.partition_completeness(request).unwrap();
+    let member = coverage["covered"][0]["member_index"].as_u64().unwrap() as usize;
+    let id = coverage["covered"][0]["materialization_id"]
+        .as_str()
+        .unwrap();
+    let impact = snapshot.materialization_impact(id, None).unwrap();
+    let operation =
+        read_operation::Operation::begin(&snapshot.connection, &p, Instant::now()).unwrap();
+    let initial = read_operation::remaining_work(&snapshot.connection);
+    let joined = snapshot.repair_member_evidence(request, member).unwrap();
+    let cost = initial - read_operation::remaining_work(&snapshot.connection);
+    operation.finish(&snapshot.connection, Ok(())).unwrap();
+    assert_eq!(joined["coverage"], coverage);
+    assert_eq!(joined["direct_observed_impact"], impact);
+    assert_eq!(
+        joined["coverage"]["read_cut"],
+        joined["direct_observed_impact"]["read_cut"]
+    );
+    assert_eq!(joined["membership"], "ACCEPTED");
+    assert_eq!(joined["reuse"], "NOT_ASSESSED");
+    let operation =
+        read_operation::Operation::begin(&snapshot.connection, &p, Instant::now()).unwrap();
+    let initial = read_operation::remaining_work(&snapshot.connection);
+    read_operation::step(&snapshot.connection, initial - (cost - 1)).unwrap();
+    assert_eq!(
+        snapshot.repair_member_evidence(request, member),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(
+        operation.finish(&snapshot.connection, Ok(())),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(state(&snapshot.connection).unwrap(), before);
+}
+
 // Linux diagnostic counters only, not an allocator or hard-memory oracle.
 // Keep raw ticks (host CLK_TCK is recorded with the run); process I/O includes
 // observer reads and RSS/HWM describe the test process, not the query's heap.

@@ -17,6 +17,14 @@ reference checks. Registration alone does not activate the policy. The admitted
 publication transaction writes records, fact, intent, acceptance, head and
 workspace projection together; a late projection failure rolls them back.
 
+`Snapshot::repair_member_evidence` combines accepted membership for one exact
+member with its direct observed materialization impact, when covered. Both reads
+inherit one operation and snapshot cut; the selected acceptance may predate the
+read cut, so the impact is not limited to consumers known at acceptance. Missing
+membership is not invalidity, and an accepted binding is not proof of current
+availability, validity or reuse. This inspection does not compute a transitive
+closure, choose repair work, run checks, authorize execution or publish.
+
 For workflow terminal reads, `read_operation::Operation` owns the SQL handler,
 inherited deadline and failure latch. Immutable initial and task views are
 not publication authority: the terminal path rechecks the current fact,
