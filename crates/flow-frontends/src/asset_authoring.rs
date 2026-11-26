@@ -187,7 +187,7 @@ pub fn report(
         ));
     }
     let dag = text(&root_fields["dag_id"].node)?;
-    identifier(root, dag, false)?;
+    identifier(&root_fields["dag_id"].node, dag, false)?;
     let node = &root_fields["producers"].node;
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));

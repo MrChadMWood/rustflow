@@ -86,6 +86,24 @@ class FrontendCli(unittest.TestCase):
         self.assertEqual(error['details']['pointer'],'/schema_version')
         span=error['source_spans'][0];self.assertEqual(self.source.read_bytes()[span['start_byte']:span['end_byte']],b'2')
 
+    def test_invalid_dag_identifier_locates_value_in_both_yaml_routes(self):
+        for asset in (False, True):
+            with self.subTest(asset_workflow=asset):
+                tail='producers:\n  a: {callable: unavailable.a}\n' if asset else 'steps: {}\n'
+                self.source.write_text('# café\nschema_version: 1\ndag_id: "bad/name"\n'+tail)
+                result=self.call(asset_workflow=asset)
+                self.assertNotEqual(result.returncode,0)
+                error=json.loads(result.stdout)['error']
+                self.assertEqual(error['code'],'UNSUPPORTED_IDENTIFIER_PROFILE')
+                self.assertEqual(error['details']['pointer'],'/dag_id')
+                self.assertEqual(len(error['source_spans']),1)
+                span=error['source_spans'][0]
+                self.assertEqual(self.source.read_bytes()[span['start_byte']:span['end_byte']],b'"bad/name"')
+                self.assertEqual((span['line'],span['column'],span['role']),(3,9,'ERROR'))
+                self.source.write_text('schema_version: 1\ndag_id: valid\n'+tail)
+                result=self.call(asset_workflow=asset)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_runnable_yaml_unknown_field_locates_original_key_without_authority(self):
         prefix='# café\r\nschema_version: 1\r\ndag_id: assets\r\nproducers:\r\n  a:\r\n    callable: unavailable.a\r\n'
         for raw_key,pointer,value in [('credentials','credentials','token'),("'é/~'",'é~1~0','{private: token}')]:
