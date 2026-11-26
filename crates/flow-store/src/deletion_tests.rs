@@ -476,6 +476,41 @@ fn retention_deletion_missing_index_and_replacement_refuse_without_unlink() {
 }
 
 #[test]
+fn retention_unknown_projection_refuses_preview_and_final_root_recheck() {
+    let p = profile();
+    let path = fresh(&p, true);
+    let bytes = b"unknown retention meaning";
+    let digest = install(&path, &p, bytes);
+    let plan = preview(&path, &p, &digest);
+    assert!(plan.protected_by.is_empty());
+    let store = Store::open(&path, &p).unwrap();
+    store.connection.execute(
+        "INSERT INTO read_projection_versions VALUES('retention-v1','RETENTION_FUTURE_ROOT','unknown',?1,NULL,0,?2,?3)",
+        params![plan.cut, b"{}".as_slice(), identity::blob_digest(b"{}")],
+    ).unwrap();
+    drop(store);
+    let before = image(&path, &p);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    assert_eq!(
+        snapshot.deletion_preview(&digest).unwrap_err(),
+        Error("UNSUPPORTED_RETENTION_ROOT")
+    );
+    drop(snapshot);
+    assert!(matches!(
+        BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation),
+        Err(Error("UNSUPPORTED_RETENTION_ROOT"))
+    ));
+    assert_eq!(image(&path, &p), before);
+    let root = Root::open(&path, false).unwrap();
+    assert_eq!(
+        root.read(&artifacts::object_name(&digest).unwrap(), 100)
+            .unwrap()
+            .unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn retention_deletion_legacy_remains_readable_but_not_deletable() {
     let p = profile();
     let path = fresh(&p, false);

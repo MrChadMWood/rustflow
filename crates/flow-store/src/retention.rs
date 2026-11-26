@@ -384,6 +384,16 @@ fn protected_inner(
     digest: &str,
     observations: bool,
 ) -> Result<Vec<String>, Error> {
+    // An unrecognized retention fact or index may represent a root this reader
+    // cannot prove. Never turn an incomplete inventory into proof of absence.
+    // Restrict both inventories to the selected cut, including on old readers.
+    let unknown: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence<=?1 AND kind GLOB 'RETENTION_*' AND kind NOT IN ('RETENTION_BLOB_STATE','RETENTION_PIN_STATE')) OR EXISTS(SELECT 1 FROM read_projection_versions WHERE valid_from<=?1 AND projection_name GLOB 'retention*' AND (projection_name!='retention-v1' OR projection_version NOT IN ('RETENTION_BLOB_STATE','RETENTION_PIN_STATE')))",
+        [cut], |r| r.get(0),
+    ).map_err(db_error)?;
+    if unknown {
+        return Err(Error("UNSUPPORTED_RETENTION_ROOT"));
+    }
     let mut roots = ResultRoots::new(operation, c, p);
     let mut reasons = Vec::new();
     let mut selected =
