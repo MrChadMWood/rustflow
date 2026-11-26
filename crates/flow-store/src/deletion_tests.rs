@@ -5,6 +5,8 @@ use super::*;
 mod backup_composition;
 #[path = "retention_composition_tests.rs"]
 mod composition;
+#[path = "retention_review_tests.rs"]
+mod retention_review;
 use std::{
     io::{BufRead, Write},
     path::PathBuf,

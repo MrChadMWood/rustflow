@@ -92,6 +92,16 @@ count all historical records. A snapshot captures one cut, closes its metadata
 transaction, retains its content guard, then reads versioned rows at that cut.
 Digest-valid malformed projection/receipt data still reject structurally.
 
+For managed blob deletion, the passive preview and exclusive final root recheck
+refuse `UNSUPPORTED_RETENTION_ROOT` if the selected cut includes an unknown
+`RETENTION_*` fact or an unknown version/name in a `retention*` projection.
+This includes superseded unknown history: absence cannot be proved by ignoring
+meanings the reader does not understand. Facts and projection births after the
+selected cut do not trigger this check. The classification is limited to those
+prefixes; arbitrary future non-retention names are not classified by it. This
+does not substitute for required-contract and matched-reader compatibility
+checks, nor does a preview authorize deletion without the final root recheck.
+
 SQLite read-only connections may perform documented WAL/SHM bookkeeping inside
 the selected private workspace. They have no authoritative metadata/schema
 mutation API; ordinary standalone record/history file inspection remains
