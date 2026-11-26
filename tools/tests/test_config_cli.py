@@ -109,7 +109,7 @@ class ConfigCli(unittest.TestCase):
         self.assertNotIn('SECRET-value-456',result.stdout+result.stderr)
         self.assertEqual(before,self.data())
 
-    def test_explain_final_stdout_exact_limit_and_one_byte_short(self):
+    def test_explain_stdout_exact_limit_and_one_byte_short(self):
         from test_environment_store import content_id
         key='\u202e'*200
         self.request['schema']['properties']={key:{'type':'object','properties':{
@@ -126,7 +126,10 @@ class ConfigCli(unittest.TestCase):
                     profile['limits']['query_bytes']=str(limit)
                     profile['profile_id']=content_id('profile',profile)
                     self.profile=self.root/'limit-profile.json';self.profile.write_text(json.dumps(profile))
-                    # The same request resolves at this limit; refusal must be the output gate.
+                    # The same request resolves at this limit. JSON one-short reaches
+                    # final envelope admission; text one-short hits the earlier text
+                    # construction bound because its temporary trailing newline is
+                    # replaced by the final stdout newline. It is not a finalizer oracle.
                     ordinary=self.call();self.assertEqual(ordinary.returncode,0,ordinary.stdout+ordinary.stderr)
                     result=self.call(mode)
                     if limit==size:
