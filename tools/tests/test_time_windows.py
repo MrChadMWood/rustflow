@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 import test_time_axes as axes
+import test_monthly_calendars as monthly
 from store_fixtures import database
 
 ROOT = axes.ROOT
@@ -227,3 +228,44 @@ class TimeWindows(unittest.TestCase):
         )
         self.assertEqual(self.application_state(), before)
         self.observations.append(dict(case=self.id(), full_ancestor_closure=True))
+
+
+class MonthlyWindowBoundaries(unittest.TestCase):
+    setUpClass = classmethod(monthly.MonthlyCalendars.setUpClass.__func__)
+    setUp = monthly.MonthlyCalendars.setUp
+    tearDownClass = classmethod(monthly.MonthlyCalendars.tearDownClass.__func__)
+    native = monthly.MonthlyCalendars.native
+    asset = monthly.MonthlyCalendars.asset
+    seal = monthly.MonthlyCalendars.seal
+    register = monthly.MonthlyCalendars.register
+    space = axes.TimeAxes.space
+    binding = axes.TimeAxes.binding
+    query = TimeWindows.query
+    application_state = axes.TimeAxes.application_state
+
+    def test_leap_year_rollover_half_open_members_and_exact_horizon(self):
+        # UTC fixed offset is an independent Gregorian oracle. The binding's
+        # exclusive horizon is exactly 2024-03-01; no ambient tzdata is used.
+        points = [1704067200, 1706745599, 1706745600, 1709251199]
+        space, members = self.space([(point, "a") for point in points])
+        raw = axes.tzif(times=(), offsets=(0,), kinds=())
+        binding = self.register(self.binding(space, raw, "1704067200", "1709251200"))
+        before = self.application_state()
+        for anchor, preceding, start, end in [
+            (1706745600, 0, 1706745600, 1709251200),  # leap February
+            (1706745600, 1, 1704067200, 1709251200),  # year rollover
+            (1704067200, 0, 1704067200, 1706745600),
+        ]:
+            answer = self.query(binding, anchor, preceding, "MONTH")["data"]
+            self.assertEqual((answer["window_start_local"], answer["window_end_local"]),
+                             (str(start), str(end)))
+            self.assertEqual(answer["utc_intervals"], [dict(
+                start_utc=str(start), end_utc=str(end), offset_seconds="0")])
+            self.assertEqual(answer["subset"]["member_indices"], [
+                index for index, member in enumerate(members)
+                if start <= int(member["hour"]["decimal"]) < end
+            ])
+        for anchor, preceding in [(1709251200, 0), (1704067200, 1)]:
+            self.assertEqual(self.query(binding, anchor, preceding, "MONTH", expected=2)
+                             ["error"]["code"], "CALENDAR_HORIZON_UNPROVEN")
+        self.assertEqual(self.application_state(), before)
