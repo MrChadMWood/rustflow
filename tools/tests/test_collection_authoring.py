@@ -29,6 +29,11 @@ def named():
     return {"left": None}
 
 
+@task(outputs={"output_names": Output(), "alpha": Output()})
+def colliding_port():
+    return {"output_names": None, "alpha": None}
+
+
 @task
 def consume(rows, late=0):
     return rows
@@ -42,7 +47,7 @@ def consume(rows, late=0):
 )
 def exported():
     ports = named()
-    return {"first": ports["left"], "second": ports["right"]}
+    return {"second": ports["right"], "first": ports["left"]}
 
 
 @graph_asset(key=AssetKey("test", ["collector"]))
@@ -115,12 +120,18 @@ class CollectionAuthoringTests(unittest.TestCase):
             self.assertEqual(single.output_names, ("result",))
             self.assertEqual(ports.output_names, ("left", "right"))
             self.assertEqual(ports["right"].collect().output_names, ("right",))
-            self.assertEqual(exports.output_names, ("first", "second"))
+            self.assertEqual(exports.output_names, ("second", "first"))
             for name in exports.output_names:
                 exports[name]
             self.assertEqual(state(graph), before)
             consume(ports["right"])
         self.assertEqual(graph.definition(context())["tasks"][-1]["bindings"]["rows"]["output_name"], "right")
+
+    def test_output_names_attribute_does_not_hide_matching_port(self):
+        with DAG("colliding_port"):
+            ports = colliding_port()
+            self.assertEqual(ports.output_names, ("alpha", "output_names"))
+            self.assertEqual(ports["output_names"].output_name, "output_names")
 
     def test_output_names_reject_escaped_rolled_back_reference(self):
         escaped.clear()
