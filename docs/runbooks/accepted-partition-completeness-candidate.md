@@ -58,6 +58,32 @@ asset/scope, exact acceptance/root and derivation kind. It excludes incidental r
 cut/wall clock. It is not a registered observation, reusable certificate or authorization:
 future consumers must rederive native coverage from the immutable inputs.
 
+## Inspect one member's observed consumers
+
+For a bounded repair investigation, put the coverage request above under
+`coverage` and add a zero-based `member_index` in the expected revision:
+
+```json
+{"coverage": {"expected_space_revision_id": "partition_space:sha256:<expected-revision>",
+  "asset_key_id": "asset_key:sha256:<asset>",
+  "scope": {"name": ["local"], "account_scope": "local", "resource_scope": "local"},
+  "acceptance_event_id": "acceptance:r128:<exact-accepted-data-event>"}, "member_index": 0}
+```
+
+```sh
+flow asset repair-evidence member.json --workspace workspace \
+  --profile profiles/candidates/prepared-python-linux.json --candidate-profile --json
+```
+
+For an accepted member, this composes the accepted coverage and its direct
+observed registered-materialization consumers at one snapshot read cut and under
+one operation budget. The acceptance evidence cut may be older: consumers can be
+registered after acceptance. For a missing member, impact is null. Errors and
+resource limits refuse the whole assessment rather than return partial impact.
+Observed consumers are not a complete dependency or repair closure. The response
+does not assess validity, availability or reuse, compute a repair plan, run checks,
+authorize execution or publish; membership alone does not prove valid data.
+
 ## Diagnose a failed refresh without losing the accepted view
 
 1. Run `flow asset published` and note the accepted head. Use a known accepted

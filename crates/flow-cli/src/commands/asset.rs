@@ -34,6 +34,7 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
             | "time-window"
             | "monthly-windows"
             | "completeness"
+            | "repair-evidence"
             | "freshness"
             | "dependencies"
             | "impact"
@@ -224,7 +225,13 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
             proposal.into_reply(receipt)?
         } else if matches!(
             action,
-            "map" | "time-axis" | "time-window" | "monthly-windows" | "completeness" | "freshness"
+            "map"
+                | "time-axis"
+                | "time-window"
+                | "monthly-windows"
+                | "completeness"
+                | "freshness"
+                | "repair-evidence"
         ) {
             let snapshot = flow_store::Snapshot::open(
                 &workspace.ok_or(Error("WORKSPACE_REQUIRED"))?,
@@ -240,6 +247,18 @@ pub fn execute(arguments: &[OsString]) -> Result<Success, Error> {
                 snapshot.monthly_calendar_windows(&input)?
             } else if action == "freshness" {
                 snapshot.partition_freshness(&input)?
+            } else if action == "repair-evidence" {
+                value::exact_fields(
+                    input
+                        .as_object()
+                        .ok_or(Error("INVALID_REPAIR_EVIDENCE_REQUEST"))?,
+                    &["coverage", "member_index"],
+                )?;
+                let member = input["member_index"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(Error("INVALID_REPAIR_EVIDENCE_REQUEST"))?;
+                snapshot.repair_member_evidence(&input["coverage"], member)?
             } else {
                 snapshot.partition_completeness(&input)?
             }
