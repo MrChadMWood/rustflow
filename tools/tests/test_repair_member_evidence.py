@@ -5,9 +5,13 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import tempfile
 import unittest
 
 import test_partition_completeness as coverage_fixture
+import test_asset_authoring as authoring
+from test_environment_store import content_id
 
 ROOT = coverage_fixture.ROOT
 
@@ -26,9 +30,21 @@ class RepairMemberEvidence(unittest.TestCase):
     quality = coverage_fixture.PartitionCompleteness.quality
     policy = coverage_fixture.PartitionCompleteness.policy
     accept = coverage_fixture.PartitionCompleteness.accept
+    asset_record = authoring.AssetAuthoring.asset_record
 
     def setUp(self):
         self.profile = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
+        if cap := os.environ.get("FLOW_REPAIR_GATE_PROFILE_CAP"):
+            profile = json.loads(self.profile.read_text())
+            profile["limits"]["query_bytes"] = cap
+            profile.pop("profile_id")
+            profile["profile_id"] = content_id("profile", profile)
+            temporary = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False,
+                                                    dir=os.environ.get("FLOW_NATIVE_TEST_FIXTURE_ROOT"))
+            self.addCleanup(Path(temporary.name).unlink, missing_ok=True)
+            with temporary:
+                json.dump(profile, temporary)
+            self.profile = Path(temporary.name)
         coverage_fixture.PartitionCompleteness.setUp(self)
 
     def test_partitioned_accepted_producer_has_exact_observed_consumer(self):
@@ -93,3 +109,78 @@ with DAG('repair_fixture') as workflow:
         self.asset("repair-evidence", write=dict(evidence_request, member_index=1), expected=2)
         self.asset("repair-evidence", write=dict(evidence_request, extra=True), expected=2)
         self.assertEqual(self.application_state(), state)
+
+    def test_output_gate_fixture_many_observed_consumers(self):
+        # Run once with the ordinary profile to measure complete stdout, then
+        # create fresh workspaces with only query_bytes reduced to that size and
+        # one byte less. The latter expects the shared final-output seam; before
+        # integration it deliberately fails after proving a complete over-cap
+        # success rather than passing at an unrelated earlier refusal.
+        _, space = self.space(["a"])
+        self.source.write_text('''from flow_sdk import DAG, asset, AssetKey
+@asset(key=AssetKey('demo',['covered']))
+def produce(): return 42
+@asset(key=AssetKey('demo',['consumer']))
+def consume(value): return value+1
+with DAG('repair_fixture') as workflow:
+    consume(produce())
+''')
+        self.selected = (space, 0)
+        intent = "command:r128:" + f"{45200:032x}"
+        run = self.call(intent=intent)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        tasks = json.loads(run.stdout)["data"]["workflow"]["tasks"]
+        producer = self.capture("covered", 45201, source_intent=intent)
+        contract = self.quality()
+        policy, _ = self.policy([producer], contract)
+        _, accepted = self.accept([producer], policy)
+        consumer = self.capture("consumer", 45202, source_intent=intent)
+        ids = {consumer["record_id"]}
+        for index in range(12):
+            alias = self.asset_record("materialize", dict(
+                asset_binding_id=consumer["payload"]["asset_binding_id"],
+                producer_command_id=consumer["payload"]["producer_command_id"],
+                metadata=dict(tag="text", value=f"alias-{index}")), number=45300 + index)
+            ids.add(alias["data"]["record"]["record_id"])
+        coverage = dict(expected_space_revision_id=space,
+                        asset_key_id=producer["payload"]["asset_key_id"],
+                        scope=self.scope, acceptance_event_id=accepted["event_id"])
+        assessed = self.asset("completeness", write=coverage)["data"]
+        self.assertEqual(assessed["covered"][0]["materialization_id"], producer["record_id"])
+        impact = self.asset("impact", producer["record_id"])["data"]
+        self.assertEqual({edge["materialization_id"] for edge in impact["consumers"]}, ids)
+        before = self.application_state()
+        path = self.root / "repair-many.json"
+        path.write_text(json.dumps(dict(coverage=coverage, member_index=0)))
+        result = subprocess.run([str(self.flow), "asset", "repair-evidence", str(path),
+                                 "--workspace", str(self.workspace), "--profile", str(self.profile),
+                                 "--candidate-profile", "--json"], capture_output=True)
+        if os.environ.get("FLOW_REPAIR_EXPECT_GATE_REFUSAL"):
+            reply = json.loads(result.stdout)
+            if result.returncode == 0:
+                data = reply["data"]
+                self.assertEqual(len(result.stdout), int(os.environ["FLOW_REPAIR_GATE_PROFILE_CAP"]) + 1)
+                self.assertLess(len(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()),
+                                int(os.environ["FLOW_REPAIR_GATE_PROFILE_CAP"]))
+                self.assertEqual({edge["materialization_id"] for edge in data["direct_observed_impact"]["consumers"]}, ids)
+                self.assertEqual(self.application_state(), before)
+                self.fail("CLI emitted complete success one byte over cap; final output gate not applied")
+            self.assertEqual(result.returncode, 8, result.stdout + result.stderr)
+            self.assertEqual(reply["error"]["code"], "RESOURCE_LIMIT")
+            self.assertIsNone(reply["data"])
+            self.assertEqual(self.application_state(), before)
+            return
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)["data"]
+        edges = data["direct_observed_impact"]["consumers"]
+        self.assertEqual({edge["materialization_id"] for edge in edges}, ids)
+        self.assertEqual(len(edges), len(ids))
+        self.assertTrue(all(edge["input_name"] == "value" for edge in edges))
+        self.assertTrue(all(edge["proof"]["producer_command_id"] == tasks["produce"]["command_id"] and
+                            edge["producer_command_id"] == tasks["consume"]["command_id"] and
+                            edge["proof"]["producer_output_name"] == "result" for edge in edges))
+        data_bytes = len(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
+        self.assertLess(data_bytes + 1, len(result.stdout))
+        if cap := os.environ.get("FLOW_REPAIR_GATE_PROFILE_CAP"):
+            self.assertEqual(len(result.stdout), int(cap))
+        print(f"repair_many_response_bytes={len(result.stdout)} data_bytes={data_bytes} workflow_response_bytes={len(run.stdout.encode())}")
