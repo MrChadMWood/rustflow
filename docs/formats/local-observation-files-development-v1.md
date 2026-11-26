@@ -44,6 +44,11 @@ the same manner. A transient nlink=2 is ineligible. Failures leave producer-owne
 incomplete files; consumers never repair/delete/acknowledge them. Producer files
 and lists are immutable; corrections require new names/versions. The list closes
 only its listed object set, not a generation or directory history.
+For completed and empty lists, producer preparation measures the exact canonical
+UTF-8 list length before materializing the encoding. The existing `maximum_bytes`
+is inclusive and applies to the complete seal; an oversized seal refuses before
+opening the publication directory or writing an event. This is not a separate
+registration or wire limit, and native validation remains independent.
 
 ## Registration and privacy
 

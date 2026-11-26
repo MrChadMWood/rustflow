@@ -9,11 +9,82 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk.observations import publish_completed_event, publish_empty_list
+from flow_sdk.observations import _canonical, _canonical_size_bounded, publish_completed_event, publish_empty_list
+
+
+class ProducerAdmission(unittest.TestCase):
+    def test_size_matches_canonical_unicode_and_nested_values(self):
+        values = [None, True, -9007199254740991, 'é😀\n"\\\x00',
+                  {"😀": ["x" * 513, {"\ue000": False}], "a": 1}]
+        for value in values:
+            with self.subTest(value=value):
+                expected = len(_canonical(value).encode("utf-8"))
+                self.assertEqual(_canonical_size_bounded(value, expected), expected)
+                with self.assertRaisesRegex(ValueError, "RESOURCE_LIMIT"):
+                    _canonical_size_bounded(value, expected - 1)
+
+    def test_boundary_refusal_and_no_clobber(self):
+        reg = dict(capture_policy="EXACT_NONSECRET_OBSERVATION_V1",
+                   wire="rf-local-files-single-event-dev/1", source_id="é\n😀",
+                   producer_id="p", generation_id="g", event_schema_bundle_digest="sha256:" + "a" * 64)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for empty in (True, False):
+                def publish(limit, suffix):
+                    if empty:
+                        return publish_empty_list(root, reg, list_locator=suffix + ".rf-list.json", maximum_bytes=limit)
+                    return publish_completed_event(root, reg, b"{}", locator="event-" + suffix,
+                                                   list_locator=suffix + ".rf-list.json",
+                                                   immutable_version="a" * 32, maximum_bytes=limit)
+                publish(4096, "a" + str(empty))
+                raw = (root / ("a" + str(empty) + ".rf-list.json")).read_bytes()
+                parsed = json.loads(raw)
+                self.assertEqual(raw, _canonical(parsed).encode("utf-8"))
+                payload = _canonical(parsed["payload"]).encode("utf-8")
+                preimage = b"localflow\0\0\1\0\10contract" + len(payload).to_bytes(8, "big") + payload
+                self.assertEqual(parsed["document_id"], "contract:sha256:" + hashlib.sha256(preimage).hexdigest())
+                # Same-length locators make the exact boundary independent of name.
+                before = {p.name: p.read_bytes() for p in root.iterdir()}
+                with self.assertRaisesRegex(ValueError, "RESOURCE_LIMIT"):
+                    publish(len(raw) - 1, "b" + str(empty))
+                self.assertEqual(before, {p.name: p.read_bytes() for p in root.iterdir()})
+                publish(len(raw), "c" + str(empty))
+                self.assertEqual(len((root / ("c" + str(empty) + ".rf-list.json")).read_bytes()), len(raw))
+                with self.assertRaises(FileExistsError):
+                    publish(len(raw), "a" + str(empty))
+                self.assertEqual((root / ("a" + str(empty) + ".rf-list.json")).read_bytes(), raw)
+            existing = (root / "aFalse.rf-list.json").read_bytes()
+            with self.assertRaises(FileExistsError):
+                publish_completed_event(root, reg, b"{}", locator="new-event",
+                                        list_locator="aFalse.rf-list.json",
+                                        immutable_version="b" * 32, maximum_bytes=4096)
+            self.assertEqual((root / "aFalse.rf-list.json").read_bytes(), existing)
+            self.assertEqual((root / "new-event").read_bytes(), b"{}")
+
+    def test_large_registration_refused_without_large_preparation(self):
+        reg = dict(capture_policy="EXACT_NONSECRET_OBSERVATION_V1",
+                   wire="rf-local-files-single-event-dev/1", source_id="x" * 8_000_000,
+                   producer_id="p", generation_id="g", event_schema_bundle_digest="d")
+        with tempfile.TemporaryDirectory() as directory:
+            tracemalloc.start()
+            try:
+                for empty in (True, False):
+                    with self.assertRaisesRegex(ValueError, "RESOURCE_LIMIT"):
+                        if empty:
+                            publish_empty_list(directory, reg, list_locator="a.rf-list.json")
+                        else:
+                            publish_completed_event(directory, reg, b"{}", locator="event",
+                                                    list_locator="a.rf-list.json")
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 200_000)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
 
 class LocalObservation(unittest.TestCase):
@@ -118,7 +189,12 @@ class LocalObservation(unittest.TestCase):
         self.assertTrue(all(r["replay_capability"] == "ORIGINAL_RETAINED" for r in data["receipts"]))
 
     def test_readonly_single_receipt_original_intent_and_source_free_inspection(self):
-        self.publish("readonly")
+        options = dict(locator="readonly.json", list_locator="readonly.rf-list.json",
+                       immutable_version=hashlib.sha256(b"readonly").hexdigest()[:32])
+        with tempfile.TemporaryDirectory() as sizing:
+            publish_completed_event(sizing, self.reg, self.event, **options)
+            boundary = (Path(sizing) / options["list_locator"]).stat().st_size
+        publish_completed_event(self.source, self.reg, self.event, maximum_bytes=boundary, **options)
         for path in self.source.iterdir():
             path.chmod(0o444)
         self.source.chmod(0o555)
@@ -162,8 +238,25 @@ class LocalObservation(unittest.TestCase):
         self.assertEqual(native["record"]["payload"]["data"],
                           {"stage_intent": native["stage"]["receipt"]["intent_id"]})
 
+    def test_exact_boundary_completed_list_native_replay(self):
+        options = dict(locator="event.json", list_locator="event.rf-list.json",
+                       immutable_version="a" * 32)
+        with tempfile.TemporaryDirectory() as sizing:
+            publish_completed_event(sizing, self.reg, self.event, **options)
+            expected = (Path(sizing) / options["list_locator"]).read_bytes()
+        publish_completed_event(self.source, self.reg, self.event,
+                                maximum_bytes=len(expected), **options)
+        self.assertEqual((self.source / options["list_locator"]).read_bytes(), expected)
+        self.initialize()
+        scan, _ = self.scan()
+        result = self.call("replay", intent=self.intent(), cursor=scan, index=0, directory=self.source)
+        self.assertEqual(len(result["data"]["receipts"]), 1)
+
     def test_empty_list_durable_source_free_completion(self):
-        publish_empty_list(self.source, self.reg, list_locator="empty.rf-list.json")
+        with tempfile.TemporaryDirectory() as sizing:
+            publish_empty_list(sizing, self.reg, list_locator="empty.rf-list.json")
+            boundary = (Path(sizing) / "empty.rf-list.json").stat().st_size
+        publish_empty_list(self.source, self.reg, list_locator="empty.rf-list.json", maximum_bytes=boundary)
         self.initialize()
         scan, _ = self.scan()
         intent = self.intent()

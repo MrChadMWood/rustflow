@@ -28,6 +28,48 @@ def _canonical(value):
     raise ValueError("INVALID_OBSERVATION_DOCUMENT")
 
 
+def _canonical_size_bounded(value, maximum):
+    """Measure the existing canonical encoding without materializing large strings."""
+    size = 0
+
+    def add(count):
+        nonlocal size
+        size += count
+        if size > maximum:
+            raise ValueError("RESOURCE_LIMIT")
+
+    def visit(item):
+        if isinstance(item, dict):
+            add(2)
+            for index, (key, member) in enumerate(item.items()):
+                if index:
+                    add(1)
+                visit(key)
+                add(1)
+                visit(member)
+        elif isinstance(item, list):
+            add(2)
+            for index, member in enumerate(item):
+                if index:
+                    add(1)
+                visit(member)
+        elif type(item) is str:
+            add(2)
+            for start in range(0, len(item), 256):
+                encoded = json.dumps(item[start:start + 256], ensure_ascii=False,
+                                     separators=(",", ":"))[1:-1].encode("utf-8")
+                add(len(encoded))
+        elif item is None or type(item) is bool:
+            add(len(json.dumps(item)))
+        elif type(item) is int and abs(item) <= 9007199254740991:
+            add(len(str(item)))
+        else:
+            raise ValueError("INVALID_OBSERVATION_DOCUMENT")
+
+    visit(value)
+    return size
+
+
 def _basename(value):
     if not isinstance(value, str) or not value or len(value.encode()) > 255:
         raise ValueError("INVALID_OBSERVATION_LOCATOR")
@@ -100,6 +142,13 @@ def _sealed_list(registration, entries, maximum_bytes):
                    generation_id=registration["generation_id"],
                    event_schema_bundle_digest=registration["event_schema_bundle_digest"],
                    objects=entries, seal=True)
+    # The digest has fixed width. Replacing the payload's null in this envelope
+    # by its canonical bytes gives the exact final length, without a wire limit
+    # on registration fields or a large intermediate encoding before admission.
+    envelope = dict(schema_version=1, wire=WIRE,
+                    document_id="contract:sha256:" + "0" * 64, payload=None)
+    overhead = len(_canonical(envelope).encode("utf-8")) - len(b"null")
+    _canonical_size_bounded(payload, maximum_bytes - overhead)
     canonical = _canonical(payload).encode("utf-8")
     preimage = b"localflow\0\0\1\0\10contract" + len(canonical).to_bytes(8, "big") + canonical
     document = dict(schema_version=1, wire=WIRE,
