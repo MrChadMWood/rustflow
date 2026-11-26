@@ -98,6 +98,12 @@ Read the existing coverage, then the per-member status:
 - `EXPIRED`: otherwise qualified testimony evaluated at or after `expires_at`;
   `reaches_horizon` still shows whether it satisfied the fixed boundary.
 
+For `SHORT`, `FRESH`, and `EXPIRED`, `observation_lag_seconds` is the requested
+evaluation time minus the authorized testimony's `observed_at`. It measures the
+age of that observation, not event-time lag or an independently verified source
+delay. Unknown testimony has no reported lag; in particular, an observation
+after the evaluation time is not treated as a zero-lag observation.
+
 The operation authenticates accepted coverage before interpreting any marker;
 integrity and resource refusals propagate. Historical acceptance is selected
 explicitly, not inferred from the latest run. Availability is not separately

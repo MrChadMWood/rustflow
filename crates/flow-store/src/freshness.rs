@@ -336,7 +336,8 @@ impl Snapshot<'_> {
             "producer_command_id":materialized.producer_command_id,"producer_attempt_id":materialized.producer_attempt_id,
             "source_intent":grant.source_intent,"source_snapshot_id":claim.snapshot,"coordinate_id":coordinate,
             "grant_effective_cut":"1","source_intended_cut":production_start.to_string(),
-            "observation_inclusive":claim.observed_at,"complete_before_exclusive":claim.complete_before,
+            "observation_inclusive":claim.observed_at,"observation_lag_seconds":evaluated_at - claim.observed_at,
+            "complete_before_exclusive":claim.complete_before,
             "required_complete_before_exclusive":grant.required_complete_before,"expires_at_exclusive":grant.expires_at,
             "reaches_horizon":reaches_horizon}),
         )

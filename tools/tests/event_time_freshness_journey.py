@@ -163,10 +163,12 @@ def main():
     fresh = verify(good, accepted, "FRESH", at=110)
     assert fresh["coverage"]["status"] == "COMPLETE" and fresh["member_coverage"] == "ACCEPTED"
     assert fresh["freshness"]["reaches_horizon"] and fresh["freshness"]["complete_before_exclusive"] == 100
+    assert fresh["freshness"]["observation_lag_seconds"] == 0
     assert fresh["freshness"]["producer_attempt_id"] == qualified["payload"]["producer_attempt_id"]
-    verify(good, accepted, "UNKNOWN", "OBSERVATION_OUTSIDE_EVALUATION_WINDOW", at=109)
-    verify(good, accepted, "FRESH", at=119)
-    verify(good, accepted, "EXPIRED", at=120)
+    unknown = verify(good, accepted, "UNKNOWN", "OBSERVATION_OUTSIDE_EVALUATION_WINDOW", at=109)
+    assert "observation_lag_seconds" not in unknown["freshness"]
+    assert verify(good, accepted, "FRESH", at=119)["freshness"]["observation_lag_seconds"] == 9
+    assert verify(good, accepted, "EXPIRED", at=120)["freshness"]["observation_lag_seconds"] == 10
     verify(good, accepted, "UNKNOWN", "NO_GRANT_FOR_COORDINATE", index=1)
     verify(good, accepted, "UNKNOWN", "NO_ACCEPTED_MEMBER", scope=dict(SCOPE, resource_scope="other"))
     assert good.application_state() == base
@@ -203,8 +205,9 @@ def main():
         fixture = stage(name, dict(grant, **tuning), space_id, bundle)
         _, candidate = fixture.produce_one()
         event = fixture.publish([candidate])
-        verify(fixture, event, expected, reason)
+        assessed = verify(fixture, event, expected, reason)
         if name == "short":
+            assert assessed["freshness"]["observation_lag_seconds"] == 0
             assert not verify(fixture, event, "EXPIRED", at=120)["freshness"]["reaches_horizon"]
 
     absent = stage("wrong-producer", grant, space_id, bundle)
