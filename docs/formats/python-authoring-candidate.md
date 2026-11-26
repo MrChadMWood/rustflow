@@ -19,8 +19,10 @@ Literal inputs encode the existing bounded Value model (null/bool/int/f64/text/
 bytes/list/map). Strings resembling references remain literal. Actual OutputRef
 arguments produce explicit output bindings and DATA edges. Default outputs are
 required managed json/version 1 declarations; unknown codec labels have no object
-serialization/pickle fallback. Built-in file output declaration/execution and typed
-runtime context are not implemented by this construction increment.
+serialization/pickle fallback. This construction increment did not implement
+built-in file output execution or typed runtime context; the later
+[managed-file candidate](decorated-file-output-candidate.md) describes a bounded
+selected-task route.
 
 For a live task reference, `ref.output_names` returns an immutable tuple of names
 selectable with `ref[name]`. For example, a task declared with
@@ -69,15 +71,18 @@ Real tests compile an ordinary two-task fixture, persist the normalized graph,
 observe no bodies/admissions/Results and inspect natively after source removal
 with no Python PATH. Additional controls cover decorated DAG literals, unsupported
 closures/codecs, duplicate IDs, native cycles, unknown tasks/ports, duplicate edges
-and missing DATA edges. These construction-only results do not complete LF-T008:
-network-denied two-task execution, fresh runtime workers with decoded dependencies,
-built-in scalar/file result commits, typed context, environment/source-change
-controls and whole Q07/Q10/Q12 remain ahead.
+and missing DATA edges. These construction-only results do not complete LF-T008 or
+qualify the whole Q07/Q10/Q12 cases. Later increments added finite workflow
+execution, decoded DATA dependencies, scalar and managed-file results, and typed
+context within their candidate scopes; see the
+[historical slice exit](../runbooks/python-workflow-slice-exit.md) for its limits.
 
-The [decorated worker increment](decorated-worker-candidate.md) can now execute a
-selected None-returning root under the existing output-less pilot, after typed
-permission. It preserves uncommitted required-output axes and does not yet run
-the dependent DAG or materialize built-in scalar/file Results.
+The historical [decorated worker increment](decorated-worker-candidate.md) executed
+a selected None-returning root under the output-less pilot; that increment alone
+did not run the dependent DAG or materialize scalar/file Results. For the current
+prepared Linux candidate route, the [two-task quickstart](../runbooks/local-candidate-quickstart.md)
+shows a dependent scalar workflow and its trust and profile restrictions. It is
+not a general file, platform, or release qualification.
 ## Optional scalar increment (LF-T011)
 
 `@task(optional=True)` supports explicit `ABSENT` for the single builtin json/v1

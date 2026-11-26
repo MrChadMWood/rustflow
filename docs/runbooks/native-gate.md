@@ -2,8 +2,11 @@
 
 LF-T006 now has a real native gate/store integration in
 `crates/flow-runtime/src/supervisor.rs`, exercised by the `gated_command` example
-and `tools/tests/test_gate.py`. The workflow CLI does not yet expose execution.
-The selected profile remains `CANDIDATE_UNQUALIFIED`.
+and `tools/tests/test_gate.py`. That gate increment was not a general workflow
+execution interface. The successor CLI route runs a finite candidate workflow;
+see the [prepared Linux two-task journey](local-candidate-quickstart.md) for its
+profile, interpreter and trust requirements. The selected profile remains
+`CANDIDATE_UNQUALIFIED`.
 
 ## Executed boundary tests
 
