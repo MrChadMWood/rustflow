@@ -532,7 +532,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
         context = browser.new_context(accept_downloads=True)
         context.add_init_script(HOLD_RESPONSE)
-        with server(directory, workspace, 30000) as (port, token):
+        with server(directory, workspace) as (port, token):
             origin = f"http://127.0.0.1:{port}"
             external = []
             def route(request):
@@ -548,6 +548,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             page.locator("#capability").press("Tab")
             page.keyboard.press("Enter")
             expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
+            print('general browser: authenticated', flush=True)
             assert page.locator("#capability").input_value() == ""
             page.locator("#inspect button").click()
             expect(page.locator("#detail")).to_contain_text("workspace_id")
@@ -582,7 +583,9 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             denied = hostile.evaluate("async origin => {try {await fetch(origin+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"query\":\"summary\"}'});return false}catch{return true}}", origin)
             assert denied
             assert not external, external
+            print('general browser: original journey checks completed', flush=True)
             credential_lifecycle(page, context, token, expect)
+            print('general browser: lifecycle checks completed', flush=True)
             assert page.locator("#status").inner_text() == "Capability forgotten"
         browser.close()
     assert_passive(before, state(workspace))
@@ -616,8 +619,11 @@ def main():
     credential_browser = credential_browser_cases(directory, workspace)
     print(json.dumps({"credential_browser": credential_browser}), flush=True)
     lifecycle_cases(directory, workspace)
+    print('native lifecycle: PASS', flush=True)
     hostile_database_case(directory, workspace)
+    print('hostile database: PASS', flush=True)
     artifact, hostile_record = tcp_cases(directory, workspace, workflow)
+    print('TCP cases: PASS', flush=True)
     browser = browser_cases(directory, workspace, workflow, artifact, hostile_record)
     assert oracle(workspace) == native_before
     assert hashlib.sha256(source.read_bytes()).hexdigest() == inputs["workflow_sha256"]
