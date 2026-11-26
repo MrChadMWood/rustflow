@@ -75,13 +75,13 @@ def credential_lifecycle(page, context, token, expect):
         page.evaluate('Object.assign(securityGate, {armed: true, release: null, drained: false, signal: null})')
         page.locator('#query').select_option('summary')
         page.locator('#inspect button').click()
-        page.wait_for_function('securityGate.release !== null')
+        page.wait_for_function('() => securityGate.release !== null')
         assert not page.evaluate('securityGate.signal.aborted')
 
     def release():
         assert page.evaluate('securityGate.signal.aborted')
         page.evaluate('securityGate.release()')
-        page.wait_for_function('securityGate.drained')
+        page.wait_for_function('() => securityGate.drained')
         expect(page.locator('#detail')).to_have_text('"No selection"')
         assert_no_browser_credential(page, context, token)
 
@@ -105,6 +105,43 @@ def credential_lifecycle(page, context, token, expect):
     page.locator('#forget').click()
     expect(page.locator('#detail')).to_have_text('"No selection"')
     assert_no_browser_credential(page, context, token)
+
+
+def credential_browser_cases(directory, workspace):
+    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if not executable:
+        return "NOT_RUN: set PLAYWRIGHT_CHROMIUM_EXECUTABLE and provide prepared playwright"
+    from playwright.sync_api import sync_playwright, expect
+    before = state(workspace)
+    before_oracle = oracle(workspace)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable, headless=True,
+            args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
+        context = browser.new_context(service_workers="block")
+        context.add_init_script(HOLD_RESPONSE)
+        with server(directory, workspace, 30000) as (port, token):
+            origin = f"http://127.0.0.1:{port}"
+            external = []
+            def route(request):
+                if request.request.url.startswith(origin + "/"):
+                    request.continue_()
+                else:
+                    external.append("non-fixture request")
+                    request.abort()
+            context.route("**/*", route)
+            page = context.new_page()
+            page.goto(origin)
+            page.locator("#capability").fill(token)
+            page.locator("#login button").click()
+            expect(page.locator("#status")).to_contain_text("AUTHENTICATED")
+            assert page.locator("#capability").input_value() == ""
+            assert_no_browser_credential(page, context, token)
+            credential_lifecycle(page, context, token, expect)
+            assert not external
+        browser.close()
+    assert_passive(before, state(workspace))
+    assert oracle(workspace) == before_oracle
+    return "PASS: real Chromium credential lifecycle and pending summary responses"
 
 
 def command(directory, *args):
@@ -327,9 +364,11 @@ def tcp_cases(directory, workspace, workflow):
                 assert b"400 Bad Request" in response and b"workspace_id" not in response
         page = {"query": "page", "workflow": workflow, "section": "records", "limit": 1, "cursor": None}
         records = []
+        started = time.monotonic()
         while True:
             result = json.loads(request(port, token, data=page)[2])
-            assert "rows" in result, result
+            assert "rows" in result, {"error": result.get("error"), "completed_pages": len(records),
+                                      "elapsed_ms": round((time.monotonic() - started) * 1000)}
             records.extend(result["rows"])
             if not result["next_cursor"]:
                 break
@@ -467,6 +506,8 @@ def main():
               "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
     (directory / "fixture-inputs-before.json").write_text(json.dumps(inputs, indent=2))
     native_before = oracle(workspace)
+    credential_browser = credential_browser_cases(directory, workspace)
+    print(json.dumps({"credential_browser": credential_browser}), flush=True)
     lifecycle_cases(directory, workspace)
     hostile_database_case(directory, workspace)
     artifact, hostile_record = tcp_cases(directory, workspace, workflow)
@@ -475,7 +516,7 @@ def main():
     assert hashlib.sha256(source.read_bytes()).hexdigest() == inputs["workflow_sha256"]
     assert hashlib.sha256(FLOW.read_bytes()).hexdigest() == inputs["binary_sha256"]
     (directory / "fixture-inputs-after.json").write_text(json.dumps(inputs, indent=2))
-    observation = {"fixture": str(directory), "tcp": "PASS", "browser": browser,
+    observation = {"fixture": str(directory), "tcp": "PASS", "browser": browser, "credential_browser": credential_browser,
         "binary_sha256": hashlib.sha256(FLOW.read_bytes()).hexdigest(), "profile_sha256": hashlib.sha256(PROFILE.read_bytes()).hexdigest()}
     (directory / "observations.json").write_text(json.dumps(observation, indent=2))
     print(json.dumps(observation, indent=2))
