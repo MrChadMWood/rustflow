@@ -185,7 +185,7 @@ def credential_browser_cases(directory, workspace):
             args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
         context = browser.new_context(service_workers="block")
         context.add_init_script(HOLD_RESPONSE)
-        with server(directory, workspace, 30000) as (port, token):
+        with server(directory, workspace) as (port, token):
             origin = f"http://127.0.0.1:{port}"
             external = []
             def route(request):
@@ -223,7 +223,7 @@ def failure_diagnostic_case(directory, workspace):
         try:
             with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                 try:
-                    with server(directory, workspace, 30000) as (port, token):
+                    with server(directory, workspace) as (port, token):
                         page = context.new_page()
                         page.goto(f"http://127.0.0.1:{port}")
                         # Force a real Playwright fill timeout, escaping the server
@@ -540,12 +540,7 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
         browser = playwright.chromium.launch(executable_path=executable, headless=True,
             args=["--disable-background-networking", "--disable-component-update", "--no-first-run"])
         context = browser.new_context(accept_downloads=True)
-        context.add_init_script(HOLD_RESPONSE)
         with server(directory, workspace) as (port, token):
-            started = time.monotonic()
-            def mark(label):
-                print(json.dumps({'general_browser_stage': label,
-                                  'elapsed_since_listener_ready_ms': round((time.monotonic() - started) * 1000)}), flush=True)
             origin = f"http://127.0.0.1:{port}"
             external = []
             def route(request):
@@ -596,22 +591,11 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             denied = hostile.evaluate("async origin => {try {await fetch(origin+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"query\":\"summary\"}'});return false}catch{return true}}", origin)
             assert denied
             assert not external, external
-            print('general browser: original journey checks completed', flush=True)
-            try:
-                credential_lifecycle(page, context, token, expect, mark)
-            except BaseException as error:
-                name = type(error).__name__
-                classification = name if name in ('AssertionError', 'TimeoutError', 'Error', 'RuntimeError') else 'Other'
-                mark('lifecycle failure: ' + classification)
-                with socket.socket() as probe:
-                    probe.settimeout(1)
-                    print(json.dumps({'general_browser_listener': 'open' if probe.connect_ex(('127.0.0.1', port)) == 0 else 'closed'}), flush=True)
-                raise
-            print('general browser: lifecycle checks completed', flush=True)
+            page.locator("#forget").click()
             assert page.locator("#status").inner_text() == "Capability forgotten"
         browser.close()
     assert_passive(before, state(workspace))
-    return "PASS: prepared Chromium static/auth/query/page/attachment, keyboard, null-origin and credential lifecycle"
+    return "PASS: prepared Chromium positive static/auth/query/page/attachment, keyboard detail, null-origin fetch"
 
 
 def main():
