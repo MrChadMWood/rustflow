@@ -284,7 +284,7 @@ with DAG('data') as workflow:
                 "@task\ndef produce():\n    return 7\n"
                 "@task\ndef consume(value):\n    "
                 + (
-                    "raise ValueError('retained failure')"
+                    "raise ValueError('retained failure <script>alert(1)</script>')"
                     if fail
                     else "return value + 1"
                 )
@@ -404,6 +404,10 @@ with DAG('data') as workflow:
                 (directory / "first/report.html").read_bytes(),
                 (directory / "regenerated/report.html").read_bytes(),
             )
+            if fail:
+                html = (directory / "first/report.html").read_text()
+                self.assertNotIn("<script>", html)
+                self.assertIn("&lt;script&gt;", html)
             if not fail:
                 self.hostile_archives(archive_dir / "archive.lfar", directory)
 
@@ -579,6 +583,28 @@ with DAG('files') as workflow:
         blob.rename(self.directory / "removed-payload")
         code, result = self.command(*export, "--output", self.directory / "omitted")
         self.assertEqual(code, 0, result)
+        source.rename(self.directory / "source-removed")
+        workspace.rename(self.directory / "workspace-removed")
+        for kind, capture in (("included", "INCLUDED"), ("omitted", "OMITTED")):
+            archive = self.directory / kind / "archive.lfar"
+            _, archived_members = unpack(archive.read_bytes())
+            view = json.loads(archived_members[0])
+            slot = view["tasks"]["produce"]["outputs"]["data"]
+            code, report = self.command(
+                "archive", "report", "--input", archive, "--profile", PROFILE,
+                "--candidate-profile", "--archive-budget", "development-20261116",
+                "--output", self.directory / (kind + "-report"), path="/nonexistent",
+            )
+            self.assertEqual(code, 0, report)
+            html = (self.directory / (kind + "-report/report.html")).read_text()
+            self.assertIn(slot["result"]["record_id"], html)
+            self.assertIn("<td>" + capture + "</td>", html)
+            self.assertIn("Recorded output identities", html)
+            self.assertIn("Included and omitted payloads", html)
+        workspace = self.directory / "workspace-removed"
+        source = self.directory / "source-removed"
+        workspace.rename(self.directory / "workspace")
+        source.rename(self.directory / "workflow.py")
         code, result = self.command(
             *export, "--output", self.directory / "missing", "--include-outputs"
         )

@@ -40,7 +40,11 @@ PATH=/nonexistent "$FLOW" archive report --input "$ARCHIVE" \
 ```
 
 The report is `$REPORT_DIR/report.html`, containing selected tasks, recorded
-outcomes and exact passive graph/record/capture data. Regenerate into another new
+outcomes, recorded output slot presence and result identities, and a payload capture
+inventory with inclusion or policy omission reasons, alongside exact passive
+graph/record/capture data. An absent output slot is not an omitted payload; slots
+not recorded at the cut are not invented. These identities and capture labels do
+not establish authenticity or output correctness. Regenerate into another new
 directory to compare identical report bytes. Inspection success does not change
 a retained FAILED execution outcome. There is no import, activation or replay
 command in this lane.

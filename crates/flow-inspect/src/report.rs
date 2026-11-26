@@ -21,10 +21,33 @@ pub fn write(output: impl Write, view: &Value, profile: &OperationalProfile) -> 
     let bytes = identity::canonical(view, profile.limits)?;
     // Includes worst-case escaping, the table and fixed renderer text. The
     // archive parser already bounds task count and metadata; no active assets.
-    let bound = bytes
+    let mut bound = bytes
         .len()
         .checked_mul(12)
         .and_then(|n| n.checked_add(4096))
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+    // Output rows repeat task paths; account for that amplification and the
+    // additional fixed table markup before emitting anything.
+    for (path, task) in view["tasks"].as_object().ok_or(Error("INVALID_ARCHIVE"))? {
+        let slots = task["outputs"]
+            .as_object()
+            .ok_or(Error("INVALID_ARCHIVE"))?
+            .len();
+        let row = path
+            .len()
+            .checked_mul(6)
+            .and_then(|n| n.checked_add(256))
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        bound = bound
+            .checked_add(row.checked_mul(slots).ok_or(Error("RESOURCE_LIMIT"))?)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+    }
+    let inventory = view["payloads"]
+        .as_array()
+        .ok_or(Error("INVALID_ARCHIVE"))?
+        .len();
+    bound = bound
+        .checked_add(inventory.checked_mul(256).ok_or(Error("RESOURCE_LIMIT"))?)
         .ok_or(Error("RESOURCE_LIMIT"))?;
     if bound > profile.limit("staging_bytes")? {
         return Err(Error("RESOURCE_LIMIT"));
@@ -72,6 +95,87 @@ pub fn write(output: impl Write, view: &Value, profile: &OperationalProfile) -> 
             view["tasks"][path]["execution"]
                 .as_str()
                 .unwrap_or("UNRESOLVED_AT_CUT")
+                .as_bytes(),
+        )?;
+        output
+            .write_all(b"</td></tr>")
+            .map_err(|_| Error("ARCHIVE_IO"))?;
+    }
+    output.write_all(b"</tbody></table><h2>Recorded outputs</h2><p>Only output slots recorded at the cut are listed. An absent slot is not an omitted payload.</p><table><caption>Recorded output identities</caption><thead><tr><th scope=\"col\">Task</th><th scope=\"col\">Slot</th><th scope=\"col\">Presence</th><th scope=\"col\">Result identity</th></tr></thead><tbody>").map_err(|_| Error("ARCHIVE_IO"))?;
+    for (path, task) in view["tasks"].as_object().ok_or(Error("INVALID_ARCHIVE"))? {
+        for (name, slot) in task["outputs"]
+            .as_object()
+            .ok_or(Error("INVALID_ARCHIVE"))?
+        {
+            output
+                .write_all(b"<tr><td>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+            escaped(&mut output, path.as_bytes())?;
+            output
+                .write_all(b"</td><td>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+            escaped(&mut output, name.as_bytes())?;
+            output
+                .write_all(b"</td><td>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+            escaped(
+                &mut output,
+                slot["presence"]
+                    .as_str()
+                    .ok_or(Error("INVALID_ARCHIVE"))?
+                    .as_bytes(),
+            )?;
+            output
+                .write_all(b"</td><td>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+            escaped(
+                &mut output,
+                slot["result"]["record_id"]
+                    .as_str()
+                    .unwrap_or("—")
+                    .as_bytes(),
+            )?;
+            output
+                .write_all(b"</td></tr>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+        }
+    }
+    output.write_all(b"</tbody></table><h2>Capture inventory</h2><p>Payloads not selected by capture policy are omitted, not absent outputs.</p><table><caption>Included and omitted payloads</caption><thead><tr><th scope=\"col\">Role</th><th scope=\"col\">Path</th><th scope=\"col\">Digest</th><th scope=\"col\">Bytes</th><th scope=\"col\">Capture</th><th scope=\"col\">Reason</th></tr></thead><tbody>").map_err(|_| Error("ARCHIVE_IO"))?;
+    for payload in view["payloads"]
+        .as_array()
+        .ok_or(Error("INVALID_ARCHIVE"))?
+    {
+        output.write_all(b"<tr>").map_err(|_| Error("ARCHIVE_IO"))?;
+        for field in ["role", "path", "digest", "size"] {
+            output.write_all(b"<td>").map_err(|_| Error("ARCHIVE_IO"))?;
+            escaped(
+                &mut output,
+                payload[field]
+                    .as_str()
+                    .ok_or(Error("INVALID_ARCHIVE"))?
+                    .as_bytes(),
+            )?;
+            output
+                .write_all(b"</td>")
+                .map_err(|_| Error("ARCHIVE_IO"))?;
+        }
+        output
+            .write_all(
+                if payload["included"]
+                    .as_bool()
+                    .ok_or(Error("INVALID_ARCHIVE"))?
+                {
+                    b"<td>INCLUDED</td><td>"
+                } else {
+                    b"<td>OMITTED</td><td>"
+                },
+            )
+            .map_err(|_| Error("ARCHIVE_IO"))?;
+        escaped(
+            &mut output,
+            payload["reason"]
+                .as_str()
+                .ok_or(Error("INVALID_ARCHIVE"))?
                 .as_bytes(),
         )?;
         output
