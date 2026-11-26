@@ -150,7 +150,7 @@ with DAG('typed') as workflow:
         location = fixed_test_interpreter()
         parent,child=socket.socketpair();self.addCleanup(parent.close)
         source = worker_source('sdk_handle.py', 'values.py', 'framing.py', 'builder.py')
-        process=subprocess.Popen([location['executable'],'-I','-S','-c',source],stdin=child,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        process=subprocess.Popen([location['executable'],'-I','-B','-S','-c',source],stdin=child,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         child.close()
         def cleanup():
             if process.poll() is None:process.kill()
@@ -174,12 +174,17 @@ with DAG('typed') as workflow:
         sources=[('flow_sdk/__init__.py',b'from .authoring import Task,DAG,AuthoringError\n'),
             ('flow_sdk/_bundle.py',(ROOT/'python/flow_sdk/_bundle.py').read_bytes()),
             ('flow_sdk/_locations.py',(ROOT/'python/flow_sdk/_locations.py').read_bytes()),
-            ('flow_sdk/authoring.py',code.encode())]
+            ('flow_sdk/authoring.py',code.encode()),
+            ('flow_sdk/blueprint.py',(ROOT/'python/flow_sdk/blueprint.py').read_bytes()),
+            ('flow_sdk/_prepared.py',(ROOT/'python/flow_sdk/_prepared.py').read_bytes())]
+        sources.sort()
         manifest=sdk_fixtures.manifest(sources)
         encoded=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode()
         raw=b'RFSKD001'+struct.pack('>I',len(encoded))+encoded+b''.join(data for _,data in sources)
+        loader_index=next(i for i,(path,_) in enumerate(sources) if path=='flow_sdk/_bundle.py')
+        loader=sources[loader_index][1]
         package=dict(format=1,bundle_id=manifest['bundle_id'],sha256='sha256:'+hashlib.sha256(raw).hexdigest(),size_bytes=len(raw),
-            loader_offset=12+len(encoded)+len(sources[0][1]),loader_bytes=len(sources[1][1]),loader_digest='sha256:'+hashlib.sha256(sources[1][1]).hexdigest(),
+             loader_offset=12+len(encoded)+sum(len(data) for _,data in sources[:loader_index]),loader_bytes=len(loader),loader_digest='sha256:'+hashlib.sha256(loader).hexdigest(),
             budget=json.loads((ROOT/'contracts/sdk-bundle-budget.json').read_text())['limits'],
             python_paths=location['paths'])
         grant=dict(major=1,kind='SDK_BUNDLE_V1',binding=binding,source_id='source',environment_id='environment',package=package)
@@ -193,6 +198,7 @@ with DAG('typed') as workflow:
         send(dict(major=1,kind='BUILD',binding={'channel_id':'channel:r128:'+'c'*32},source_id='source',environment_id='environment',source_utf8=source,
             source_work='1024', source_bytes=str(len(source.encode())), capture_policy_id='policy:sha256:'+'1'*64,
             authoring_budget=dict(schema_version=1,graph_nodes='1024',graph_edges='1024'),
+            blueprint_budget=dict(depth='8',work='1024'),
             candidate_slot=None,
             source_digest='sha256:'+hashlib.sha256(source.encode()).hexdigest(),context={'interpreter_identity':'prepared'}))
 
