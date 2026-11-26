@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unittest
@@ -14,6 +13,7 @@ import uuid
 import test_journey as effects
 import test_native_controls as controls
 import test_blueprints as blueprints
+from fake_service_diagnostics import preserve_transcript
 from flow_sdk.prepare import prepare, prepare_yaml
 from store_fixtures import database
 
@@ -36,19 +36,7 @@ class BlueprintEffects(unittest.TestCase):
         self.transcript = []
         self.token = None
 
-        def preserve():
-            (self.root / "transcript.json").write_text(
-                json.dumps(self.transcript, indent=2)
-            )
-            destination = (
-                effects.ROOT
-                / "ownlogs/management-20261111/blueprint-effects-integration01/result/fixtures"
-                / self.root.name
-            )
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(self.root, destination)
-
-        self.addCleanup(preserve)
+        self.addCleanup(preserve_transcript, "fake-blueprint-effect-", self.transcript)
 
     def construct(
         self,

@@ -1,9 +1,8 @@
-"""Native ordinary Python external effects; fixtures and transcripts are retained."""
+"""Native ordinary Python external effects with scratch command transcripts."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import unittest
@@ -11,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/tests"))
 import test_trusted_builder as fixtures
+from fake_service_diagnostics import preserve_transcript
 from store_fixtures import database
 
 
@@ -46,13 +46,7 @@ class ExternalEffects(unittest.TestCase):
     def setUp(self):
         fixtures.TrustedBuilder.setUp(self)
         self.transcript = []
-        def preserve():
-            (self.root / "transcript.json").write_text(json.dumps(self.transcript, indent=2))
-            destination = ROOT / "ownlogs/management-20261111/external-intents01/semantic-fence-result/fixtures" / self.root.name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(self.root, destination)
-            print("effect_fixture=" + str(destination), file=sys.stderr)
-        self.addCleanup(preserve)
+        self.addCleanup(preserve_transcript, "fake-effect-", self.transcript)
 
     def enable_effects(self):
         # Fresh, private candidate fixture only; never an existing-store migration.

@@ -117,6 +117,11 @@ the parallel-workflow harness selects both its CLI and example in release mode.
 Suites with their own named artifact inputs retain those paths. For these journeys, set
 `FLOW_NATIVE_TEST_FIXTURE_ROOT` to an existing scratch directory if the checkout
 has no local `target` directory.
+The passive archive journey uses the same current CLI selector and writes its
+retained receipts to `FLOW_NATIVE_TEST_FIXTURE_ROOT` or system temporary
+storage. If the test runner is not the admitted interpreter for that journey,
+set `FLOW_PASSIVE_ARCHIVE_PYTHON` to the absolute executable path. Neither
+current route uses historical `ownlogs` for output.
 Keep harness-only development dependencies outside the relocated interpreter
 tree. The journey preparation helpers pass `-B` explicitly so their isolated
 Python invocations do not add bytecode to the admitted runtime tree.

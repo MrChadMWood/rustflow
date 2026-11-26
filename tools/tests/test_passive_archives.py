@@ -1,4 +1,11 @@
-"""Native ordinary-workflow archive journey; prepared tools only, retained fixtures."""
+"""Native ordinary-workflow archive journey; prepared tools only, retained fixtures.
+
+Use the current CLI selector (debug by default, or provision
+RUSTFLOW_CURRENT_RELEASE_CLI and its matching *_SHA256). Set
+FLOW_PASSIVE_ARCHIVE_PYTHON to an admitted interpreter if it differs from the
+test runner. FLOW_NATIVE_TEST_FIXTURE_ROOT selects the scratch parent for
+retained fixtures and command receipts.
+"""
 
 import json
 import hashlib
@@ -6,11 +13,13 @@ import copy
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+from current_cli import build_current_cli
+
 ROOT = Path(__file__).resolve().parents[2]
-FLOW = Path(os.environ.get("FLOW_BINARY", ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/flow"))
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 
 
@@ -46,6 +55,28 @@ def bind_view(manifest, view):
 
 
 class PassiveArchives(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.interpreter = Path(
+            os.environ.get("FLOW_PASSIVE_ARCHIVE_PYTHON", sys.executable)
+        )
+        if not (
+            cls.interpreter.is_absolute()
+            and cls.interpreter.is_file()
+            and os.access(cls.interpreter, os.X_OK)
+        ):
+            raise AssertionError("FLOW_PASSIVE_ARCHIVE_PYTHON must identify an absolute executable path")
+        release = any(
+            key in os.environ
+            for key in ("RUSTFLOW_CURRENT_RELEASE_CLI", "RUSTFLOW_CURRENT_RELEASE_CLI_SHA256")
+        )
+        if release and any(
+            key in os.environ
+            for key in ("RUSTFLOW_CURRENT_DEBUG_CLI", "RUSTFLOW_CURRENT_DEBUG_CLI_SHA256")
+        ):
+            raise AssertionError("Supply only one of RUSTFLOW_CURRENT_DEBUG_CLI and RUSTFLOW_CURRENT_RELEASE_CLI")
+        cls.flow = build_current_cli(ROOT, release=release, legacy_setting="FLOW_BINARY")
+
     def test_control_predecessor_at_each_admission_cut(self):
         source = self.directory / "control.py"
         source.write_text("""from flow_sdk import DAG, task
@@ -70,7 +101,7 @@ with DAG('control') as workflow:
             source,
             *common,
             "--interpreter",
-            ROOT / ".venv-dev/bin/python",
+            self.interpreter,
             "--trust-project",
             "--intent",
             "command:r128:" + "2" * 32,
@@ -175,7 +206,7 @@ with DAG('data') as workflow:
             source,
             *common,
             "--interpreter",
-            ROOT / ".venv-dev/bin/python",
+            self.interpreter,
             "--trust-project",
             "--intent",
             "command:r128:" + "2" * 32,
@@ -213,7 +244,7 @@ with DAG('data') as workflow:
         if path is not None:
             env["PATH"] = path
         result = subprocess.run(
-            [str(FLOW), *map(str, args), "--json"],
+            [str(self.flow), *map(str, args), "--json"],
             env=env,
             capture_output=True,
             text=True,
@@ -235,9 +266,12 @@ with DAG('data') as workflow:
         return result.returncode, data
 
     def setUp(self):
-        base = ROOT / "ownlogs" / "passive-archives-native"
-        base.mkdir(parents=True, exist_ok=True)
-        self.directory = Path(tempfile.mkdtemp(prefix="journey-", dir=base))
+        self.directory = Path(
+            tempfile.mkdtemp(
+                prefix="passive-archives-",
+                dir=os.environ.get("FLOW_NATIVE_TEST_FIXTURE_ROOT"),
+            )
+        )
         self.counter = 0
 
     def test_success_and_failure_offline(self):
@@ -273,7 +307,7 @@ with DAG('data') as workflow:
                 source,
                 *common,
                 "--interpreter",
-                ROOT / ".venv-dev/bin/python",
+                self.interpreter,
                 "--trust-project",
                 "--intent",
                 "command:r128:" + "2" * 32,
@@ -514,7 +548,7 @@ with DAG('files') as workflow:
             source,
             *common,
             "--interpreter",
-            ROOT / ".venv-dev/bin/python",
+            self.interpreter,
             "--trust-project",
             "--intent",
             "command:r128:" + "2" * 32,
@@ -584,7 +618,7 @@ with DAG('files') as workflow:
                 source,
                 *common,
                 "--interpreter",
-                ROOT / ".venv-dev/bin/python",
+                self.interpreter,
                 "--trust-project",
                 "--intent",
                 "command:r128:" + "2" * 32,
@@ -627,7 +661,7 @@ with DAG('files') as workflow:
                 source,
                 *common,
                 "--interpreter",
-                ROOT / ".venv-dev/bin/python",
+                self.interpreter,
                 "--trust-project",
                 "--reuse-eligible",
                 "--intent",

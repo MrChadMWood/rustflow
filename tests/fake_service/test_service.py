@@ -6,19 +6,16 @@ import select
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 import urllib.error
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[2]
+from fake_service_diagnostics import diagnostic_directory
 
 
 class ServiceOracle(unittest.TestCase):
     def setUp(self):
-        directory = ROOT / "ownlogs/management-20261111/external-intents01/controls-successor-result/oracle"
-        directory.mkdir(parents=True, exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(prefix="service-", dir=directory))
+        self.root = diagnostic_directory("fake-service-oracle-")
         self.ledger = self.root / "ledger.sqlite"
         self.process = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name("service.py")), str(self.ledger)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop)

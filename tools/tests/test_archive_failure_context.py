@@ -9,11 +9,20 @@ import subprocess
 import tempfile
 import unittest
 
-from test_passive_archives import FLOW, ROOT, bind_view, pack, unpack
+from current_cli import build_current_cli
+from test_passive_archives import ROOT, bind_view, pack, unpack
 
 
 class ArchiveFailureContext(unittest.TestCase):
     def test_native_failed_fixture_and_resealed_source_context(self):
+        release = any(key in os.environ for key in (
+            "RUSTFLOW_CURRENT_RELEASE_CLI", "RUSTFLOW_CURRENT_RELEASE_CLI_SHA256"
+        ))
+        if release and any(key in os.environ for key in (
+            "RUSTFLOW_CURRENT_DEBUG_CLI", "RUSTFLOW_CURRENT_DEBUG_CLI_SHA256"
+        )):
+            self.fail("Supply only one current CLI build profile")
+        flow = build_current_cli(ROOT, release=release, legacy_setting="FLOW_BINARY")
         profile = ROOT / "profiles/candidates/builder-linux-dx008.json"
         fixture = ROOT / "tests/fixtures/archive/native-failed-200k.lfar"
         ordinary = ROOT / "tests/fixtures/archive/native-ordinary-200k.lfar"
@@ -77,7 +86,7 @@ class ArchiveFailureContext(unittest.TestCase):
                 path = directory / f"{case}.lfar"
                 path.write_bytes(pack(changed, [body]))
                 command = [
-                    str(FLOW),
+                    str(flow),
                     "archive",
                     "inspect",
                     "--input",
