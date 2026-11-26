@@ -120,7 +120,7 @@ def assert_no_browser_credential(page, context, token):
     assert not any(token in json.dumps(entry) for entry in history['entries'])
 
 
-def credential_lifecycle(page, context, token, expect):
+def credential_lifecycle(page, context, token, expect, mark=lambda label: None):
     def authenticate():
         fill_capability(page, token)
         page.locator('#login button').click()
@@ -131,7 +131,9 @@ def credential_lifecycle(page, context, token, expect):
     def pending_summary():
         page.evaluate('Object.assign(securityGate, {armed: true, release: null, drained: false, signal: null})')
         page.locator('#query').select_option('summary')
+        mark('pending submit')
         page.locator('#inspect button').click()
+        mark('pending wait for decoded response')
         page.wait_for_function('() => securityGate.release !== null')
         assert not page.evaluate('securityGate.signal.aborted')
 
@@ -143,18 +145,25 @@ def credential_lifecycle(page, context, token, expect):
         assert_no_browser_credential(page, context, token)
 
     # Positive control proves the read renders before testing its retirement.
+    mark('positive summary start')
     page.locator('#inspect button').click()
     expect(page.locator('#detail')).to_contain_text('workspace_id')
+    mark('first pending start')
     pending_summary()
+    mark('forget and release')
     page.locator('#forget').click()
     expect(page.locator('#status')).to_have_text('Capability forgotten')
     release()
     page.locator('#inspect button').click()
     expect(page.locator('#status')).to_contain_text('Enter the session capability first')
+    mark('first reconnect')
     authenticate()
+    mark('second pending start')
     pending_summary()
     # Reconnecting is itself a new session, even with the same native token.
+    mark('second reconnect')
     authenticate()
+    mark('second release')
     release()
     expect(page.locator('#status')).to_contain_text('AUTHENTICATED')
     page.locator('#inspect button').click()
@@ -533,6 +542,10 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
         context = browser.new_context(accept_downloads=True)
         context.add_init_script(HOLD_RESPONSE)
         with server(directory, workspace) as (port, token):
+            started = time.monotonic()
+            def mark(label):
+                print(json.dumps({'general_browser_stage': label,
+                                  'elapsed_since_listener_ready_ms': round((time.monotonic() - started) * 1000)}), flush=True)
             origin = f"http://127.0.0.1:{port}"
             external = []
             def route(request):
@@ -584,7 +597,16 @@ def browser_cases(directory, workspace, workflow, artifact, hostile_record):
             assert denied
             assert not external, external
             print('general browser: original journey checks completed', flush=True)
-            credential_lifecycle(page, context, token, expect)
+            try:
+                credential_lifecycle(page, context, token, expect, mark)
+            except BaseException as error:
+                name = type(error).__name__
+                classification = name if name in ('AssertionError', 'TimeoutError', 'Error', 'RuntimeError') else 'Other'
+                mark('lifecycle failure: ' + classification)
+                with socket.socket() as probe:
+                    probe.settimeout(1)
+                    print(json.dumps({'general_browser_listener': 'open' if probe.connect_ex(('127.0.0.1', port)) == 0 else 'closed'}), flush=True)
+                raise
             print('general browser: lifecycle checks completed', flush=True)
             assert page.locator("#status").inner_text() == "Capability forgotten"
         browser.close()
