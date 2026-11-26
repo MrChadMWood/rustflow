@@ -41,9 +41,9 @@ class ConfigCli(unittest.TestCase):
 
     def values(self,layer,values):self.request['layers'][layer]['values']=tagged(values)
 
-    def call(self):
+    def call(self, extra=('--json',)):
         self.input.write_text(json.dumps(self.request))
-        result=subprocess.run([str(self.flow),'config',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--json'],
+        result=subprocess.run([str(self.flow),'config',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile',*extra],
             capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append({'case':self.id(),'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
@@ -81,6 +81,33 @@ class ConfigCli(unittest.TestCase):
         self.values(4,{'nullable':None});explicit=self.data()
         self.assertEqual(explicit['leaves']['/nullable']['presence'],'EXPLICIT');self.assertEqual(explicit['leaves']['/nullable']['value'],tagged(None))
         self.assertNotEqual(data['fingerprint_id'],explicit['fingerprint_id'])
+
+    def test_explain_layers_null_absence_and_confidential_values(self):
+        self.values(0,{'count':1,'nullable':None,'literal':'SECRET-value-123'})
+        self.values(2,{'options':{'left':'SECRET-left-123'}})
+        self.values(4,{'count':2})
+        self.request['layers'][2]['source_id']='SECRET-source-123'
+        self.request['layers'][2]['pointer']='/SECRET-origin-123'
+        result=self.call(('--explain',));self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('"/count"  EXPLICIT  present  layer=task',result.stdout)
+        self.assertIn('"/nullable"  DEFAULTED  null  layer=engine',result.stdout)
+        self.assertIn('"/missing"  ABSENT  absent  layer=-',result.stdout)
+        self.assertIn('"/options/left"  EXPLICIT  present  layer=project',result.stdout)
+        self.assertNotIn('SECRET-',result.stdout+result.stderr)
+        machine=self.call(('--explain','--json'));self.assertEqual(machine.returncode,0,machine.stdout+machine.stderr)
+        self.assertEqual(json.loads(machine.stdout)['data']['text'],result.stdout.strip())
+        self.assertNotIn('SECRET-',machine.stdout+machine.stderr)
+
+    def test_explain_escapes_hostile_paths_and_does_not_change_normal_json(self):
+        key='bad\n\x1b[31m\u202e'
+        self.request['schema']['properties'][key]={'type':'string'}
+        self.values(4,{key:'SECRET-value-456'})
+        before=self.data()
+        result=self.call(('--explain',));self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertNotIn('\x1b',result.stdout);self.assertNotIn('\u202e',result.stdout)
+        self.assertIn('bad\\n\\u{1b}[31m\\u{202e}',result.stdout)
+        self.assertNotIn('SECRET-value-456',result.stdout+result.stderr)
+        self.assertEqual(before,self.data())
 
     def test_forbidden_invocation_override_rejects_even_when_value_is_unchanged(self):
         self.values(0,{'literal':'unchanged'});self.values(5,{'literal':'unchanged'})

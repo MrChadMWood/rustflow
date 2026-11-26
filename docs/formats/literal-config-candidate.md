@@ -5,6 +5,18 @@ The public candidate command is `flow config FILE --profile PROFILE
 --candidate-profile --json`. It opens only the explicit regular request/profile
 files, imports no Python, acquires no metadata owner and creates no workspace.
 
+For a value-free operator view, add `--explain` (with or without `--json`).
+It reports each leaf's escaped path, presence, whether it is null, absent or
+present, and the winning layer; it omits values, source labels, source pointers
+and the fingerprint. With `--json` the explanation is in `data.text` rather
+than the ordinary resolution data. Without `--explain`, existing output is
+unchanged and includes values and fingerprints: do not use it for secrets.
+Paths are caller-supplied schema metadata and are displayed, so do not put
+credentials or secret values in field names. Origins are caller assertions, not
+proof of source authority. The explanation resolves only the explicit request;
+it does not extract configuration from a project or resolve secret references.
+Output exceeding the profile byte limit is refused rather than truncated.
+
 The request is documented by `schemas/config-request.schema.json`; a runnable
 input is `tests/fixtures/config/literal-layers.json`. There are exactly six explicit
 layers in order: engine, component, project, dag, task, invocation. Each has a
