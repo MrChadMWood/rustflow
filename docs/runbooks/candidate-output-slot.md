@@ -53,8 +53,10 @@ The decoder enforces depth from root depth zero and stops retaining payload
 values when the key-inclusive node limit is exceeded. It keeps exact keys for
 duplicate checks in open objects and finishes strict decoding. The existing
 post-parse deadline check still precedes the deferred capacity refusal.
-For retained values, local validation checks cumulative UTF-8 string bytes,
-structural-integer representation length, and payload shape.
+Decoded keys and strings fit their disjoint wire spans, whose total is
+already bounded. Local validation checks payload shape and, only if the
+profile's width is below the strict decoder's maximum signed integer spelling,
+checks integer widths before shape.
 Native retains its exact structural2^53−1 range; tagged data integers are strings.
 The decoded complete candidate rejoins unchanged native normalization, precise
 map validation, observed successful exit and construction commit.

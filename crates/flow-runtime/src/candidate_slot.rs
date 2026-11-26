@@ -138,38 +138,35 @@ impl CandidateSlot {
 }
 
 fn validate_payload(value: &Value, limits: Limits) -> Result<(), Error> {
-    // The strict decode already established depth and key-inclusive capacity.
-    fn visit(value: &Value, strings: &mut usize, limits: Limits) -> Result<(), Error> {
+    // Decoded key/string bytes never exceed their disjoint wire spans (UTF-8
+    // is preserved or represented by a longer escape). Strict decoding also
+    // established depth, key-inclusive capacity and the safe integer range.
+    fn check_integer_width(value: &Value, limit: usize) -> Result<(), Error> {
         match value {
-            Value::String(text) => {
-                *strings = strings
-                    .checked_sub(text.len())
-                    .ok_or(Error("RESOURCE_LIMIT"))?;
-            }
             Value::Number(number) => {
-                if number.to_string().len() > limits.integer_digits {
+                let integer = number.as_i64().ok_or(Error("INVALID_JSON"))?;
+                let digits = integer.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+                if digits + usize::from(integer < 0) > limit {
                     return Err(Error("RESOURCE_LIMIT"));
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    visit(item, strings, limits)?;
+                    check_integer_width(item, limit)?;
                 }
             }
             Value::Object(items) => {
-                for (key, item) in items {
-                    *strings = strings
-                        .checked_sub(key.len())
-                        .ok_or(Error("RESOURCE_LIMIT"))?;
-                    visit(item, strings, limits)?;
+                for item in items.values() {
+                    check_integer_width(item, limit)?;
                 }
             }
             _ => (),
         }
         Ok(())
     }
-    let mut strings = limits.bytes;
-    visit(value, &mut strings, limits)?;
+    if limits.integer_digits < json::MAX_STRUCTURAL_INTEGER_WIDTH {
+        check_integer_width(value, limits.integer_digits)?;
+    }
     exact_fields(
         value
             .as_object()

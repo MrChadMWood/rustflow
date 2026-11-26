@@ -6,6 +6,11 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::fmt;
 
+const MAX_STRUCTURAL_INTEGER: u64 = (1 << 53) - 1;
+/// Maximum canonical spelling width, including a negative sign, of an
+/// integer accepted by the strict decoder.
+pub const MAX_STRUCTURAL_INTEGER_WIDTH: usize = MAX_STRUCTURAL_INTEGER.ilog10() as usize + 2;
+
 mod canonical;
 mod field_read;
 pub use canonical::{
@@ -168,13 +173,13 @@ impl<'de> Visitor<'de> for Seed<'_> {
         Ok(Value::Bool(value))
     }
     fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
-        if value.unsigned_abs() > (1 << 53) - 1 {
+        if value.unsigned_abs() > MAX_STRUCTURAL_INTEGER {
             return Err(E::custom("STRUCTURAL_NUMBER_RANGE"));
         }
         Ok(Value::Number(Number::from(value)))
     }
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
-        if value > (1 << 53) - 1 {
+        if value > MAX_STRUCTURAL_INTEGER {
             return Err(E::custom("STRUCTURAL_NUMBER_RANGE"));
         }
         Ok(Value::Number(Number::from(value)))

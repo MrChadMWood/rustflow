@@ -245,3 +245,34 @@ fn candidate_slot_enforces_payload_grammar_and_key_inclusive_limits() {
     slot.limits.integer_digits = 3;
     assert!(slot.read(&description(raw), || Ok(())).is_ok());
 }
+
+#[test]
+fn integer_width_preserves_negative_sign_and_refusal_order() {
+    let raw =
+        br#"{"definition":{"value":-9007199254740991,"\u00e9":"\ud83d\ude00"},"source_map":{}}"#;
+    let mut slot = filled(raw, seals());
+    slot.limits.integer_digits = 17;
+    assert!(slot.read(&description(raw), || Ok(())).is_ok());
+
+    let mut slot = filled(raw, seals());
+    slot.limits.integer_digits = 16;
+    assert_eq!(
+        slot.read(&description(raw), || Ok(())),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+
+    let mut slot = filled(raw, seals());
+    slot.limits.integer_digits = 16;
+    let mut ticks = 0;
+    assert_eq!(
+        slot.read(&description(raw), || {
+            ticks += 1;
+            if ticks == 4 {
+                Err(Error("BUILDER_DEADLINE"))
+            } else {
+                Ok(())
+            }
+        }),
+        Err(Error("BUILDER_DEADLINE"))
+    );
+}
