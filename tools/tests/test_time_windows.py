@@ -233,7 +233,6 @@ class TimeWindows(unittest.TestCase):
 class MonthlyWindowBoundaries(unittest.TestCase):
     setUpClass = classmethod(monthly.MonthlyCalendars.setUpClass.__func__)
     setUp = monthly.MonthlyCalendars.setUp
-    tearDownClass = classmethod(monthly.MonthlyCalendars.tearDownClass.__func__)
     native = monthly.MonthlyCalendars.native
     asset = monthly.MonthlyCalendars.asset
     seal = monthly.MonthlyCalendars.seal
@@ -242,6 +241,13 @@ class MonthlyWindowBoundaries(unittest.TestCase):
     binding = axes.TimeAxes.binding
     query = TimeWindows.query
     application_state = axes.TimeAxes.application_state
+
+    @classmethod
+    def tearDownClass(cls):
+        root = os.environ.get("FLOW_MONTHLY_EVIDENCE_ROOT")
+        if root:
+            with (Path(root) / "window-boundaries-observations.json").open("x") as stream:
+                json.dump(cls.observations, stream, indent=2)
 
     def test_leap_year_rollover_half_open_members_and_exact_horizon(self):
         # UTC fixed offset is an independent Gregorian oracle. The binding's
