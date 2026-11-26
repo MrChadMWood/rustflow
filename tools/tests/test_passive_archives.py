@@ -4,7 +4,8 @@ Use the current CLI selector (debug by default, or provision
 RUSTFLOW_CURRENT_RELEASE_CLI and its matching *_SHA256). Set
 FLOW_PASSIVE_ARCHIVE_PYTHON to an admitted interpreter if it differs from the
 test runner. FLOW_NATIVE_TEST_FIXTURE_ROOT selects the scratch parent for
-retained fixtures and command receipts.
+retained fixtures and command receipts. FLOW_PASSIVE_ARCHIVE_PROFILE selects a
+separately reported profile; the default remains the original 100k profile.
 """
 
 import json
@@ -20,7 +21,9 @@ import unittest
 from current_cli import build_current_cli
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = ROOT / "profiles/candidates/builder-linux.json"
+PROFILE = Path(os.environ.get(
+    "FLOW_PASSIVE_ARCHIVE_PROFILE", ROOT / "profiles/candidates/builder-linux.json"
+))
 
 
 def unpack(raw):
