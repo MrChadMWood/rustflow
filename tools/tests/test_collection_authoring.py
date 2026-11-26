@@ -50,6 +50,11 @@ def exported():
     return {"second": ports["right"], "first": ports["left"]}
 
 
+@graph_asset(key=AssetKey("test", ["single_export"]))
+def single_export():
+    return named()["left"]
+
+
 @graph_asset(key=AssetKey("test", ["collector"]))
 def collector_graph(rows):
     return consume(rows)
@@ -111,6 +116,20 @@ def producer(path, callable_name, bindings=None):
 
 
 class CollectionAuthoringTests(unittest.TestCase):
+    def test_single_graph_asset_exposes_terminal_task_ports(self):
+        with DAG("single_export") as graph:
+            ref = single_export()
+            before = state(graph)
+            self.assertIsInstance(ref, OutputRef)
+            self.assertEqual(ref.output_name, "left")
+            self.assertEqual(ref.output_names, ("left", "right"))
+            right = ref["right"]
+            self.assertEqual(state(graph), before)
+            consume(right)
+        binding = graph.definition(context())["tasks"][-1]["bindings"]["rows"]
+        self.assertEqual(binding["task_path"], ref.task_path)
+        self.assertEqual(binding["output_name"], "right")
+
     def test_output_names_are_selectable_and_do_not_mutate_graph(self):
         with DAG("ports") as graph:
             single = scalar()

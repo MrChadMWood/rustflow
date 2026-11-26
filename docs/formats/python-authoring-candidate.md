@@ -25,9 +25,12 @@ runtime context are not implemented by this construction increment.
 For a live task reference, `ref.output_names` returns an immutable tuple of names
 selectable with `ref[name]`. For example, a task declared with
 `outputs={"rows": Output(), "count": Output()}` can wire `consume(ref["rows"])`;
-`ref.output_names` lists `("count", "rows")` in sorted order. Graph-asset
-references list export names in the order returned by the graph factory; a
-collection reference lists only its selected port. A port named `output_names`
+`ref.output_names` lists `("count", "rows")` in sorted order. A
+`graph_multi_asset` reference lists its export names in the order returned by
+the graph factory. A single `graph_asset` returns its terminal output reference:
+its `output_names` lists the terminal task's selectable ports, which may include
+ports other than the asset's selected output. A collection reference lists only
+its selected port. A port named `output_names`
 remains selectable with `ref["output_names"]`. Reading the
 property does not add tasks or edges; stale references are rejected. These are
 declared ports, not evidence that an output exists or was accepted at runtime.
