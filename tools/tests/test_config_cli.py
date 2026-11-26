@@ -109,6 +109,46 @@ class ConfigCli(unittest.TestCase):
         self.assertNotIn('SECRET-value-456',result.stdout+result.stderr)
         self.assertEqual(before,self.data())
 
+    def test_explain_final_stdout_exact_limit_and_one_byte_short(self):
+        from test_environment_store import content_id
+        key='\u202e'*200
+        self.request['schema']['properties']={key:{'type':'object','properties':{
+            str(i):{'type':'string'} for i in range(10)},'additionalProperties':False}}
+        self.request['invocation_overrides']=[]
+        self.values(0,{key:{'0':'SECRET-value'}})
+        for mode in (('--explain',),('--explain','--json')):
+            with self.subTest(mode=mode):
+                self.profile=PROFILE
+                baseline=self.call(mode);self.assertEqual(baseline.returncode,0,baseline.stdout+baseline.stderr)
+                size=len(baseline.stdout.encode());self.assertIn('\\u{202e}',baseline.stdout)
+                profile=json.loads(PROFILE.read_text());profile.pop('profile_id')
+                for limit in (size,size-1):
+                    profile['limits']['query_bytes']=str(limit)
+                    profile['profile_id']=content_id('profile',profile)
+                    self.profile=self.root/'limit-profile.json';self.profile.write_text(json.dumps(profile))
+                    # The same request resolves at this limit; refusal must be the output gate.
+                    ordinary=self.call();self.assertEqual(ordinary.returncode,0,ordinary.stdout+ordinary.stderr)
+                    result=self.call(mode)
+                    if limit==size:
+                        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                        self.assertEqual(len(result.stdout.encode()),size)
+                    else:
+                        self.assertEqual(result.returncode,8)
+                        if '--json' in mode:
+                            envelope=json.loads(result.stdout)
+                            self.assertEqual(envelope['error']['code'],'RESOURCE_LIMIT')
+                            self.assertIsNone(envelope['data'])
+                        else:
+                            self.assertEqual(result.stdout,'')
+                            self.assertIn('RESOURCE_LIMIT',result.stderr)
+                    self.assertNotIn('SECRET-value',result.stdout+result.stderr)
+                    profile.pop('profile_id')
+
+    def test_help_advertises_explain_without_values(self):
+        result=subprocess.run([str(self.flow),'help'],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('--explain [--json] shows leaf presence',result.stdout)
+
     def test_forbidden_invocation_override_rejects_even_when_value_is_unchanged(self):
         self.values(0,{'literal':'unchanged'});self.values(5,{'literal':'unchanged'})
         self.rejects('FORBIDDEN_CONFIG_OVERRIDE')
