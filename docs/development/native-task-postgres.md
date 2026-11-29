@@ -125,3 +125,11 @@ promotion, or external-effect reconciliation is implemented here. No restore
 or activation operation is provided: do not attach workers to a backup or
 clone. A supported restore must retain history, start inactive and activate
 under a fresh incarnation.
+
+The worker-session-loss fixture terminates a real server session during a
+confirmed task body, before completion starts. The worker receives a database
+error on completion (with the exact envelope available for reconciliation),
+and cannot start other work through the broken session. A healthy worker finds
+no receipt or event for the uncertain outcome, retains the hold after expiry,
+and completes unrelated work. This covers session loss before publication; it
+does not simulate a network partition or data loss at the commit boundary.
