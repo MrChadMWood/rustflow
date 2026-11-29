@@ -1,4 +1,5 @@
 //! Immutable input plans, without admission or consumption authority.
+use crate::native_consumption::ConsumptionScope;
 use crate::{
     Error,
     identity::blob_digest,
@@ -32,6 +33,7 @@ pub struct SelectedCapture {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CaptureSelection {
+    scope: ConsumptionScope,
     digest: String,
     batches: Vec<SelectedCapture>,
     next_after: Option<i64>,
@@ -159,6 +161,13 @@ impl CaptureSelection {
         ))
         .map_err(|_| INVALID)?;
         Ok(Self {
+            scope: ConsumptionScope::new(
+                namespace,
+                request.consumer,
+                request.target,
+                request.target_incarnation,
+                request.generation,
+            )?,
             digest: blob_digest(&encoded),
             batches,
             next_after: page.next_after,
@@ -167,6 +176,9 @@ impl CaptureSelection {
 
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+    pub fn scope(&self) -> &ConsumptionScope {
+        &self.scope
     }
     pub fn batches(&self) -> &[SelectedCapture] {
         &self.batches

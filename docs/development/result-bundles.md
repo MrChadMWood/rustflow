@@ -167,6 +167,21 @@ configuration. It is not a stored consumer cursor, a pending-only view,
 admission, or confirmation of destination application. Reader and policy
 digests pin declared configuration, not proof of compatibility or execution.
 
+### Exact consumption evidence
+
+The shared `native_consumption` model keys each input application by stable
+namespace, consumer, target, target incarnation, explicit processing generation,
+and exact materialization ID. Operation IDs, batch grouping, policy edits and
+reader changes do not reset this key. `contract_digest` separately binds a stable
+destination operation to one exact selection before dispatch.
+
+`ConsumptionConfirmation::for_selection` requires the reported scope and plan
+digest to match and all applied input IDs to match in order. A receipt digest
+binds adapter evidence without storing the raw receipt. Confirmed zero changed
+rows is distinct from missing confirmation and implies no new materialization.
+This model only validates shape and exact binding. It does not authenticate a
+destination response, persist progress, suppress dispatch, or authorize repeats.
+
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must
 read the exact version of every object in the configured workspace bucket,

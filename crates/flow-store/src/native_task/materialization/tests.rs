@@ -181,6 +181,77 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         readers: &readers,
     };
     let plan = peer.plan_capture_inputs(&request).unwrap();
+    use flow_model::native_consumption::{
+        ConsumptionConfirmation, DestinationEvidence, contract_digest,
+    };
+    let applied: Vec<_> = plan
+        .batches()
+        .iter()
+        .flat_map(|batch| &batch.batch.materializations)
+        .map(|m| m.id.clone())
+        .collect();
+    let destination_receipt = blob_digest(b"destination fixture receipt");
+    let evidence = DestinationEvidence {
+        scope: plan.scope(),
+        operation: "load-1",
+        selection_digest: plan.digest(),
+        receipt_digest: &destination_receipt,
+        applied: &applied,
+        changed_rows: 0,
+    };
+    let confirmed = ConsumptionConfirmation::for_selection(&plan, &evidence).unwrap();
+    assert_eq!(confirmed.applied(), applied);
+    assert_eq!(confirmed.changed_rows(), 0);
+    assert_eq!(
+        confirmed,
+        ConsumptionConfirmation::for_selection(&plan, &evidence).unwrap()
+    );
+    let mut reversed = applied.clone();
+    reversed.reverse();
+    assert!(
+        ConsumptionConfirmation::for_selection(
+            &plan,
+            &DestinationEvidence {
+                applied: &reversed,
+                ..evidence
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        ConsumptionConfirmation::for_selection(
+            &plan,
+            &DestinationEvidence {
+                applied: &applied[..1],
+                ..evidence
+            }
+        )
+        .is_err()
+    );
+    let changed_receipt = blob_digest(b"different receipt");
+    let amended = ConsumptionConfirmation::for_selection(
+        &plan,
+        &DestinationEvidence {
+            receipt_digest: &changed_receipt,
+            ..evidence
+        },
+    )
+    .unwrap();
+    assert_ne!(confirmed.outcome_digest(), amended.outcome_digest());
+    let regrouped = peer
+        .plan_capture_inputs(&flow_model::native_selection::CaptureSelectionRequest {
+            limit: 1,
+            ..request
+        })
+        .unwrap();
+    assert_ne!(
+        contract_digest(&plan, "load-1").unwrap(),
+        contract_digest(&regrouped, "load-2").unwrap()
+    );
+    assert_eq!(
+        plan.scope().application_digest(&applied[0]).unwrap(),
+        regrouped.scope().application_digest(&applied[0]).unwrap()
+    );
     assert_eq!(plan.batches()[0].batch, first.batches[0]);
     assert_eq!(plan.batches()[1].batch, last.batches[0]);
     assert_ne!(plan.batches()[0].reader, plan.batches()[1].reader);
@@ -189,6 +260,12 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         target_incarnation: "target-v2",
         ..request
     };
+    let replacement = peer.plan_capture_inputs(&changed).unwrap();
+    assert!(ConsumptionConfirmation::for_selection(&replacement, &evidence).is_err());
+    assert_ne!(
+        replacement.scope().application_digest(&applied[0]).unwrap(),
+        plan.scope().application_digest(&applied[0]).unwrap()
+    );
     assert_ne!(
         peer.plan_capture_inputs(&changed).unwrap().digest(),
         plan.digest()
