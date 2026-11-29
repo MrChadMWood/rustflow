@@ -1,0 +1,531 @@
+//! PostgreSQL coordination for prebound native task invocations.
+
+use std::{cell::RefCell, fmt};
+
+use flow_model::native_task::{
+    Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Receipt, Recovery, Rejection, TaskCommands,
+    valid_digest, valid_key,
+};
+use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
+
+pub enum Error {
+    Rejected(Rejection),
+    Database(postgres::Error),
+    /// A database invariant was violated; not a domain rejection.
+    Invariant,
+}
+
+impl From<Rejection> for Error {
+    fn from(value: Rejection) -> Self {
+        Self::Rejected(value)
+    }
+}
+
+impl From<postgres::Error> for Error {
+    fn from(value: postgres::Error) -> Self {
+        Self::Database(value)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
+            Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
+            Self::Invariant => f.write_str("PostgreSQL native task invariant violated"),
+        }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Owns one dedicated synchronous session; use a separate session per worker.
+/// The caller configures authentication, transport and connection timeouts.
+pub struct PostgresTasks {
+    client: RefCell<Client>,
+    deployment: Deployment,
+}
+
+impl PostgresTasks {
+    /// Initialize once in a dedicated writable database with a newly allocated
+    /// deployment incarnation. Never attach/activate a restore.
+    pub fn initialize(client: &mut Client, deployment: &Deployment) -> Result<(), Error> {
+        validate(valid_deployment(deployment))?;
+        let mut tx = transaction(client)?;
+        tx.batch_execute(include_str!("task_v1.sql"))?;
+        tx.execute(
+            "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
+            &[&deployment.namespace, &deployment.incarnation],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Bind to the expected database identity, which may be inactive.
+    pub fn attach(client: Client, deployment: Deployment) -> Result<Self, Error> {
+        validate(valid_deployment(&deployment))?;
+        let store = Self {
+            client: RefCell::new(client),
+            deployment,
+        };
+        store.inspect(|_| Ok(()))?;
+        Ok(store)
+    }
+
+    /// Discover a bounded oldest-first page of expired dispatch candidates.
+    /// Only `recover_expired` can change their state.
+    pub fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        self.inspect(|tx| {
+            // A statement-stable database clock is usable as an index bound.
+            let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
+            invocation_ids(rows)
+        })
+    }
+
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut client = self.client.borrow_mut();
+        // Verify the identity and read the data from the same snapshot without
+        // taking a deployment row lock or requiring a writable connection.
+        let mut tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()?;
+        tx.batch_execute("SET LOCAL search_path TO pg_catalog")?;
+        if tx
+            .query_opt(
+                "SELECT 1 FROM flow_native_v1.deployment
+             WHERE singleton AND namespace = $1 AND incarnation = $2",
+                &[&self.deployment.namespace, &self.deployment.incarnation],
+            )?
+            .is_none()
+        {
+            return Err(Rejection::Inactive.into());
+        }
+        let value = f(&mut tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    fn command<T>(
+        &self,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut client = self.client.borrow_mut();
+        let mut tx = transaction(&mut client)?;
+        if tx
+            .query_opt(
+                "SELECT 1 FROM flow_native_v1.deployment
+             WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
+                &[&self.deployment.namespace, &self.deployment.incarnation],
+            )?
+            .is_none()
+        {
+            return Err(Rejection::Inactive.into());
+        }
+        let value = f(&mut tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+}
+
+fn transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
+    let mut tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()?;
+    tx.batch_execute("SET LOCAL search_path TO pg_catalog; SET LOCAL synchronous_commit TO on")?;
+    Ok(tx)
+}
+
+fn validate(valid: bool) -> Result<(), Error> {
+    if valid {
+        Ok(())
+    } else {
+        Err(Rejection::Invalid.into())
+    }
+}
+
+fn valid_deployment(deployment: &Deployment) -> bool {
+    valid_key(&deployment.namespace) && valid_key(&deployment.incarnation)
+}
+
+fn valid_fence(fence: &Fence) -> bool {
+    valid_deployment(&fence.deployment)
+        && fence.invocation.is_valid()
+        && valid_key(&fence.worker_incarnation)
+        && valid_key(&fence.attempt)
+        && fence.epoch > 0
+}
+
+fn params(id: &InvocationId) -> [&(dyn ToSql + Sync); 3] {
+    [&id.run, &id.revision, &id.task]
+}
+
+fn clock_ms(tx: &mut Transaction<'_>) -> Result<i64, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+            &[],
+        )?
+        .get(0))
+}
+
+struct LockedInvocation {
+    invocation: Invocation,
+    state: String,
+    epoch: i64,
+}
+
+fn lock_invocation(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<Option<LockedInvocation>, Error> {
+    let row = tx.query_opt(
+        "SELECT definition, inputs, output_contract, retry_safe, state, epoch
+         FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
+        &params(id),
+    )?;
+    Ok(row.map(|row| LockedInvocation {
+        invocation: Invocation {
+            id: id.clone(),
+            definition: row.get(0),
+            inputs: row.get(1),
+            output_contract: row.get(2),
+            loss_policy: if row.get(3) {
+                LossPolicy::RetrySafe
+            } else {
+                LossPolicy::Hold
+            },
+        },
+        state: row.get(4),
+        epoch: row.get(5),
+    }))
+}
+
+struct LockedAttempt {
+    id: String,
+    worker: String,
+    deadline: i64,
+    deployment: String,
+}
+
+fn lock_attempt(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+) -> Result<LockedAttempt, Error> {
+    let [run, rev, task] = params(&invocation.invocation.id);
+    let row = tx
+        .query_opt(
+            "SELECT a.id, a.worker, a.deadline_ms, w.deployment
+             FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+             WHERE (a.run, a.revision, a.task, a.epoch) = ($1, $2, $3, $4) AND a.state = 'active'
+             FOR UPDATE OF a",
+            &[run, rev, task, &invocation.epoch],
+        )?
+        .ok_or(Error::Invariant)?;
+    Ok(LockedAttempt {
+        id: row.get(0),
+        worker: row.get(1),
+        deadline: row.get(2),
+        deployment: row.get(3),
+    })
+}
+
+fn active_fence(
+    tx: &mut Transaction<'_>,
+    invocation: Option<&LockedInvocation>,
+    fence: &Fence,
+) -> Result<(LockedAttempt, i64), Error> {
+    let invocation = invocation
+        .filter(|inv| inv.state == "active" && inv.epoch == fence.epoch)
+        .ok_or(Rejection::Stale)?;
+    let attempt = lock_attempt(tx, invocation)?;
+    let now = clock_ms(tx)?;
+    if attempt.id != fence.attempt
+        || attempt.worker != fence.worker_incarnation
+        || attempt.deployment != fence.deployment.incarnation
+        || now >= attempt.deadline
+    {
+        return Err(Rejection::Stale.into());
+    }
+    Ok((attempt, now))
+}
+
+fn end_attempt(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    attempt: &str,
+    attempt_state: &str,
+    invocation_state: &str,
+) -> Result<(), Error> {
+    let [run, rev, task] = params(id);
+    tx.execute(
+        "UPDATE flow_native_v1.attempt SET state = $2 WHERE id = $1",
+        &[&attempt, &attempt_state],
+    )?;
+    tx.execute("UPDATE flow_native_v1.invocation SET state = $4 WHERE (run, revision, task) = ($1, $2, $3)",
+               &[run, rev, task, &invocation_state])?;
+    Ok(())
+}
+
+const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome
+    FROM flow_native_v1.acceptance ac
+    JOIN flow_native_v1.attempt a ON ac.attempt = a.id
+    JOIN flow_native_v1.worker w ON a.worker = w.incarnation
+    WHERE ac.commit_id = $1";
+
+fn invocation_id(row: &Row) -> InvocationId {
+    InvocationId {
+        run: row.get(0),
+        revision: row.get(1),
+        task: row.get(2),
+    }
+}
+
+fn invocation_ids(rows: Vec<Row>) -> Result<Vec<InvocationId>, Error> {
+    rows.iter()
+        .map(|row| {
+            let id = invocation_id(row);
+            if !id.is_valid() {
+                return Err(Error::Invariant);
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+fn receipt(row: Row, namespace: &str) -> Receipt {
+    Receipt {
+        completion: Completion {
+            fence: Fence {
+                deployment: Deployment {
+                    namespace: namespace.to_owned(),
+                    incarnation: row.get(6),
+                },
+                invocation: invocation_id(&row),
+                worker_incarnation: row.get(3),
+                attempt: row.get(4),
+                epoch: row.get(5),
+            },
+            commit: row.get(7),
+            status: if row.get(8) {
+                OutcomeStatus::Succeeded
+            } else {
+                OutcomeStatus::Failed
+            },
+            outcome: row.get(9),
+        },
+    }
+}
+
+fn compare(accepted: Receipt, requested: &Completion) -> Result<Receipt, Error> {
+    if &accepted.completion == requested {
+        Ok(accepted)
+    } else {
+        Err(Rejection::Conflict.into())
+    }
+}
+
+impl TaskCommands for PostgresTasks {
+    type Error = Error;
+
+    fn deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
+        validate(valid_key(worker))?;
+        self.command(|tx| Ok(tx.query_one(
+            "INSERT INTO flow_native_v1.worker (deployment, logical_id) VALUES ($1, $2) RETURNING incarnation",
+            &[&self.deployment.incarnation, &worker],
+        )?.get(0)))
+    }
+
+    fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
+        validate(invocation.is_valid())?;
+        self.command(|tx| {
+            let [run, rev, task] = params(&invocation.id);
+            let written = tx.execute(
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run, revision, task) DO NOTHING",
+                &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
+                  &(invocation.loss_policy == LossPolicy::RetrySafe)],
+            )?;
+            if written == 0 {
+                let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
+                if &prior.invocation != invocation {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>, Error> {
+        validate(
+            (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
+        )?;
+        self.inspect(|tx| {
+            let limit = i64::from(limit);
+            let rows = match after {
+                Some(after) => {
+                    let [run, rev, task] = params(after);
+                    tx.query(
+                        "SELECT run, revision, task FROM flow_native_v1.invocation
+                        WHERE state = 'ready' AND (run, revision, task) > ($1, $2, $3)
+                        ORDER BY run, revision, task LIMIT $4",
+                        &[run, rev, task, &limit],
+                    )?
+                }
+                None => tx.query(
+                    "SELECT run, revision, task FROM flow_native_v1.invocation
+                    WHERE state = 'ready' ORDER BY run, revision, task LIMIT $1",
+                    &[&limit],
+                )?,
+            };
+            invocation_ids(rows)
+        })
+    }
+
+    fn claim(
+        &mut self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>, Error> {
+        validate(
+            id.is_valid()
+                && valid_key(worker_incarnation)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.command(|tx| {
+            if tx.query_opt("SELECT 1 FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2 FOR SHARE",
+                &[&worker_incarnation, &self.deployment.incarnation])?.is_none() {
+                return Err(Rejection::Stale.into());
+            }
+            let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready") else {
+                return Ok(None);
+            };
+            if !invocation.invocation.is_valid() {
+                return Err(Error::Invariant);
+            }
+            let [run, rev, task] = params(id);
+            let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
+            let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
+            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms)
+                VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms])?.get(0);
+            tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
+                &[run, rev, task, &epoch])?;
+            Ok(Some(Admission {
+                fence: Fence { deployment: self.deployment.clone(), invocation: id.clone(),
+                    worker_incarnation: worker_incarnation.to_owned(), attempt, epoch },
+                invocation: invocation.invocation,
+                lease_until_ms,
+            }))
+        })
+    }
+
+    fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Error> {
+        validate(valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        self.command(|tx| {
+            if fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            let invocation = lock_invocation(tx, &fence.invocation)?;
+            let (attempt, now) = active_fence(tx, invocation.as_ref(), fence)?;
+            let deadline = attempt.deadline.max(now + i64::from(lease_ms));
+            tx.execute(
+                "UPDATE flow_native_v1.attempt SET deadline_ms = $2 WHERE id = $1",
+                &[&attempt.id, &deadline],
+            )?;
+            Ok(deadline)
+        })
+    }
+
+    fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery, Error> {
+        validate(id.is_valid())?;
+        self.command(|tx| {
+            let Some(invocation) = lock_invocation(tx, id)? else {
+                return Ok(Recovery::NotExpired);
+            };
+            match invocation.state.as_str() {
+                "held" => return Ok(Recovery::Held),
+                "active" => (),
+                _ => return Ok(Recovery::NotExpired),
+            }
+            let attempt = lock_attempt(tx, &invocation)?;
+            if clock_ms(tx)? < attempt.deadline {
+                return Ok(Recovery::NotExpired);
+            }
+            let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
+                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+                LossPolicy::Hold => ("held", "held", Recovery::Held),
+            };
+            end_attempt(tx, id, &attempt.id, attempt_state, state)?;
+            Ok(recovery)
+        })
+    }
+
+    fn complete(&mut self, completion: &Completion) -> Result<Receipt, Error> {
+        validate(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && valid_digest(&completion.outcome),
+        )?;
+        self.command(|tx| {
+            let lookup: &[&(dyn ToSql + Sync)] = &[&completion.commit];
+            let read = |tx: &mut Transaction<'_>| Ok::<_, Error>(tx.query_opt(LOOKUP, lookup)?
+                .map(|row| receipt(row, &self.deployment.namespace)));
+            if let Some(accepted) = read(tx)? {
+                return compare(accepted, completion);
+            }
+            let id = &completion.fence.invocation;
+            let invocation = lock_invocation(tx, id)?;
+            // A same-task completion may have committed while we waited on its lock.
+            if let Some(accepted) = read(tx)? {
+                return compare(accepted, completion);
+            }
+            if completion.fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            let [run, rev, task] = params(id);
+            let inserted = tx.execute(
+                "INSERT INTO flow_native_v1.acceptance (commit_id, run, revision, task, attempt, succeeded, outcome)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (commit_id) DO NOTHING",
+                &[&completion.commit, run, rev, task, &attempt.id,
+                  &(completion.status == OutcomeStatus::Succeeded), &completion.outcome],
+            )?;
+            if inserted == 0 {
+                // Cross-task commit-ID collision. A new READ COMMITTED statement sees
+                // the winner after the unique index wait; this task is unchanged.
+                return compare(read(tx)?.ok_or(Error::Invariant)?, completion);
+            }
+            end_attempt(tx, id, &attempt.id, "complete", "complete")?;
+            Ok(Receipt { completion: completion.clone() })
+        })
+    }
+
+    fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {
+        validate(valid_key(commit))?;
+        self.inspect(|tx| {
+            Ok(tx
+                .query_opt(LOOKUP, &[&commit])?
+                .map(|row| receipt(row, &self.deployment.namespace)))
+        })
+    }
+}

@@ -1,0 +1,64 @@
+-- One coordination namespace per dedicated database. No restore/activation API.
+CREATE SCHEMA flow_native_v1;
+
+CREATE TABLE flow_native_v1.deployment (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    namespace text COLLATE "C" NOT NULL,
+    incarnation text COLLATE "C" NOT NULL UNIQUE,
+    active boolean NOT NULL
+);
+
+CREATE TABLE flow_native_v1.worker (
+    incarnation text COLLATE "C" PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid()::text,
+    -- Historical identity, not a reference to the mutable current incarnation.
+    deployment text COLLATE "C" NOT NULL,
+    logical_id text COLLATE "C" NOT NULL
+);
+
+CREATE TABLE flow_native_v1.invocation (
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    definition text NOT NULL,
+    inputs text NOT NULL,
+    output_contract text NOT NULL,
+    retry_safe boolean NOT NULL,
+    state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'active', 'held', 'complete')),
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    PRIMARY KEY (run, revision, task)
+);
+
+CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
+    WHERE state = 'ready';
+
+-- A committed attempt row is also the durable dispatch intent. Ending it
+-- preserves the dispatch identity and does not assert that external work stopped.
+CREATE TABLE flow_native_v1.attempt (
+    id text COLLATE "C" PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid()::text,
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    worker text COLLATE "C" NOT NULL REFERENCES flow_native_v1.worker (incarnation),
+    deadline_ms bigint NOT NULL,
+    state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete')),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,
+    UNIQUE (run, revision, task, epoch),
+    UNIQUE (run, revision, task, id)
+);
+
+CREATE TABLE flow_native_v1.acceptance (
+    commit_id text COLLATE "C" PRIMARY KEY,
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    attempt text COLLATE "C" NOT NULL,
+    succeeded boolean NOT NULL,
+    outcome text NOT NULL,
+    FOREIGN KEY (run, revision, task, attempt)
+        REFERENCES flow_native_v1.attempt (run, revision, task, id),
+    UNIQUE (run, revision, task)
+);
+
+CREATE INDEX attempt_expiry ON flow_native_v1.attempt (deadline_ms, run, revision, task)
+    WHERE state = 'active';
