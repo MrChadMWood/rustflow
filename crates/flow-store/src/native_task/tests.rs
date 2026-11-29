@@ -85,6 +85,7 @@ fn completion_rollback_and_exact_receipt_replay() {
         Err(CommandError::Sqlite(_))
     ));
     assert_eq!(store.lookup(&request.commit).unwrap(), None);
+    assert!(store.pending_outcomes(1).unwrap().is_empty());
     store.renew(&request.fence, 60_000).unwrap();
     store
         .conn
@@ -109,6 +110,43 @@ fn completion_rollback_and_exact_receipt_replay() {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert_eq!(reader.lookup(&request.commit).unwrap(), Some(receipt));
+}
+
+#[test]
+fn pending_outcomes_survive_reopen_and_do_not_use_a_watermark() {
+    let scratch = Scratch::new("native-outbox");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let high = submit(&mut writer, "first", LossPolicy::Hold);
+    let low = submit(&mut writer, "second", LossPolicy::Hold);
+    let worker = writer.register_worker("worker").unwrap();
+    let high = completion(
+        writer.claim(&high.id, &worker, 60_000).unwrap().unwrap(),
+        "z-first",
+    );
+    let low = completion(
+        writer.claim(&low.id, &worker, 60_000).unwrap().unwrap(),
+        "a-second",
+    );
+    writer.complete(&high).unwrap();
+    let mut sink = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(sink.pending_outcomes(1).unwrap(), ["z-first"]);
+    writer.complete(&low).unwrap();
+    assert!(sink.acknowledge_outcome("z-first").unwrap());
+    drop(sink);
+
+    let mut sink = SqliteTaskStore::open(&path).unwrap();
+    assert!(sink.acknowledge_outcome("z-first").unwrap());
+    assert!(!sink.acknowledge_outcome("never-accepted").unwrap());
+    assert_eq!(sink.pending_outcomes(1).unwrap(), ["a-second"]);
+    assert_eq!(sink.lookup("a-second").unwrap().unwrap().completion, low);
+    assert!(sink.acknowledge_outcome("a-second").unwrap());
+    assert_eq!(writer.complete(&high).unwrap().completion, high);
+    assert!(
+        sink.pending_outcomes(1).unwrap().is_empty(),
+        "replay must not re-enqueue delivery"
+    );
+    assert_eq!(sink.lookup("z-first").unwrap().unwrap().completion, high);
 }
 
 #[test]

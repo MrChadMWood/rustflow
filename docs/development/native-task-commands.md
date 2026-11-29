@@ -58,11 +58,21 @@ restore must be inactive, preserve history, and activate under a fresh incarnati
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 2 includes the immutable placement bindings and snapshots; format 1 is
-not accepted by this implementation.
+format 3 includes placement bindings, snapshots and the completion outbox.
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
 receipt lookup are passive, even when the deployment is inactive.
 SQLite and PostgreSQL both implement `expired(limit)` on the shared command
 interface, so a recovery caller need not retain prior task IDs or depend on
 backend-specific discovery APIs. PostgreSQL has its own server fixture.
+
+### SQLite completion outbox
+
+Every new acceptance appends one pending completion event in its transaction;
+rollback removes both effects and exact replay cannot append a second event.
+For one logical sink, `pending_outcomes(limit)` returns bounded pending commit
+IDs; look up each immutable receipt and handle it durably before calling
+`acknowledge_outcome(commit)`. Repeated acknowledgements of known events are
+safe. Delivery can repeat, and commit IDs are deduplication keys, not a time
+watermark. Acknowledgement does not delete or mutate a receipt. This slice is
+not trigger/cursor acceptance, a multi-sink broker, or a PostgreSQL outbox.

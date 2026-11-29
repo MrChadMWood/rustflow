@@ -61,3 +61,15 @@ CREATE TABLE accepted (
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
+
+-- Delivery acknowledgement changes only this projection, never the receipt.
+CREATE TABLE outcome_outbox (
+    commit_id TEXT PRIMARY KEY REFERENCES accepted (commit_id),
+    pending INTEGER NOT NULL DEFAULT 1 CHECK (pending IN (0, 1))
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX outcome_pending ON outcome_outbox (commit_id) WHERE pending = 1;
+
+CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN
+    INSERT INTO outcome_outbox (commit_id) VALUES (new.commit_id);
+END;
