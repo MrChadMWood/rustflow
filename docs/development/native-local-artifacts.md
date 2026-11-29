@@ -59,3 +59,9 @@ have two fresh processes read the serialized reference after the installers
 close. They also cover unnamed staging, bounded rejection, corrupt existing
 bytes, nonreplacement, and malformed or unsafe addresses. They do not simulate
 power loss or exercise publication/GC.
+
+The composed SQLite test `installed_bytes_do_not_publish_a_rejected_outcome`
+installs exact bytes, submits a stale fenced proposal digest, and checks that a
+fresh connection sees no receipt or completion event although the file remains
+readable. The valid fence then accepts the digest. The transaction does not yet
+retain or validate the bundle's artifact references.

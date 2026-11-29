@@ -1,7 +1,12 @@
 #![cfg(target_os = "linux")]
 
 use flow_model::{Error, artifact_ref::ArtifactRef, identity::blob_digest};
+use flow_model::{
+    native_task::{Completion, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands},
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
 use flow_store::native_artifacts::LocalArtifacts;
+use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::{
     fs::{self, DirBuilder},
     io::{self, Read},
@@ -47,6 +52,70 @@ impl Drop for Scratch {
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
+}
+
+#[test]
+fn installed_bytes_do_not_publish_a_rejected_outcome() {
+    let scratch = Scratch::new();
+    let artifacts = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
+    let path = scratch.0.join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let invocation = Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "revision".into(),
+            task: "task".into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: blob_digest(b"ordinary-result-artifact"),
+        loss_policy: LossPolicy::Hold,
+    };
+    store.submit(&invocation).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let granted = store
+        .claim(&invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+
+    let reference = artifacts
+        .install(PAYLOAD, PAYLOAD.len() as u64, deadline())
+        .unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference.clone())),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let mut invalid_fence = granted.fence.clone();
+    invalid_fence.epoch += 1;
+    let mut request = Completion {
+        fence: invalid_fence,
+        commit: "result".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(matches!(
+        store.complete(&request),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let observer = SqliteTaskStore::open(&path).unwrap();
+    assert!(observer.lookup(&request.commit).unwrap().is_none());
+    assert!(observer.pending_outcomes(1).unwrap().is_empty());
+    assert_eq!(
+        LocalArtifacts::open(&scratch.0, WS)
+            .unwrap()
+            .read_verified(&reference, PAYLOAD.len() as u64, deadline())
+            .unwrap(),
+        PAYLOAD
+    );
+
+    request.fence = granted.fence;
+    assert_eq!(store.complete(&request).unwrap().completion, request);
+    assert_eq!(observer.pending_outcomes(1).unwrap(), [request.commit]);
 }
 
 #[test]
