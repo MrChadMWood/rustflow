@@ -47,6 +47,41 @@ collisions leave the losing task unchanged. A transport/database error is not a
 domain rejection or proof of rollback. Reconnect, look up the commit ID, and
 verify the full completion envelope. Don't redispatch on an ambiguous claim.
 
+## Trigger cursors and request intents
+
+`trigger_cursor` initially returns revision zero and empty bytes. Evaluate
+outside the transaction, then pass the observed revision and the ordered
+proposal to `accept_trigger_evaluation`. Acceptance advances the head and
+retains the exact proposal and its request intents in one synchronous commit,
+including when the next cursor or the request list is empty. Writers lock only
+the corresponding trigger head (created on first use) in addition to the
+shared deployment identity lock. After waiting for that head, a new
+`READ COMMITTED` statement checks for replay before comparing revisions.
+Exact replay returns the original revision and cursor even after later
+progress; a changed envelope at the same evaluation ID conflicts, and a new
+ID at the wrong revision is stale. `lookup_trigger_evaluation` recovers the
+accepted envelope if the commit response is ambiguous.
+
+Within the deployment database, `(trigger, request key)` is the logical
+request identity. Identical payload bytes reuse the retained intent even at a
+later revision. Changed bytes reject the entire evaluation, including any new
+intents in that batch. As on SQLite, proposals allow up to 64 distinct request
+keys, and the opaque cursor and nonempty payloads allow up to 4 KiB each. The
+caller supplies stable, secret-free bytes. Clearing a cursor does not clear
+request identities. Prototype schemas without the trigger head are refused on
+attach; use a fresh database.
+
+`discover_trigger_requests` pages retained intents by the binary primary key
+`(trigger, request key)`, up to 256 per call. Unlike SQLite's insertion
+positions, this page token names an exclusive keyset boundary. Pages use
+separate read snapshots. A transaction can commit a key behind the current
+page token, even if a later key was already observed, so periodic sweeps must
+restart from `None`. No sequence or page token is a committed delivery
+watermark. This is discovery, not a pending-only queue: rescans can return
+duplicates and revisit the retained history. Dispatch will need its own durable
+per-request progress and stable run identity. This API does not create runs,
+acknowledge delivery, mutate the catalog, or implement retention or reset.
+
 ## Real-server verification
 
 From the checkout root with Docker and `postgres:16.4` already provisioned
@@ -75,6 +110,16 @@ This is a single primary with
 transaction-local `synchronous_commit=on` in the adapter. It tests process-crash
 recovery on the same storage, not host power loss, volume loss, replication or
 failover. There is no HA claim; failover must not forget acknowledged decisions.
+
+The trigger fixture (`trigger_postgres`) runs before and after that same
+server restart in a separate fresh database. It gates the production
+transaction after cursor, evaluation and intent writes, observes same-trigger
+lock waits during first use and on an established head, and verifies that an
+independent trigger commits while those writes are invisible. It checks that a
+reopened session finds a late lower key on a fresh sweep, that exact replay
+after discarding the response preserves the original cursor, and that payload
+conflicts and a fault after the head update roll back the entire acceptance.
+After restart it checks cursor state, exact replay and request discovery again.
 
 The third test (`native_worker_postgres::join_running_workers`) uses a separate
 fresh database on the same server. Test subprocesses inherit one
@@ -119,9 +164,9 @@ data selection, admission of dynamic graphs, or cross-run input selection.
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
-M1-02 exit: general DAG planning and input selection, automation
-trigger/cursor acceptance, protected scope, artifact
-promotion, or external-effect reconciliation is implemented here. No restore
+M1-02 exit: general DAG planning and input selection, automation request
+dispatch, protected scope, artifact promotion and external-effect
+reconciliation are not covered here. No restore
 or activation operation is provided: do not attach workers to a backup or
 clone. A supported restore must retain history, start inactive and activate
 under a fresh incarnation.

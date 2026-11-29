@@ -28,10 +28,13 @@ run_case() {
 
 ready
 run_case postgres real_postgres races_recovery_and_replay_on_postgres
+docker exec "$cid" createdb -U postgres native_triggers
+run_case native_triggers trigger_postgres trigger_races_discovery_and_rollback
 docker kill --signal=KILL "$cid" >/dev/null
 docker start "$cid" >/dev/null
 ready
 run_case postgres real_postgres acknowledged_decisions_after_restart
+run_case native_triggers trigger_postgres acknowledged_trigger_intents_after_restart
 
 docker exec "$cid" createdb -U postgres native_workers
 run_case native_workers native_worker_postgres join_running_workers
