@@ -102,8 +102,8 @@ and separate mapped-instance inputs.
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
-M1-02 exit: no DAG/predecessor snapshot or input selection, automations
-or trigger/event outbox, protected scope, artifact
+M1-02 exit: no DAG/predecessor snapshot or input selection, automation
+trigger/cursor acceptance, protected scope, artifact
 promotion, or external-effect reconciliation is implemented here. No restore
 or activation operation is provided: do not attach workers to a backup or
 clone. A supported restore must retain history, start inactive and activate

@@ -38,3 +38,6 @@ run_case native_workers native_worker_postgres join_running_workers
 
 docker exec "$cid" createdb -U postgres native_placement
 run_case native_placement placement_postgres accepted_placement_and_policy_edit_races
+
+docker exec "$cid" createdb -U postgres native_outbox
+run_case native_outbox outbox_postgres outbox_commit_order_and_rollback

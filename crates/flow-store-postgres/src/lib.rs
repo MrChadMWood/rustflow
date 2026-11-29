@@ -9,6 +9,7 @@ use flow_model::native_task::{
 };
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
+mod outbox;
 mod placement;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
@@ -67,6 +68,7 @@ impl PostgresTasks {
         validate(valid_deployment(deployment))?;
         let mut tx = transaction(client)?;
         tx.batch_execute(include_str!("task_v1.sql"))?;
+        tx.batch_execute(include_str!("outbox.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
             &[&deployment.namespace, &deployment.incarnation],

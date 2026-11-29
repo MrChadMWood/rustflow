@@ -68,7 +68,7 @@ SQLite and PostgreSQL both implement `expired(limit)` on the shared command
 interface, so a recovery caller need not retain prior task IDs or depend on
 backend-specific discovery APIs. PostgreSQL has its own server fixture.
 
-### SQLite completion outbox
+### Completion outbox
 
 Every new acceptance appends one pending completion event in its transaction;
 rollback removes both effects and exact replay cannot append a second event.
@@ -77,4 +77,5 @@ IDs; look up each immutable receipt and handle it durably before calling
 `acknowledge_outcome(commit)`. Repeated acknowledgements of known events are
 safe. Delivery can repeat, and commit IDs are deduplication keys, not a time
 watermark. Acknowledgement does not delete or mutate a receipt. This slice is
-not trigger/cursor acceptance, a multi-sink broker, or a PostgreSQL outbox.
+available on SQLite and [PostgreSQL](native-task-postgres-outbox.md). It is
+not trigger/cursor acceptance or a multi-sink broker.
