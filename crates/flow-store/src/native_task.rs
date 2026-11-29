@@ -1,0 +1,385 @@
+//! SQLite implementation of the native task command contract. No workspace owner.
+
+use flow_model::native_task::{
+    Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Receipt, Recovery, Rejection, TaskCommands,
+    valid_digest, valid_key,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
+
+const APPLICATION_ID: i32 = 0x5246_5431;
+const FORMAT_VERSION: i32 = 1;
+const SCHEMA: &str = include_str!("native_task.sql");
+
+#[derive(Debug)]
+pub enum CommandError {
+    Rejected(Rejection),
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+    Format,
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SQL/data and paths aren't part of the error surfaced by this boundary.
+        match self {
+            Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
+            Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
+            Self::Io(_) => f.write_str("native task database filesystem operation failed"),
+            Self::Format => f.write_str("unsupported native task database format or journal mode"),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+impl From<Rejection> for CommandError {
+    fn from(value: Rejection) -> Self {
+        Self::Rejected(value)
+    }
+}
+
+impl From<rusqlite::Error> for CommandError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Sqlite(value)
+    }
+}
+
+type Result<T> = std::result::Result<T, CommandError>;
+
+pub struct SqliteTaskStore {
+    conn: Connection,
+    deployment: Deployment,
+}
+
+impl SqliteTaskStore {
+    /// Create a fresh authority. Existing files are never adopted or overwritten.
+    pub fn initialize(path: &Path, namespace: &str) -> Result<Self> {
+        require(valid_key(namespace))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(CommandError::Io)?;
+        let mut conn = connect(path)?;
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        check_wal(&mode)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+        tx.execute(
+            "INSERT INTO deployment VALUES (1, ?1, lower(hex(randomblob(16))), 1)",
+            [namespace],
+        )?;
+        tx.commit()?;
+        Self::load(conn)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = connect(path)?;
+        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
+            return Err(CommandError::Format);
+        }
+        check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
+        Self::load(conn)
+    }
+
+    fn load(conn: Connection) -> Result<Self> {
+        let deployment = conn.query_row(
+            "SELECT namespace, incarnation FROM deployment WHERE singleton = 1",
+            [],
+            |r| {
+                Ok(Deployment {
+                    namespace: r.get(0)?,
+                    incarnation: r.get(1)?,
+                })
+            },
+        )?;
+        Ok(Self { conn, deployment })
+    }
+
+    fn write<T>(
+        &mut self,
+        command: impl FnOnce(&Connection, &Deployment) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND active = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation], |r| r.get(0),
+        )?;
+        if !active {
+            return Err(Rejection::Inactive.into());
+        }
+        let value = command(&tx, &self.deployment)?;
+        tx.commit()?;
+        Ok(value)
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")?;
+    Ok(conn)
+}
+
+fn check_wal(mode: &str) -> Result<()> {
+    if mode == "wal" {
+        Ok(())
+    } else {
+        Err(CommandError::Format)
+    }
+}
+
+fn require(ok: bool) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Rejection::Invalid.into())
+    }
+}
+
+fn valid_fence(fence: &Fence) -> bool {
+    fence.invocation.is_valid()
+        && fence.epoch > 0
+        && [
+            &fence.deployment.namespace,
+            &fence.deployment.incarnation,
+            &fence.worker_incarnation,
+            &fence.attempt,
+        ]
+        .into_iter()
+        .all(|key| valid_key(key))
+}
+
+fn now(tx: &Connection) -> Result<i64> {
+    Ok(tx.query_row(
+        "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+fn read_id(row: &Row<'_>) -> rusqlite::Result<InvocationId> {
+    Ok(InvocationId {
+        run: row.get(0)?,
+        revision: row.get(1)?,
+        task: row.get(2)?,
+    })
+}
+
+fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<(Invocation, i64, String)>> {
+    Ok(c.query_row(
+        "SELECT definition, inputs, output_contract, retry_safe, epoch, state FROM invocation
+         WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |r| {
+            Ok((
+                Invocation {
+                    id: id.clone(),
+                    definition: r.get(0)?,
+                    inputs: r.get(1)?,
+                    output_contract: r.get(2)?,
+                    loss_policy: if r.get(3)? {
+                        LossPolicy::RetrySafe
+                    } else {
+                        LossPolicy::Hold
+                    },
+                },
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
+    )
+    .optional()?)
+}
+
+fn lookup(c: &Connection, namespace: &str, commit: &str) -> Result<Option<Receipt>> {
+    Ok(c.query_row("SELECT a.run, a.revision, a.task, a.epoch, t.deployment, t.worker, t.id, a.succeeded, a.digest
+         FROM accepted a JOIN attempt t USING (run, revision, task, epoch) WHERE a.commit_id = ?1",
+        [commit], |r| Ok(Receipt { completion: Completion {
+            fence: Fence { deployment: Deployment { namespace: namespace.to_owned(), incarnation: r.get(4)? },
+                invocation: read_id(r)?, epoch: r.get(3)?, worker_incarnation: r.get(5)?, attempt: r.get(6)? },
+            commit: commit.to_owned(), status: if r.get(7)? { OutcomeStatus::Succeeded } else { OutcomeStatus::Failed },
+            outcome: r.get(8)?,
+        }})).optional()?)
+}
+
+fn active_deadline(
+    tx: &Connection,
+    deployment: &Deployment,
+    fence: &Fence,
+    at: i64,
+) -> Result<i64> {
+    if &fence.deployment != deployment {
+        return Err(Rejection::Stale.into());
+    }
+    let id = &fence.invocation;
+    tx.query_row(
+        "SELECT a.deadline FROM attempt a JOIN invocation i USING (run, revision, task, epoch)
+        WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) AND a.epoch = ?4
+        AND a.id = ?5 AND a.worker = ?6 AND a.deployment = ?7 AND a.deadline > ?8
+        AND a.state = 'dispatch' AND i.state = 'claimed'",
+        params![
+            id.run,
+            id.revision,
+            id.task,
+            fence.epoch,
+            fence.attempt,
+            fence.worker_incarnation,
+            deployment.incarnation,
+            at
+        ],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| Rejection::Stale.into())
+}
+
+impl TaskCommands for SqliteTaskStore {
+    type Error = CommandError;
+
+    fn deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    fn register_worker(&mut self, worker: &str) -> Result<String> {
+        require(valid_key(worker))?;
+        self.write(|tx, deployment| {
+            Ok(tx.query_row(
+            "INSERT INTO worker VALUES (lower(hex(randomblob(16))), ?1, ?2) RETURNING incarnation",
+            params![deployment.incarnation, worker], |r| r.get(0))?)
+        })
+    }
+
+    fn submit(&mut self, invocation: &Invocation) -> Result<()> {
+        require(invocation.is_valid())?;
+        self.write(|tx, _| {
+            let id = &invocation.id;
+            if let Some((stored, _, _)) = read_invocation(tx, id)? {
+                return if &stored == invocation { Ok(()) } else { Err(Rejection::Conflict.into()) };
+            }
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![id.run, id.revision, id.task, invocation.definition,
+                 invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe])?;
+            Ok(())
+        })
+    }
+
+    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>> {
+        require(
+            (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
+        )?;
+        let empty = String::new();
+        let (run, revision, task) = after.map_or((&empty, &empty, &empty), |id| {
+            (&id.run, &id.revision, &id.task)
+        });
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT run, revision, task FROM invocation WHERE state = 'ready'
+            AND (run, revision, task) > (?1, ?2, ?3) ORDER BY run, revision, task LIMIT ?4",
+        )?;
+        Ok(stmt
+            .query_map(params![run, revision, task, limit], read_id)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn claim(
+        &mut self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>> {
+        require(
+            id.is_valid()
+                && valid_key(worker_incarnation)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.write(|tx, deployment| {
+            let registered: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM worker WHERE incarnation = ?1 AND deployment = ?2)",
+                params![worker_incarnation, deployment.incarnation], |r| r.get(0))?;
+            if !registered { return Err(Rejection::Stale.into()); }
+            let Some((invocation, epoch, state)) = read_invocation(tx, id)? else { return Ok(None) };
+            if state != "ready" { return Ok(None); }
+            let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
+            let lease_until_ms = now(tx)? + i64::from(lease_ms);
+            let attempt = tx.query_row("INSERT INTO attempt VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'dispatch') RETURNING id",
+                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms], |r| r.get(0))?;
+            tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task, epoch])?;
+            Ok(Some(Admission { invocation, lease_until_ms, fence: Fence {
+                deployment: deployment.clone(), invocation: id.clone(), worker_incarnation: worker_incarnation.to_owned(), attempt, epoch,
+            }}))
+        })
+    }
+
+    fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {
+        require(valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        self.write(|tx, deployment| {
+            let at = now(tx)?;
+            let deadline =
+                active_deadline(tx, deployment, fence, at)?.max(at + i64::from(lease_ms));
+            tx.execute(
+                "UPDATE attempt SET deadline = ?2 WHERE id = ?1",
+                params![fence.attempt, deadline],
+            )?;
+            Ok(deadline)
+        })
+    }
+
+    fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery> {
+        require(id.is_valid())?;
+        self.write(|tx, _| {
+            let Some((invocation, epoch, state)) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
+            if state == "held" { return Ok(Recovery::Held); }
+            if state != "claimed" { return Ok(Recovery::NotExpired); }
+            let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
+                params![id.run, id.revision, id.task, epoch], |r| r.get(0))?;
+            if deadline > now(tx)? { return Ok(Recovery::NotExpired); }
+            let (task_state, attempt_state, result) = match invocation.loss_policy {
+                LossPolicy::Hold => ("held", "held", Recovery::Held),
+                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+            };
+            tx.execute("UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)",
+                params![id.run, id.revision, id.task, epoch, attempt_state])?;
+            tx.execute("UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task, task_state])?;
+            Ok(result)
+        })
+    }
+
+    fn complete(&mut self, completion: &Completion) -> Result<Receipt> {
+        require(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && valid_digest(&completion.outcome),
+        )?;
+        self.write(|tx, deployment| {
+            if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
+                return if &receipt.completion == completion { Ok(receipt) } else { Err(Rejection::Conflict.into()) };
+            }
+            let fence = &completion.fence;
+            active_deadline(tx, deployment, fence, now(tx)?)?;
+            let id = &fence.invocation;
+            tx.execute("INSERT INTO accepted VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![completion.commit,
+                id.run, id.revision, id.task, fence.epoch, completion.status == OutcomeStatus::Succeeded, completion.outcome])?;
+            tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
+            tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task])?;
+            Ok(Receipt { completion: completion.clone() })
+        })
+    }
+
+    fn lookup(&self, commit: &str) -> Result<Option<Receipt>> {
+        require(valid_key(commit))?;
+        lookup(&self.conn, &self.deployment.namespace, commit)
+    }
+}

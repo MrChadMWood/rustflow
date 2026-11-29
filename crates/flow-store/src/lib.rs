@@ -1,8 +1,9 @@
-//! One fenced metadata writer and passive read handles. No worker execution.
+//! Native task coordination and candidate workspace storage. No worker execution.
 #![forbid(unsafe_code)]
 
 mod ddl;
 pub mod expansion_spool;
+pub mod native_task;
 #[cfg(target_os = "linux")]
 mod owner;
 #[cfg(target_os = "linux")]
