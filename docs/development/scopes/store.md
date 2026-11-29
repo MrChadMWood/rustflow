@@ -36,7 +36,8 @@ the entire evaluation. Emptying a cursor doesn't clear request identities.
 Batches allow at most 64 distinct request keys and 4 KiB each per cursor and
 nonempty request payload. `discover_trigger_requests` pages up to 256 retained
 intents by insertion position, without requiring a wakeup, claiming delivery,
-or treating the pagination token as a logical identity.
+or treating the pagination token as a logical identity. This history read also
+includes delivered intents; dispatch uses the pending scan instead.
 The common `flow_model::native_trigger` envelope validates these limits before
 entering the store and omits opaque bytes from routine debug output. Callers
 must still keep secrets out of persisted cursors and request payloads.
@@ -47,3 +48,33 @@ per-trigger locking and stable keyset discovery. See the
 is not a committed delivery watermark. Cursor acceptance itself does not
 publish catalog changes, create runs, or acknowledge delivery. Catalog-dependent
 dispatch needs its own protocol boundary; no legacy route is activated.
+
+### SQLite request delivery
+
+`pending_trigger_requests(limit)` returns a bounded oldest-first page of
+unacknowledged intents, even when their logical run already exists. This is not
+a claim. Poll again after processing a page; acknowledgements apply to individual
+requests, not to a scan position or cumulative delivery watermark.
+
+`create_or_get_trigger_run(trigger, request)` checks the exact accepted payload
+and durably records or returns the same logical run. It rejects an unknown
+request as stale and changed bytes as a conflict. The run references the immutable
+intent. Its ID is `trigger-run-v1:sha256:<lowercase hex>`: hash the ASCII domain
+`rustflow/native/trigger-run/v1` followed by one zero byte, then the deployment
+namespace, trigger key, and request key in that order, each encoded as one byte
+of length followed by the exact ASCII key. Incarnation, evaluation revision,
+payload, and insertion order are not inputs. Creation does not accept a plan or
+adopt existing tasks under the derived ID.
+
+`lookup_trigger_run(trigger, request_key)` recovers the exact binding whether or
+not it was acknowledged. `acknowledge_trigger_request(run)` is a separate,
+idempotent write that checks the stored run ID and payload before clearing its
+pending flag. After a dispatcher stops between the two writes, the next pending
+scan still finds the request and creation replay returns the existing run. Later
+evaluations reusing the same intent do not requeue acknowledged delivery.
+
+These primitives do not run a sensor or dispatcher, plan or submit invocations,
+establish execution or external-effect success, publish catalog changes, or
+implement reset or retention. Catalog-dependent acceptance and dispatch still
+need their own protocol boundaries. The primitives do not activate the legacy
+workspace route or establish PostgreSQL dispatch parity.

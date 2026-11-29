@@ -16,11 +16,11 @@ mod trigger;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
-    MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
+    MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest, TriggerRun,
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 6;
+const FORMAT_VERSION: i32 = 7;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

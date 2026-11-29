@@ -1,5 +1,5 @@
-//! SQLite trigger progress and append-only request discovery. Neither accepts
-//! catalog changes nor authorizes run creation.
+//! SQLite trigger progress, durable intents, and logical run dispatch. Neither
+//! catalog changes nor task planning/execution are part of these commands.
 
 use super::{
     CommandError, MAX_DISCOVERY_PAGE, Rejection, Result, SqliteTaskStore, require, valid_key,
@@ -9,6 +9,9 @@ pub use flow_model::native_trigger::{
     TriggerEvaluation, TriggerRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+mod dispatch;
+pub use dispatch::TriggerRun;
 
 #[cfg(test)]
 mod tests;
@@ -91,23 +94,30 @@ impl SqliteTaskStore {
             "SELECT position, trigger_key, request_key, payload FROM trigger_request_intent
              WHERE position > ?1 ORDER BY position LIMIT ?2",
         )?;
-        query
-            .query_map(params![after, limit], |row| {
-                Ok(DiscoveredTriggerRequest {
-                    position: row.get(0)?,
-                    trigger: row.get(1)?,
-                    request: request_from_row(row, 2)?,
-                })
-            })?
-            .map(|request| {
-                let request = request?;
-                if !valid_key(&request.trigger) || !request.request.is_valid() {
-                    return Err(CommandError::Format);
-                }
-                Ok(request)
-            })
-            .collect()
+        read_requests(&mut query, params![after, limit])
     }
+}
+
+fn read_requests(
+    query: &mut rusqlite::Statement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Vec<DiscoveredTriggerRequest>> {
+    query
+        .query_map(params, |row| {
+            Ok(DiscoveredTriggerRequest {
+                position: row.get(0)?,
+                trigger: row.get(1)?,
+                request: request_from_row(row, 2)?,
+            })
+        })?
+        .map(|request| {
+            let request = request?;
+            if !valid_key(&request.trigger) || !request.request.is_valid() {
+                return Err(CommandError::Format);
+            }
+            Ok(request)
+        })
+        .collect()
 }
 
 fn cursor_from_row(row: &Row<'_>) -> rusqlite::Result<TriggerCursor> {

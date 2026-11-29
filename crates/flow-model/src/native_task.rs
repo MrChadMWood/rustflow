@@ -24,6 +24,25 @@ pub fn valid_digest(value: &str) -> bool {
     })
 }
 
+/// Derive a logical trigger run ID, not authorization to create or execute it.
+/// Each key is encoded as its one-byte length followed by its exact ASCII bytes.
+/// The order is deployment namespace, trigger key, request key; incarnation,
+/// evaluation revision, request payload, and dispatch position are not inputs.
+pub fn trigger_run_id(namespace: &str, trigger: &str, request: &str) -> Option<String> {
+    let mut bytes = b"rustflow/native/trigger-run/v1\0".to_vec();
+    for key in [namespace, trigger, request] {
+        if !valid_key(key) {
+            return None;
+        }
+        bytes.push(key.len() as u8); // valid_key bounds the length to 128 bytes
+        bytes.extend_from_slice(key.as_bytes());
+    }
+    Some(format!(
+        "trigger-run-v1:{}",
+        crate::identity::blob_digest(&bytes)
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deployment {
     pub namespace: String,

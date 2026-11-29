@@ -87,15 +87,28 @@ CREATE TABLE trigger_evaluation (
     UNIQUE (trigger_key, revision)
 ) STRICT, WITHOUT ROWID;
 
--- This authoritative outbox has no delivery mutations yet. The rowid is a
--- continuation token, not the logical request identity.
+-- Intent keys and payload are immutable. Only pending may change after insert.
+-- The rowid is an ordering token, not a delivery watermark or logical identity.
 CREATE TABLE trigger_request_intent (
     position INTEGER PRIMARY KEY AUTOINCREMENT CHECK (position > 0),
     trigger_key TEXT NOT NULL,
     request_key TEXT NOT NULL,
     payload BLOB NOT NULL CHECK (length(payload) BETWEEN 1 AND 4096),
+    pending INTEGER NOT NULL DEFAULT 1 CHECK (pending IN (0, 1)),
     UNIQUE (trigger_key, request_key)
 ) STRICT;
+
+CREATE INDEX trigger_request_pending ON trigger_request_intent (position) WHERE pending = 1;
+
+-- Logical identity only: no accepted plan, invocation, or execution state.
+-- The referenced immutable intent supplies the exact payload without a copy.
+CREATE TABLE trigger_logical_run (
+    run_id TEXT PRIMARY KEY,
+    trigger_key TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    UNIQUE (trigger_key, request_key),
+    FOREIGN KEY (trigger_key, request_key) REFERENCES trigger_request_intent (trigger_key, request_key)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE trigger_evaluation_request (
     trigger_key TEXT NOT NULL,
