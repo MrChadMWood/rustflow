@@ -5,6 +5,7 @@ use flow_model::native_task::{
     Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Recovery, Rejection,
     TaskCommands,
 };
+use flow_model::native_trigger::{CatalogTaskCut, TriggerEvaluation, TriggerRequest};
 use flow_runtime::native_worker::{RunError, run_ordinary};
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fs;
@@ -250,6 +251,50 @@ fn worker_process() {
         serde_json::to_vec(&completion).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn fresh_worker_executes_catalog_planned_trigger_task() {
+    let (fixture, mut store) = Fixture::new("catalog");
+    let cut = CatalogTaskCut {
+        task: "catalog-task".into(),
+        definition: blob_digest(b"catalog definition"),
+        inputs: blob_digest(b"catalog inputs"),
+        output_contract: blob_digest(b"ordinary-return"),
+    };
+    let request = TriggerRequest::for_catalog_task("request", &cut).unwrap();
+    store
+        .accept_trigger_evaluation(&TriggerEvaluation {
+            trigger: "sensor".into(),
+            id: "first".into(),
+            expected_revision: 0,
+            next_cursor: vec![],
+            requests: vec![request.clone()],
+        })
+        .unwrap();
+    let run = store.create_or_get_trigger_run("sensor", &request).unwrap();
+    assert!(store.plan_catalog_trigger_task(&run).unwrap().is_none());
+    store.publish_catalog_task_cut(&cut).unwrap();
+    let pinned = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
+    store.acknowledge_trigger_request(&run).unwrap();
+    mark(&fixture.0, "go");
+    let mut worker = fixture.start("catalog-worker", "", "false", LONG_LEASE);
+    worker.wait_for("body-entered");
+    worker.release();
+    worker.finish();
+    let completion = worker.completion();
+    assert_eq!(completion.fence.invocation, pinned.id);
+    assert_eq!(completion.outcome, blob_digest(b"false"));
+    assert_eq!(
+        store
+            .lookup(&completion.commit)
+            .unwrap()
+            .unwrap()
+            .completion,
+        completion
+    );
+    assert!(store.pending_trigger_requests(1).unwrap().is_empty());
+    assert!(store.ready(None, 1).unwrap().is_empty());
 }
 
 #[test]

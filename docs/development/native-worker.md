@@ -35,6 +35,8 @@ native SQLite store present. Each child opens the coordination database itself.
 The fixture releases both same-task contenders from a start gate, then checks
 that the loser is denied while the winner is still in its body. In a separate
 case, a joining worker accepts its own task while the first body remains paused.
+The catalog fixture starts a fresh worker without a task ID after exact-cut
+planning and verifies that it discovers and completes the planned invocation.
 A third case kills both a hold-policy worker and a retry-safe worker. A fresh
 connection discovers expired dispatches without knowing their keys, preserves
 the hold, and returns the retry-safe task to ready. A replacement process
