@@ -86,7 +86,7 @@ acknowledgement; a separate statement reads the run after that lock is acquired.
 An opt-in `TriggerRequest::for_catalog_task` pins one immutable `CatalogTaskCut`.
 Trusted catalog publishers use `publish_catalog_task_cut` to retain the exact
 task, definition, static input and output-contract pins. `plan_catalog_trigger_task`
-on SQLite verifies the accepted payload and run binding and inserts one ordinary
+on both backends verifies the accepted payload and run binding and inserts one ordinary
 root invocation from those pins, with conservative hold-on-loss. There is no
 selection of a newer cut if the required cut is missing, and acknowledgement
 does not clear the pending request before the matching invocation exists. Exact

@@ -81,6 +81,14 @@ fn pinned_task(
 }
 
 fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
+    let rows: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run = ?1 LIMIT 2)",
+        [&task.id.run],
+        |row| row.get(0),
+    )?;
+    if rows > 1 {
+        return Err(Rejection::Conflict.into());
+    }
     let stored = read_invocation(tx, &task.id)?.ok_or(Rejection::Stale)?;
     if stored.invocation != *task
         || stored.placement.as_deref() != Some(placement)
