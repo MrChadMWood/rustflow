@@ -241,7 +241,7 @@ readable. This does not add a production transport or a durable expiry record.
 
 ### Record an explicit retention gap
 
-On SQLite, `record_retention_gap` takes a request naming one exact accepted
+On SQLite and PostgreSQL, `record_retention_gap` takes a request naming one exact accepted
 capture input and a decision digest with an operator identity. The trusted
 operator adapter must authorize the decision against that consumer scope and
 input. A missing-object observation is not authorization. The native write
@@ -255,8 +255,11 @@ delete anything, filter the input from pending discovery, clear a recovery
 hold, or authorize another execution. A later trustworthy confirmation of an
 already-applied input is still possible and does not erase the gap history.
 Inactive restore validates the gap's capture and materialization references.
-This trusted library boundary does not implement operator authentication,
-retention policy enforcement, garbage collection, or PostgreSQL parity.
+PostgreSQL serializes gap creation and confirmation for the same consumer
+scope with a transaction-scoped advisory lock. After waiting, the gap writer
+checks committed consumption in a fresh statement. This trusted library
+boundary does not implement operator authentication, retention policy
+enforcement, or garbage collection.
 
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a

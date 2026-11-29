@@ -173,5 +173,6 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
     bundle::validate_history(tx, &copied.namespace)?;
     write_scope::validate_history(tx)?;
     consumption::validate_history(tx, &copied.namespace)?;
+    retention_gap::validate_history(tx, &copied.namespace)?;
     Ok(())
 }

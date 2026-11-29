@@ -16,3 +16,13 @@ CREATE TABLE flow_native_v1.source_capture (
 );
 
 CREATE INDEX source_nonempty_history ON flow_native_v1.source_capture (source, revision) WHERE batch_digest IS NOT NULL;
+
+CREATE TABLE flow_native_v1.retention_gap (
+    scope text COLLATE "C" NOT NULL CHECK (scope ~ '^sha256:[a-f0-9]{64}$'),
+    materialization text COLLATE "C" NOT NULL CHECK (materialization ~ '^materialization:sha256:[a-f0-9]{64}$'),
+    capture_commit text COLLATE "C" NOT NULL REFERENCES flow_native_v1.source_capture (commit_id),
+    actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    decision text COLLATE "C" NOT NULL CHECK (decision ~ '^sha256:[a-f0-9]{64}$'),
+    recorded_ms bigint NOT NULL CHECK (recorded_ms >= 0),
+    PRIMARY KEY (scope, materialization)
+);

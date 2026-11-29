@@ -14,6 +14,8 @@ mod catalog_task;
 mod checkpoint;
 mod consumption;
 mod coverage;
+mod retention_gap;
+pub use flow_store::native_task::{RetentionDecision, RetentionGap};
 mod materialization;
 pub use flow_model::result_bundle::NativeMaterialization;
 mod outbox;
@@ -180,6 +182,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
                AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.consumed_input') IS NOT NULL
+               AND to_regclass('flow_native_v1.retention_gap') IS NOT NULL
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL

@@ -150,17 +150,15 @@ pub(super) fn record(
     commit: &str,
     confirmation: &ConsumptionConfirmation,
 ) -> Result<(), Error> {
+    let scope = confirmation.scope().digest();
+    super::retention_gap::lock_scope(tx, &scope)?;
     // Acquire unique keys in one stable order even when plans group the same
     // input differently. A conflicting subset rolls back the whole acceptance.
     let written = tx.execute(
         "INSERT INTO flow_native_v1.consumed_input (scope,materialization,commit_id)
         SELECT $1, input, $3 FROM unnest($2::text[]) AS items(input) ORDER BY input COLLATE \"C\"
         ON CONFLICT (scope,materialization) DO NOTHING",
-        &[
-            &confirmation.scope().digest(),
-            &confirmation.applied(),
-            &commit,
-        ],
+        &[&scope, &confirmation.applied(), &commit],
     )?;
     if written != confirmation.applied().len() as u64 {
         return Err(Rejection::Conflict.into());

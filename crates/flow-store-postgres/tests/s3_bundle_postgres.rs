@@ -306,9 +306,61 @@ fn verify_consumption(
             .is_none()
     );
     admin.batch_execute("DROP TRIGGER fixture_fail_consumption ON flow_native_v1.consumed_input; DROP FUNCTION flow_native_v1.fixture_fail_consumption()").unwrap();
-    let receipt = fresh
-        .complete_consumption(&cmd, selection, &evidence, verify)
+    let decision = flow_store_postgres::RetentionDecision {
+        actor: "operator".into(),
+        digest: blob_digest(b"retention decision"),
+    };
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_pause_consumption() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(172032); RETURN NULL; END $$;
+        CREATE TRIGGER fixture_pause_consumption AFTER INSERT ON flow_native_v1.consumed_input
+        FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_pause_consumption();").unwrap();
+    let pid = |db: &mut Client| {
+        db.query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get::<_, i32>(0)
+    };
+    let (mut load_db, mut gap_db, mut observer) = (client(), client(), client());
+    let (load_pid, gap_pid, gate_pid) = (pid(&mut load_db), pid(&mut gap_db), pid(admin));
+    let mut load = PostgresTasks::attach(load_db, fresh.deployment().clone()).unwrap();
+    let mut gap_writer = PostgresTasks::attach(gap_db, fresh.deployment().clone()).unwrap();
+    let mut gate = admin.transaction().unwrap();
+    gate.query_one("SELECT pg_advisory_xact_lock(172032)", &[])
         .unwrap();
+    let receipt = std::thread::scope(|threads| {
+        let load = threads.spawn(|| load.complete_consumption(&cmd, selection, &evidence, verify));
+        let mut wait = |waiter, blocker| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !observer
+                .query_one(
+                    "SELECT $2 = ANY(pg_blocking_pids($1))",
+                    &[&waiter, &blocker],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                assert!(Instant::now() < deadline, "expected backend lock wait");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(load_pid, gate_pid);
+        let gap =
+            threads.spawn(|| gap_writer.record_retention_gap(selection, &decision, |_, _, _| true));
+        wait(gap_pid, load_pid);
+        gate.commit().unwrap();
+        let receipt = load.join().unwrap().unwrap();
+        assert!(matches!(
+            gap.join().unwrap(),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        receipt
+    });
+    admin.batch_execute("DROP TRIGGER fixture_pause_consumption ON flow_native_v1.consumed_input; DROP FUNCTION flow_native_v1.fixture_pause_consumption()").unwrap();
+    assert!(
+        fresh
+            .retention_gap(plan.scope(), &ids[0])
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         fresh
             .complete_consumption(&cmd, selection, &evidence, |_| panic!(
@@ -333,6 +385,31 @@ fn verify_consumption(
     let pending = fresh.plan_pending_capture_inputs(&scan).unwrap();
     assert_eq!(pending.batches()[0].batch.materializations, first[1..]);
     assert_eq!(pending.next_after(), Some(1));
+    let sibling = [first[1].id.clone()];
+    let gap_request = flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&sibling),
+        ..scan
+    };
+    let gap = fresh
+        .record_retention_gap(&gap_request, &decision, |scope, input, _| {
+            scope == plan.scope() && input.id == sibling[0]
+        })
+        .unwrap();
+    assert_eq!(
+        fresh
+            .record_retention_gap(&gap_request, &decision, |_, _, _| panic!(
+                "exact replay needs no new decision"
+            ))
+            .unwrap(),
+        gap
+    );
+    assert!(
+        fresh
+            .consumed_input(plan.scope(), &sibling[0])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fresh.plan_pending_capture_inputs(&scan).unwrap(), pending);
     assert_eq!(fresh.plan_capture_inputs(selection).unwrap(), plan);
     let replacement = flow_model::native_selection::CaptureSelectionRequest {
         target_incarnation: "target-v2",
@@ -965,6 +1042,28 @@ fn s3_materializations_survive_inactive_restore() {
     let passive = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let records = passive.materializations("s3-batch").unwrap();
     assert_eq!(records.len(), 2);
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE flow_native_v1.retention_gap SET capture_commit = 's3-later-batch'",
+                &[]
+            )
+            .unwrap(),
+        1
+    );
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE flow_native_v1.retention_gap SET capture_commit = 's3-batch'",
+                &[]
+            )
+            .unwrap(),
+        1
+    );
     let scope = flow_model::native_consumption::ConsumptionScope::new(
         WS,
         "loader",
@@ -1000,6 +1099,18 @@ fn s3_materializations_survive_inactive_restore() {
     let receipt = passive.lookup("s3-batch").unwrap().unwrap();
     PostgresTasks::activate_restore(&mut admin, &copied, &activated).unwrap();
     let mut fresh = PostgresTasks::attach(client(), activated).unwrap();
+    let gap = fresh
+        .retention_gap(&scope, &records[1].id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(gap.capture_commit, "s3-batch");
+    assert_eq!(gap.decision.actor, "operator");
+    assert!(
+        fresh
+            .consumed_input(&scope, &records[1].id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(fresh.materializations("s3-batch").unwrap(), records);
     assert_eq!(
         fresh
