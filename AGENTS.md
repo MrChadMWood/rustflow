@@ -1,26 +1,47 @@
 # RustFlow product instructions
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), then the relevant parts of the
-[development workflow](docs/development/WORKFLOW.md). Commit on an assigned,
-isolated checkout. If the coordinator supplies an explicit state file, use it;
-an independent clone need not find or create any external state.
+The adopted initial-release target is [the current scope](docs/architecture/initial-release.md),
+which adopts revision 3.2 of the 29 November 2026 review. Read it before choosing
+work, then [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant boundary note.
+The review is a replacement scope. Old LF tasks, qualification programs, candidate
+restrictions and decision trees do not add requirements to it.
 
-Keep one native scheduler and fenced writer. Native validation and explicit
-acceptance are separate from executor success. Preserve immutable results,
-conservative reuse, inactive restore and honest unknown external effects. Keep
-credentials out of stored provenance. Preserve original resource and deadline
-ownership, pre-growth admission, wire meanings, and compatibility guarantees.
+`contracts/work-items.json` owns the current development deliverables;
+`contracts/acceptance.json` maps their acceptance cases. A supplied coordinator
+state file owns progress and assignments. An independent checkout needs no outer
+workspace, private archive or memory service. Use an assigned isolated checkout;
+preserve the user's work, index and existing running jobs.
+
+Tasks execute; assets and partitions describe data. Keep one native transition
+implementation with concurrent per-task claims, SQLite locally and PostgreSQL
+across hosts. Ordinary function returns, including `False` and `None`, succeed
+unless the author selects another completion contract. Routine native acceptance
+is automatic. Checks, materialization, logical data change and consumption remain
+separate. Worker eligibility and task-group selection govern tasks, with no
+worker-to-asset ownership layer.
+
+Preserve immutable accepted outcomes, pinned inputs, scoped external uncertainty,
+durable recovery holds, honest provenance, secret hygiene and inactive restore
+under a new incarnation. These invariants do not preserve the old singleton run
+lock, exact-machine admission rules or a universal explicit-publication workflow.
+No backward compatibility, old-reader qualification or migration documentation is
+required for this initial release. Change superseded formats/APIs and their tests
+together when the current target needs it; do not silently reinterpret stored data.
 
 | Change | Read first |
 | --- | --- |
-| Model, schemas, records | [Model](docs/development/scopes/model.md) |
-| Core planning and selection | [Core](docs/development/scopes/core.md) |
-| Storage, publication, recovery | [Store](docs/development/scopes/store.md) |
-| Runtime, execution, platform admission | [Runtime](docs/development/scopes/runtime.md) |
-| Python, SDK, worker, frontend | [Python](docs/development/scopes/python.md) |
-| Tests, tooling, and verification | [Verification](docs/development/scopes/verification.md) |
+| Model and records | [Model](docs/development/scopes/model.md) |
+| Planning and readiness | [Core](docs/development/scopes/core.md) |
+| Backends and recovery | [Store](docs/development/scopes/store.md) |
+| Executors and environments | [Runtime](docs/development/scopes/runtime.md) |
+| Python, CLI and declarative authoring | [Python](docs/development/scopes/python.md) |
+| Tests and contributor tools | [Verification](docs/development/scopes/verification.md) |
 
-Before integrating, follow the workflow's [documentation and verification checks](docs/development/WORKFLOW.md#verify-and-retain-results).
-
-Do not discard user work, weaken a retained guarantee, or infer activation from
-review. Local integration does not authorize remote publication or charges.
+Keep documentation and affected tests with the implementation that changes their
+behavior. Use [the development workflow](docs/development/WORKFLOW.md) for assignment,
+review and integration. Search current sources first. `docs/history/`, the review's
+`historical-review/`, and superseded decision/diary pages are evidence, not startup
+instructions. Retained candidate references describe the old implementation;
+they cannot override the adopted target. Do not activate a retained private branch
+or integrate an old worker result without checking its actual current content.
+Local changes do not authorize remote publication or charges.

@@ -1,0 +1,6 @@
+# Ordinary rg discovery excludes historical requirement bodies. Explicit paths still work.
+docs/history/
+docs/decisions/
+docs/architecture/r3.2/historical-review/
+contracts/history/
+tools/history/

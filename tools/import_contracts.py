@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate source-bound contracts from maintained inputs; preserve archive lineage."""
+"""Maintain legacy implementation schema provenance, not current scope or release acceptance.
+
+This tool regenerates the existing candidate's schema artifacts and provenance.
+It does not generate or write the current work-items/acceptance catalogs. Its
+sealed seeds and historical adaptation documents do not define the r3.2 target.
+"""
 import hashlib
 import json
 import os
@@ -539,7 +544,8 @@ def main():
                 temporary.unlink(missing_ok=True)
     if changed:
         pending_path.unlink()
-    print('Imported ' + str(len(provenance)) + ' source-bound contracts with genesis and adopted output-unit adaptations; public freeze remains LF-T013.')
+    print('Maintained ' + str(len(provenance)) + ' legacy implementation schema provenance records; '
+          'these do not define current r3.2 scope or release acceptance.')
 
 
 if __name__ == '__main__':

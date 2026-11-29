@@ -67,6 +67,13 @@ def validate(path):
         raise ValueError("updated must contain a time zone")
     workspace = path.parent.parent
     plan = state["plan"]
+    plan_record = load(workspace / relative(plan, "contract file"))
+    current_release = plan_record.get("schema_version") == 2
+    if current_release:
+        if state.get("authority") != plan_record.get("authority", {}).get("id"):
+            raise ValueError("workspace authority must match the current catalog")
+        if state.get("inherited_contracts"):
+            raise ValueError("current release cannot inherit retired contract catalogs")
     catalogs = [plan, *state.get("inherited_contracts", [])]
     if len(catalogs) != len(set(catalogs)):
         raise ValueError("duplicate contract catalog")
@@ -77,14 +84,18 @@ def validate(path):
     missing = set().union(*ids_by_file.values()) - tasks.keys()
     if missing:
         raise ValueError(f"missing task IDs: {', '.join(sorted(missing))}")
+    if current_release and tasks.keys() - ids_by_file[plan]:
+        raise ValueError("workspace contains tasks outside the current catalog")
     for task_id, record in tasks.items():
         status = record["status"]
         if status not in STATUS:
             raise ValueError(f"invalid task status: {task_id}")
         ref = record.get("contract_ref")
-        if task_id.startswith("LF-") and ref is None:
+        if (current_release or task_id.startswith("LF-")) and ref is None:
             raise ValueError(f"missing contract_ref: {task_id}")
         file, fragment = (plan, task_id) if ref is None else ref.rsplit("#", 1)
+        if current_release and file != plan:
+            raise ValueError(f"contract_ref is outside the current catalog: {task_id}")
         if file not in ids_by_file:
             ids_by_file[file] = definition_ids(workspace, file)
         if fragment != task_id or task_id not in ids_by_file[file]:
@@ -97,6 +108,12 @@ def validate(path):
     source = state["integrated_source"]
     relative(source["repository"], "integrated repository")
     source_ref(source["commit"], "integrated commit")
+    if current_release and source.get("verification") not in {
+        "REPORTED_NOT_VERIFIED", "OBSERVED_IN_LIVE_WORKSPACE"
+    }:
+        raise ValueError("current workspace must state its source verification")
+    if state.get("historical_context"):
+        relative(state["historical_context"], "historical context")
     for kind in ("holds", "blockers"):
         for item in state[kind]:
             if not item["tasks"] or any(task not in tasks for task in item["tasks"]):
@@ -126,8 +143,17 @@ def render(state):
     lines = ["# Current workspace handoff", "", "Generated from `state.json`.", "",
              f"**Selected:** {task_id} ({status}) — {selected['increment']}",
              f"**Next:** {state['next_action']}",
-             f"**Integrated source:** `{source['repository']}` at `{source['commit']}`",
              f"**State updated:** {state['updated']}"]
+    if state.get("authority"):
+        lines += [f"**Authority:** {state['authority']} — adopted initial-release scope."]
+    if source.get("verification") == "REPORTED_NOT_VERIFIED":
+        lines += [f"**Last reported integrated source:** `{source['repository']}` at "
+                  f"`{source['commit']}`; not verified against the live checkout."]
+    else:
+        lines += [f"**Integrated source:** `{source['repository']}` at `{source['commit']}`"]
+    if state.get("historical_context"):
+        lines += ["", f"Prior work and worker inventory: `{state['historical_context']}`.",
+                  "This is historical evidence, not live assignments or inherited release gates."]
     for name in ("blockers", "holds"):
         if state[name]:
             lines += ["", f"## {name.title()}", ""]

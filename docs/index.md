@@ -1,51 +1,40 @@
 # RustFlow documentation
 
-RustFlow runs finite task and data workflows locally. It records execution and
-its results so you can inspect a completed workflow without rerunning it.
+RustFlow is being corrected toward its initial release. Revision 3.2 of the
+29 November 2026 review is adopted; the runtime still contains older candidate
+restrictions. Read [the scope](architecture/initial-release.md) and
+[current implementation](reference/current-implementation.md) together.
 
 ## Start here
 
-- [Run and inspect a local workflow](runbooks/local-candidate-quickstart.md)
-  creates a fresh workspace, runs two dependent Python tasks, and inspects the
-  retained result. This is a prepared Linux development candidate route, not a
-  generally supported release. Use the explicit candidate profile and compatible
-  prepared CPython interpreter described there. This route does not install RustFlow
-  or provision an interpreter.
-- [Check and publish native JSON](runbooks/native-publication-candidate.md)
-  shows how to generate an exact-version check and request explicit publication.
-- [Understand the native engine](architecture/engine.md) explains which component
-  owns declarations, execution, durable results, and acceptance.
+- [Adopted scope and authority](architecture/initial-release.md)
+- [Native engine boundaries](architecture/engine.md)
+- [Current implementation and gaps](reference/current-implementation.md)
+- [Acceptance and delivery overview](reference/acceptance-overview.md)
+- [Build and test from source](development/build-and-test.md)
 
-## Build, test, and check support
+## Authoritative design detail
 
-- [Current candidate capabilities](reference/candidate-capabilities.md): find the
-  actual Linux routes, prerequisites, and limits, including what is not shipped
-  or enabled. There is no generally supported installation yet.
-- [Build and test from source](development/build-and-test.md): find the locked
-  source build, exact developer and compatibility test selections, and
-  acceptance contract lookup.
-
-## Look up behavior
-
-| Question | Reference |
+| Document | Purpose |
 | --- | --- |
-| What does a command exit actually tell me? | [Command results](formats/command-result.md) |
-| What makes a repeated request a replay? | [Workflow reuse](runbooks/workflow-reuse-candidate.md) |
-| How do I prepare Python modules and dependencies? | [Prepared Python projects](formats/prepared-python-project-v1-candidate.md) |
-| How does workspace initialization or recovery work? | [Storage operations](runbooks/storage.md) |
-| How are records read without a Python interpreter? | [Native records](formats/native-record.md) |
+| [Revised plan](architecture/r3.2/REVISED-PLAN.md) | Product scope, storage, execution, data semantics and M0–M6 |
+| [Protocols](architecture/r3.2/PROTOCOLS.md) | Atomic backend boundaries, recovery, ordering and failure cases |
+| [Extract/load case](architecture/r3.2/WORKFLOW-CASE-STUDY.md) | Empty polls, schemas, sparse batches, consumption and manual holds |
+| [Worker policies](architecture/r3.2/WORKER-PLACEMENT.md) | Tasks, named groups, compatibility, placement and reassignment |
+| [Semantic detail](architecture/r3.2/SEMANTIC-DETAILS.md) | Retained concept refinements under the current-revision reading note |
+| [OpenLineage and transforms](architecture/r3.2/OPENLINEAGE-TRANSFORMS.md) | Standards-based interchange and optional transform metadata |
+| [Source register](architecture/r3.2/SOURCES.md) | Research grounding supplied with the adopted review |
 
-## Architecture decisions
+The review is retained byte-for-byte for provenance. Its “proposed” labels describe
+the source review; [the scope](architecture/initial-release.md) records adoption
+and the user's initial-release exclusions. Its examples are intended API shapes,
+not current commands. Earlier decisions and candidate runbooks are implementation
+history and are excluded from the maintained public/retrieval corpus.
 
-| Decision | What it protects |
-| --- | --- |
-| [RF-SDK-FIRST-002: prepared Python and existing SDKs](adr/sdk-first.md) | Ordinary integration without a required provider catalog or a second engine. |
-| [Native acceptance](adr/native-acceptance.md) | Exact-version checks and one fenced writer, separate from executor success. |
-| [Explicit operational profiles](adr/operational-profiles.md) | Exact resource and authority scope; local core and shared deployment are separate. |
-| [Lifecycle and authority](adr/lifecycle-authority.md) | Replay, conservative reuse, honest external uncertainty, and inactive restore. |
-| [Identity and compatibility](adr/identity-and-compatibility.md) | Immutable identity and explicit storage/reader compatibility without silent migration. |
+## Current architecture decisions
 
-Successful execution is not evidence of successful publication. A development
-candidate's passing example is not an approved default profile, cross-platform
-qualification, or an installation promise. Do not infer support for wider repair,
-shared authority, or external effects from the local example.
+- [SDK and ordinary integrations](adr/sdk-first.md)
+- [Native acceptance and task success](adr/native-acceptance.md)
+- [Local/shared deployment profiles](adr/operational-profiles.md)
+- [Lifecycle and authority](adr/lifecycle-authority.md)
+- [Identity and format policy](adr/identity-and-compatibility.md)

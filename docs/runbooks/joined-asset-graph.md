@@ -1,3 +1,10 @@
+> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> supplied earlier implementation or its exact fixtures. It is not the initial-release
+> target, an active work assignment or a release prerequisite. The
+> [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
+> Preserve useful behavior evidence; replace withdrawn restrictions in the owning
+> R32 implementation task. Proposed/current command support must be checked against code.
+
 # Joined task/asset authoring example — LF-DX007
 
 **Task exit accepted:** [Independent actual-contract review](../../qualification/reviews/LF-DX007/current-producer-graph-task-exit-review.md)

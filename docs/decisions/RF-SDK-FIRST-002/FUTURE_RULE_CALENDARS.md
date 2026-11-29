@@ -1,32 +1,10 @@
-# Finite future-rule calendar activation
+# Superseded pre-r3.2 reference
 
-Implementation direction for LF-DX008, not acceptance or qualification.
+This former decision/procedure is retired as development authority. Read
+[the adopted initial-release scope](../../architecture/initial-release.md) and use the current R32 catalog.
 
-Native TIME compilation now selects the portable finite TZif v2/v3 POSIX footer
-compiler. The required workspace contract changes from `partition-time:1` to
-`partition-time:2`. The existing key owns TIME/calendar meaning; no extra registry
-or capability key is needed. Keep `partition-invocation:3`,
-`partition-window-inputs:1`, SQL/catalogue domains, lf/2 headers and standalone
-record lf/1 unchanged. Matched old readers remain usable; crossed access refuses
-in both directions. Do not migrate, relabel or reseal old stores.
-
-Exact bytes and an explicit finite horizon remain mandatory. A nonempty footer
-uses the V2 calendar descriptor and finite POSIX mode. Empty footers preserve V1
-identities, intervals and work streams. Unsupported leap seconds/versions and
-unproven pre-first-transition history still refuse. The footer must agree with the
-last explicit offset where a later representable second exists; an unspecified or
-contradictory retained boundary is corruption, not a missing partition or source
-selection refusal. Candidate registration reports its actual invalid boundary.
-
-One native compiler is used for registration, point/window inspection, immutable
-invocation pins and reconstruction. Original owner/cut/space/Definition and actual
-producer/output/admission/permission proofs stay separate from retained immutable
-calendar derivations. No ambient timezone database, task-derived anchor, scheduler,
-writer or implicit remote lifecycle is introduced.
-
-Before activation acceptance, prove genuine future-rule registration and query
-refusal/correction, DST fold/gap and sparse members, actual worker partition pins
-and complete persisted materialization coordinates, source-free history and
-populated matched/crossed time1/time2 readers. Preserve previous evidence and run
-the exact source-aware dependency/importer preflight before expensive campaigns.
-Native full-path limits and independent actual-packet review remain mandatory.
+The exact original `docs/decisions/RF-SDK-FIRST-002/FUTURE_RULE_CALENDARS.md` is preserved inside
+`docs/history/pre-r3.2-reference.zip`. It may help explain earlier source or
+evidence, but its old requirements, task selections and qualification gates
+are not prerequisites for further development. Do not restart this historical
+work from a retained link.

@@ -1,10 +1,15 @@
 # Verification boundary
-Use with the [development workflow](../WORKFLOW.md) and [native acceptance decision](../../adr/native-acceptance.md).
 
-Verification should expose wrong behavior, not reward elaborate paperwork. The coordinator-supplied state path is the only live progress source; acceptance catalogs are static contracts. Keep a short current handoff, exact source/capability scope, and stable evidence links; do not rebuild an evidence framework.
+Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Run focused tests per edit and complete affected integration at a coherent boundary. Existing source-scope tooling is valuable: root guidance is control and docs are verification/control; do not make scope notes product dependencies or auto-load an audit archive. Preserve real embedded-input promotion and conservative handling of unknown executable inputs.
+Implementation entry points: `tools/; tests/; crate integration tests`.
 
-A negative fixture must satisfy unrelated earlier gates and reach its named boundary. A source-string guard tests only those strings; pair architecture rules with positive ordinary-Python and native acceptance tests. Preserve baseline and failed evidence. After instruction adoption or restart give brief premise readback, not another giant plan. Independent review must challenge whether a feature belongs in core and whether a simpler existing path suffices.
-
-Contract regeneration must recognize prior outputs from preserved provenance independently of changed component inputs, preflight the complete set before mutation, and detect interrupted installation; sequential file replacement is not multi-file crash atomicity. Restore a matched output/provenance set before clearing an import-pending marker. Bounded local contributions have explicit effective-registry scope, coordinator, source inputs and result references in workspace state; they do not waive whole-task dependencies or authorize DONE. Measure capture/hash overhead separately from suite time before narrowing historical verification closure. Consolidate fixture selection through the existing native manifest when touched, retaining stale-build refusal and immutable successors.
+Verify concrete user behavior and failure boundaries at the source being integrated.
+Current catalogs are static requirements; the supplied workspace ledger is progress.
+Replace legacy expectations when the current target changes behavior, preserving
+real safety oracles and evidence. A test name, source-string assertion, expected
+refusal or model-only pass is not a full product journey. Use race/fault tests for
+claims, cursor/outbox acceptance, protected recovery, export and retention. Scope
+measurements and use equal durability. Do not restore old mandatory compatibility,
+original-profile campaigns or bespoke proof paperwork. Optional memory and old
+archives are navigation aids only.

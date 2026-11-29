@@ -18,21 +18,23 @@ WORKSPACE = ROOT.parent.parent if ROOT.parent.name == "worktrees" else ROOT.pare
 OUTPUT_ROOT = WORKSPACE / ".cache/rs-docs-tools"
 PUBLIC_PAGES = {
     "Home": "index.md",
-    "Local workflow quickstart": "runbooks/local-candidate-quickstart.md",
-    "Native JSON publication": "runbooks/native-publication-candidate.md",
-    "Candidate capabilities": "reference/candidate-capabilities.md",
+    "Adopted initial-release scope": "architecture/initial-release.md",
+    "Current implementation": "reference/current-implementation.md",
+    "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
-    "Command results": "formats/command-result.md",
-    "Workflow reuse": "runbooks/workflow-reuse-candidate.md",
-    "Prepared Python projects": "formats/prepared-python-project-v1-candidate.md",
-    "Storage operations": "runbooks/storage.md",
-    "Native records": "formats/native-record.md",
     "Native engine boundaries": "architecture/engine.md",
     "SDK-first integration decision": "adr/sdk-first.md",
     "Native acceptance decision": "adr/native-acceptance.md",
     "Operational profiles decision": "adr/operational-profiles.md",
     "Lifecycle authority decision": "adr/lifecycle-authority.md",
-    "Identity and compatibility decision": "adr/identity-and-compatibility.md",
+    "Identity and first-release formats": "adr/identity-and-compatibility.md",
+    "r3.2 revised plan": "architecture/r3.2/REVISED-PLAN.md",
+    "r3.2 protocols": "architecture/r3.2/PROTOCOLS.md",
+    "r3.2 extract/load case": "architecture/r3.2/WORKFLOW-CASE-STUDY.md",
+    "r3.2 worker task/group policies": "architecture/r3.2/WORKER-PLACEMENT.md",
+    "r3.2 semantic detail": "architecture/r3.2/SEMANTIC-DETAILS.md",
+    "r3.2 OpenLineage and transforms": "architecture/r3.2/OPENLINEAGE-TRANSFORMS.md",
+    "r3.2 source register": "architecture/r3.2/SOURCES.md",
 }
 MEMORY_PROJECT = "rustflow-public-docs"
 
@@ -90,7 +92,8 @@ def sdk_reference(root):
     parts = [
         "# Python SDK package exports\n",
         "Generated from the checkout's `flow_sdk.__all__`. This is the source-level "
-        "package entry surface, not an installation or release support claim. "
+        "package entry surface of the current implementation, not the complete "
+        "adopted r3.2 API or an installation/release support claim. "
         "Class signatures show explicit declarations; generated or inherited "
         "members are not expanded.\n",
     ]

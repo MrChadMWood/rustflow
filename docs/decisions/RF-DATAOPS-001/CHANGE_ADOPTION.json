@@ -1,8 +1,14 @@
 {
-  "schema_version": 1,
-  "change_id": "RF-DATAOPS-001",
-  "status": "ADOPTED_FOR_IMPLEMENTATION",
-  "activation": "This record becomes effective only when the project owner installs this kit or explicitly directs its adoption. It is not a signature, review receipt, performance approval, license clearance or product qualification.",
-  "authority": "ADOPTION.md",
-  "reference_report_sha256": "eff9e4d79194b1f0c9fcd3067a4f865e409213bd37285b8fc1832ef902ba1e89"
+  "schema_version": 2,
+  "record_type": "SUPERSEDED_DESIGN_REFERENCE",
+  "status": "SUPERSEDED_BY_R32_INITIAL_RELEASE",
+  "authority": "docs/architecture/initial-release.md",
+  "current_tasks": "contracts/work-items.json",
+  "current_acceptance": "contracts/acceptance.json",
+  "historical_copy": {
+    "archive": "docs/history/pre-r3.2-reference.zip",
+    "member": "docs/decisions/RF-DATAOPS-001/CHANGE_ADOPTION.json",
+    "sha256": "d8287eaf79aa27d6f5e8d2e4609300122a4847413c0bcc9aae4b82103412abc2"
+  },
+  "effect": "The old adoption and additive LF requirements are retired. Preserve earlier results as history; no old tasks or gates are inherited."
 }

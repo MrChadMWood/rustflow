@@ -1,0 +1,116 @@
+# Adopted initial-release scope
+
+**Authority: user adoption of RustFlow Plan Review r3.2, 29 November 2026.**
+This replaces conflicting and additive earlier project requirements. It is a
+scope correction before the first release, not a compatibility or migration
+program. M0's documentation/authority correction is completed by this update;
+normal implementation resumes with the M1 foundation.
+
+## Authority and reading order
+
+1. The user's current instructions, including no backward compatibility or
+   migration documentation for the initial release.
+2. This adoption and the current r3.2 [plan](r3.2/REVISED-PLAN.md),
+   [protocols](r3.2/PROTOCOLS.md), [worked case](r3.2/WORKFLOW-CASE-STUDY.md), and
+   [worker policy](r3.2/WORKER-PLACEMENT.md).
+3. [Semantic detail](r3.2/SEMANTIC-DETAILS.md) and
+   [OpenLineage detail](r3.2/OPENLINEAGE-TRANSFORMS.md), read under their current
+   revision notes and the four documents above. The 142-row concept inventory is
+   a semantic coverage map, not a requirement to clone every framework API.
+4. Current ADRs and development catalogs implement that scope. They may choose
+   engineering details but cannot silently add or remove product requirements.
+
+The source packet is unchanged, including its manifest and historical material.
+“Proposed” in that packet no longer means adoption is pending. Statements about
+the reviewed implementation remain statements about that snapshot. Research,
+source evidence, old packet revisions and acceptance scenarios are not runtime
+test results. The original section heading “migration sequence” now names the
+development sequence; it does not impose upgrade support.
+
+The initial-release instruction explicitly removes the format-migration-horizon
+clause from plan §14 journey I and any inherited old-reader or backward-format
+qualification. **Inactive restore, reference integrity, new deployment
+incarnations and preservation of fencing/admission history remain required.**
+No migration guide, historical-reader program, compatibility shim or preservation
+of superseded APIs is required. A version marker and clear refusal of unsupported
+data remain useful correctness boundaries, not a promise of upgrade support.
+
+## Product scope
+
+- Tasks are the only execution unit. DAGs, task groups, sensors, schedules,
+  checks, mappings, maintenance and integration work use the same native engine.
+  Assets/partitions express data identity, selection, evidence and lineage.
+- Ordinary return values, including `False` and `None`, mean execution success
+  unless the author selects another completion contract. Task success,
+  completed-empty coverage, materialization, data change, checks and confirmed
+  consumption are distinct. Routine IDs and native acceptance are automatic;
+  ordinary work needs no publication ceremony or mandatory business check.
+- SQLite serves local execution and multiple workers on one host. PostgreSQL
+  serves shared persistent coordination. Common atomic commands and per-task
+  claims replace the run-wide owner lock. No database transaction spans user code.
+- Local files/S3 store immutable artifacts; indexed SQL serves current state and
+  point reads; batched Parquet and exact manifests serve suitable history.
+  S3-only coordination and internal Iceberg are outside this target.
+- Workers declare compatible tasks and capabilities. Named task groups are
+  first-class selectors with versioned expansion, exclusions and conflict rules.
+  Basic group eligibility is M1/M2. Soft affinity and optional stable task-domain
+  ownership preserve hard eligibility and task authority; ownership optimization
+  is M6. There is no worker-to-asset routing or worker asset-ownership layer.
+- Ordinary supported environments, packaging, CLI/SDK commands, durable retries,
+  scoped resume/reconcile/cancel, selection, checkpoints and remote reattachment
+  are required. Stronger reproducibility is optional. No custom interpreter,
+  SQLite build or single filesystem is the definition of supported operation.
+- Preserve rich data-platform semantics: independent per-input/output bindings,
+  versioned partitions/mappings, multi-assets, resources/I/O, checks, sensors,
+  schedules, bounded backfills, schemas, ordered work and evidence-based gates.
+  Sparse batches can feed an unpartitioned target. Capture checkpoints and
+  destination-confirmed consumption have separate atomic boundaries.
+- Protected operations retain admission history and nonexpiring recovery holds.
+  New runs, regrouping, definition edits, worker reassignment and lease expiry
+  cannot manufacture repeat permission. Operator resolution is a normal CLI/SDK
+  action with recorded effects. Unrelated safe work continues.
+- Standard OpenLineage storage replay preserves origin/raw facets without
+  native execution authority. Declared, execution and observed lineage remain
+  distinct. A coherent static asset/run catalog works with RustFlow stopped.
+  dbt/dlt/SQLMesh and other tools normally run as ordinary tasks/packages.
+
+The absence of worker asset ownership does not remove the plan's native
+overlapping-output admission and resource-generation checks. Those protect
+concurrent producers and uncertain effects; they are not worker assignment.
+Native fencing also does not guarantee exactly-once arbitrary external effects.
+
+## Removed and changed scope
+
+The old LF-T/LF-DX catalog, Q-case program, original-profile campaigns and held
+proposal exit matrices no longer define release obligations. Retire their
+requirements for exact interpreter trees, exact btrfs/host admission, a singleton
+run writer, universal separate publication, private-only lineage, loopback-only
+inspection, backward readers and migrations. The old universal numeric resource
+profiles are not new performance targets. Preserve useful boundedness tests and
+measure the actual r3.2 workloads with equal durability.
+
+Existing candidate mechanisms may remain in source until their owning R32 task
+replaces them. This is implementation debt, not an exception to the target.
+Retain meaningful tests for immutability, atomicity, malformed inputs, secrets,
+deadlines, reachability, stale claims and external uncertainty. Change tests whose
+expected refusal merely enforces a withdrawn restriction as that behavior changes.
+Historical PASS/DONE results are not inherited product completion.
+
+## Development control
+
+The maintained `contracts/work-items.json` and `contracts/acceptance.json` name
+the current deliverables and cases. The workspace's explicit `.todo/state.json`
+owns progress; it does not own architecture. No old catalog is an inherited live
+contract. Independent contributors can use the catalogs without an outer ledger.
+
+Old decision trees, diaries and source-specific procedures are non-authoritative
+reference material. Exact original documents/catalogs are retained in
+`docs/history/pre-r3.2-reference.zip`. Some original pages are kept byte-for-byte
+because schema provenance or embedded fixtures hash them; their role is recorded
+in `docs/authority-map.json`. Their old normative wording cannot restore a retired
+requirement. Public docs/search use an explicit current allowlist.
+
+At each implementation boundary, demonstrate the relevant user journey and
+failure cases, update the owning docs/tests, and report actual source and limits.
+No new approval ceremony, repeated restructuring phase or evidence bureaucracy is
+introduced. M1–M6 are dependency milestones, not a requirement to serialize all work.

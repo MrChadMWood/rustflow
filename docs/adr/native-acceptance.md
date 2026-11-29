@@ -1,37 +1,21 @@
-# RF-DATAOPS-001 / RF-SDK-FIRST-002: native authority for durable acceptance
+# Native acceptance and task success
 
-**Status:** Adopted product architecture. This decision is not a qualification
-result for every provider, profile, or distribution.
+**Current decision, adopted r3.2.** See [scope](../architecture/initial-release.md)
+and [protocols](../architecture/r3.2/PROTOCOLS.md).
 
-## Context
+Ordinary function return means execution success unless a different completion
+contract is declared. `False`/`None` are ordinary results. An exception fails the
+attempt. Routine result acceptance commits automatically through the native
+boundary; users do not create low-level proof records or explicitly publish every
+task. An explicitly declared Boolean check may interpret its Boolean as a verdict.
 
-RustFlow accepts declarations from multiple frontends and can run ordinary
-prepared Python, including established external SDKs. Neither authoring nor an
-external executor can establish that a result belongs to the exact subject and
-version being accepted, or that the caller still owns the workspace transaction.
-Treating provider success as publication would bypass those checks and could
-change the current accepted version after a concurrent or uncertain operation.
+Keep accepted execution, requested/empty coverage, actual materialization,
+logical data version, physical storage version, check verdict and confirmed
+consumption distinguishable. Checks bind exact versions. A nonblocking failed
+check can coexist with a successful task, and optional-output success cannot
+fabricate a required data input.
 
-## Decision
-
-Python and YAML share one native planner and scheduler. Use prepared Python and
-established SDKs for ordinary integration instead of duplicating vendor clients.
-External execution can propose results; it cannot change accepted native state.
-The store validates the exact expected parent and required checks independently,
-then writes through a fenced transaction. Results are immutable; durable
-acceptance changes pointers and history, rather than rewriting result bytes.
-
-Trust is specific to the admitted operation. Credential-bearing ordinary Python
-requires explicit permission under its applicable policy. Preserve the
-restrictive mode, keep credentials out of stored provenance and fingerprints,
-and do not promise non-exfiltration for arbitrary trusted code.
-
-## Consequences
-
-An integration can gain a new executor without gaining a new scheduler or
-publication path. A failed, stale, or unverified check leaves the accepted
-version unchanged. Inspection can show retained outcomes without importing the
-author's code or contacting the provider. Uncertain external effects and inactive
-restore remain distinct from ordinary reruns.
-
-See [native engine boundaries](../architecture/engine.md) for component ownership.
+Completion accepts one immutable bundle under the current task claim and relevant
+resource generation. Managed promotion uses the declared expected-parent policy.
+Buffered semantic yields do not become accepted before the completion boundary.
+Atomic native metadata is not a transaction across arbitrary external tables.

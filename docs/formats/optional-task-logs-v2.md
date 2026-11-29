@@ -1,3 +1,10 @@
+> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> supplied earlier implementation or its exact fixtures. It is not the initial-release
+> target, an active work assignment or a release prerequisite. The
+> [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
+> Preserve useful behavior evidence; replace withdrawn restrictions in the owning
+> R32 implementation task. Proposed/current command support must be checked against code.
+
 # Optional completed-task diagnostics, artifact version 2
 
 `flow run SOURCE ... --retain-task-logs --json` uses the existing native SOURCE

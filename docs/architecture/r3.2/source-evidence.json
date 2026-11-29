@@ -1,0 +1,607 @@
+{
+  "scope": "Read-only source review; no repository scripts, builds or tests executed",
+  "product_tests": "NOT_RUN",
+  "current_root": "/workspace/scratch/a5c699ad9641/review/project",
+  "v2_embedded_root": "/workspace/scratch/a5c699ad9641/review/plan/source/rustflow",
+  "tree_comparison": {
+    "method": "For each recursive regular file, compare exact bytes; compact manifest SHA256 concatenates sorted path UTF-8 + NUL + raw per-file SHA256 + LF",
+    "current_files": 1777,
+    "v2_embedded_files": 1777,
+    "added": [],
+    "removed": [],
+    "changed": [],
+    "current_manifest_sha256": "8a5013bee8070fdea0b02b69fc68ff715722a258afe74d3a26f60baab7229f61",
+    "v2_manifest_sha256": "8a5013bee8070fdea0b02b69fc68ff715722a258afe74d3a26f60baab7229f61",
+    "byte_identical": true
+  },
+  "s3_static_search": {
+    "roots": [
+      "crates",
+      "python",
+      "web"
+    ],
+    "pattern": "\\bs3\\b|s3://",
+    "case_insensitive": true,
+    "matches": []
+  },
+  "historical_object_reader_path_exists": false,
+  "reference_validation": {
+    "missing_or_out_of_range": []
+  },
+  "findings": [
+    {
+      "id": "S01",
+      "heading": "S01 \u2014 P0: the owner is a whole-workspace local OS lock, held through execution",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-store/src/owner.rs",
+          "line_expression": "1\u201343",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 82
+        },
+        {
+          "path": "crates/flow-store/src/workspace.rs",
+          "line_expression": "1741\u20131748,1751\u20131798,1802\u20131855",
+          "first_line": 1741,
+          "exists": true,
+          "total_file_lines": 2420
+        },
+        {
+          "path": "crates/flow-cli/src/commands/source.rs",
+          "line_expression": "407\u2013437",
+          "first_line": 407,
+          "exists": true,
+          "total_file_lines": 485
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "heading": "S02 \u2014 P0: current storage is local SQLite plus filesystem blobs; no S3 implementation is present",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-store/src/workspace.rs",
+          "line_expression": "322\u2013339",
+          "first_line": 322,
+          "exists": true,
+          "total_file_lines": 2420
+        },
+        {
+          "path": "crates/flow-store/src/path.rs",
+          "line_expression": "1\u201318,76\u2013115,176\u2013198",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 454
+        },
+        {
+          "path": "contracts/sqlite-build.json",
+          "line_expression": "58\u201361",
+          "first_line": 58,
+          "exists": true,
+          "total_file_lines": 62
+        },
+        {
+          "path": "crates/flow-store/src/artifacts.rs",
+          "line_expression": "1\u201354",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 937
+        },
+        {
+          "path": "crates/flow-store/Cargo.toml",
+          "line_expression": "9\u201315",
+          "first_line": 9,
+          "exists": true,
+          "total_file_lines": 18
+        },
+        {
+          "path": "contracts/work-items.json",
+          "line_expression": "7413\u20137424",
+          "first_line": 7413,
+          "exists": true,
+          "total_file_lines": 10147
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "heading": "S03 \u2014 P0: ordinary Python environment portability is blocked by exact built-in runtime admission",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "docs/runbooks/local-candidate-quickstart.md",
+          "line_expression": "3\u201324",
+          "first_line": 3,
+          "exists": true,
+          "total_file_lines": 136
+        },
+        {
+          "path": "crates/flow-runtime/src/python_location.rs",
+          "line_expression": "1\u201332,40\u201368,115\u2013142",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 255
+        },
+        {
+          "path": "crates/flow-runtime/src/python_worker.rs",
+          "line_expression": "51\u201362,183\u2013189",
+          "first_line": 51,
+          "exists": true,
+          "total_file_lines": 517
+        },
+        {
+          "path": "contracts/python-bootstrap-interpreter.json",
+          "line_expression": "2\u201312",
+          "first_line": 2,
+          "exists": true,
+          "total_file_lines": 13
+        },
+        {
+          "path": "docs/formats/prepared-python-project-v1-candidate.md",
+          "line_expression": "8\u201352,54\u201375,110\u2013131,147\u2013156",
+          "first_line": 8,
+          "exists": true,
+          "total_file_lines": 156
+        },
+        {
+          "path": "python/flow_sdk/prepare.py",
+          "line_expression": "447\u2013478",
+          "first_line": 447,
+          "exists": true,
+          "total_file_lines": 861
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "heading": "S04 \u2014 P0: killing is mechanically supported, but ordinary kill-and-resume is not a complete public journey",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-store/src/workspace.rs",
+          "line_expression": "1802\u20131846",
+          "first_line": 1802,
+          "exists": true,
+          "total_file_lines": 2420
+        },
+        {
+          "path": "crates/flow-cli/src/commands/mod.rs",
+          "line_expression": "32\u201360,78\u2013114",
+          "first_line": 32,
+          "exists": true,
+          "total_file_lines": 230
+        },
+        {
+          "path": "crates/flow-runtime/src/python.rs",
+          "line_expression": "87\u2013119",
+          "first_line": 87,
+          "exists": true,
+          "total_file_lines": 950
+        },
+        {
+          "path": "crates/flow-store/src/invocation_segments.rs",
+          "line_expression": "254\u2013285",
+          "first_line": 254,
+          "exists": true,
+          "total_file_lines": 538
+        },
+        {
+          "path": "crates/flow-store/src/workflow_recovery.rs",
+          "line_expression": "144\u2013166,530\u2013562",
+          "first_line": 144,
+          "exists": true,
+          "total_file_lines": 1154
+        },
+        {
+          "path": "docs/formats/workflow-invocation-budget-candidate.md",
+          "line_expression": "1\u201330,178\u2013193",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 193
+        }
+      ]
+    },
+    {
+      "id": "S05",
+      "heading": "S05 \u2014 P1: task/control foundations are substantial, but configurable retries and deferral are still missing from the ordinary path",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "python/flow_sdk/authoring.py",
+          "line_expression": "962\u20131006",
+          "first_line": 962,
+          "exists": true,
+          "total_file_lines": 2799
+        },
+        {
+          "path": "crates/flow-model/src/control.rs",
+          "line_expression": "16\u201355,109\u2013126",
+          "first_line": 16,
+          "exists": true,
+          "total_file_lines": 127
+        },
+        {
+          "path": "crates/flow-core/src/control.rs",
+          "line_expression": "1\u20137",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 7
+        },
+        {
+          "path": "crates/flow-runtime/src/python.rs",
+          "line_expression": "377\u2013443",
+          "first_line": 377,
+          "exists": true,
+          "total_file_lines": 950
+        },
+        {
+          "path": "python/flow_sdk/__init__.py",
+          "line_expression": "44\u201380",
+          "first_line": 44,
+          "exists": true,
+          "total_file_lines": 81
+        },
+        {
+          "path": "crates/flow-model/src/execution_policy.rs",
+          "line_expression": "5\u201334",
+          "first_line": 5,
+          "exists": true,
+          "total_file_lines": 66
+        },
+        {
+          "path": "python/flow_sdk/authoring.py",
+          "line_expression": "988\u20131003,2321",
+          "first_line": 988,
+          "exists": true,
+          "total_file_lines": 2799
+        },
+        {
+          "path": "docs/formats/workflow-invocation-budget-candidate.md",
+          "line_expression": "20\u201330,183\u2013193",
+          "first_line": 20,
+          "exists": true,
+          "total_file_lines": 193
+        }
+      ]
+    },
+    {
+      "id": "S06",
+      "heading": "S06 \u2014 P1: ordinary tasks already succeed without asset publication",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "docs/runbooks/local-candidate-quickstart.md",
+          "line_expression": "48\u201394,120\u2013127",
+          "first_line": 48,
+          "exists": true,
+          "total_file_lines": 136
+        },
+        {
+          "path": "python/flow_sdk/authoring.py",
+          "line_expression": "1015\u20131027",
+          "first_line": 1015,
+          "exists": true,
+          "total_file_lines": 2799
+        },
+        {
+          "path": "crates/flow-model/src/workflow.rs",
+          "line_expression": "705\u2013731",
+          "first_line": 705,
+          "exists": true,
+          "total_file_lines": 1634
+        },
+        {
+          "path": "docs/architecture/engine.md",
+          "line_expression": "15\u201329",
+          "first_line": 15,
+          "exists": true,
+          "total_file_lines": 37
+        }
+      ]
+    },
+    {
+      "id": "S07",
+      "heading": "S07 \u2014 P1: per-task partition overrides exist, but independent per-input/output multi-slice bindings do not",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-model/src/workflow.rs",
+          "line_expression": "633\u2013733",
+          "first_line": 633,
+          "exists": true,
+          "total_file_lines": 1634
+        },
+        {
+          "path": "docs/runbooks/mapped-data-invocation-candidate.md",
+          "line_expression": "15\u201333,35\u201382",
+          "first_line": 15,
+          "exists": true,
+          "total_file_lines": 82
+        }
+      ]
+    },
+    {
+      "id": "S08",
+      "heading": "S08 \u2014 P1: asset and lineage primitives exist, but a usable catalog/repair experience is incomplete",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-model/src/asset.rs",
+          "line_expression": "8\u201320,69\u201399",
+          "first_line": 8,
+          "exists": true,
+          "total_file_lines": 1240
+        },
+        {
+          "path": "crates/flow-cli/src/commands/asset.rs",
+          "line_expression": "7\u201351",
+          "first_line": 7,
+          "exists": true,
+          "total_file_lines": 339
+        },
+        {
+          "path": "crates/flow-store/src/assets.rs",
+          "line_expression": "1\u20132",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 1576
+        },
+        {
+          "path": "crates/flow-store/src/asset_impact.rs",
+          "line_expression": "1\u20133,26\u201355",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 344
+        },
+        {
+          "path": "docs/runbooks/readonly-loopback-inspection.md",
+          "line_expression": "60\u201372,117\u2013138",
+          "first_line": 60,
+          "exists": true,
+          "total_file_lines": 235
+        }
+      ]
+    },
+    {
+      "id": "S09",
+      "heading": "S09 \u2014 P0 for hosted UI: current interactive UI depends on a finite native loopback server",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-inspect/src/server.rs",
+          "line_expression": "49\u201367,157\u2013210",
+          "first_line": 49,
+          "exists": true,
+          "total_file_lines": 573
+        },
+        {
+          "path": "web/assets/app.js",
+          "line_expression": "40\u201347,80\u201392",
+          "first_line": 40,
+          "exists": true,
+          "total_file_lines": 334
+        },
+        {
+          "path": "web/assets/index.html",
+          "line_expression": "4\u201322",
+          "first_line": 4,
+          "exists": true,
+          "total_file_lines": 50
+        },
+        {
+          "path": "docs/runbooks/readonly-loopback-inspection.md",
+          "line_expression": "84\u2013115,154\u2013173",
+          "first_line": 84,
+          "exists": true,
+          "total_file_lines": 235
+        },
+        {
+          "path": "crates/flow-cli/src/commands/archive.rs",
+          "line_expression": "11\u201318,78\u2013112,133\u2013139",
+          "first_line": 11,
+          "exists": true,
+          "total_file_lines": 149
+        },
+        {
+          "path": "crates/flow-inspect/src/report.rs",
+          "line_expression": "1\u201324,55\u201374,185\u2013190",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 255
+        },
+        {
+          "path": "docs/runbooks/readonly-loopback-inspection.md",
+          "line_expression": "91\u2013105",
+          "first_line": 91,
+          "exists": true,
+          "total_file_lines": 235
+        }
+      ]
+    },
+    {
+      "id": "S10",
+      "heading": "S10 \u2014 P1: offline observation replay exists, but ordinary OpenLineage interoperability is not implemented",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "crates/flow-runtime/src/observation/mod.rs",
+          "line_expression": "1\u20138",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 8
+        },
+        {
+          "path": "python/flow_sdk/observations.py",
+          "line_expression": "101\u2013159",
+          "first_line": 101,
+          "exists": true,
+          "total_file_lines": 281
+        },
+        {
+          "path": "docs/formats/local-observation-files-development-v1.md",
+          "line_expression": "75\u201391,147\u2013175,200\u2013210",
+          "first_line": 75,
+          "exists": true,
+          "total_file_lines": 281
+        },
+        {
+          "path": "docs/formats/indexed-observation-development-v1.md",
+          "line_expression": "16\u201330",
+          "first_line": 16,
+          "exists": true,
+          "total_file_lines": 205
+        },
+        {
+          "path": "crates/flow-model/src/observation.rs",
+          "line_expression": "7\u201313",
+          "first_line": 7,
+          "exists": true,
+          "total_file_lines": 389
+        },
+        {
+          "path": "crates/flow-model/src/observation/event.rs",
+          "line_expression": "227\u2013242,384\u2013419",
+          "first_line": 227,
+          "exists": true,
+          "total_file_lines": 486
+        },
+        {
+          "path": "docs/formats/local-observation-files-development-v1.md",
+          "line_expression": "3\u201322",
+          "first_line": 3,
+          "exists": true,
+          "total_file_lines": 281
+        },
+        {
+          "path": "docs/formats/indexed-observation-development-v1.md",
+          "line_expression": "26\u201330",
+          "first_line": 26,
+          "exists": true,
+          "total_file_lines": 205
+        },
+        {
+          "path": "docs/formats/local-observation-files-development-v1.md",
+          "line_expression": "53\u201373",
+          "first_line": 53,
+          "exists": true,
+          "total_file_lines": 281
+        }
+      ]
+    },
+    {
+      "id": "S11",
+      "heading": "S11 \u2014 P1: CLI convenience and SDK convenience have different current gaps",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "docs/runbooks/local-candidate-quickstart.md",
+          "line_expression": "66\u201379,101\u2013104",
+          "first_line": 66,
+          "exists": true,
+          "total_file_lines": 136
+        },
+        {
+          "path": "python/flow_sdk/client.py",
+          "line_expression": "65\u2013110,227\u2013242",
+          "first_line": 65,
+          "exists": true,
+          "total_file_lines": 736
+        },
+        {
+          "path": "STATUS.md",
+          "line_expression": "8\u201318",
+          "first_line": 8,
+          "exists": true,
+          "total_file_lines": 18
+        },
+        {
+          "path": "pyproject.toml",
+          "line_expression": "1\u201321",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 20
+        },
+        {
+          "path": "crates/flow-model/src/profile.rs",
+          "line_expression": "53\u201366",
+          "first_line": 53,
+          "exists": true,
+          "total_file_lines": 182
+        },
+        {
+          "path": "profiles/candidates/builder-linux.json",
+          "line_expression": "2\u201314,44\u201358",
+          "first_line": 2,
+          "exists": true,
+          "total_file_lines": 91
+        }
+      ]
+    },
+    {
+      "id": "S12",
+      "heading": "S12 \u2014 P1: restrictive old obligations remain active in source; they need an explicit superseding scope decision",
+      "verification": "STATIC_READ_ONLY",
+      "references": [
+        {
+          "path": "AGENTS.md",
+          "line_expression": "1\u201313",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 26
+        },
+        {
+          "path": "CONTRIBUTING.md",
+          "line_expression": "1\u201341",
+          "first_line": 1,
+          "exists": true,
+          "total_file_lines": 69
+        },
+        {
+          "path": "docs/architecture/engine.md",
+          "line_expression": "3\u201337",
+          "first_line": 3,
+          "exists": true,
+          "total_file_lines": 37
+        },
+        {
+          "path": "contracts/work-items-and-acceptance.md",
+          "line_expression": "9\u201331,106\u2013109,127\u2013145",
+          "first_line": 9,
+          "exists": true,
+          "total_file_lines": 145
+        },
+        {
+          "path": "contracts/work-items.json",
+          "line_expression": "8,27",
+          "first_line": 8,
+          "exists": true,
+          "total_file_lines": 10147
+        },
+        {
+          "path": "crates/flow-model/src/profile.rs",
+          "line_expression": "56\u201360",
+          "first_line": 56,
+          "exists": true,
+          "total_file_lines": 182
+        },
+        {
+          "path": "crates/flow-runtime/src/python_location.rs",
+          "line_expression": "115\u2013142",
+          "first_line": 115,
+          "exists": true,
+          "total_file_lines": 255
+        },
+        {
+          "path": "crates/flow-store/src/workspace.rs",
+          "line_expression": "322\u2013339",
+          "first_line": 322,
+          "exists": true,
+          "total_file_lines": 2420
+        }
+      ]
+    }
+  ]
+}

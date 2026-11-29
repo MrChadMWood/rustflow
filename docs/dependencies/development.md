@@ -1,32 +1,19 @@
 # Prepare development dependencies
 
-RustFlow's native workspace uses the locked Cargo dependency graph and the
-compiler pinned in `rust-toolchain.toml`. Make the selected toolchain and Cargo
-registry available explicitly. Use `--offline` for checks that must not resolve
-or download dependencies. The dependency cache and build output can be outside
-the checkout; set `CARGO_HOME` and `CARGO_TARGET_DIR` to those locations.
+Use the toolchain in `rust-toolchain.toml` and locked Cargo graph for this source
+checkout. Build/test caches may live outside it through normal `CARGO_HOME` and
+`CARGO_TARGET_DIR` settings. `--offline` uses already provisioned inputs; it does
+not establish that they exist.
 
-The standard-library contract and task-state commands need only Python. The
-broader Python developer suite also uses the dependencies with exact hashes in
-`tools/requirements-dev.lock`. Prepare a separate CPython 3.13 environment with
-prebuilt wheels. The following example uses uv as a contributor convenience;
-it does not select or authorize an interpreter for product execution.
+The contract/handoff commands need Python's standard library. The broader Python
+suite has dependencies in `tools/requirements-dev.lock`; optional contributor
+groups in `pyproject.toml`/`uv.lock` provide documentation, retrieval and quality
+tools. Keep these environments separate from product task execution. Their
+current version pins are contributor choices, not the exact-host/custom-Python
+admission policy being removed from the product.
 
-```sh
-python_environment=.venv-dev
-uv venv --no-python-downloads --python 3.13 "$python_environment"
-uv pip sync --python "$python_environment/bin/python" \
-  --only-binary :all: --require-hashes tools/requirements-dev.lock
-"$python_environment/bin/python" -B tools/project.py check-contracts
-"$python_environment/bin/python" -B tools/project.py test-tools --list
-```
-
-For a prepared offline environment, use `uv pip sync --offline` with that lock
-and pre-provisioned wheels. Some tests additionally require the candidate
-interpreter, explicitly built native example binaries, or the exact predecessor
-artifacts. Listing a case does not exercise its prerequisites. See the
-[build and test guide](../development/build-and-test.md) for current selections
-and separate compatibility coverage.
-
-The [optional docs and retrieval tools](../development/public-docs.md) use their
-own contributor lock groups. They are not runtime requirements.
+Some historical fixtures still need earlier candidate inputs. Use them only when
+reproducing that source behavior. They are not mandatory initial-release reader,
+profile or migration qualification. Retarget their relevant safety controls when
+the owning R32 feature changes. See [build and test](../development/build-and-test.md)
+and [optional public docs](../development/public-docs.md).

@@ -1,29 +1,27 @@
 # RustFlow
 
-RustFlow is a finite, local-first task and data engine. It plans workflows,
-runs tasks, and records immutable results, exact-version checks, and explicit
-publication in a native workspace. You can inspect retained outcomes without
-rerunning a task or importing its source.
+RustFlow is being developed as a finite, resumable task and data-platform engine.
+The initial-release target supports ordinary tasks and assets, local SQLite or
+shared PostgreSQL coordination, compatible workers, retained results and useful
+inspection while the engine is stopped.
 
-Start with the [documentation index](docs/index.md) or the
-[two-task Python quickstart](docs/runbooks/local-candidate-quickstart.md).
-See [candidate support](STATUS.md) for the difference between a tested local
-journey and a qualified release.
+**The design has been adopted; the runtime is being corrected toward it.** Start
+with the [documentation](docs/index.md), [current scope](docs/architecture/initial-release.md),
+and [implementation status](STATUS.md). The November 2026 source snapshot still
+has candidate restrictions that the new development plan removes. Proposed
+commands in the review are not a claim that those commands already exist.
 
-Build the native CLI with the toolchain in `rust-toolchain.toml` and the
-locked Cargo dependencies:
+For development, read [CONTRIBUTING.md](CONTRIBUTING.md). Build the current native
+CLI using the toolchain in `rust-toolchain.toml` and locked Cargo dependencies:
 
 ```sh
 cargo build --locked -p flow-cli
 target/debug/flow version
 ```
 
-When dependencies are already provisioned, use `--offline`. Building the CLI
-requires Rust and a native toolchain; running native help, version, and passive
-inspection does not require Python. Python execution and explicit prepared
-closures have separate requirements. RustFlow does not install dependencies
-at execution time.
+Use `--offline` when the locked inputs are already available. The contributor
+toolchain and current build prerequisites are separate from the planned ordinary
+installation experience. This document update does not install or qualify the SDK.
 
-For tests, contributions, and the optional docs tools, see
-[CONTRIBUTING.md](CONTRIBUTING.md). For original-code licensing and vendored
-attribution, see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+Original-code licensing and vendored attribution remain in [LICENSE](LICENSE)
+and [NOTICE.md](NOTICE.md).

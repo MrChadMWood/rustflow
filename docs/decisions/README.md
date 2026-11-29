@@ -1,9 +1,13 @@
-# Implementation decisions
+# Superseded decision records
 
-Record new, task-linked proposals/approvals here; do not edit the frozen authority archives. Use the baseline ADR/amendment rules and affected LF/RP/D/component/task/test IDs.
+The current architecture is [the adopted r3.2 scope](../architecture/initial-release.md)
+and the current ADRs in `docs/adr/`. Earlier RF-DATAOPS-001, RF-SDK-FIRST-002,
+operator-direction and candidate decisions no longer impose additive obligations.
 
-Distinguish proposal, approved decision, candidate experiment and qualified result. Include the real source/profile/approval evidence and scope. A document or status word cannot approve itself, waive a higher requirement, certify a toolchain or close a whole acceptance case.
-
-B01–B06 and PSC-001 retain their exact scoped meaning from `../baseline/supporting/blocker_scope.json` and `../baseline/supporting/amendments/AMENDMENTS_FINAL.md`. Work explicitly permitted to register/qualify a gate must not be deadlocked by requiring that aggregate gate to be globally CLOSED first. Record task-specific authorization/closure and retain remaining limitations.
-
-No approval or product license clearance is pre-populated by this packaging delivery. Ordinary implementation detail belongs with code/tests unless it changes an architectural, format, scope, security or claim boundary.
+Exact original documents are retained in `docs/history/pre-r3.2-reference.zip`.
+Selected original pages remain byte-for-byte at their old paths because current
+schema provenance hashes those bytes. They are immutable historical inputs,
+explicitly classified in `docs/authority-map.json`; their imperative wording has
+no current scope authority. Do not use this directory as a startup/indexing root.
+Read a specific record only to understand or replace its corresponding existing
+implementation. Do not regenerate the active plan from it.

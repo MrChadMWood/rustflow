@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from test_maintained_contracts import write_catalog_fixture
+
 
 TOOLS = Path(__file__).resolve().parents[1]
 
@@ -240,8 +242,8 @@ raise SystemExit(recorder.main())
                 write('Cargo.lock', '')
                 write('.gitignore', 'target/\nqualification/raw/\n')
                 write('tests/fake_service/.keep', '')
-                # The acceptance catalog has a separate compatibility route. The
-                # current command below must omit this fixture selector.
+                # Historical reader selection is separate from current tests.
+                # The current command below must omit this fixture selector.
                 write('tests/fixtures/compatibility/cases.txt',
                       'test_reader_fixture.Reader.test_compatibility\n')
                 write('tests/fixtures/compatibility/README.md', 'Synthetic reader input instructions.\n')
@@ -259,7 +261,7 @@ raise SystemExit(recorder.main())
                 for module in (f'record_{cohort}_progress', 'record_support', 'record_slice',
                                'record_gate_progress', 'project', 'config_exit', 'authoring_exit'):
                     shutil.copy(TOOLS / (module + '.py'), root / 'tools')
-                shutil.copytree(TOOLS.parent / 'contracts', root / 'contracts')
+                write_catalog_fixture(root)
                 for executable in ('cargo', 'rustc'):
                     write(f'bin/{executable}', '#!/bin/sh\nprintf "synthetic command\\n"\n').chmod(0o700)
                 git = ['git', '-C', folder]

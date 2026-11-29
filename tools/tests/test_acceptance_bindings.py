@@ -1,165 +1,79 @@
-"""Static binding checks: never import product test modules or award acceptance."""
-import ast
+"""Acceptance bindings describe checks; catalog inspection never executes them."""
 import json
-from pathlib import Path
-import re
-import subprocess
-import sys
-import tempfile
-import unittest
+
+from test_maintained_contracts import ACCEPTANCE, CatalogFixture, WORK_ITEMS, command
 
 
-ROOT = Path(__file__).resolve().parents[2]
-COMPATIBILITY = 'tests/fixtures/compatibility/cases.txt'
-COMPATIBILITY_INPUTS = 'tests/fixtures/compatibility/README.md'
-COMMAND = 'python3 -B tools/project.py test-tools'
-METHOD = r'test_\w+\.\w+\.test_\w+'
-CURRENT_SCOPES = {'CURRENT_JOURNEY', 'CURRENT_COMPONENT_CHECK', 'EXPECTED_REFUSAL', 'STRUCTURAL_ONLY'}
+class AcceptanceBindings(CatalogFixture):
+    def test_null_binding_needs_no_compatibility_inputs(self):
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['route_counts'], {'NO_CURRENT_BINDING': 2})
+        self.assertFalse((self.root / 'tests/fixtures/compatibility').exists())
 
+    def test_binding_is_preserved_without_running_or_qualifying_it(self):
+        marker = self.root / 'should-not-exist'
+        binding = {
+            'command': f'touch {marker}',
+            'covers': 'Checks the current CASE-A result and failure oracle.',
+            'limitations': 'Does not exercise a remote worker.',
+            'inputs': 'A temporary workspace with current-format artifacts.',
+        }
+        self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['route_counts'],
+                         {'CURRENT_CHECK': 1, 'NO_CURRENT_BINDING': 1})
+        result = command(self.root, 'task', 'BUILD', '--tests')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['acceptance_rows'][0]['current_binding'], binding)
+        self.assertEqual(report['acceptance_rows'][0]['verification_status'], 'NOT_RUN')
+        self.assertEqual(report['product_qualification'], 'NOT_RUN')
+        self.assertFalse(marker.exists())
 
-def unique_object(pairs):
-    result = {}
-    for name, value in pairs:
-        if name in result:
-            raise ValueError(f'duplicate key: {name}')
-        result[name] = value
-    return result
-
-
-def read_json(path):
-    return json.loads((ROOT / path).read_text(encoding='utf-8'), object_pairs_hook=unique_object)
-
-
-class AcceptanceBindings(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.rows = read_json('contracts/acceptance.json')['acceptance_cases']
-        cls.compatibility = (ROOT / COMPATIBILITY).read_text(encoding='utf-8').splitlines()
-
-    def test_one_binding_per_case_and_original_task_join(self):
-        ids = [row['acceptance_id'] for row in self.rows]
-        self.assertEqual(len(ids), 366)
-        self.assertEqual(len(set(ids)), len(ids))
-        tasks = read_json('contracts/work-items.json')['tasks']
-        self.assertEqual(set(ids), {case for task in tasks for case in task['acceptance_ids']})
-        for row in self.rows:
-            with self.subTest(case=row['acceptance_id']):
-                self.assertIsInstance(row['current_binding'], dict)
-                self.assertNotIn('command', row)
-
-    def test_binding_status_scope_inputs_and_exact_selectors(self):
-        self.assertTrue(self.compatibility)
-        self.assertEqual(len(self.compatibility), len(set(self.compatibility)))
-        methods = set(self.compatibility)
-        scopes_seen = set()
-        for row in self.rows:
-            with self.subTest(case=row['acceptance_id']):
-                binding = row['current_binding']
-                status = binding['status']
-                conditional = row['contract_disposition'] == 'CONDITIONAL'
-                if status != 'FOCUSED_CHECK_ONLY':
-                    self.assertLessEqual(set(binding), {'status', 'reason'})
-                    allowed = ({'CONDITIONAL_NO_BINDING', 'UNSUPPORTED_IN_CURRENT_CANDIDATE'}
-                               if conditional else {'NO_CURRENT_BINDING'})
-                    self.assertIn(status, allowed)
-                    if status == 'UNSUPPORTED_IN_CURRENT_CANDIDATE':
-                        self.assertTrue(binding['reason'].strip())
-                    continue
-                scope = binding['scope']
-                scopes_seen.add(scope)
-                self.assertTrue(binding['covers'].strip())
-                self.assertLessEqual(set(binding), {'status', 'scope', 'command', 'covers', 'inputs', 'selection'})
-                command = binding['command']
-                if scope == 'EXACT_COMPATIBILITY':
-                    self.assertEqual(command, f'{COMMAND} --compatibility')
-                    self.assertEqual(binding['selection'], COMPATIBILITY)
-                    self.assertEqual(binding['inputs'], COMPATIBILITY_INPUTS)
-                    self.assertTrue((ROOT / COMPATIBILITY_INPUTS).is_file())
-                else:
-                    self.assertIn(scope, CURRENT_SCOPES)
-                    self.assertNotIn('selection', binding)
-                    self.assertRegex(command, rf'^{re.escape(COMMAND)}(?: --case {METHOD})+\Z')
-                    selected = command.split(' --case ')[1:]
-                    self.assertTrue(selected)
-                    self.assertEqual(len(set(selected)), len(selected))
-                    self.assertTrue(set(selected).isdisjoint(self.compatibility))
-                    methods.update(selected)
-        self.assertEqual(scopes_seen, CURRENT_SCOPES | {'EXACT_COMPATIBILITY'})
-
-        modules = {}
-        for method in sorted(methods):
-            with self.subTest(method=method):
-                self.assertRegex(method, rf'^{METHOD}\Z')
-                module, class_name, method_name = method.split('.')
-                if module not in modules:
-                    path = ROOT / 'tools/tests' / f'{module}.py'
-                    modules[module] = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-                names = [node for node in modules[module].body
-                         if isinstance(node, ast.ClassDef) and node.name == class_name]
-                self.assertEqual(len(names), 1)
-                definitions = [node for node in names[0].body
-                               if isinstance(node, ast.FunctionDef) and node.name == method_name]
-                self.assertEqual(len(definitions), 1)
-
-    def test_reviewed_bindings_distinguish_passivity_and_evidence_aids(self):
-        bindings = {row['acceptance_id']: row['current_binding'] for row in self.rows}
-        plan = bindings['VT-PLN-013']
-        self.assertEqual(plan['scope'], 'CURRENT_COMPONENT_CHECK')
-        self.assertIn('test_public_yaml_validation_is_native_passive_and_creates_no_workspace',
-                      plan['command'])
-
-        restore = bindings['VT-OPS-011']
-        self.assertEqual(restore['scope'], 'CURRENT_JOURNEY')
-        self.assertIn('test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore',
-                      restore['command'])
-        self.assertIn('portable backup harness', restore['inputs'])
-
-        for case, method in (
-            ('VT-VER-001', 'test_complete_selected_fixture_requires_every_active_case_and_refuses_excluded_receipts'),
-            ('VT-VER-011', 'test_missing_tampered_traversal_and_symlink_raw_artifacts_reject'),
+    def test_binding_requires_command_coverage_and_limits(self):
+        valid = {'command': 'python -m unittest current_case', 'covers': 'CASE-A',
+                 'limitations': 'Only the selected in-process case.'}
+        for binding, error in (
+            ({**valid, 'inputs': ''}, 'Missing contract text'),
+            ({**valid, 'command': ''}, 'Missing contract text'),
+            ({**valid, 'covers': ''}, 'Missing contract text'),
+            ({**valid, 'limitations': ''}, 'Missing contract text'),
+            ({**valid, 'scope': 'EXACT_COMPATIBILITY'}, 'Unsupported current catalog fields'),
+            ({'command': 'python -m unittest current_case'}, 'Missing current catalog fields'),
+            ('python3 old-recorder.py', 'Missing current catalog fields'),
         ):
-            with self.subTest(case=case):
-                self.assertEqual(bindings[case]['scope'], 'STRUCTURAL_ONLY')
-                self.assertIn(f'--case test_evidence_cli.EvidenceChecker.{method}',
-                              bindings[case]['command'])
+            with self.subTest(binding=binding):
+                self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
+                self.assert_refuses(error)
 
-        reuse = bindings['DX-AT-010']['covers']
-        self.assertIn('fixed expected scalars, execution counts', reuse)
-        self.assertIn('does not provide an independent recomputation oracle', reuse)
+    def test_binding_without_optional_inputs_is_supported(self):
+        binding = {'command': 'python -m unittest current_case', 'covers': 'CASE-A',
+                   'limitations': 'Only the selected in-process case.'}
+        self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_catalog_gate_refuses_a_recorded_cut_or_retired_command_as_current(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for relative in ('contracts/work-items.json', COMPATIBILITY, COMPATIBILITY_INPUTS,
-                             'tools/historical-test-cases.txt'):
-                target = root / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes((ROOT / relative).read_bytes())
-            acceptance = read_json('contracts/acceptance.json')
-            path = root / 'contracts/acceptance.json'
-            binding = acceptance['acceptance_cases'][2]['current_binding']
+    def test_historical_reader_replay_cannot_be_a_current_binding(self):
+        for flag in ('--compatibility', '--historical'):
+            with self.subTest(flag=flag):
+                binding = {'command': 'python3 -B tools/project.py test-tools ' + flag,
+                           'covers': 'An old reader fixture.',
+                           'limitations': 'Historical evidence only.'}
+                self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
+                self.assert_refuses('Historical replay is not a current acceptance binding')
 
-            def check():
-                path.write_text(json.dumps(acceptance), encoding='utf-8')
-                return subprocess.run([sys.executable, '-B', str(ROOT / 'tools/project.py'),
-                                       '--root', str(root), 'check-contracts'],
-                                      capture_output=True, text=True)
+    def test_invalid_status_is_not_reported_as_verification(self):
+        self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(verification_status='APPROVED_BY_CATALOG'))
+        self.assert_refuses('verification status')
 
-            positive = check()
-            self.assertEqual(positive.returncode, 0, positive.stderr)
-            report = json.loads(positive.stdout)
-            self.assertEqual(sum(report['route_counts'].values()), 366)
-            self.assertEqual(report['product_qualification'], 'NOT_RUN')
-            for command, error in (
-                (COMMAND + ' --case test_slice_exit.SliceExit.test_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit',
-                 'Non-current or duplicate focused selector'),
-                (COMMAND + ' --case test_frontend_exit.FrontendExit.test_old_progress_cannot_be_relabelled_as_a_clean_exit',
-                 'Non-current or duplicate focused selector'),
-                ('python3 -B tools/record_slice.py --plan', 'Invalid exact current route'),
-                ('cargo run --locked -p xtask -- qualify --case VT-GOV-003', 'Invalid exact current route'),
-            ):
-                with self.subTest(command=command):
-                    binding['command'] = command
-                    negative = check()
-                    self.assertEqual(negative.returncode, 2, negative.stdout)
-                    self.assertIn(error + ': VT-GOV-003', negative.stderr)
+    def test_later_statuses_do_not_turn_structural_lookup_into_qualification(self):
+        self.mutate(WORK_ITEMS, lambda d: d['tasks'][0].update(implementation_status='IN_PROGRESS'))
+        self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(verification_status='BLOCKED'))
+        result = command(self.root, 'task', 'BUILD', '--tests')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['contract']['implementation_status'], 'IN_PROGRESS')
+        self.assertEqual(report['acceptance_rows'][0]['verification_status'], 'BLOCKED')
+        self.assertEqual(report['product_qualification'], 'NOT_RUN')

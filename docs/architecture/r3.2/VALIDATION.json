@@ -1,0 +1,65 @@
+{
+  "review_date": "2026-11-29",
+  "revision": "3.2",
+  "input_packet": {
+    "manifest_verified_before_edit": true,
+    "manifest_entries": 21,
+    "zip_crc_verified": true,
+    "sha256": "b319419686c9b64ee9e10d5df562469c54e5e458d093a3095be5637a8b0fc203"
+  },
+  "retained_source_comparison": {
+    "files_each": 1777,
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "verification_scope": "Carried forward from revision 3; source was not re-executed or re-compared this turn."
+  },
+  "concept_inventory": {
+    "rows": 142,
+    "identities_and_order_preserved": true,
+    "revision_3_1_columns_added": 2,
+    "case_references_valid": true,
+    "required_fields_complete": true,
+    "revision_3_2_columns_added": 2,
+    "all_previous_fields_and_values_preserved": true
+  },
+  "workflow_acceptance_cases": {
+    "count": 26,
+    "identifiers_contiguous": true,
+    "execution_status": "Specifications only; not executed"
+  },
+  "pdf": {
+    "pages": 48,
+    "text_on_each_page": true,
+    "text_bounds_issues": [],
+    "layout_visually_reviewed": true,
+    "visual_review_scope": "All 48 final pages reviewed on rendered contact sheets; policy example page 43 and acceptance table page 44 inspected at larger scale. No clipping/overlap observed; all eighteen worker cases fit on one page."
+  },
+  "independent_design_review": "No must-fix findings remain in the task/group contract review. Three clarity issues and milestone visibility resolved; see DESIGN-REVIEW.md.",
+  "product_execution": {
+    "implementation": false,
+    "build": false,
+    "tests": false,
+    "benchmark": false,
+    "model_check": false
+  },
+  "sources_and_html": {
+    "primary_source_entries": 30,
+    "raw_tool_references_in_current_markdown": 0,
+    "worked_example_in_offline_html": true,
+    "worker_policy_in_offline_html": true,
+    "navigation_sections": 5
+  },
+  "worker_acceptance_cases": {
+    "count": 18,
+    "identifiers_contiguous": true,
+    "execution_status": "Specifications only; not executed"
+  },
+  "task_group_contract": {
+    "first_class_selectors": true,
+    "all_member_expansion": true,
+    "nested_and_overlap_rules_explicit": true,
+    "versioned_membership_at_claim": true,
+    "worker_asset_ownership_added": false
+  }
+}

@@ -1,5 +1,13 @@
 # Build and search the public documentation site
 
+The current corpus is an explicit allowlist of the adopted r3.2 scope, current
+architecture/status and its detailed design sources. Earlier candidate guides,
+decision trees, historical archives and private state are excluded. The review’s
+original proposal labels are interpreted through `docs/architecture/initial-release.md`.
+No generated site or retrieval hit can override that scope or establish product
+implementation. After this update, rebuild old derived indexes before using them;
+direct canonical-file search is sufficient to continue development.
+
 These are contributor tools, not RustFlow runtime or installation requirements.
 Run from the product checkout with `uv` and an installed CPython 3.13. The
 following `out` path is for a checkout under the outer workspace's `worktrees/`;
@@ -25,7 +33,7 @@ links are not crawled. The build does not rewrite sources, start a service,
 install the SDK, or require Basic Memory, Node, or an LLM.
 
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
-and includes only the explicitly listed guides, formats, architecture and ADR.
+and includes only explicitly listed current architecture, status, review and ADR pages.
 The generated Python package export reference is source-derived, not a claim
 of installation support. A clean site build does not qualify a runtime example.
 
@@ -42,7 +50,7 @@ UV_PROJECT_ENVIRONMENT="$out/memory-env" uv --cache-dir "$out/uv" sync \
   --locked --no-python-downloads --python 3.13 --only-group memory
 index=$("$out/memory-env/bin/python" -B tools/public_docs.py memory-build \
   --output "$out/memory") && "$out/memory-env/bin/python" -B tools/public_docs.py memory-search \
-  --index "$index" 'fenced transaction'
+  --index "$index" 'task admission'
 ```
 
 The isolated Basic Memory project indexes only derived copies of the same
@@ -58,7 +66,7 @@ canonical Markdown before relying on a hit. If memory is not installed, missing,
 or stale, find the same sources directly:
 
 ```sh
-rg -n 'fenced transaction' docs/adr/native-acceptance.md docs/architecture/engine.md
+rg -n 'task' docs/architecture/initial-release.md docs/architecture/engine.md
 ```
 
 ## Verification and quality tools

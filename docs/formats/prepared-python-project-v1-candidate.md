@@ -1,3 +1,10 @@
+> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> supplied earlier implementation or its exact fixtures. It is not the initial-release
+> target, an active work assignment or a release prerequisite. The
+> [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
+> Preserve useful behavior evidence; replace withdrawn restrictions in the owning
+> R32 implementation task. Proposed/current command support must be checked against code.
+
 # Prepared ordinary Python projects — G1 candidate
 
 LF-T008/011 and LF-DX005/026 under RF-SDK-FIRST-002. This is a finite prepared

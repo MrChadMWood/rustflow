@@ -23,6 +23,9 @@ PRIVATE_PATHS = (
     "todo.md",
     "docs/baseline/original.md",
     "docs/decisions/history/cut.md",
+    "docs/history/pre-r3.2/cut.md",
+    "docs/runbooks/local-candidate-quickstart.md",
+    "docs/formats/execution-policy.md",
     "docs/packaging-evidence/check.md",
     "qualification/result.md",
     "worktrees/other/docs/index.md",
@@ -68,6 +71,27 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 class SourceReferences(Fixture):
+    def test_scope_and_worker_group_contracts_are_in_public_corpus(self):
+        # Canonical current documents must be discoverable; retained candidates
+        # and history never become sources through directory traversal.
+        for relative in (
+            "architecture/initial-release.md",
+            "reference/current-implementation.md",
+            "reference/acceptance-overview.md",
+            "architecture/r3.2/WORKER-PLACEMENT.md",
+        ):
+            file = self.root / "docs" / relative
+            if not file.exists():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("# Current contract\n")
+        sources = public_docs.public_sources(self.root)
+        self.assertIn("architecture/initial-release.md", set(sources))
+        self.assertIn("architecture/r3.2/WORKER-PLACEMENT.md", set(sources))
+        self.assertIn("reference/current-implementation.md", set(sources))
+        self.assertIn("reference/acceptance-overview.md", set(sources))
+        self.assertNotIn("runbooks/local-candidate-quickstart.md", set(sources))
+        self.assertFalse(any(PRIVATE in data for data in sources.values()))
+
     def test_nested_private_markdown_asset_refuses_before_index(self):
         self.engine.write_bytes(
             self.engine.read_bytes() + b"\n![private](../../qualification/result.md)\n"
@@ -98,9 +122,9 @@ class Site(Fixture):
         site = public_docs.build_site(self.root, self.run_dir("render"))
         for relative in canonical_before:
             self.assertTrue((site / Path(relative).with_suffix(".html")).is_file())
-        self.assertIn(
-            b"Run and inspect a local workflow", (site / "index.html").read_bytes()
-        )
+        home = (site / "index.html").read_text()
+        self.assertIn("architecture/initial-release.html", home)
+        self.assertIn("reference/current-implementation.html", home)
         text = (site / "python-api.html").read_text()
         declared = subprocess.run(
             [sys.executable, "-B", "-c", "import flow_sdk; print(flow_sdk.__all__)"],

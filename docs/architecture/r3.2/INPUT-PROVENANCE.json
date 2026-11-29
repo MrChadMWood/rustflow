@@ -1,0 +1,52 @@
+{
+  "review_date": "2026-11-29",
+  "inputs": [
+    {
+      "file_name": "Pasted text(1).txt",
+      "size_bytes": 23802,
+      "sha256": "7459c626b74b1db2c35d3c34c2de49f6893e0ef0458b2c5d1549117060212e53"
+    },
+    {
+      "file_name": "rustflow-architecture-assessment-2026-11-26-v2(1).zip",
+      "size_bytes": 56714571,
+      "sha256": "b3c42c63517d7a312789f4b0c7f01f68eb350a06474c4aa19f9bf3e95188d0c1"
+    },
+    {
+      "file_name": "rustflow-backup-20261126.tar(1).gz",
+      "size_bytes": 8467293,
+      "sha256": "7b5ece861297b7a4894051588006e20390a74c0975511e8bc2405d8a9f6913d0"
+    }
+  ],
+  "tree_comparison": {
+    "method": "For each recursive regular file, compare exact bytes; compact manifest SHA256 concatenates sorted path UTF-8 + NUL + raw per-file SHA256 + LF",
+    "current_files": 1777,
+    "v2_embedded_files": 1777,
+    "added": [],
+    "removed": [],
+    "changed": [],
+    "current_manifest_sha256": "8a5013bee8070fdea0b02b69fc68ff715722a258afe74d3a26f60baab7229f61",
+    "v2_manifest_sha256": "8a5013bee8070fdea0b02b69fc68ff715722a258afe74d3a26f60baab7229f61",
+    "byte_identical": true
+  },
+  "implementation_changes": false,
+  "product_test_execution": false,
+  "revision_3_1_input": {
+    "uploaded_name": "RustFlow-Plan-Review-2026-11-29(1).zip",
+    "size_bytes": 252631,
+    "sha256": "d7c5c5712984a78759925edec4c96ddf8e3727bd76432d92f09e2bca87bf0eb7",
+    "library_file_id": "libfile_fde3_f-9d0a856d2b308191be00840533379265_d04179731bb4819192c56068ce021534",
+    "archived_copy": "historical-review/INPUT-REVISION-3.zip",
+    "manifest_verified": true
+  },
+  "revision_3_1_scope": "Scenario-driven document revision; no RustFlow implementation/build/test/benchmark executed.",
+  "revision_3_2_input": {
+    "uploaded_name": "RustFlow-Plan-Review-2026-11-29-r3.1(1).zip",
+    "size_bytes": 583751,
+    "sha256": "b319419686c9b64ee9e10d5df562469c54e5e458d093a3095be5637a8b0fc203",
+    "library_file_id": "libfile_fde3_f-f046253022d08191b998889732e66785_d04179731bb4819192c56068ce021534",
+    "archived_copy": "historical-review/INPUT-REVISION-3.1.zip",
+    "manifest_verified": true,
+    "manifest_entries": 21
+  },
+  "revision_3_2_scope": "Task/group worker-policy document revision, including explicit user corrections away from asset routing; no RustFlow implementation/build/test/benchmark executed."
+}

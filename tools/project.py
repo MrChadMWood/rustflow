@@ -22,10 +22,7 @@ sys.dont_write_bytecode = True
 WORK_ITEMS = 'contracts/work-items.json'
 ACCEPTANCE = 'contracts/acceptance.json'
 EXACT_METHOD = r'test_\w+\.\w+\.test_\w+'
-TEST_COMMAND = 'python3 -B tools/project.py test-tools'
 COMPATIBILITY_SELECTION = 'tests/fixtures/compatibility/cases.txt'
-COMPATIBILITY_INPUTS = 'tests/fixtures/compatibility/README.md'
-CURRENT_SCOPES = {'CURRENT_JOURNEY', 'CURRENT_COMPONENT_CHECK', 'EXPECTED_REFUSAL', 'STRUCTURAL_ONLY'}
 
 
 def local_path(root: Path, relative: str) -> Path:
@@ -362,54 +359,20 @@ def committed_source_binding(root, argv):
     return result
 
 
-def validate_acceptance_routes(root: Path, rows: list[dict]) -> dict[str, int]:
-    """Validate the published route shape and dispatch boundary, without imports or execution."""
-    compatibility = compatibility_cases(root)
-    historical = historical_selectors(root)
-    recorded = set(recorded_cut_only_cases(root))
-    if (not compatibility or len(compatibility) != len(set(compatibility)) or
-            any(not re.fullmatch(EXACT_METHOD, name) or name in recorded or
-                historical_case(name, historical) for name in compatibility)):
-        raise ValueError('Invalid or overlapping compatibility selection')
-    counts: dict[str, int] = {}
-    for row in rows:
-        binding = row['current_binding']
-        status = binding['status']
-        scope = binding.get('scope')
-        context = row['acceptance_id']
-        if status != 'FOCUSED_CHECK_ONLY':
-            allowed = ({'CONDITIONAL_NO_BINDING', 'UNSUPPORTED_IN_CURRENT_CANDIDATE'}
-                       if row['contract_disposition'] == 'CONDITIONAL' else {'NO_CURRENT_BINDING'})
-            if status not in allowed or set(binding) - {'status', 'reason'}:
-                raise ValueError('Invalid unavailable route: ' + context)
-            if status == 'UNSUPPORTED_IN_CURRENT_CANDIDATE' and not binding.get('reason', '').strip():
-                raise ValueError('Missing unsupported route reason: ' + context)
-        elif not binding.get('covers', '').strip():
-            raise ValueError('Missing focused route scope of coverage: ' + context)
-        elif scope == 'EXACT_COMPATIBILITY':
-            if (set(binding) != {'status', 'scope', 'covers', 'command', 'selection', 'inputs'} or
-                    binding['command'] != TEST_COMMAND + ' --compatibility' or
-                    binding['selection'] != COMPATIBILITY_SELECTION or binding['inputs'] != COMPATIBILITY_INPUTS or
-                    not local_path(root, COMPATIBILITY_INPUTS).is_file()):
-                raise ValueError('Invalid compatibility route: ' + context)
-        else:
-            command = binding.get('command', '')
-            if (scope not in CURRENT_SCOPES or set(binding) - {'status', 'scope', 'covers', 'command', 'inputs'} or
-                    not re.fullmatch(rf'{re.escape(TEST_COMMAND)}(?: --case {EXACT_METHOD})+', command)):
-                raise ValueError('Invalid exact current route: ' + context)
-            names = command.split(' --case ')[1:]
-            if len(set(names)) != len(names) or any(name in recorded or name in compatibility or
-                    historical_case(name, historical) for name in names):
-                raise ValueError('Non-current or duplicate focused selector: ' + context)
-        key = scope if status == 'FOCUSED_CHECK_ONLY' else status
-        counts[key] = counts.get(key, 0) + 1
-    return dict(sorted(counts.items()))
+def unique_contract_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate contract field: ' + key)
+        result[key] = value
+    return result
 
 
 def static_contract(root: Path, source: str, record_type: str) -> dict:
-    record = json.loads(local_path(root, source).read_text(encoding='utf-8'))
-    if (not isinstance(record, dict) or record.get('schema_version') != 1
-            or record.get('record_type') != record_type):
+    record = json.loads(local_path(root, source).read_text(encoding='utf-8'),
+                        object_pairs_hook=unique_contract_pairs)
+    if (not isinstance(record, dict) or type(record.get('schema_version')) is not int
+            or record['schema_version'] != 2 or record.get('record_type') != record_type):
         raise ValueError('Invalid maintained contract: ' + source)
     return record
 
@@ -432,37 +395,122 @@ def contract_refs(values: list[str], keys: Collection[str], context: str) -> Non
         raise ValueError('Unknown or duplicate maintained contract reference: ' + context)
 
 
-def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
-    """Look up static contracts only. Historical strings are never opened or executed."""
+def contract_fields(value, required, optional, context):
+    if not isinstance(value, dict) or not required.issubset(value):
+        raise ValueError('Missing current catalog fields: ' + context)
+    extra = value.keys() - required - optional
+    if extra:
+        raise ValueError('Unsupported current catalog fields: ' + context + ': ' + ', '.join(sorted(extra)))
+
+
+def contract_text(value, context):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('Missing contract text: ' + context)
+
+
+def contract_text_list(value, context):
+    if not isinstance(value, list) or not value:
+        raise ValueError('Missing contract text list: ' + context)
+    for text in value:
+        contract_text(text, context)
+
+
+def contract_source(root, source, context, cache):
+    contract_fields(source, {'path', 'heading'}, {'label'}, context + ' source')
+    for field in source:
+        contract_text(source[field], context + ' source ' + field)
+    name = source['path']
+    if name not in cache:
+        path = local_path(root, name)
+        if path.suffix != '.md' or not path.is_file():
+            raise ValueError('Missing contract source: ' + name)
+        cache[name] = path.read_text(encoding='utf-8')
+    text = cache[name]
+    headings = {match.group(1).strip().rstrip('#').strip()
+                for match in re.finditer(r'^#{1,6} +(.+)$', text, re.MULTILINE)}
+    if source['heading'] not in headings:
+        raise ValueError('Missing source heading: ' + context + ': ' + source['heading'])
+    if 'label' in source and source['label'] not in text:
+        raise ValueError('Missing source label: ' + context + ': ' + source['label'])
+
+
+def validate_acceptance_routes(rows: list[dict]) -> dict[str, int]:
+    """Validate descriptive bindings without running commands or inferring results."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        binding = row['current_binding']
+        route = 'NO_CURRENT_BINDING' if binding is None else 'CURRENT_CHECK'
+        if binding is not None:
+            context = row['acceptance_id'] + ' current binding'
+            contract_fields(binding, {'command', 'covers', 'limitations'}, {'inputs'}, context)
+            for field in binding:
+                contract_text(binding[field], context + ' ' + field)
+            if re.search(r'(?<![\w-])--(?:compatibility|historical)(?![\w-])', binding['command']):
+                raise ValueError('Historical replay is not a current acceptance binding: '
+                                 + row['acceptance_id'])
+        counts[route] = counts.get(route, 0) + 1
+    return counts
+
+
+def validate_contracts(root: Path):
+    """Validate the current plan and reciprocal coverage without reading old authority."""
     items = static_contract(root, WORK_ITEMS, 'STATIC_WORK_ITEM_CONTRACTS')
-    tasks = contract_index(items['tasks'], 'task_id')
-    if task_id not in tasks:
-        raise ValueError('Unknown maintained task: ' + task_id)
+    acceptance = static_contract(root, ACCEPTANCE, 'STATIC_ACCEPTANCE_CONTRACTS')
+    contract_fields(items, {'schema_version', 'record_type', 'authority', 'release_task_id',
+                           'milestones', 'tasks'}, {'scope', 'notes'}, WORK_ITEMS)
+    contract_fields(acceptance, {'schema_version', 'record_type', 'authority', 'acceptance_cases'},
+                    {'scope', 'notes', 'case_identity_notes'}, ACCEPTANCE)
+    if items['authority'] != acceptance['authority']:
+        raise ValueError('Current catalog authorities differ')
     authority = items['authority']
-    gates = contract_index(items['scoped_gates'], 'blocker_id')
-    for key in ('required_selected_baseline_tasks', 'required_change_tasks'):
-        contract_refs(items[key], tasks, key)
-    release_selection = {key for key, task in tasks.items()
-                         if task['full_release_selection'] == 'REQUIRED_SELECTED'}
-    if (release_selection != set(items['required_selected_baseline_tasks']) or
-            {key for key in tasks if key.startswith('LF-DX')} != set(items['required_change_tasks'])):
-        raise ValueError('Maintained full-release scope is inconsistent')
-    if items['full_release_gate'] != 'LF-T048' or 'LF-T048' not in tasks:
-        raise ValueError('The inherited full-release gate must be retained')
+    contract_fields(authority, {'id', 'scope_path', 'approved_review_path', 'user_adjustments'},
+                    set(), 'authority')
+    contract_text(authority['id'], 'authority id')
+    contract_text_list(authority['user_adjustments'], 'authority user adjustments')
+    for field in ('scope_path', 'approved_review_path'):
+        contract_text(authority[field], 'authority ' + field)
+        if not local_path(root, authority[field]).is_file():
+            raise ValueError('Missing current authority source: ' + authority[field])
+
+    milestones = contract_index(items['milestones'], 'id')
+    tasks = contract_index(items['tasks'], 'task_id')
+    cases = contract_index(acceptance['acceptance_cases'], 'acceptance_id')
+    contract_refs([items['release_task_id']], tasks, 'release task')
+    cache = {}
+    for key, milestone in milestones.items():
+        contract_fields(milestone, {'id', 'title', 'source'}, set(), key)
+        contract_text(milestone['title'], key + ' title')
+        contract_source(root, milestone['source'], key, cache)
 
     pending = {}
+    reverse = {key: set() for key in cases}
     for key, task in tasks.items():
+        contract_fields(task, {'task_id', 'milestone', 'title', 'depends_on', 'deliverable',
+                              'exit_criteria', 'acceptance_ids', 'source_refs', 'implementation_status'},
+                        {'implementation_surfaces', 'parallel_start'}, key)
+        contract_refs([task['milestone']], milestones, key + ' milestone')
         contract_refs(task['depends_on'], tasks, key + ' prerequisites')
-        contract_refs(task['blocked_by'], gates, key + ' scoped gates')
-        contract_refs(task['applicable_authority'], authority, key + ' authority')
-        if 'bounded_contribution' in task:
-            coordinator = task['bounded_contribution']['coordinator']
-            contract_refs([coordinator], tasks.keys() - {key}, key + ' bounded contribution coordinator')
-        contract_refs(task.get('contributes_to_baseline_tasks', []), tasks, key + ' baseline contribution')
-        additions = task.get('effective_change_additions')
-        if additions is not None:
-            contract_refs(additions['change_task_ids'], items['required_change_tasks'], key + ' additive joins')
+        contract_refs(task['acceptance_ids'], cases, key + ' acceptance joins')
+        if not task['acceptance_ids']:
+            raise ValueError('Missing maintained acceptance joins: ' + key)
+        for field in ('title', 'deliverable'):
+            contract_text(task[field], key + ' ' + field)
+        contract_text_list(task['exit_criteria'], key + ' exit criteria')
+        if task['implementation_status'] not in {'NOT_STARTED', 'IN_PROGRESS', 'BLOCKED', 'COMPLETE'}:
+            raise ValueError('Invalid implementation status: ' + key)
+        if not isinstance(task['source_refs'], list) or not task['source_refs']:
+            raise ValueError('Missing source references: ' + key)
+        for source in task['source_refs']:
+            contract_source(root, source, key, cache)
+        if 'parallel_start' in task:
+            contract_text(task['parallel_start'], key + ' parallel start')
+        if 'implementation_surfaces' in task:
+            contract_text_list(task['implementation_surfaces'], key + ' implementation surfaces')
+            for path in task['implementation_surfaces']:
+                local_path(root, path)
         pending[key] = set(task['depends_on'])
+        for case in task['acceptance_ids']:
+            reverse[case].add(key)
     while pending:
         ready = [key for key, deps in pending.items() if not deps]
         if not ready:
@@ -472,38 +520,44 @@ def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
         for deps in pending.values():
             deps.difference_update(ready)
 
+    for key, case in cases.items():
+        contract_fields(case, {'acceptance_id', 'family', 'source_case_id', 'title', 'expected_result',
+                              'source', 'task_ids', 'verification_status', 'current_binding'},
+                        {'adjustments'}, key)
+        for field in ('family', 'title', 'expected_result'):
+            contract_text(case[field], key + ' ' + field)
+        if case['source_case_id'] is not None:
+            contract_text(case['source_case_id'], key + ' source case id')
+        if 'adjustments' in case:
+            contract_text_list(case['adjustments'], key + ' adopted adjustments')
+        contract_refs(case['task_ids'], tasks, key + ' task joins')
+        if not case['task_ids'] or not reverse[key]:
+            raise ValueError('Missing acceptance owners: ' + key)
+        if set(case['task_ids']) != reverse[key]:
+            raise ValueError('Reciprocal acceptance join differs: ' + key)
+        if case['verification_status'] not in {'NOT_RUN', 'PASS', 'FAIL', 'BLOCKED'}:
+            raise ValueError('Invalid verification status: ' + key)
+        contract_source(root, case['source'], key, cache)
+    validate_acceptance_routes(acceptance['acceptance_cases'])
+    return items, acceptance, tasks, cases
+
+
+def task_contract_report(root: Path, task_id: str, include_tests: bool) -> dict:
+    """Return current specifications only; never execute or reopen old authority."""
+    items, _acceptance, tasks, cases = validate_contracts(root)
+    if task_id not in tasks:
+        raise ValueError('Unknown maintained task: ' + task_id)
     task = tasks[task_id]
     report = {
         'scope': 'STATIC_CONTRACT_LOOKUP_ONLY',
         'product_qualification': 'NOT_RUN',
         'contract_source': WORK_ITEMS,
         'contract': task,
-        'applicable_authority': {key: authority[key] for key in task['applicable_authority']},
-        'scoped_gates': [gates[key] for key in task['blocked_by']],
+        'authority': items['authority'],
     }
     if include_tests:
-        acceptance = static_contract(root, ACCEPTANCE, 'STATIC_ACCEPTANCE_CONTRACTS')
-        cases = contract_index(acceptance['acceptance_cases'], 'acceptance_id')
-        for key, joined_task in tasks.items():
-            contract_refs(joined_task['acceptance_ids'], cases, key + ' acceptance joins')
-            if not joined_task['acceptance_ids']:
-                raise ValueError('Missing maintained acceptance joins: ' + key)
-        selected = set(task['acceptance_ids'])
-        evidence_contracts = acceptance['evidence_contracts']
-        joined_rows = [case for key, case in cases.items() if key in selected]
-        joined_authority = report['applicable_authority']
-        joined_evidence = {}
-        for case in joined_rows:
-            key = case['acceptance_id']
-            contract_refs(case['applicable_authority'], authority, key + ' authority')
-            joined_authority.update((ref, authority[ref]) for ref in case['applicable_authority'])
-            refs = case.get('evidence_contract_ids', [])
-            contract_refs(refs, evidence_contracts, key + ' evidence contracts')
-            joined_evidence.update((ref, evidence_contracts[ref]) for ref in refs)
         report['acceptance_source'] = ACCEPTANCE
-        report['acceptance_rows'] = joined_rows
-        if joined_evidence:
-            report['evidence_contracts'] = joined_evidence
+        report['acceptance_rows'] = [cases[key] for key in task['acceptance_ids']]
     return report
 
 
@@ -515,13 +569,13 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser('check-contracts', help='validate the current task and acceptance catalogs')
     progress = commands.add_parser('check-progress', help='validate an explicitly selected workspace state')
     progress.add_argument('--state', type=Path, required=True)
-    task = commands.add_parser('task', help='show the effective baseline or adopted-change contract for one task')
+    task = commands.add_parser('task', help='show the current initial-release contract for one task')
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
     tools = commands.add_parser('test-tools', help='run developer tests; skips exit nonzero')
     selection = tools.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
-    selection.add_argument('--compatibility', action='store_true', help='select the separate compatibility manifest')
+    selection.add_argument('--compatibility', action='store_true', help='explicit historical reader replay; not an initial-release gate')
     selection.add_argument('--module', help='current owned cases in one tools/tests/test_*.py module')
     tools.add_argument('--match', action='append', help='optional module case substring or glob; repeat to match any')
     tools.add_argument('--historical', action='store_true', help='opt in to archived recipes and evidence cases')
@@ -577,16 +631,11 @@ def main(argv: list[str] | None = None) -> int:
             from workspace_state import main as check_state
             return check_state(['--state', str(args.state), 'check'])
         if args.command == 'check-contracts':
-            items = static_contract(root, WORK_ITEMS, 'STATIC_WORK_ITEM_CONTRACTS')
-            acceptance = static_contract(root, ACCEPTANCE, 'STATIC_ACCEPTANCE_CONTRACTS')
-            task_contract_report(root, items['full_release_gate'], True)
-            for case in acceptance['acceptance_cases']:
-                key = case['acceptance_id']
-                contract_refs(case['applicable_authority'], items['authority'], key + ' authority')
-                contract_refs(case.get('evidence_contract_ids', []), acceptance['evidence_contracts'], key + ' evidence contracts')
+            items, acceptance, tasks, cases = validate_contracts(root)
             print(json.dumps({'status': 'PASS', 'scope': 'STATIC_CONTRACT_STRUCTURE_ONLY',
-                              'tasks': len(items['tasks']), 'cases': len(acceptance['acceptance_cases']),
-                              'route_counts': validate_acceptance_routes(root, acceptance['acceptance_cases']),
+                              'schema_version': 2, 'authority_id': items['authority']['id'],
+                              'tasks': len(tasks), 'cases': len(cases),
+                              'route_counts': validate_acceptance_routes(acceptance['acceptance_cases']),
                               'product_qualification': 'NOT_RUN'}, indent=2))
             return 0
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:

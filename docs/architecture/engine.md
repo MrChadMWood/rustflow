@@ -1,37 +1,48 @@
 # Native engine boundaries
 
-RustFlow has one native planner/scheduler and one fenced writer. Python and YAML
-are authoring inputs, not competing runtimes for scheduling and acceptance.
+The [adopted scope](initial-release.md) keeps one native state-transition model.
+Several processes can apply it concurrently through SQLite/PostgreSQL commit
+boundaries. “One authority” does not mean one process or a lock held for a run.
 
 | Boundary | Responsibility |
 | --- | --- |
-| `flow-model` | Validate public records and define canonical identities. Omitted values, nulls, and present values are distinct where the format says they are. |
-| `flow-frontends` and the Python SDK | Convert user declarations into proposals for the native model and planner. They do not own a workspace transaction. |
-| `flow-core` | Plan and select finite work, including dependencies and applicable reuse rules. |
-| `flow-runtime` | Start the admitted executor, control the invocation, and obtain its proposed outcome. Authorization, isolation, and resource limits apply at this boundary. |
-| `flow-store` | Guard ownership, retain immutable results, validate native state transitions, and commit durable facts and projections. |
-| `flow-inspect` and `flow-cli` | Present command outcomes and bounded passive views. Passive inspection does not execute a task or fetch provider data. |
+| `flow-model` | Typed identities, definitions, semantic results and validated records |
+| `flow-frontends` and Python SDK | Lower Python/declarative authoring to the common model |
+| `flow-core` | Planning, selection, evidence predicates, mappings and readiness |
+| `flow-runtime` | Execute compatible work, manage resources/processes and obtain outcomes |
+| `flow-store` | Atomic claims, immutable accepted outcomes, retries, holds, trigger progress and read indexes |
+| `flow-inspect`, `flow-cli`, `web` | Explain plans/state and provide live/passive/static inspection |
 
-## A result and its acceptance are different records
+## Completion and effects
 
-A task produces an immutable result. A separate check can validate an exact
-version of that result. Publication changes which version is accepted as current;
-it requires the native store's fenced transaction and expected-parent validation.
-An executor report, a cache entry, or a successful validation in a different
-context is not permission to make that change.
+Claim commits before dispatch. User code, I/O handlers, network calls and artifact
+uploads run outside database transactions. Completion checks the current task
+claim and relevant resource generation, then atomically accepts the result bundle,
+semantic records and durable events. Routine acceptance is automatic. Explicit
+business checks and managed-current-pointer policies apply where declared; they
+are not prerequisites for every ordinary function.
 
-## Replay, reuse, and uncertain outcomes
+Task execution success, materialization, completed-empty coverage, logical data
+change and consumption have different records. `False` is data unless explicitly
+declared as a Boolean check. A generator that later fails cannot accidentally
+publish its provisional semantic yields. A multi-asset function remains one task.
 
-The same completed logical request can replay its retained receipt. A new request
-can reuse a prior result only under its applicable identity, input, policy and
-selection conditions. A new completion can refer to the same immutable result
-without becoming the same completion. Uncertain external effects are not blindly
-repeated: if the engine cannot prove an outcome it reports the applicable unknown
-state. A restored copy starts inactive.
+Native at-most-one accepted outcome is distinct from exactly-once external work.
+Retries, reattachment and reconciliation use actual destination capabilities.
+Protected admission/holds survive expiry, new runs and grouping changes; safe
+independent work continues. See [protocols](r3.2/PROTOCOLS.md).
 
-## Read work remains bounded
+## Placement, storage and inspection
 
-Nested store reads spend the containing operation's allowance and deadline. A
-memoized immutable read can avoid work but cannot grant authority, renew an
-allowance, or validate a changed cut, root, or owner. Profile limits apply to
-the whole operation, including data retained alongside the result it is forming.
+Group/profile capability policy limits new task admission. Optional task-domain
+ownership does not replace individual task claims or revoke a valid completion
+on ordinary handoff. It adds no worker asset ownership.
+
+Live state/current catalog indexes use SQL. Immutable artifacts use files/S3;
+analytical history uses suitable batched Parquet with exact publication manifests.
+Static exports pin a coherent database/archive cut. Source annotations, imports,
+caches and read models cannot authorize execution or accepted publication.
+
+The [current implementation](../reference/current-implementation.md) still has
+older mechanisms. Their replacement is scheduled in the current task catalog;
+this architectural page describes the adopted destination.

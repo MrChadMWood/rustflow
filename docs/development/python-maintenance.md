@@ -1,40 +1,24 @@
 # Maintained Python development policy
 
-Recovery code is ordinary readable Python. Source whitespace and public API
-documentation are not transport budgets. SDK and worker code use Ruff 0.14.0
-formatting/lint and mypy 1.18.2 under prepared Python 3.13.15. New tooling is
-development-only, pinned/hash-bound in `tools/requirements-quality.txt`; existing
-runtime/interpreter/Cargo pins remain unchanged.
+Keep Python source, signatures and docstrings readable. Do not compress user APIs
+or code text to fit an internal transport budget. The adopted product target uses
+ordinary environments; contributor tool pins do not impose a custom interpreter
+tree on product users.
 
-The owner authorized recovery tooling through G1. The current preparation uses
-existing uv and standard PyPI wheels, isolated to `.venv-quality` in this repo:
+`pyproject.toml`/`uv.lock` provide optional `quality`, `docs` and `memory` groups.
+The existing `tools/requirements-quality.txt` and `tools/requirements-dev.lock`
+retain earlier reproducible contributor inputs. Use an environment appropriate
+to those declared tools; update dependency pins deliberately when needed.
+No old LF approval or exact candidate-runtime prerequisite applies merely to
+running contributor tooling.
 
-```sh
-uv --cache-dir .cache/uv venv --offline --python .venv-dev/bin/python .venv-quality
-uv --cache-dir .cache/uv pip install --python .venv-quality/bin/python --require-hashes --only-binary :all: --index-url https://pypi.org/simple -r tools/requirements-quality.txt
-.venv-quality/bin/ruff format --check python/flow_sdk python/rustflow_worker tools/tests/test_prepared_projects.py tools/tests/test_storage_format_layers.py tools/tests/test_storage_populated_history.py
-.venv-quality/bin/ruff check python/flow_sdk python/rustflow_worker tools/tests/test_prepared_projects.py tools/tests/test_storage_format_layers.py tools/tests/test_storage_populated_history.py
-.venv-quality/bin/mypy --config-file mypy.ini
-```
+Use Ruff and mypy for their configured maintained source scope. Formatting,
+linting and static typing complement runtime validation; they do not qualify
+native state transitions or prove arbitrary Python side effects safe. Preserve
+transactional declaration behavior, clear errors and secret hygiene. Update
+tool configuration with changes to the actual package boundary.
 
-After preparation the checks can run offline. Hash-locked acquisition is distinct
-from test execution; it does not install packages into runtime workers or the
-prepared `.venv-dev` environment. The selected Linux Ruff wheel's hash is checked
-against PyPI release metadata. Development-tool licensing does not resolve the
-product's remaining redistribution gate, LF-T045. See [NOTICE.md](../../NOTICE.md)
-for the selected source license.
-
-`ruff.toml` selects maintained SDK/workers and the changed recovery suites, not
-frozen evidence, baseline copies, archived readers or all legacy tests. Its only
-per-file lint exceptions are E402 in the two native bootstraps: their isolation
-checks intentionally precede stdlib imports. There is no undefined-name blanket
-exception. TYPE_CHECKING imports describe the helpers supplied by native source
-composition, without importing another bootstrap at execution time. These entry
-scripts are composed by native code; user project modules remain normal Python
-modules and support future imports/docstrings.
-
-Mypy checks bodies of unannotated functions too; this is not a claim that every
-public/internal field is fully statically typed. Public task options have explicit
-signatures/annotations. Preserve runtime validation of unresolved values and the
-native authority boundaries independently of static checks. Formatting, lint and
-type checking are necessary development gates, not native product qualification.
+See [build and test](build-and-test.md) and [public docs](public-docs.md) for focused
+verification. Keep generated outputs/caches outside source and report missing
+tools accurately. License/attribution files remain the source for the actual
+software being shipped; the old LF-T045 gate is not inherited architecture.

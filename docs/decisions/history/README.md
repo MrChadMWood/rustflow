@@ -1,6 +1,10 @@
-# Retained performance decision proposals
+# Superseded pre-r3.2 reference
 
-The B01 draft preparer retains the exact prior unapproved decision bytes by
-SHA256 before selecting a new immutable protocol revision. No approval is created
-or replaced by that operation. Superseded protocols remain under
-`benchmarks/protocols/`; earlier source/validation results are not relabeled.
+This former decision/procedure is retired as development authority. Read
+[the adopted initial-release scope](../../architecture/initial-release.md) and use the current R32 catalog.
+
+The exact original `docs/decisions/history/README.md` is preserved inside
+`docs/history/pre-r3.2-reference.zip`. It may help explain earlier source or
+evidence, but its old requirements, task selections and qualification gates
+are not prerequisites for further development. Do not restart this historical
+work from a retained link.

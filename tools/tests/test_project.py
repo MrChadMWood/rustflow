@@ -139,7 +139,7 @@ class CommandChecks(unittest.TestCase):
                     build_current_cli(root)
 
     def test_task_lookup_returns_every_joined_acceptance_row(self):
-        result = subprocess.run([sys.executable, '-B', str(TOOL), 'task', 'LF-T001', '--tests'],
+        result = subprocess.run([sys.executable, '-B', str(TOOL), 'task', 'R32-M1-01', '--tests'],
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)

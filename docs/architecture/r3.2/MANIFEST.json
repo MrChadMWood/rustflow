@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "revision": "3.2",
+  "files": [
+    {
+      "name": "CHANGELOG.md",
+      "size_bytes": 4301,
+      "sha256": "f03b64611ac41bc0c0fffbd7a6be5af283125e6e6580d811ae4c31f65f4c8770"
+    },
+    {
+      "name": "CONCEPT-COVERAGE.csv",
+      "size_bytes": 91175,
+      "sha256": "8945c29649e07c20d9a86357d1e6275b2931dbf69a227b6153fcc677a88ac16c"
+    },
+    {
+      "name": "COORDINATION-RESEARCH.md",
+      "size_bytes": 7026,
+      "sha256": "66c76a2a5e3203aa7ca5e7dbfa5bc4292ce62e027f96fc5b95fedda1559e5555"
+    },
+    {
+      "name": "DESIGN-REVIEW.md",
+      "size_bytes": 4085,
+      "sha256": "455bf101cd2c01a736f3f85cdf753a3a9076bc59c2f899b132ec6ded3cf798a7"
+    },
+    {
+      "name": "INPUT-PROVENANCE.json",
+      "size_bytes": 2339,
+      "sha256": "0d87d6f33d1354e9aff081b5b6cae3151a1f9fef0e92b85bc15d7b363a846386"
+    },
+    {
+      "name": "OPENLINEAGE-TRANSFORMS.md",
+      "size_bytes": 23782,
+      "sha256": "962dbe49a69fc0320c41070c279ecd562614fdc58718af0bd6664da49ba89bd4"
+    },
+    {
+      "name": "PROTOCOLS.md",
+      "size_bytes": 28294,
+      "sha256": "89552aea971d129587deaf878755b4f3f5cfb0ce09360a673b3b22b933a69961"
+    },
+    {
+      "name": "README.md",
+      "size_bytes": 5007,
+      "sha256": "85b5389da4945995ec8e4371a74602a3d36404e99ed19103b428677b80dd992c"
+    },
+    {
+      "name": "REVISED-PLAN.md",
+      "size_bytes": 68781,
+      "sha256": "4a96b058eedcb78642a1efbed38013ba0a753b9ee4bdb7c8d905c30c09dda801"
+    },
+    {
+      "name": "RustFlow-Architecture-Review-2026-11-29.pdf",
+      "size_bytes": 252840,
+      "sha256": "78bb448bbc445a242aaf7c468f349d08cc3241cfa25aec46f589f17accfeb5b2"
+    },
+    {
+      "name": "RustFlow-Architecture-Review.html",
+      "size_bytes": 175013,
+      "sha256": "284350ef96427afaa2f3aba20bede588063b207b67c45c77fdaa8faa0054cd3b"
+    },
+    {
+      "name": "SEMANTIC-DETAILS.md",
+      "size_bytes": 47194,
+      "sha256": "115f53aaaee15cd31bceb3b62b6a52967eab83475dd96fe02629883c76857527"
+    },
+    {
+      "name": "SOURCE-EVIDENCE.md",
+      "size_bytes": 27084,
+      "sha256": "61c9cc1e48e46a9757edf0414a97734cb475314ca4bc5baa73076f36c20892a6"
+    },
+    {
+      "name": "SOURCES.md",
+      "size_bytes": 13887,
+      "sha256": "ffc8f8e55151fbb0db79d68df3e310991e253dbd1b3f77e10b6f5847cea190ec"
+    },
+    {
+      "name": "VALIDATION.json",
+      "size_bytes": 2236,
+      "sha256": "6f7669c99854541c088864ef6d817d2bfb1852dad1dfcd3543c425d548a6b4f0"
+    },
+    {
+      "name": "WORKER-PLACEMENT-RESEARCH.md",
+      "size_bytes": 17869,
+      "sha256": "d4f2f112d65bf03c9e0b9e15e0891394096291ddd2222dfb857982528371ba54"
+    },
+    {
+      "name": "WORKER-PLACEMENT.md",
+      "size_bytes": 17948,
+      "sha256": "fb349b3888491bca2532cf1926dc39e89f3b7b41d28c18f6102f677b18885629"
+    },
+    {
+      "name": "WORKFLOW-CASE-STUDY.md",
+      "size_bytes": 28441,
+      "sha256": "3bf6d34cb257519981812f912e296fa9abd9a0399ed6c0c5b911eba0448bacc6"
+    },
+    {
+      "name": "build_report.py",
+      "size_bytes": 15201,
+      "sha256": "af789e02bcfbca467eaf379cb7ff78016b5d115d1f7fe21c45138f60da3836a7"
+    },
+    {
+      "name": "historical-review/DESIGN-REVIEW-r3.1.md",
+      "size_bytes": 5470,
+      "sha256": "f316bf0c33f2213d1b6cf02ae0018400847fbfafb7db3d599d9c99d88226bbdc"
+    },
+    {
+      "name": "historical-review/INPUT-REVISION-3.1.zip",
+      "size_bytes": 583751,
+      "sha256": "b319419686c9b64ee9e10d5df562469c54e5e458d093a3095be5637a8b0fc203"
+    },
+    {
+      "name": "historical-review/INPUT-REVISION-3.zip",
+      "size_bytes": 252631,
+      "sha256": "d7c5c5712984a78759925edec4c96ddf8e3727bd76432d92f09e2bca87bf0eb7"
+    },
+    {
+      "name": "historical-review/README.md",
+      "size_bytes": 778,
+      "sha256": "44ab4312858811bf8aa184403f9eee4d5557b971a6b336843f1ec4742f8474aa"
+    },
+    {
+      "name": "historical-review/SCENARIO-AUDIT-INPUT-R3.md",
+      "size_bytes": 40134,
+      "sha256": "e82fe09c31d80fb5fb1d07a4d8ec5e65a80b1a245536bb988baf5bb5447c2e5c"
+    },
+    {
+      "name": "historical-review/WORKER-POLICY-AUDIT-INPUT-R3.1.md",
+      "size_bytes": 24179,
+      "sha256": "3b9ad141d1329c59a7a19605353ad4d45d5b170a548d256ed1baacb39badce33"
+    },
+    {
+      "name": "source-evidence.json",
+      "size_bytes": 18895,
+      "sha256": "871f69a96211cb84bfe1e624a2fc3b4a538113c83027e641aca8f284c281d91d"
+    }
+  ]
+}
