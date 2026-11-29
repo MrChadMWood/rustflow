@@ -86,7 +86,11 @@ fn decode(row: &Row, namespace: &str) -> Result<ResultBundle, Error> {
     decode_bytes(bytes, digest, namespace)
 }
 
-fn decode_bytes(bytes: &[u8], digest: &str, namespace: &str) -> Result<ResultBundle, Error> {
+pub(super) fn decode_bytes(
+    bytes: &[u8],
+    digest: &str,
+    namespace: &str,
+) -> Result<ResultBundle, Error> {
     let bundle = ResultBundle::parse(bytes).map_err(|_| Error::Invariant)?;
     if !(bundle.is_inline_ordinary()
         || s3_return(&bundle).is_some()

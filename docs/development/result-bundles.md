@@ -136,6 +136,21 @@ arbitrating empty and nonempty captures on the same per-source lock. The
 PostgreSQL/MinIO fixture observes a contending empty capture, verifies rollback
 at commit, and checks metadata replay after fresh-incarnation restore.
 
+### Read accepted capture batches at a fixed cut
+
+On either backend, record the source's `checkpoint(source).revision`, then call
+`capture_batches(source, cut, 0, limit)` with a page size of 1–32. Keep the same
+source and cut and pass `next_after` as the exclusive revision for the next page.
+The read rejects future cuts; revision zero is an empty cut. It returns whole
+nonempty batches in source revision order, with exact materialization IDs,
+artifact references, and cursor, window and schema evidence. Empty revisions are
+skipped without hiding earlier batches, and later publications cannot enter a
+fixed cut. A new cut can expose later batches, including corrected or late data.
+
+This is a metadata read, not a claim, a storage reachability check, a consumer
+order decision, or confirmation of consumption. An outbox acknowledgement
+does not remove a batch from history.
+
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must
 read the exact version of every object in the configured workspace bucket,

@@ -154,6 +154,49 @@ pub struct Checkpoint {
     pub cursor: Option<String>,
 }
 
+/// Maximum number of whole nonempty batches returned by one history read.
+pub const MAX_CAPTURE_BATCH_PAGE: u32 = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedCaptureBatch {
+    pub commit: String,
+    pub capture: EmptyCapture,
+    pub materializations: Vec<crate::result_bundle::NativeMaterialization>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureBatchPage {
+    pub cut_revision: i64,
+    pub batches: Vec<AcceptedCaptureBatch>,
+    /// Exclusive revision for the next page, at the same source and cut.
+    pub next_after: Option<i64>,
+}
+
+impl CaptureBatchPage {
+    pub fn valid_range(cut_revision: i64, after: i64, limit: u32) -> bool {
+        (0..=cut_revision).contains(&after) && (1..=MAX_CAPTURE_BATCH_PAGE).contains(&limit)
+    }
+
+    /// Stores fetch at most one extra row to establish continuation.
+    pub fn from_rows(
+        cut_revision: i64,
+        limit: u32,
+        mut batches: Vec<AcceptedCaptureBatch>,
+    ) -> Self {
+        let has_more = batches.len() > limit as usize;
+        batches.truncate(limit as usize);
+        let next_after = batches
+            .last()
+            .filter(|_| has_more)
+            .and_then(|b| b.capture.revision());
+        Self {
+            cut_revision,
+            batches,
+            next_after,
+        }
+    }
+}
+
 /// Explicit declaration of a completed-empty capture window. Pins identify
 /// exact prepared evidence; this command does not accept artifact references.
 #[derive(Debug, Clone, PartialEq, Eq)]

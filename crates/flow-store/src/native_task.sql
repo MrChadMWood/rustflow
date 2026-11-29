@@ -118,6 +118,8 @@ CREATE TABLE source_capture (
     PRIMARY KEY (source, revision)
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX source_nonempty_history ON source_capture (source, revision) WHERE batch_digest IS NOT NULL;
+
 -- Each immutable evaluation stores the cursor it installed. The unique
 -- revision index also serves the latest-cursor point read; zero is implicit.
 CREATE TABLE trigger_evaluation (

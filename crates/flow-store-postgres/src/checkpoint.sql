@@ -14,3 +14,5 @@ CREATE TABLE flow_native_v1.source_capture (
     batch_digest text COLLATE "C" CHECK (batch_digest ~ '^sha256:[a-f0-9]{64}$'),
     PRIMARY KEY (source, revision)
 );
+
+CREATE INDEX source_nonempty_history ON flow_native_v1.source_capture (source, revision) WHERE batch_digest IS NOT NULL;

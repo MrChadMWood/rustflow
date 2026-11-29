@@ -417,6 +417,54 @@ fn verify_materialization_batch(
     };
     store.complete_empty_capture(&next_request, &next).unwrap();
     assert!(fresh.acknowledge_outcome(&next_request.commit).unwrap());
+    let cut = fresh.checkpoint(&capture.source).unwrap().revision;
+    let original = fresh.capture_batches(&capture.source, cut, 0, 1).unwrap();
+    assert_eq!(original.batches[0].capture, capture);
+    assert_eq!(original.batches[0].materializations, records);
+    assert_eq!(original.next_after, None);
+    assert!(matches!(
+        fresh.capture_batches(&capture.source, 3, 0, 1),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let late = flow_model::native_task::EmptyCapture {
+        expected_revision: cut,
+        schema: blob_digest(b"late schema"),
+        ..capture.clone()
+    };
+    let mut later = invocation.clone();
+    later.id.task = "s3-later-batch".into();
+    store
+        .submit_capture_batch(&later, &contract, &capture.source, cut)
+        .unwrap();
+    let later = Completion {
+        fence: store
+            .claim(&later.id, worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "s3-later-batch".into(),
+        status: request.status,
+        outcome: late
+            .batch_outcome_digest(&complete.outcome_digest())
+            .unwrap(),
+    };
+    store
+        .complete_s3_capture_batch(&later, &complete, &late, reader, 10, deadline())
+        .unwrap();
+    assert!(fresh.acknowledge_outcome(&later.commit).unwrap());
+    assert_eq!(
+        fresh.capture_batches(&capture.source, cut, 0, 1).unwrap(),
+        original
+    );
+    let page = fresh.capture_batches(&capture.source, 3, 0, 1).unwrap();
+    assert_eq!(page.batches, original.batches);
+    assert_eq!(page.next_after, Some(1));
+    let last = fresh
+        .capture_batches(&capture.source, 3, page.next_after.unwrap(), 1)
+        .unwrap();
+    assert_eq!(last.batches[0].capture, late);
+    assert_eq!(last.batches[0].commit, later.commit);
+    assert_eq!(last.next_after, None);
     assert_eq!(
         fresh
             .complete_s3_capture_batch(&request, &complete, &capture, reader, 0, Instant::now())
@@ -599,7 +647,10 @@ fn s3_materializations_survive_inactive_restore() {
     PostgresTasks::activate_restore(&mut admin, &copied, &activated).unwrap();
     let mut fresh = PostgresTasks::attach(client(), activated).unwrap();
     assert_eq!(fresh.materializations("s3-batch").unwrap(), records);
-    assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 2);
+    assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 3);
+    let page = fresh.capture_batches(&capture.source, 3, 0, 2).unwrap();
+    assert_eq!(page.batches.len(), 2);
+    assert_eq!(page.batches[0].materializations, records);
     let unreachable = Minio {
         endpoint: String::new(),
         latest_instead: false,

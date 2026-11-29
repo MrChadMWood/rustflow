@@ -119,6 +119,49 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         capture.outcome_digest().unwrap(),
     );
     peer.complete_empty_capture(&next, &capture).unwrap();
+    let cut = peer.checkpoint("orders").unwrap().revision;
+    let first = peer.capture_batches("orders", cut, 0, 1).unwrap();
+    assert_eq!(first.batches[0].capture, original);
+    assert_eq!(
+        first.batches[0].materializations,
+        peer.materializations("batch").unwrap()
+    );
+    assert_eq!(first.next_after, None);
+    assert!(
+        peer.capture_batches("orders", 1, 1, 1)
+            .unwrap()
+            .batches
+            .is_empty()
+    );
+    assert!(matches!(
+        peer.capture_batches("orders", 3, 0, 1),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    capture.expected_revision = cut;
+    capture.schema = blob_digest(b"new schema");
+    let latest = invocation("later-batch", contract.digest());
+    peer.submit_capture_batch(&latest, &contract, "orders", cut)
+        .unwrap();
+    let latest = request(
+        peer.claim(&latest.id, &worker, 60_000).unwrap().unwrap(),
+        capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap(),
+    );
+    peer.complete_local_capture_batch(&latest, &bundle, &capture, &cas, 5, deadline())
+        .unwrap();
+    assert_eq!(peer.capture_batches("orders", cut, 0, 1).unwrap(), first);
+    let page = peer.capture_batches("orders", 3, 0, 1).unwrap();
+    assert_eq!(page.batches, first.batches);
+    let last = peer
+        .capture_batches("orders", 3, page.next_after.unwrap(), 1)
+        .unwrap();
+    assert_eq!(last.batches[0].capture, capture);
+    assert_ne!(
+        last.batches[0].materializations[0].id,
+        first.batches[0].materializations[0].id
+    );
+    assert_eq!(last.next_after, None);
     assert_eq!(
         peer.complete_local_capture_batch(
             &materialized,
@@ -133,7 +176,8 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     );
     store.deactivate().unwrap();
     let copy = SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).unwrap();
-    assert_eq!(copy.checkpoint("orders").unwrap().revision, 2);
+    assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
+    assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
     assert_eq!(
         copy.materializations("batch").unwrap(),
         peer.materializations("batch").unwrap()

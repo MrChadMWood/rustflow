@@ -1,6 +1,6 @@
 use super::*;
-use flow_model::native_task::{Checkpoint, EmptyCapture};
-use flow_model::result_bundle::ResultBundle;
+use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture};
+use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
 
 pub(super) fn read_contract(
     tx: &mut Transaction<'_>,
@@ -10,6 +10,38 @@ pub(super) fn read_contract(
 }
 
 impl PostgresTasks {
+    /// Page whole nonempty batches at a previously observed source revision.
+    /// This is historical metadata, not a claim or consumption decision.
+    pub fn capture_batches(
+        &self,
+        source: &str,
+        cut: i64,
+        after: i64,
+        limit: u32,
+    ) -> Result<CaptureBatchPage, Error> {
+        validate(valid_key(source) && CaptureBatchPage::valid_range(cut, after, limit))?;
+        self.inspect(|tx| {
+            validate(cut <= read_checkpoint(tx, source)?.revision)?;
+            let rows = tx.query("SELECT c.source,c.revision,c.next_cursor,c.window_digest,c.schema_digest,
+                    c.commit_id,c.batch_digest,a.bundle,a.outcome,a.succeeded
+                FROM flow_native_v1.source_capture c JOIN flow_native_v1.acceptance a USING (commit_id)
+                WHERE c.source = $1 AND c.revision > $2 AND c.revision <= $3 AND c.batch_digest IS NOT NULL
+                ORDER BY c.revision LIMIT $4", &[&source,&after,&cut,&(i64::from(limit) + 1)])?;
+            let mut batches = Vec::with_capacity(rows.len());
+            for row in rows {
+                let capture = evidence(&row)?;
+                let commit: String = row.try_get(5)?;
+                let digest: &str = row.try_get(6)?;
+                let bundle = bundle::decode_bytes(row.try_get(7)?, digest, &self.deployment.namespace)?;
+                if !valid_key(&commit) || !row.try_get::<_, bool>(9)?
+                    || capture.batch_outcome_digest(digest).as_deref() != Some(row.try_get(8)?)
+                    || materialization::s3_outputs(&bundle).is_none() { return Err(Error::Invariant); }
+                let materializations = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
+                batches.push(AcceptedCaptureBatch { commit, capture, materializations });
+            }
+            Ok(CaptureBatchPage::from_rows(cut, limit, batches))
+        })
+    }
     /// Read the latest accepted revision in the same snapshot as deployment identity.
     pub fn checkpoint(&self, source: &str) -> Result<Checkpoint, Error> {
         validate(valid_key(source))?;
