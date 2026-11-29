@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 10 includes incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 11 includes completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -104,3 +104,18 @@ safe. Delivery can repeat, and commit IDs are deduplication keys, not a time
 watermark. Acknowledgement does not delete or mutate a receipt. This slice is
 available on SQLite and [PostgreSQL](native-task-postgres-outbox.md). It is
 not trigger/cursor acceptance or a multi-sink broker.
+
+### Completed-empty source checkpoints
+
+An ordinary task return does not advance capture progress. The explicit
+`complete_empty_capture` command checks a current task fence, the invocation's
+pinned source/revision contract, and the expected source checkpoint revision.
+Use `EmptyCapture::contract_for` to pin the source and revision before the
+resulting cursor and evidence are known. Store digests, not raw cursor or schema
+payloads; the source key must not contain secrets.
+The next cursor digest, window and schema pins, receipt and completion event are
+accepted together. Exact replay reads retained evidence before comparing the
+current revision; the digest-only completion command is not an exact replay.
+This slice does not accept nonempty artifacts or imply destination consumption.
+Inactive restore validates contiguous revisions and rejects missing or altered
+capture evidence before activation.

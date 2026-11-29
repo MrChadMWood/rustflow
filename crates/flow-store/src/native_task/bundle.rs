@@ -1,9 +1,10 @@
-//! Accept inline ordinary results only. No semantic publication or artifact I/O.
+//! Fenced outcome acceptance and inline ordinary results. No artifact I/O.
 
 use super::{
     CommandError, Completion, OutcomeStatus, Receipt, Rejection, Result, SqliteTaskStore,
     active_deadline, lookup, now, require, valid_digest, valid_fence, valid_key,
 };
+use flow_model::native_task::EmptyCapture;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use rusqlite::{OptionalExtension, params};
 
@@ -29,7 +30,7 @@ impl SqliteTaskStore {
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
-        self.complete_prepared(completion, Some(bundle.canonical_bytes()))
+        self.complete_prepared(completion, Some(bundle.canonical_bytes()), None)
     }
 
     /// Read a verified canonical bundle by commit ID, including while inactive.
@@ -64,6 +65,7 @@ impl SqliteTaskStore {
         &mut self,
         completion: &Completion,
         bundle: Option<&[u8]>,
+        capture: Option<&EmptyCapture>,
     ) -> Result<Receipt> {
         require(
             valid_fence(&completion.fence)
@@ -77,12 +79,16 @@ impl SqliteTaskStore {
                 if &receipt.completion != completion {
                     return Err(Rejection::Conflict.into());
                 }
-                let stored: Option<Vec<u8>> = tx.query_row(
-                    "SELECT bundle FROM accepted WHERE commit_id = ?1",
+                let (stored, captured): (Option<Vec<u8>>, bool) = tx.query_row(
+                    "SELECT bundle, captured FROM accepted WHERE commit_id = ?1",
                     [&completion.commit],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
-                return if stored.as_deref() == bundle {
+                let retained = super::checkpoint::lookup_capture(tx, &completion.commit)?;
+                if captured != retained.is_some() {
+                    return Err(CommandError::Format);
+                }
+                return if stored.as_deref() == bundle && retained.as_ref() == capture {
                     Ok(receipt)
                 } else {
                     Err(Rejection::Conflict.into())
@@ -91,14 +97,20 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             let id = &fence.invocation;
+            if let Some(capture) = capture {
+                super::checkpoint::validate_advance(tx, id, capture)?;
+            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bundle],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bundle, capture.is_some()],
             )?;
+            if let Some(capture) = capture {
+                super::checkpoint::record_advance(tx, &completion.commit, capture)?;
+            }
             tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
             tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task])?;

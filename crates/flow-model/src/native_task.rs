@@ -181,10 +181,19 @@ impl EmptyCapture {
     /// Pin the source and expected revision before invocation admission.
     pub fn contract_digest(&self) -> Option<String> {
         self.revision()?;
+        Self::contract_for(&self.source, self.expected_revision)
+    }
+
+    /// Plan a capture before its resulting cursor and evidence are known.
+    pub fn contract_for(source: &str, expected_revision: i64) -> Option<String> {
+        if !valid_key(source) || expected_revision < 0 {
+            return None;
+        }
+        expected_revision.checked_add(1)?;
         Some(crate::identity::blob_digest(
             format!(
                 "rustflow/empty-capture-contract/v1\0{}\0{}",
-                self.source, self.expected_revision
+                source, expected_revision
             )
             .as_bytes(),
         ))

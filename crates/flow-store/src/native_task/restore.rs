@@ -162,9 +162,42 @@ fn validate_history(conn: &Connection) -> Result<()> {
         UNION ALL SELECT 1 FROM attempt a JOIN worker w ON w.incarnation = a.worker WHERE w.deployment != a.deployment
         UNION ALL SELECT 1 FROM worker w WHERE NOT EXISTS(SELECT 1 FROM deployment_history h WHERE h.incarnation = w.deployment)
         UNION ALL SELECT 1 FROM deployment d WHERE NOT EXISTS(SELECT 1 FROM deployment_history h WHERE h.incarnation = d.incarnation)
+        UNION ALL SELECT 1 FROM accepted a WHERE a.captured != EXISTS(
+            SELECT 1 FROM empty_capture c WHERE c.commit_id = a.commit_id)
     )", [], |r| r.get(0))?;
     if bad {
         return Err(CommandError::Format);
+    }
+    let mut captures = conn.prepare("SELECT c.source, c.revision, c.cursor, c.window, c.schema, a.succeeded,
+        a.digest, i.output_contract FROM empty_capture c JOIN accepted a ON a.commit_id = c.commit_id
+        JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)
+        ORDER BY c.source, c.revision")?;
+    let mut rows = captures.query([])?;
+    let mut previous = (String::new(), 0_i64);
+    while let Some(row) = rows.next()? {
+        let revision: i64 = row.get(1)?;
+        let capture = flow_model::native_task::EmptyCapture {
+            source: row.get(0)?,
+            expected_revision: revision.checked_sub(1).ok_or(CommandError::Format)?,
+            next_cursor: row.get(2)?,
+            window: row.get(3)?,
+            schema: row.get(4)?,
+        };
+        let expected = if capture.source == previous.0 {
+            previous.1.checked_add(1)
+        } else {
+            Some(1)
+        };
+        let outcome: String = row.get(6)?;
+        let contract: String = row.get(7)?;
+        if expected != Some(revision)
+            || !row.get::<_, bool>(5)?
+            || capture.outcome_digest().as_deref() != Some(outcome.as_str())
+            || capture.contract_digest().as_deref() != Some(contract.as_str())
+        {
+            return Err(CommandError::Format);
+        }
+        previous = (capture.source, revision);
     }
     Ok(())
 }

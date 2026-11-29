@@ -62,6 +62,7 @@ CREATE TABLE accepted (
     succeeded INTEGER NOT NULL CHECK (succeeded IN (0, 1)),
     digest TEXT NOT NULL,
     bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 512)),
+    captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1 AND bundle IS NULL)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
@@ -77,6 +78,16 @@ CREATE INDEX outcome_pending ON outcome_outbox (commit_id) WHERE pending = 1;
 CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN
     INSERT INTO outcome_outbox (commit_id) VALUES (new.commit_id);
 END;
+
+CREATE TABLE empty_capture (
+    source TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    commit_id TEXT NOT NULL UNIQUE REFERENCES accepted (commit_id),
+    cursor TEXT NOT NULL,
+    window TEXT NOT NULL,
+    schema TEXT NOT NULL,
+    PRIMARY KEY (source, revision)
+) STRICT, WITHOUT ROWID;
 
 -- Each immutable evaluation stores the cursor it installed. The unique
 -- revision index also serves the latest-cursor point read; zero is implicit.

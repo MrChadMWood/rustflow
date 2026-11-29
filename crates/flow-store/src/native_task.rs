@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 mod bundle;
+mod checkpoint;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -22,7 +23,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 10;
+const FORMAT_VERSION: i32 = 11;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -476,7 +477,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt> {
-        self.complete_prepared(completion, None)
+        self.complete_prepared(completion, None, None)
     }
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>> {
