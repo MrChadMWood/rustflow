@@ -9,6 +9,48 @@ use flow_model::{
 };
 
 impl SqliteTaskStore {
+    /// Read pending inputs from one bounded capture scan and consumption snapshot.
+    pub fn plan_pending_capture_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<flow_model::native_selection::PendingCaptureSelection> {
+        require(request.is_valid())?;
+        let namespace = &self.deployment.namespace;
+        let scope = ConsumptionScope::new(
+            namespace,
+            request.consumer,
+            request.target,
+            request.target_incarnation,
+            request.generation,
+        )
+        .map_err(CommandError::Selection)?;
+        let tx = self.conn.unchecked_transaction()?;
+        // capture_batches uses this same connection and read transaction.
+        let page =
+            self.capture_batches(request.source, request.cut, request.after, request.limit)?;
+        let ids: Vec<_> = page
+            .batches
+            .iter()
+            .flat_map(|batch| &batch.materializations)
+            .map(|m| m.id.as_str())
+            .collect();
+        let keys = serde_json::to_string(&ids).map_err(|_| CommandError::Format)?;
+        let confirmed = {
+            let mut query = tx.prepare(
+                "SELECT materialization FROM consumed_input WHERE scope = ?1
+                AND materialization IN (SELECT value FROM json_each(?2))",
+            )?;
+            query
+                .query_map(params![scope.digest(), keys], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        tx.commit()?;
+        flow_model::native_selection::PendingCaptureSelection::from_scan(
+            namespace, request, page, &confirmed,
+        )
+        .map_err(CommandError::Selection)
+    }
+
     /// Pin a store-read selection and operation with declared destination writes.
     /// This invocation is for confirmation only: the planner must resolve the
     /// scopes to the actual target, and a native claim must never be used by

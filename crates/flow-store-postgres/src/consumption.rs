@@ -9,6 +9,34 @@ use flow_model::{
 };
 
 impl PostgresTasks {
+    /// Read pending inputs from one bounded capture scan and consumption snapshot.
+    pub fn plan_pending_capture_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<flow_model::native_selection::PendingCaptureSelection, Error> {
+        validate(request.is_valid())?;
+        let namespace = &self.deployment.namespace;
+        let scope = ConsumptionScope::new(
+            namespace,
+            request.consumer,
+            request.target,
+            request.target_incarnation,
+            request.generation,
+        )
+        .map_err(Error::Selection)?;
+        let (page, confirmed) = self.inspect(|tx| {
+            let page = self.read_capture_batches(tx, request.source, request.cut, request.after, request.limit)?;
+            let ids: Vec<_> = page.batches.iter().flat_map(|batch| &batch.materializations).map(|m| m.id.as_str()).collect();
+            let confirmed = tx.query("SELECT materialization FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = ANY($2)",
+                &[&scope.digest(), &ids])?.into_iter().map(|row| row.try_get(0)).collect::<Result<_,_>>()?;
+            Ok((page, confirmed))
+        })?;
+        flow_model::native_selection::PendingCaptureSelection::from_scan(
+            namespace, request, page, &confirmed,
+        )
+        .map_err(Error::Selection)
+    }
+
     /// Pin the exact selection and operation for a confirmation-only invocation.
     /// Its claim does not authorize executing or repeating destination work.
     pub fn submit_consumption(

@@ -300,6 +300,22 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let load_receipt = peer
         .complete_consumption(&cmd, &request, &evidence, verify)
         .unwrap();
+    let no_readers = Default::default();
+    let scanned = flow_model::native_selection::CaptureSelectionRequest {
+        limit: 1,
+        readers: &no_readers,
+        ..request
+    };
+    let pending = peer.plan_pending_capture_inputs(&scanned).unwrap();
+    assert!(pending.batches().is_empty());
+    assert_eq!(pending.next_after(), Some(1));
+    let continuation = flow_model::native_selection::CaptureSelectionRequest {
+        after: pending.next_after().unwrap(),
+        ..scanned
+    };
+    let pending = peer.plan_pending_capture_inputs(&continuation).unwrap();
+    assert!(pending.batches().is_empty());
+    assert_eq!(pending.next_after(), None);
     assert_eq!(
         peer.complete_consumption(&cmd, &request, &evidence, |_| panic!(
             "replay must not reread destination"
@@ -375,6 +391,9 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         ..request
     };
     let replacement = peer.plan_capture_inputs(&changed).unwrap();
+    let pending = peer.plan_pending_capture_inputs(&changed).unwrap();
+    assert_eq!(pending.batches(), replacement.batches());
+    assert_ne!(pending.digest(), replacement.digest());
     assert!(ConsumptionConfirmation::for_selection(&replacement, &evidence).is_err());
     assert_ne!(
         replacement.scope().application_digest(&applied[0]).unwrap(),

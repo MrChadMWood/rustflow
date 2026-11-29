@@ -197,7 +197,18 @@ Inactive restore checks the confirmation and its index against retained receipts
 This API does not implement destination apply/deduplication or protected
 external dispatch. A claim on a confirmation-only invocation must not be used
 to execute or repeat the destination operation. Recovery of unconfirmed
-destination effects and pending-only selection remain separate.
+destination effects remains separate.
+
+`plan_pending_capture_inputs` reads a bounded history page and exact confirmed
+input keys from one database snapshot. It filters individual materializations
+for the requested consumer, destination incarnation, and processing generation;
+partially confirmed batches keep their remaining inputs and schema reader pins.
+The limit bounds the number of nonempty history batches scanned, not the number
+of pending batches returned. Follow `next_after` even when a whole page is
+confirmed. Keep the same source cut and scope across pages. Confirmations may
+advance between calls; the source cut freezes capture history, not consumer
+progress. The result is a read-only pending view, not a replayable confirmation
+plan, dispatch permit, or retention check.
 
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a

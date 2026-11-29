@@ -287,6 +287,42 @@ fn verify_consumption(
             Some(cmd.commit.as_str())
         );
     }
+    let no_readers = Default::default();
+    let scan = flow_model::native_selection::CaptureSelectionRequest {
+        limit: 1,
+        readers: &no_readers,
+        ..*selection
+    };
+    let pending = fresh.plan_pending_capture_inputs(&scan).unwrap();
+    assert!(pending.batches().is_empty());
+    assert_eq!(pending.next_after(), Some(1));
+    let replacement = flow_model::native_selection::CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..*selection
+    };
+    assert_eq!(
+        fresh
+            .plan_pending_capture_inputs(&replacement)
+            .unwrap()
+            .batches(),
+        plan.batches()
+    );
+    let page = fresh
+        .capture_batches(selection.source, selection.cut, 0, 1)
+        .unwrap();
+    let filtered = flow_model::native_selection::PendingCaptureSelection::from_scan(
+        WS,
+        &flow_model::native_selection::CaptureSelectionRequest {
+            limit: 1,
+            ..*selection
+        },
+        page,
+        &[ids[0].clone()].into(),
+    )
+    .unwrap();
+    assert_eq!(filtered.batches()[0].batch.materializations.len(), 1);
+    assert_eq!(filtered.batches()[0].batch.materializations[0].id, ids[1]);
+    assert_eq!(filtered.next_after(), Some(1));
     inv.id.task = "duplicate-confirmation".into();
     fresh
         .submit_consumption(&inv, selection, evidence.operation, &writes)

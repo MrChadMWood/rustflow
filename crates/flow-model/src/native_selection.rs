@@ -5,7 +5,10 @@ use crate::{
     identity::blob_digest,
     native_task::{AcceptedCaptureBatch, CaptureBatchPage, valid_digest, valid_key},
 };
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 const INVALID: Error = Error("INVALID_CAPTURE_SELECTION");
 
@@ -39,6 +42,43 @@ pub struct CaptureSelection {
     next_after: Option<i64>,
 }
 
+/// Snapshot of pending inputs. Not a replayable confirmation plan.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingCaptureSelection(CaptureSelection);
+
+impl PendingCaptureSelection {
+    /// Filter a bounded store-read page using confirmations from the same snapshot.
+    pub fn from_scan(
+        namespace: &str,
+        request: &CaptureSelectionRequest<'_>,
+        mut page: CaptureBatchPage,
+        confirmed: &BTreeSet<String>,
+    ) -> Result<Self, Error> {
+        for batch in &mut page.batches {
+            batch
+                .materializations
+                .retain(|m| !confirmed.contains(&m.id));
+        }
+        page.batches
+            .retain(|batch| !batch.materializations.is_empty());
+        CaptureSelection::build(namespace, request, page, true).map(Self)
+    }
+
+    pub fn digest(&self) -> &str {
+        self.0.digest()
+    }
+    pub fn scope(&self) -> &ConsumptionScope {
+        self.0.scope()
+    }
+    pub fn batches(&self) -> &[SelectedCapture] {
+        self.0.batches()
+    }
+    /// Advances past the scanned history page, even when no inputs remain.
+    pub fn next_after(&self) -> Option<i64> {
+        self.0.next_after()
+    }
+}
+
 impl CaptureSelectionRequest<'_> {
     pub fn is_valid(&self) -> bool {
         [
@@ -66,6 +106,15 @@ impl CaptureSelection {
         namespace: &str,
         request: &CaptureSelectionRequest<'_>,
         page: CaptureBatchPage,
+    ) -> Result<Self, Error> {
+        Self::build(namespace, request, page, false)
+    }
+
+    fn build(
+        namespace: &str,
+        request: &CaptureSelectionRequest<'_>,
+        page: CaptureBatchPage,
+        pending: bool,
     ) -> Result<Self, Error> {
         if !valid_key(namespace)
             || !request.is_valid()
@@ -109,10 +158,13 @@ impl CaptureSelection {
                 reader: reader.clone(),
             });
         }
-        if page
-            .next_after
-            .is_some_and(|after| after != prior || batches.len() != request.limit as usize)
-        {
+        if page.next_after.is_some_and(|after| {
+            if pending {
+                after < prior || after <= request.after || after >= request.cut
+            } else {
+                after != prior || batches.len() != request.limit as usize
+            }
+        }) {
             return Err(INVALID);
         }
         // Arrays preserve source order and output order. Length-delimited JSON
@@ -146,7 +198,11 @@ impl CaptureSelection {
             })
             .collect();
         let encoded = serde_json::to_vec(&(
-            "rustflow/capture-selection/v1",
+            if pending {
+                "rustflow/pending-capture-selection/v1"
+            } else {
+                "rustflow/capture-selection/v1"
+            },
             namespace,
             request.consumer,
             request.target,
