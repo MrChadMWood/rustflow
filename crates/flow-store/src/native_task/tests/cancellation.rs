@@ -71,7 +71,7 @@ fn cancellation_never_relabels_prior_dispatch_as_never_started() {
     let mut dependent = queued.clone();
     dependent.id.task = "dependent".into();
     store
-        .submit_after(&dependent, None, &[queued.id.task.clone()])
+        .submit_after(&dependent, None, std::slice::from_ref(&queued.id.task))
         .unwrap();
     let mut missing = queued.id.clone();
     missing.task = "missing".into();
