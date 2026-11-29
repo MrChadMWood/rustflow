@@ -95,6 +95,28 @@ metadata-only command. The PostgreSQL fixture forces a commit failure after
 the coverage, outbox and reservation release are staged and verifies replay
 through dump, restore and fresh activation.
 
+## SQLite required local materializations
+
+For a prebound root with hold-on-loss, `submit_materialized_outputs` pins a
+`MaterializedOutputContract` and reserves its whole-asset scopes at claim.
+This contract requires the exact binding and coordinate set, with a managed
+local artifact at each slot. Empty coverage, missing outputs, return values,
+and checks cannot satisfy it.
+
+On Linux, `complete_local_materializations` verifies and syncs every object
+against the configured immutable CAS before SQL. The byte budget applies to
+the whole proposal. The complete canonical bundle, fenced receipt, outbox
+event and reservation release commit together. Rejection leaves any installed
+objects unreferenced by this command. Exact replay uses retained metadata,
+not current object availability.
+
+`materializations(commit)` reads the accepted batch from the bundle, deriving
+one stable native materialization ID per workspace, commit and coordinate.
+The ID is distinct from the artifact digest and does not assert logical data
+change. Restore validates metadata without copying or verifying object bytes.
+This slice has no cross-commit catalog index, PostgreSQL parity, optional coverage,
+checks, checkpoint advance, or destination consumption.
+
 ## PostgreSQL inline acceptance
 
 `PostgresTasks::complete_bundle` accepts the same inline false/null subset

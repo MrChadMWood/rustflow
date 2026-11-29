@@ -11,6 +11,8 @@ use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 mod bundle;
 mod checkpoint;
 mod coverage;
+mod materialization;
+pub use materialization::NativeMaterialization;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -25,7 +27,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 14;
+const FORMAT_VERSION: i32 = 15;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

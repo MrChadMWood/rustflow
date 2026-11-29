@@ -31,7 +31,8 @@ pub(super) fn decode_retained_bundle(
     if !succeeded
         || !(bundle.is_inline_ordinary()
             || artifact_return(&bundle).is_some()
-            || bundle.empty_outputs().is_some())
+            || bundle.empty_outputs().is_some()
+            || super::materialization::local_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest

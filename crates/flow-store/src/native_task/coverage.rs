@@ -1,6 +1,22 @@
 //! Required completed-empty output evidence, distinct from materialization.
 use super::*;
-use flow_model::result_bundle::{EmptyOutputContract, ResultBundle};
+use flow_model::result_bundle::{EmptyOutputContract, MaterializedOutputContract, ResultBundle};
+
+enum RequiredOutputs {
+    Empty(EmptyOutputContract),
+    Materialized(MaterializedOutputContract),
+}
+
+impl RequiredOutputs {
+    fn matches(&self, bundle: &ResultBundle) -> bool {
+        match self {
+            Self::Empty(contract) => contract.matches(bundle),
+            Self::Materialized(contract) => {
+                contract.matches(bundle) && super::materialization::local_outputs(bundle).is_some()
+            }
+        }
+    }
+}
 
 impl SqliteTaskStore {
     /// Submit a prebound root with a pinned empty-output contract and the
@@ -41,7 +57,7 @@ impl SqliteTaskStore {
 
 pub(super) fn read_contract(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
     Ok(conn.query_row(
-        "SELECT empty_output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        "SELECT required_outputs FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run, id.revision, id.task],
         |r| r.get(0),
     )?)
@@ -53,15 +69,22 @@ fn check_pin(
     digest: &str,
     namespace: &str,
     raw: &str,
-) -> Result<EmptyOutputContract> {
+) -> Result<RequiredOutputs> {
     let contract = EmptyOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
     let writes = contract
         .writes(namespace)
         .map_err(|_| CommandError::Format)?;
-    if contract.digest() != digest || !write_scope::matches_declaration(conn, id, Some(&writes))? {
+    if !write_scope::matches_declaration(conn, id, Some(&writes))? {
         return Err(CommandError::Format);
     }
-    Ok(contract)
+    if contract.digest() == digest {
+        return Ok(RequiredOutputs::Empty(contract));
+    }
+    let materialized = MaterializedOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
+    if materialized.digest() != digest {
+        return Err(CommandError::Format);
+    }
+    Ok(RequiredOutputs::Materialized(materialized))
 }
 
 pub(super) fn validate_pin(
@@ -89,7 +112,7 @@ pub(super) fn validate_completion(
 ) -> Result<()> {
     let id = &completion.fence.invocation;
     let Some(raw) = read_contract(conn, id)? else {
-        return if bundle.and_then(ResultBundle::empty_outputs).is_none() {
+        return if !bundle.is_some_and(has_semantic_outputs) {
             Ok(())
         } else {
             Err(Rejection::Conflict.into())
@@ -111,12 +134,16 @@ pub(super) fn validate_completion(
     Ok(())
 }
 
+fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
+    bundle.empty_outputs().is_some() || bundle.materialized_outputs().is_some()
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT i.run,i.revision,i.task,i.output_contract,i.empty_output_contract,
+        "SELECT i.run,i.revision,i.task,i.output_contract,i.required_outputs,
         a.succeeded,a.bundle FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
-        WHERE i.empty_output_contract IS NOT NULL OR a.bundle IS NOT NULL",
+        WHERE i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -141,11 +168,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             {
                 return Err(CommandError::Format);
             }
-        } else if bundle
-            .as_ref()
-            .and_then(ResultBundle::empty_outputs)
-            .is_some()
-        {
+        } else if bundle.as_ref().is_some_and(has_semantic_outputs) {
             return Err(CommandError::Format);
         }
     }

@@ -87,7 +87,7 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, empty_output_contract)
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
                  writes.map_or(0, |w| w.scopes().len() as i64), output_contract])?;

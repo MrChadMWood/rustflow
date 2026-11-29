@@ -44,7 +44,7 @@ pub struct OutputEvidence {
     pub coverage: Coverage,
 }
 
-/// One required empty-coverage slot and its canonical whole-asset scope key.
+/// One required output slot and its canonical whole-asset scope key.
 /// The trusted planner resolves the relationship between these identities.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,12 +119,51 @@ impl EmptyOutputContract {
     }
 
     pub fn matches(&self, bundle: &ResultBundle) -> bool {
-        bundle.empty_outputs().is_some_and(|outputs| {
+        self.matches_slots(bundle.empty_outputs())
+    }
+
+    fn matches_slots(&self, outputs: Option<&[OutputEvidence]>) -> bool {
+        outputs.is_some_and(|outputs| {
             outputs.len() == self.0.len()
                 && outputs.iter().zip(&self.0).all(|(output, slot)| {
                     output.coordinate == slot.coordinate && output.binding == slot.binding
                 })
         })
+    }
+}
+
+/// Exact slots that must all publish verified managed artifacts, not empty coverage.
+pub struct MaterializedOutputContract(EmptyOutputContract);
+
+impl MaterializedOutputContract {
+    pub fn new(slots: Vec<EmptyOutputSlot>) -> Result<Self, Error> {
+        EmptyOutputContract::new(slots).map(Self)
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        EmptyOutputContract::parse(raw).map(Self)
+    }
+
+    pub fn canonical_json(&self) -> String {
+        self.0.canonical_json()
+    }
+
+    pub fn digest(&self) -> String {
+        identity::blob_digest(
+            format!(
+                "rustflow/materialized-output-contract/v1\0{}",
+                self.canonical_json()
+            )
+            .as_bytes(),
+        )
+    }
+
+    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
+        self.0.writes(namespace)
+    }
+
+    pub fn matches(&self, bundle: &ResultBundle) -> bool {
+        self.0.matches_slots(bundle.materialized_outputs())
     }
 }
 
@@ -271,6 +310,24 @@ impl ResultBundle {
                 && outputs
                     .iter()
                     .all(|output| output.coverage == Coverage::CompletedEmpty) =>
+            {
+                Some(outputs)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn materialized_outputs(&self) -> Option<&[OutputEvidence]> {
+        match &self.proposal {
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks,
+            } if (1..=64).contains(&outputs.len())
+                && checks.is_empty()
+                && outputs
+                    .iter()
+                    .all(|o| matches!(o.coverage, Coverage::Materialized(_))) =>
             {
                 Some(outputs)
             }

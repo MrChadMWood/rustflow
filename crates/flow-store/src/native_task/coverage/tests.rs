@@ -130,7 +130,7 @@ fn required_empty_outputs_commit_as_one_result_and_release_only_on_success() {
     store
         .conn
         .execute(
-            "UPDATE invocation SET empty_output_contract = NULL WHERE task = 'producer'",
+            "UPDATE invocation SET required_outputs = NULL WHERE task = 'producer'",
             [],
         )
         .unwrap();
