@@ -4,6 +4,7 @@ use flow_model::identity::blob_digest;
 use flow_model::native_task::{
     Admission, Completion, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
 };
+use std::fmt;
 
 #[derive(Debug)]
 pub struct Accepted<T> {
@@ -11,7 +12,6 @@ pub struct Accepted<T> {
     pub receipt: Receipt,
 }
 
-#[derive(Debug)]
 pub enum RunError<C, P> {
     /// Admission was not confirmed. The body did not run, even if admission committed.
     Claim(C),
@@ -20,6 +20,18 @@ pub enum RunError<C, P> {
     /// The outcome was prepared, but acceptance was not confirmed. The retained envelope
     /// can be compared with a receipt from lookup or replayed verbatim; do not rerun the body.
     Complete { request: Box<Completion>, source: C },
+}
+
+impl<C, P> fmt::Debug for RunError<C, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Preparation and driver errors may include private data. Keep typed
+        // causes available to callers without including them in routine debug output.
+        f.write_str(match self {
+            Self::Claim(_) => "RunError::Claim",
+            Self::Prepare(_) => "RunError::Prepare",
+            Self::Complete { .. } => "RunError::Complete",
+        })
+    }
 }
 
 /// Claim, run and accept one ordinary task. `Ok(None)` means no admission; neither
@@ -213,17 +225,17 @@ mod tests {
             admission: Ok(Some(admission)),
             accepted: None,
         };
-        assert!(matches!(
-            run_ordinary(
-                &mut store,
-                &id,
-                "w",
-                10,
-                |_| false,
-                |_| Err("encoding failed")
-            ),
-            Err(RunError::Prepare("encoding failed"))
-        ));
+        let error = run_ordinary(
+            &mut store,
+            &id,
+            "w",
+            10,
+            |_| false,
+            |_| Err("private-encoder-detail"),
+        )
+        .unwrap_err();
+        assert_eq!(format!("{error:?}"), "RunError::Prepare");
+        assert!(matches!(error, RunError::Prepare("private-encoder-detail")));
         assert!(store.accepted.is_none());
     }
 

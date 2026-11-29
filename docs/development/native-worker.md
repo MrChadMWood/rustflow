@@ -21,6 +21,8 @@ look up the commit and compare the whole envelope, or replay that same envelope;
 do not run the body again to recover a receipt. A panic, crash or preparation
 error is not an accepted failure or proof that an external effect stopped. This
 entry leaves such attempts for lease recovery under their submitted loss policies.
+Worker error debug output names the failed phase, not the encoder or driver
+payload. Code that explicitly inspects typed causes must handle them as private.
 
 This bounded entry does not replace the legacy driver or provide scheduling,
 renewal, remote/process supervision, artifact publication, placement checks, or
