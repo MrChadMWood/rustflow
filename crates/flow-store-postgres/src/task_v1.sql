@@ -78,6 +78,7 @@ CREATE TABLE flow_native_v1.acceptance (
     attempt text COLLATE "C" NOT NULL,
     succeeded boolean NOT NULL,
     outcome text NOT NULL,
+    completed_empty boolean NOT NULL DEFAULT false CHECK (NOT completed_empty OR succeeded),
     FOREIGN KEY (run, revision, task, attempt)
         REFERENCES flow_native_v1.attempt (run, revision, task, id),
     UNIQUE (run, revision, task)

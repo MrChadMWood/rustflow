@@ -10,6 +10,7 @@ use flow_model::native_task::{
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
 mod catalog_task;
+mod checkpoint;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -82,6 +83,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("trigger.sql"))?;
         tx.batch_execute(include_str!("trigger_delivery.sql"))?;
         tx.batch_execute(include_str!("catalog_task.sql"))?;
+        tx.batch_execute(include_str!("checkpoint.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -162,6 +164,12 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.placement_head') IS NOT NULL
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
+               AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
+               AND to_regclass('flow_native_v1.empty_capture') IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.acceptance')
+                   AND attname = 'completed_empty' AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
@@ -332,7 +340,7 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.completed_empty
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
@@ -379,14 +387,6 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
             },
             outcome: row.get(9),
         },
-    }
-}
-
-fn compare(accepted: Receipt, requested: &Completion) -> Result<Receipt, Error> {
-    if &accepted.completion == requested {
-        Ok(accepted)
-    } else {
-        Err(Rejection::Conflict.into())
     }
 }
 
@@ -571,43 +571,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt, Error> {
-        validate(
-            valid_fence(&completion.fence)
-                && valid_key(&completion.commit)
-                && valid_digest(&completion.outcome),
-        )?;
-        self.command(|tx| {
-            let lookup: &[&(dyn ToSql + Sync)] = &[&completion.commit];
-            let read = |tx: &mut Transaction<'_>| Ok::<_, Error>(tx.query_opt(LOOKUP, lookup)?
-                .map(|row| receipt(row, &self.deployment.namespace)));
-            if let Some(accepted) = read(tx)? {
-                return compare(accepted, completion);
-            }
-            let id = &completion.fence.invocation;
-            let invocation = lock_invocation(tx, id)?;
-            // A same-task completion may have committed while we waited on its lock.
-            if let Some(accepted) = read(tx)? {
-                return compare(accepted, completion);
-            }
-            if completion.fence.deployment != self.deployment {
-                return Err(Rejection::Stale.into());
-            }
-            let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
-            let [run, rev, task] = params(id);
-            let inserted = tx.execute(
-                "INSERT INTO flow_native_v1.acceptance (commit_id, run, revision, task, attempt, succeeded, outcome)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (commit_id) DO NOTHING",
-                &[&completion.commit, run, rev, task, &attempt.id,
-                  &(completion.status == OutcomeStatus::Succeeded), &completion.outcome],
-            )?;
-            if inserted == 0 {
-                // Cross-task commit-ID collision. A new READ COMMITTED statement sees
-                // the winner after the unique index wait; this task is unchanged.
-                return compare(read(tx)?.ok_or(Error::Invariant)?, completion);
-            }
-            end_attempt(tx, id, &attempt.id, "complete", "complete")?;
-            Ok(Receipt { completion: completion.clone() })
-        })
+        self.complete_inner(completion, None)
     }
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {

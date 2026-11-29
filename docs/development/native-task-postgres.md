@@ -68,10 +68,10 @@ return original receipt provenance, not a new acceptance.
 
 Validation uses the restored SQL constraints plus offline scans of attempt
 continuity and current state, receipts/outbox, predecessor references and
-dispatched predecessor success, placement generations, trigger history and
-typed catalog bindings. This verifies retained metadata consistency, not the
-authenticity or freshness of a cut, contents of opaque payloads, artifact
-reachability or bytes behind pins, general graph validity, protected resources,
+dispatched predecessor success, placement generations, trigger history,
+typed catalog bindings and checkpoint history. This verifies retained metadata
+consistency, not the authenticity or freshness of a cut, opaque payload contents,
+artifact reachability or bytes behind pins, general graph validity, protected resources,
 or effects in external systems. Scans and updates can take time proportional
 to retained history. There is no artifact backup or retention policy change,
 automatic reconciliation, PITR or distributed failover in this slice.
@@ -111,6 +111,40 @@ completion rereads the receipt after the invocation lock; cross-task commit-ID
 collisions leave the losing task unchanged. A transport/database error is not a
 domain rejection or proof of rollback. Reconnect, look up the commit ID, and
 verify the full completion envelope. Don't redispatch on an ambiguous claim.
+
+## Completed-empty source captures
+
+`checkpoint(source)` reads the latest accepted cursor digest and revision;
+an unused source has revision zero and no digest. Bind the source and that
+revision into the invocation's output contract using `EmptyCapture::contract_for`.
+Keep raw cursor and schema payloads out of the command and secrets out of source keys.
+Read the declared source interval outside the transaction. To publish an
+explicit completed-empty interval, call `complete_empty_capture` with a
+successful completion whose outcome is `EmptyCapture::outcome_digest`.
+This is not inferred from missing files or an ordinary return value and does
+not publish a materialization or acknowledge downstream consumption.
+
+After locking the invocation, PostgreSQL serializes contenders on the source
+row, then checks the active lease using the database clock and compares the
+latest accepted revision in a fresh statement. Unrelated sources do not wait
+on that lock. The receipt, outbox event, terminal task/attempt state, and exact
+cursor, window and schema digests at the next source revision commit together.
+A stale or rejected attempt leaves all of them unchanged. The source head is
+derived from indexed immutable evidence, not written separately. Exact capture
+replay returns the original receipt even after later source progress and does
+not requeue an acknowledged event. Ordinary `complete` and capture completion
+cannot replay each other's commits. `lookup` remains a passive receipt read;
+retry the original command and evidence to verify capture acceptance.
+
+Restore checks contiguous source revisions, correspondence between capture
+receipts and evidence, and the outcome and invocation-contract digests. It
+does not check bytes or effects behind those digests. Earlier prototypes
+without capture tables and the receipt discriminator are refused on attach.
+The real-server checkpoint fixture observes lock waits between independent
+invocations at both first use and an established source, checks progress on
+unrelated sources, and exercises expiry during a source-lock wait and a fault
+after all publication writes. The dump fixture checks retained capture replay
+under the new incarnation and rejects inconsistent capture evidence.
 
 ## Task cancellation
 

@@ -63,6 +63,9 @@ run_case native_catalog_task catalog_task_postgres exact_catalog_task_waits_then
 docker exec "$cid" createdb -U postgres native_cancellation
 run_case native_cancellation cancellation_postgres cancellation_and_completion_arbitrate_on_the_invocation
 
+docker exec "$cid" createdb -U postgres native_checkpoint
+run_case native_checkpoint checkpoint_postgres checkpoint_races_rollback_and_exact_replay
+
 # The seed process exits before the cut (no source workers or other writers).
 # Only this fixture owns the credentials; do not route anything to the clone.
 docker exec "$cid" createdb -U postgres native_restore_source

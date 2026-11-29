@@ -1,0 +1,215 @@
+use super::*;
+use flow_model::native_task::{Checkpoint, EmptyCapture};
+
+impl PostgresTasks {
+    /// Read the latest accepted revision in the same snapshot as deployment identity.
+    pub fn checkpoint(&self, source: &str) -> Result<Checkpoint, Error> {
+        validate(valid_key(source))?;
+        self.inspect(|tx| read_checkpoint(tx, source))
+    }
+
+    /// Accept explicit completed-empty evidence and advance the source in one commit.
+    pub fn complete_empty_capture(
+        &mut self,
+        completion: &Completion,
+        capture: &EmptyCapture,
+    ) -> Result<Receipt, Error> {
+        self.complete_inner(completion, Some(capture))
+    }
+
+    pub(super) fn complete_inner(
+        &self,
+        completion: &Completion,
+        capture: Option<&EmptyCapture>,
+    ) -> Result<Receipt, Error> {
+        validate(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && valid_digest(&completion.outcome),
+        )?;
+        let prepared = capture
+            .map(|capture| {
+                validate(
+                    completion.status == OutcomeStatus::Succeeded
+                        && capture.outcome_digest().as_ref() == Some(&completion.outcome),
+                )?;
+                let revision = capture.revision().ok_or(Rejection::Invalid)?;
+                let contract = capture.contract_digest().ok_or(Rejection::Invalid)?;
+                Ok::<_, Error>((capture, revision, contract))
+            })
+            .transpose()?;
+
+        self.command(|tx| {
+            let replay = |tx: &mut Transaction<'_>| {
+                replay_completion(tx, &self.deployment.namespace, completion, capture)
+            };
+            if let Some(accepted) = replay(tx)? {
+                return Ok(accepted);
+            }
+            let id = &completion.fence.invocation;
+            let invocation = lock_invocation(tx, id)?;
+            // A same-task completion may have committed while we waited on its lock.
+            if let Some(accepted) = replay(tx)? {
+                return Ok(accepted);
+            }
+            if completion.fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            if let Some((capture, _, contract)) = &prepared {
+                let invocation = invocation.as_ref().ok_or(Rejection::Stale)?;
+                if invocation.invocation.output_contract != *contract {
+                    return Err(Rejection::Conflict.into());
+                }
+                lock_source(tx, &capture.source)?;
+            }
+            // Sample the database clock *after* the source lock wait, not before it.
+            let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            if let Some((capture, _, _)) = &prepared
+                && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision
+            {
+                return Err(Rejection::Stale.into());
+            }
+            let [run, rev, task] = params(id);
+            let inserted = tx.execute(
+                "INSERT INTO flow_native_v1.acceptance
+                   (commit_id, run, revision, task, attempt, succeeded, outcome, completed_empty)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (commit_id) DO NOTHING",
+                &[
+                    &completion.commit,
+                    run,
+                    rev,
+                    task,
+                    &attempt.id,
+                    &(completion.status == OutcomeStatus::Succeeded),
+                    &completion.outcome,
+                    &prepared.is_some(),
+                ],
+            )?;
+            if inserted == 0 {
+                // Cross-task commit-ID collision. A new statement sees the winner
+                // after the unique index wait; a conflict rolls back this transaction.
+                return replay(tx)?.ok_or(Error::Invariant);
+            }
+            if let Some((capture, revision, _)) = prepared {
+                // A competing receipt insert may have waited and then rolled back.
+                if clock_ms(tx)? >= attempt.deadline {
+                    return Err(Rejection::Stale.into());
+                }
+                tx.execute(
+                    "INSERT INTO flow_native_v1.empty_capture
+                       (source, revision, commit_id, next_cursor, window_digest, schema_digest)
+                     VALUES ($1, $2, $3, $4, $5, $6)",
+                    &[
+                        &capture.source,
+                        &revision,
+                        &completion.commit,
+                        &capture.next_cursor,
+                        &capture.window,
+                        &capture.schema,
+                    ],
+                )?;
+            }
+            end_attempt(tx, id, &attempt.id, "complete", "complete")?;
+            Ok(Receipt {
+                completion: completion.clone(),
+            })
+        })
+    }
+}
+
+fn lock_source(tx: &mut Transaction<'_>, source: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO flow_native_v1.capture_source (source) VALUES ($1) ON CONFLICT DO NOTHING",
+        &[&source],
+    )?;
+    tx.query_one(
+        "SELECT 1 FROM flow_native_v1.capture_source WHERE source = $1 FOR UPDATE",
+        &[&source],
+    )?;
+    // Read the head in a later READ COMMITTED statement: the preceding lock
+    // may have waited for an accepted capture that was not yet visible.
+    Ok(())
+}
+
+fn read_checkpoint(tx: &mut Transaction<'_>, source: &str) -> Result<Checkpoint, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT revision, next_cursor FROM flow_native_v1.empty_capture
+             WHERE source = $1 ORDER BY revision DESC LIMIT 1",
+            &[&source],
+        )?
+        .map_or_else(Checkpoint::default, |row| Checkpoint {
+            revision: row.get(0),
+            cursor: Some(row.get(1)),
+        }))
+}
+
+fn evidence(row: &Row) -> Result<EmptyCapture, Error> {
+    Ok(EmptyCapture {
+        source: row.try_get(0)?,
+        expected_revision: row
+            .try_get::<_, i64>(1)?
+            .checked_sub(1)
+            .ok_or(Error::Invariant)?,
+        next_cursor: row.try_get(2)?,
+        window: row.try_get(3)?,
+        schema: row.try_get(4)?,
+    })
+}
+
+fn replay_completion(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    requested: &Completion,
+    capture: Option<&EmptyCapture>,
+) -> Result<Option<Receipt>, Error> {
+    let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
+        return Ok(None);
+    };
+    let completed_empty: bool = row.try_get(10)?;
+    let accepted = receipt(row, namespace);
+    if &accepted.completion != requested || completed_empty != capture.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    if let Some(capture) = capture {
+        let row = tx
+            .query_opt(
+                "SELECT source, revision, next_cursor, window_digest, schema_digest
+                 FROM flow_native_v1.empty_capture WHERE commit_id = $1",
+                &[&requested.commit],
+            )?
+            .ok_or(Error::Invariant)?;
+        if evidence(&row)? != *capture {
+            return Err(Rejection::Conflict.into());
+        }
+    }
+    Ok(Some(accepted))
+}
+
+pub(super) fn validate_capture_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    tx.batch_execute(
+        "DECLARE restored_captures NO SCROLL CURSOR FOR
+           SELECT e.source, e.revision, e.next_cursor, e.window_digest, e.schema_digest,
+                  a.outcome, i.output_contract
+           FROM flow_native_v1.empty_capture e
+           JOIN flow_native_v1.acceptance a USING (commit_id)
+           JOIN flow_native_v1.invocation i
+             ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM restored_captures", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let capture = evidence(&row)?;
+            if capture.outcome_digest().as_deref() != Some(row.try_get(5)?)
+                || capture.contract_digest().as_deref() != Some(row.try_get(6)?)
+            {
+                return Err(Error::Invariant);
+            }
+        }
+    }
+    tx.batch_execute("CLOSE restored_captures")?;
+    Ok(())
+}

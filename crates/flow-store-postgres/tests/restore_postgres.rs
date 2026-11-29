@@ -2,8 +2,8 @@
 use std::time::Duration;
 
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-    Recovery, Rejection, TaskCommands,
+    Admission, Checkpoint, Completion, Deployment, EmptyCapture, Invocation, InvocationId,
+    LossPolicy, OutcomeStatus, Recovery, Rejection, TaskCommands,
 };
 use flow_store_postgres::{
     CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation, TriggerRequest,
@@ -48,6 +48,16 @@ fn completion(admission: &Admission, commit: &str) -> Completion {
         commit: commit.into(),
         status: OutcomeStatus::Succeeded,
         outcome: format!("sha256:{}", "d".repeat(64)),
+    }
+}
+
+fn capture(revision: i64) -> EmptyCapture {
+    EmptyCapture {
+        source: "restore-source".into(),
+        expected_revision: revision - 1,
+        next_cursor: format!("sha256:{}", revision.to_string().repeat(64)),
+        window: format!("sha256:{}", "a".repeat(64)),
+        schema: format!("sha256:{}", "b".repeat(64)),
     }
 }
 
@@ -110,6 +120,18 @@ fn seed_restore_source() {
             assert_eq!(store.recover_expired(&inv.id).unwrap(), Recovery::Ready);
         }
     }
+    for revision in 1..=2 {
+        let capture = capture(revision);
+        let name = format!("capture-{revision}");
+        let mut inv = task(&name, LossPolicy::Hold);
+        inv.output_contract = capture.contract_digest().unwrap();
+        store.submit(&inv).unwrap();
+        let admission = store.claim(&inv.id, &worker, 60_000).unwrap().unwrap();
+        let mut accepted = completion(&admission, &name);
+        accepted.outcome = capture.outcome_digest().unwrap();
+        store.complete_empty_capture(&accepted, &capture).unwrap();
+        assert!(store.acknowledge_outcome(&name).unwrap());
+    }
     let child = task("child", LossPolicy::Hold);
     store.submit_after(&child, None, &["done".into()]).unwrap();
     let cut = CatalogTaskCut {
@@ -162,6 +184,12 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
     let passive = PostgresTasks::attach(read_only, copied.clone()).unwrap();
     let receipt = passive.lookup("receipt").unwrap().unwrap();
+    let capture_receipt = passive.lookup("capture-1").unwrap().unwrap();
+    let checkpoint = Checkpoint {
+        revision: 2,
+        cursor: Some(capture(2).next_cursor),
+    };
+    assert_eq!(passive.checkpoint("restore-source").unwrap(), checkpoint);
     let worker = &receipt.completion.fence.worker_incarnation;
     let queued = task("queued", LossPolicy::Hold);
     assert!(passive.ready(None, 32).unwrap().ready.contains(&queued.id));
@@ -171,6 +199,10 @@ fn stage_verify_and_activate_dump() {
     ));
     assert!(matches!(
         old.complete(&receipt.completion),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        old.complete_empty_capture(&capture_receipt.completion, &capture(1)),
         Err(Error::Rejected(Rejection::Inactive))
     ));
     assert!(matches!(
@@ -205,6 +237,20 @@ fn stage_verify_and_activate_dump() {
     admin
         .batch_execute("INSERT INTO flow_native_v1.outcome_outbox VALUES ('receipt', false)")
         .unwrap();
+
+    for (damage, repair) in [
+        ("UPDATE flow_native_v1.acceptance SET completed_empty = false WHERE commit_id = 'capture-1'".into(),
+         "UPDATE flow_native_v1.acceptance SET completed_empty = true WHERE commit_id = 'capture-1'".into()),
+        ("UPDATE flow_native_v1.empty_capture SET revision = 3 WHERE commit_id = 'capture-1'".into(),
+         "UPDATE flow_native_v1.empty_capture SET revision = 1 WHERE commit_id = 'capture-1'".into()),
+        (format!("UPDATE flow_native_v1.empty_capture SET schema_digest = 'sha256:{}' WHERE commit_id = 'capture-1'", "f".repeat(64)),
+         format!("UPDATE flow_native_v1.empty_capture SET schema_digest = '{}' WHERE commit_id = 'capture-1'", capture(1).schema)),
+    ] {
+        admin.batch_execute(&damage).unwrap();
+        assert!(matches!(PostgresTasks::validate_restore(&mut admin, &copied), Err(Error::Invariant)));
+        admin.batch_execute(&repair).unwrap();
+    }
+    PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
 
     // Fail the final write, after the attempt/invocation updates. No partial
     // holds or new identity can persist, and the original copy stays inactive.
@@ -267,6 +313,13 @@ fn stage_verify_and_activate_dump() {
     let mut store = PostgresTasks::attach(client(), fresh.clone()).unwrap();
     assert_eq!(store.lookup("receipt").unwrap(), Some(receipt.clone()));
     assert_eq!(store.complete(&receipt.completion).unwrap(), receipt); // exact read/replay, no old writes
+    assert_eq!(store.checkpoint("restore-source").unwrap(), checkpoint);
+    assert_eq!(
+        store
+            .complete_empty_capture(&capture_receipt.completion, &capture(1))
+            .unwrap(),
+        capture_receipt,
+    );
     assert!(store.pending_outcomes(32).unwrap().is_empty());
     assert!(store.pending_trigger_requests(32).unwrap().is_empty());
     let run = store
@@ -315,6 +368,8 @@ fn stage_verify_and_activate_dump() {
         attempts,
         [
             ("cancel-held", 1, "held"),
+            ("capture-1", 1, "complete"),
+            ("capture-2", 1, "complete"),
             ("done", 1, "complete"),
             ("held", 1, "held"),
             ("retry", 1, "expired"),
