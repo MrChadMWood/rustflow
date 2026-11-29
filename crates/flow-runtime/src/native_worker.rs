@@ -173,6 +173,12 @@ mod tests {
         fn recover_expired(&mut self, _: &InvocationId) -> Result<Recovery, AckError> {
             unreachable!()
         }
+        fn cancel(
+            &mut self,
+            _: &InvocationId,
+        ) -> Result<flow_model::native_task::Cancellation, AckError> {
+            unreachable!()
+        }
     }
 
     fn admission() -> Admission {

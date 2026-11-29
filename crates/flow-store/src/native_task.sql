@@ -28,7 +28,7 @@ CREATE TABLE invocation (
     retry_safe INTEGER NOT NULL CHECK (retry_safe IN (0, 1)),
     predecessors TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(predecessors) AND json_type(predecessors) = 'array' AND json_array_length(predecessors) <= 64 AND length(predecessors) <= 8385),
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
-    state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted')),
+    state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 

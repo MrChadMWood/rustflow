@@ -15,6 +15,7 @@ and advances the invocation epoch. Commit IDs are unique in the namespace.
 | Claim | Check active deployment, registered worker in that incarnation, READY, successful required predecessors and [accepted hard placement](worker-policy.md) when configured. Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
 | Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
 | Recover | An expired active claim ends the old attempt. Only explicitly retry-safe work returns to READY; otherwise preserve the attempt and set a nonexpiring hold. Recovery is not evidence the old process stopped. |
+| Cancel | Arbitrate one invocation against its claim/completion. Unclaimed epoch-zero work is cancelled before dispatch. Active or formerly dispatched work retains its history and a nonexpiring hold. An already accepted receipt is unchanged. |
 | Complete | In active deployment, look for commit first: exact fenced envelope and outcome digest/status returns the original receipt, differing content conflicts. Otherwise require current unexpired fence then atomically end the attempt and insert one immutable outcome. A stale attempt with a new commit ID is rejected. |
 | Lookup | Read the original receipt by commit ID; check its full identity against the request after a lost response. No inferred new attempt. |
 
@@ -66,6 +67,13 @@ short window ends this sweep. Start another sweep from the beginning to discover
 changes behind the token. Each page is a new snapshot, not a durable cursor or
 a consistent whole-run view. Claim still rechecks admission.
 
+`cancel` is task-scoped. When it wins over completion it fences late publication
+and renewal, but it does not stop the body or prove anything about its external
+effects. Even explicitly retry-safe work with a prior dispatch is held rather
+than labelled never started. Cancellation replay returns the retained disposition;
+unknown tasks do not create tombstones. Dependency success still requires an
+accepted successful outcome. Run-wide intent and physical cancellation are separate.
+
 The commands do not yet perform artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.
 Do not route protected external operations through it until those predicates
@@ -75,7 +83,7 @@ restore must be inactive, preserve history, and activate under a fresh incarnati
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 8 includes same-revision required-success predecessors, trigger acceptance,
+format 9 includes scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including

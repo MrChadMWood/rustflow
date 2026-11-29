@@ -323,6 +323,34 @@ fn fresh_worker_executes_catalog_planned_trigger_task() {
 }
 
 #[test]
+fn native_cancellation_fences_a_worker_that_returns_late() {
+    use flow_model::native_task::Cancellation;
+
+    let (fixture, mut store) = Fixture::new("cancel-late");
+    submit(&mut store, "cancelled", LossPolicy::Hold);
+    mark(&fixture.0, "go");
+    let mut worker = fixture.start("cancelled-worker", "cancelled", "stale", LONG_LEASE);
+    worker.wait_for("body-entered");
+    assert_eq!(
+        store.cancel(&id("cancelled")).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    assert!(
+        worker.child.try_wait().unwrap().is_none(),
+        "native cancellation must not claim physical stop"
+    );
+    worker.release();
+    worker.finish();
+    let late = worker.completion();
+    assert!(store.lookup(&late.commit).unwrap().is_none());
+    assert!(store.pending_outcomes(1).unwrap().is_empty());
+    assert_eq!(
+        store.recover_expired(&id("cancelled")).unwrap(),
+        Recovery::Held
+    );
+}
+
+#[test]
 fn synchronized_same_task_race_and_receipt_replay() {
     let (fixture, mut store) = Fixture::new("race");
     submit(&mut store, "one", LossPolicy::Hold);

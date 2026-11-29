@@ -39,6 +39,8 @@ The catalog fixture starts a fresh worker without a task ID after exact-cut
 planning and verifies that it discovers and completes the planned invocation.
 Discovery follows bounded candidate continuations even when a page contains no
 eligible task. A finished sweep restarts from the beginning on subsequent polls.
+The scoped cancellation fixture leaves a paused worker alive, then lets it
+return and verifies that the cancelled attempt cannot publish an outcome.
 A third case kills both a hold-policy worker and a retry-safe worker. A fresh
 connection discovers expired dispatches without knowing their keys, preserves
 the hold, and returns the retry-safe task to ready. A replacement process
