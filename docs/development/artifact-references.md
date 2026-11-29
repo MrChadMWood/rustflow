@@ -40,6 +40,10 @@ command's SHA-256 outcome digest is not changed by this slice.
 
 ## Staging, acceptance, and reachability
 
+The independent [native local CAS](native-local-artifacts.md) provides a
+filesystem-only install and verified read path without the candidate workspace
+owner. It does not change the legacy local installer described below.
+
 The existing local installer verifies quiescence, syncs bytes and the directory,
 and installs without replacing a different digest entry. Its successful output
 is still unreferenced. A future S3 writer must complete the upload, establish a

@@ -4,6 +4,8 @@
 pub mod artifact_verification;
 mod ddl;
 pub mod expansion_spool;
+#[cfg(target_os = "linux")]
+pub mod native_artifacts;
 pub mod native_task;
 #[cfg(target_os = "linux")]
 mod owner;
