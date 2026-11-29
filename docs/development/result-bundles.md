@@ -85,5 +85,21 @@ neither a digest-only completion nor a capture command can replay this request.
 `lookup_bundle` verifies canonical metadata including while inactive. The real
 server fixture forces a deferred commit failure and checks replay and bundle
 integrity through `pg_dump`, `pg_restore`, and fresh-incarnation activation.
-This command does not admit local or S3 references: in particular, bytes
-available on one worker's local filesystem are not proof of cross-host access.
+The inline command does not admit artifact references. Local filesystem bytes
+on one worker are not proof of cross-host access.
+
+`PostgresTasks::complete_s3_bundle` is a separate trusted integration boundary
+for one ordinary S3-backed return, with no asset outputs or checks. It expects
+the exact version from a completed durable upload and a deployment-configured
+`S3VersionReader`. The adapter must enforce endpoint, partition, and expected
+bucket-owner bindings; the store checks workspace and bucket and verifies the
+provider's version, length, and digest before the fenced transaction begins.
+The deployment must prevent deletion and collection. A successful read does
+not prove the upload policy, future retention, or access by another worker.
+Historical replay checks retained metadata without storage I/O; restore also
+validates metadata only. No production SDK adapter or upload workflow is wired.
+
+`bash tools/test-native-postgres.sh --with-minio` adds a disposable versioned
+MinIO fixture: it rejects a read of identical bytes from the wrong version,
+forces rollback after the correct version has been read, and verifies durable
+metadata and exact replay after retry. This is not AWS or power-loss qualification.

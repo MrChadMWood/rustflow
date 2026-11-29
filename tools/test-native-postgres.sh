@@ -6,7 +6,12 @@ cd -- "$(dirname -- "$0")/.."
 cid=$(docker run -d --pull=never -e POSTGRES_PASSWORD=fixture-only \
     -p 127.0.0.1::5432 postgres:16.4 \
     -c fsync=on -c full_page_writes=on -c synchronous_commit=on)
-trap 'docker rm -fv "$cid" >/dev/null' EXIT
+minio=
+cleanup() {
+    if [[ -n "$minio" ]]; then docker rm -fv "$minio" >/dev/null; fi
+    docker rm -fv "$cid" >/dev/null
+}
+trap cleanup EXIT
 
 ready() {
     for ((i = 0; i < 60; i++)); do
@@ -78,3 +83,17 @@ docker exec "$cid" createdb -U postgres native_restore_target
 docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_restore_target /tmp/native-restore.dump
 run_case native_restore_target restore_postgres stage_verify_and_activate_dump
+
+if [[ ${1:-} == --with-minio ]]; then
+    minio=$(docker run -d --pull=never -p 127.0.0.1::9000 \
+        -e MINIO_ROOT_USER=fixture-user -e MINIO_ROOT_PASSWORD=fixture-password \
+        minio/minio:RELEASE.2024-08-17T01-24-54Z server /data)
+    export RUSTFLOW_TEST_MINIO="http://$(docker port "$minio" 9000/tcp)"
+    for ((i = 0; i < 60; i++)); do
+        if curl -fsS --noproxy '*' --max-time 1 "$RUSTFLOW_TEST_MINIO/minio/health/ready" >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    curl -fsS --noproxy '*' --max-time 2 "$RUSTFLOW_TEST_MINIO/minio/health/ready" >/dev/null
+    docker exec "$cid" createdb -U postgres native_s3_result
+    run_case native_s3_result s3_bundle_postgres exact_s3_version_is_accepted_with_the_fenced_result
+fi

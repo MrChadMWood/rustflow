@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 flow-core = { path = "../flow-core" }
 flow-model = { path = "../flow-model" }
+flow-store = { path = "../flow-store" }
 postgres = "=0.19.14"
 
 [dev-dependencies]

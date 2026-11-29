@@ -61,5 +61,7 @@ The focused tests exercise wire admission, physical local verification (includin
 a seeded orphan that does not change metadata), and the S3 identity/content
 checks with in-memory streams. The local SQLite bundle fixture also verifies
 atomic outcome acceptance and a fresh CAS read from the retained reference.
-There is no live S3 adapter, power-loss test, resource fencing, or garbage
-collection here. This is not an R32-M1-03 exit result.
+The PostgreSQL [ordinary-result command](result-bundles.md) also exercises the
+trusted read boundary with a disposable MinIO transport. There is no production
+S3 adapter, power-loss test, resource fencing, or garbage collection here.
+This is not an R32-M1-03 exit result.

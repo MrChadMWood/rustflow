@@ -251,6 +251,7 @@ dependencies = [
  "flow-core",
  "flow-model",
  "flow-runtime",
+ "flow-store",
  "postgres",
  "serde",
  "serde_json",

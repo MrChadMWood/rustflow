@@ -30,6 +30,7 @@ pub enum Error {
     PlacementDenied(PlacementDenial),
     Database(postgres::Error),
     UnsupportedFormat,
+    Artifact(flow_model::Error),
     /// A database invariant was violated; not a domain rejection.
     Invariant,
 }
@@ -53,6 +54,9 @@ impl fmt::Display for Error {
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
+            Self::Artifact(reason) => {
+                write!(f, "native task artifact verification failed: {reason}")
+            }
             Self::Invariant => f.write_str("PostgreSQL native task invariant violated"),
         }
     }
@@ -174,6 +178,10 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND 2 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname IN ('bundle', 'bundled') AND NOT attisdropped)
+               AND EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.acceptance')
+                   AND conname = 'acceptance_bundle_v2' AND contype = 'c')
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')

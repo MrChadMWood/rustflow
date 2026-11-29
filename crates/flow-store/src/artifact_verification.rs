@@ -58,6 +58,66 @@ pub struct S3ReadIdentity<'a> {
     pub returned_version_id: Option<&'a str>,
 }
 
+/// Response from a trusted deployment-configured transport, not from a worker
+/// completion payload. The version must come from the provider response.
+pub struct S3VersionRead<R> {
+    pub returned_version_id: Option<String>,
+    pub body: R,
+}
+
+/// Trusted read port bound to one deployment workspace, storage endpoint,
+/// partition and expected bucket owner. Implementations must enforce those
+/// bindings, select the exact version with no fallback, bound blocking I/O,
+/// and use a versioned namespace protected from deletion and collection.
+pub trait S3VersionReader {
+    type Body: Read;
+
+    fn workspace(&self) -> &str;
+    fn bucket(&self) -> &str;
+    fn get_version(
+        &self,
+        key: &str,
+        version: &str,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<S3VersionRead<Self::Body>, Error>;
+}
+
+/// Check a version produced by a completed durable upload. This verifies
+/// identity and availability now, not retention or future worker access.
+pub fn verify_configured_s3_version(
+    reader: &impl S3VersionReader,
+    reference: &ArtifactRef,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let expected = reference
+        .s3_object()
+        .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
+    if reference.workspace_id() != reader.workspace() || expected.bucket != reader.bucket() {
+        return Err(Error("ARTIFACT_STORAGE_MISMATCH"));
+    }
+    if reference.byte_count() > byte_limit {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    check_deadline(deadline)?;
+    let response = reader
+        .get_version(&expected.key, expected.version_id, byte_limit, deadline)
+        .map_err(|_| Error("ARTIFACT_IO"))?;
+    verify_s3_read(
+        reference,
+        S3ReadIdentity {
+            bucket: reader.bucket(),
+            key: &expected.key,
+            requested_version_id: Some(expected.version_id),
+            returned_version_id: response.returned_version_id.as_deref(),
+        },
+        response.body,
+        byte_limit,
+        deadline,
+    )
+}
+
 /// An S3 adapter must select the explicit version on the configured workspace's
 /// bucket/account, then verify the response version and full body. This helper
 /// does not perform network I/O, check permissions, or prove retention.
