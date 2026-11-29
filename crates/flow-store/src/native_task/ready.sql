@@ -1,5 +1,5 @@
 WITH candidates AS MATERIALIZED (
-    SELECT run, revision, task, predecessors FROM invocation
+    SELECT run, revision, task, predecessors FROM invocation INDEXED BY invocation_ready
     WHERE state = 'ready' AND (run, revision, task) > (?1, ?2, ?3)
     ORDER BY run, revision, task LIMIT ?4
 )
