@@ -7,6 +7,153 @@ use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Instant};
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 
 #[test]
+fn capture_batch_shares_checkpoint_history_with_empty_windows() {
+    let scratch = Scratch::new("batch-checkpoint");
+    let cas = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    let reference = cas.install(&b"batch"[..], 5, deadline()).unwrap();
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
+        binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
+        asset: "orders".into(),
+    };
+    let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(reference),
+            }],
+        },
+    )
+    .unwrap();
+    let mut capture = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: blob_digest(b"schema"),
+    };
+    let invocation = |task: &str, pin: String| Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"def"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: pin,
+        loss_policy: LossPolicy::Hold,
+    };
+    let batch = invocation("batch", contract.digest());
+    let empty = invocation("empty", capture.contract_digest().unwrap());
+    store
+        .submit_capture_batch(&batch, &contract, &capture.source, 0)
+        .unwrap();
+    assert!(matches!(
+        store.submit_materialized_outputs(&batch, &contract),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store.submit(&empty).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let request = |permit: Admission, outcome: String| Completion {
+        commit: permit.invocation.id.task.clone(),
+        fence: permit.fence,
+        status: OutcomeStatus::Succeeded,
+        outcome,
+    };
+    let materialized = request(
+        store.claim(&batch.id, &worker, 60_000).unwrap().unwrap(),
+        capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap(),
+    );
+    let stale_empty = request(
+        peer.claim(&empty.id, &worker, 60_000).unwrap().unwrap(),
+        capture.outcome_digest().unwrap(),
+    );
+    let mut ordinary = materialized.clone();
+    ordinary.outcome = bundle.outcome_digest();
+    assert!(matches!(
+        store.complete_local_materializations(&ordinary, &bundle, &cas, 5, deadline()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store.conn.execute_batch("CREATE TEMP TRIGGER fixture_after_capture AFTER INSERT ON source_capture BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    assert!(matches!(
+        store.complete_local_capture_batch(&materialized, &bundle, &capture, &cas, 5, deadline()),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(
+        peer.checkpoint("orders").unwrap(),
+        flow_model::native_task::Checkpoint::default()
+    );
+    assert!(peer.materializations("batch").unwrap().is_empty());
+    assert!(peer.lookup("batch").unwrap().is_none());
+    assert!(peer.pending_outcomes(10).unwrap().is_empty());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fixture_after_capture")
+        .unwrap();
+    let receipt = store
+        .complete_local_capture_batch(&materialized, &bundle, &capture, &cas, 5, deadline())
+        .unwrap();
+    assert!(matches!(
+        peer.complete_empty_capture(&stale_empty, &capture),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(peer.materializations("batch").unwrap().len(), 1);
+    assert_eq!(peer.pending_outcomes(10).unwrap(), ["batch"]);
+    let original = capture.clone();
+    capture.expected_revision = 1;
+    let next = invocation("next", capture.contract_digest().unwrap());
+    peer.submit(&next).unwrap();
+    let next = request(
+        peer.claim(&next.id, &worker, 60_000).unwrap().unwrap(),
+        capture.outcome_digest().unwrap(),
+    );
+    peer.complete_empty_capture(&next, &capture).unwrap();
+    assert_eq!(
+        peer.complete_local_capture_batch(
+            &materialized,
+            &bundle,
+            &original,
+            &cas,
+            0,
+            Instant::now()
+        )
+        .unwrap(),
+        receipt
+    );
+    store.deactivate().unwrap();
+    let copy = SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).unwrap();
+    assert_eq!(copy.checkpoint("orders").unwrap().revision, 2);
+    assert_eq!(
+        copy.materializations("batch").unwrap(),
+        peer.materializations("batch").unwrap()
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE source_capture SET schema = ?1 WHERE commit_id = 'batch'",
+            [blob_digest(b"altered schema")],
+        )
+        .unwrap();
+    let invalid = scratch.path().join("invalid");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid.exists());
+}
+
+#[test]
 fn required_local_materializations_publish_atomically_and_replay() {
     let scratch = Scratch::new("native-materialization");
     let root = scratch.path().join("cas");

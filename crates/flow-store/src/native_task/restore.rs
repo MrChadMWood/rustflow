@@ -163,7 +163,11 @@ fn validate_history(conn: &Connection) -> Result<()> {
         UNION ALL SELECT 1 FROM worker w WHERE NOT EXISTS(SELECT 1 FROM deployment_history h WHERE h.incarnation = w.deployment)
         UNION ALL SELECT 1 FROM deployment d WHERE NOT EXISTS(SELECT 1 FROM deployment_history h WHERE h.incarnation = d.incarnation)
         UNION ALL SELECT 1 FROM accepted a WHERE a.captured != EXISTS(
-            SELECT 1 FROM empty_capture c WHERE c.commit_id = a.commit_id)
+            SELECT 1 FROM source_capture c WHERE c.commit_id = a.commit_id)
+        UNION ALL SELECT 1 FROM accepted a JOIN invocation i USING (run, revision, task)
+            LEFT JOIN source_capture c USING (commit_id)
+            WHERE (c.commit_id IS NOT NULL AND (c.batch_digest IS NOT NULL) != (a.bundle IS NOT NULL))
+               OR (a.succeeded = 1 AND (i.capture_contract IS NOT NULL) != (c.batch_digest IS NOT NULL))
     )", [], |r| r.get(0))?;
     if bad {
         return Err(CommandError::Format);
@@ -171,11 +175,13 @@ fn validate_history(conn: &Connection) -> Result<()> {
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
     super::coverage::validate_history(conn, &namespace)?;
-    let mut bundles =
-        conn.prepare("SELECT bundle, succeeded, digest FROM accepted WHERE bundled = 1")?;
+    let mut bundles = conn.prepare(
+        "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest), c.batch_digest IS NOT NULL
+            FROM accepted a LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1",
+    )?;
     let mut rows = bundles.query([])?;
     while let Some(row) = rows.next()? {
-        super::bundle::decode_retained_bundle(
+        let bundle = super::bundle::decode_retained_bundle(
             row.get_ref(0)?
                 .as_blob()
                 .map_err(|_| CommandError::Format)?,
@@ -183,9 +189,12 @@ fn validate_history(conn: &Connection) -> Result<()> {
             row.get_ref(2)?.as_str().map_err(|_| CommandError::Format)?,
             &namespace,
         )?;
+        if row.get::<_, bool>(3)? && super::materialization::local_outputs(&bundle).is_none() {
+            return Err(CommandError::Format);
+        }
     }
     let mut captures = conn.prepare("SELECT c.source, c.revision, c.cursor, c.window, c.schema, a.succeeded,
-        a.digest, i.output_contract FROM empty_capture c JOIN accepted a ON a.commit_id = c.commit_id
+        a.digest, i.output_contract, c.batch_digest, i.capture_contract FROM source_capture c JOIN accepted a ON a.commit_id = c.commit_id
         JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)
         ORDER BY c.source, c.revision")?;
     let mut rows = captures.query([])?;
@@ -206,10 +215,16 @@ fn validate_history(conn: &Connection) -> Result<()> {
         };
         let outcome: String = row.get(6)?;
         let contract: String = row.get(7)?;
+        let batch: Option<String> = row.get(8)?;
+        let pinned: Option<String> = row.get(9)?;
+        let (expected_digest, expected_contract) = match batch {
+            Some(batch) => (capture.batch_outcome_digest(&batch), pinned.as_deref()),
+            None => (capture.outcome_digest(), Some(contract.as_str())),
+        };
         if expected != Some(revision)
             || !row.get::<_, bool>(5)?
-            || capture.outcome_digest().as_deref() != Some(outcome.as_str())
-            || capture.contract_digest().as_deref() != Some(contract.as_str())
+            || expected_digest.as_deref() != Some(outcome.as_str())
+            || capture.contract_digest().as_deref() != expected_contract
         {
             return Err(CommandError::Format);
         }

@@ -27,7 +27,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 15;
+const FORMAT_VERSION: i32 = 16;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -340,7 +340,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        self.submit_bound(invocation, None, &[], None, None)
+        self.submit_bound(invocation, None, &[], None, None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {

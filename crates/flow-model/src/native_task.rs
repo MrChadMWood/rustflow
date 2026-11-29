@@ -166,6 +166,15 @@ pub struct EmptyCapture {
 }
 
 impl EmptyCapture {
+    /// Bind this cursor/window/schema evidence to the exact nonempty bundle.
+    pub fn batch_outcome_digest(&self, bundle_digest: &str) -> Option<String> {
+        let evidence = self.outcome_digest()?;
+        valid_digest(bundle_digest).then(|| {
+            crate::identity::blob_digest(
+                format!("rustflow/nonempty-capture/v1\0{evidence}\0{bundle_digest}").as_bytes(),
+            )
+        })
+    }
     pub fn revision(&self) -> Option<i64> {
         if self.expected_revision < 0
             || !valid_key(&self.source)

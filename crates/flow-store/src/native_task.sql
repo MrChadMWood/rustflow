@@ -32,6 +32,7 @@ CREATE TABLE invocation (
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
+    capture_contract TEXT CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND length(capture_contract) = 71)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -89,7 +90,7 @@ CREATE TABLE accepted (
     digest TEXT NOT NULL,
     bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 65536)),
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
-    captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1 AND bundle IS NULL)),
+    captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
@@ -106,13 +107,14 @@ CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN
     INSERT INTO outcome_outbox (commit_id) VALUES (new.commit_id);
 END;
 
-CREATE TABLE empty_capture (
+CREATE TABLE source_capture (
     source TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
     commit_id TEXT NOT NULL UNIQUE REFERENCES accepted (commit_id),
     cursor TEXT NOT NULL,
     window TEXT NOT NULL,
     schema TEXT NOT NULL,
+    batch_digest TEXT CHECK (batch_digest IS NULL OR length(batch_digest) = 71),
     PRIMARY KEY (source, revision)
 ) STRICT, WITHOUT ROWID;
 

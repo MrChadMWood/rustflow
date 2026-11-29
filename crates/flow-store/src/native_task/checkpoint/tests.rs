@@ -124,7 +124,7 @@ fn restore_retains_capture_and_rejects_missing_or_altered_evidence() {
     store
         .conn
         .execute(
-            "UPDATE empty_capture SET window = ?1",
+            "UPDATE source_capture SET window = ?1",
             [blob_digest(b"different window")],
         )
         .unwrap();
@@ -132,7 +132,10 @@ fn restore_retains_capture_and_rejects_missing_or_altered_evidence() {
         SqliteTaskStore::restore_inactive(&source, &invalid),
         Err(CommandError::Format)
     ));
-    store.conn.execute("DELETE FROM empty_capture", []).unwrap();
+    store
+        .conn
+        .execute("DELETE FROM source_capture", [])
+        .unwrap();
     assert!(matches!(
         SqliteTaskStore::restore_inactive(&source, &invalid),
         Err(CommandError::Format)
@@ -161,7 +164,7 @@ fn rejected_capture_does_not_advance_or_enqueue() {
         store.complete_empty_capture(&forged, &wrong),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    store.conn.execute_batch("CREATE TEMP TRIGGER capture_fail AFTER INSERT ON empty_capture BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;").unwrap();
+    store.conn.execute_batch("CREATE TEMP TRIGGER capture_fail AFTER INSERT ON source_capture BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;").unwrap();
     assert!(store.complete_empty_capture(&request, &capture).is_err());
     assert_eq!(store.checkpoint("orders").unwrap(), Checkpoint::default());
     assert!(store.lookup(&request.commit).unwrap().is_none());

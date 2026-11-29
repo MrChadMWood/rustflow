@@ -115,7 +115,22 @@ one stable native materialization ID per workspace, commit and coordinate.
 The ID is distinct from the artifact digest and does not assert logical data
 change. Restore validates metadata without copying or verifying object bytes.
 This slice has no cross-commit catalog index, optional coverage, checks,
-checkpoint advance, or destination consumption.
+or destination consumption. Ordinary materialization does not advance a checkpoint.
+
+### Nonempty SQLite source capture
+
+`submit_capture_batch` pins a source key and expected revision alongside the
+required materialization contract. The Linux `complete_local_capture_batch`
+command verifies every local object using the same aggregate budget and deadline
+as ordinary materialization. Use `EmptyCapture::batch_outcome_digest` to bind
+the exact bundle digest to the source, revision, cursor, window and schema pins.
+The cursor evidence and bundle, receipt, outbox, and reservation release commit
+together. Empty windows and nonempty batches share one revision sequence;
+neither can advance a stale revision. For a capture-bound invocation, ordinary
+success without checkpoint evidence is rejected. Historical replay does not
+read objects or advance the revision again. Restore validates the combined pins
+and contiguous history. This command does not establish destination consumption,
+schema compatibility, or PostgreSQL parity for nonempty batches.
 
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must

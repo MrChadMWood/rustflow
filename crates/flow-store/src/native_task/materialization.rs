@@ -1,5 +1,6 @@
 //! Bounded native materializations backed by the canonical accepted bundle.
 use super::*;
+use flow_model::native_task::EmptyCapture;
 pub use flow_model::result_bundle::NativeMaterialization;
 use flow_model::result_bundle::{
     Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle,
@@ -20,6 +21,28 @@ impl SqliteTaskStore {
         invocation: &Invocation,
         contract: &MaterializedOutputContract,
     ) -> Result<()> {
+        self.submit_materialized(invocation, contract, None)
+    }
+
+    /// Pin the required outputs and the expected source revision together.
+    pub fn submit_capture_batch(
+        &mut self,
+        invocation: &Invocation,
+        contract: &MaterializedOutputContract,
+        source: &str,
+        expected_revision: i64,
+    ) -> Result<()> {
+        let pin =
+            EmptyCapture::contract_for(source, expected_revision).ok_or(Rejection::Invalid)?;
+        self.submit_materialized(invocation, contract, Some(&pin))
+    }
+
+    fn submit_materialized(
+        &mut self,
+        invocation: &Invocation,
+        contract: &MaterializedOutputContract,
+        capture_pin: Option<&str>,
+    ) -> Result<()> {
         require(invocation.output_contract == contract.digest())?;
         let writes = contract
             .writes(&self.deployment.namespace)
@@ -30,6 +53,7 @@ impl SqliteTaskStore {
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
+            capture_pin,
         )
     }
 
@@ -44,12 +68,53 @@ impl SqliteTaskStore {
         byte_limit: u64,
         deadline: std::time::Instant,
     ) -> Result<Receipt> {
+        self.complete_local_batch(completion, bundle, artifacts, byte_limit, deadline, None)
+    }
+
+    /// Accept the verified nonempty batch and advance its source atomically.
+    #[cfg(target_os = "linux")]
+    pub fn complete_local_capture_batch(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        capture: &EmptyCapture,
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<Receipt> {
+        self.complete_local_batch(
+            completion,
+            bundle,
+            artifacts,
+            byte_limit,
+            deadline,
+            Some(capture),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_local_batch(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+        capture: Option<&EmptyCapture>,
+    ) -> Result<Receipt> {
+        let digest = bundle.outcome_digest();
+        let expected = match capture {
+            Some(capture) => capture
+                .batch_outcome_digest(&digest)
+                .ok_or(Rejection::Invalid)?,
+            None => digest,
+        };
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
                 && bundle.workspace() == self.deployment.namespace
                 && bundle.status() == completion.status
-                && bundle.outcome_digest() == completion.outcome
+                && expected == completion.outcome
                 && local_outputs(bundle).is_some(),
         )?;
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_none() {
@@ -65,7 +130,7 @@ impl SqliteTaskStore {
                     .map_err(CommandError::Artifact)?;
             }
         }
-        self.complete_prepared(completion, Some(bundle), None)
+        self.complete_prepared(completion, Some(bundle), capture)
     }
 
     /// Read a commit's accepted materializations without storage I/O. Their

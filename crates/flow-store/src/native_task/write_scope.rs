@@ -6,7 +6,7 @@ impl SqliteTaskStore {
     /// Pin a nonempty write set before dispatch. Scoped invocations must hold
     /// on loss; aliases must be resolved by the trusted submitter.
     pub fn submit_scoped(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
-        self.submit_bound(invocation, None, &[], Some(writes), None)
+        self.submit_bound(invocation, None, &[], Some(writes), None, None)
     }
 }
 

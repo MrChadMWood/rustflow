@@ -101,7 +101,9 @@ impl SqliteTaskStore {
         let stored: Option<(Vec<u8>, bool, String)> = self
             .conn
             .query_row(
-                "SELECT bundle, succeeded, digest FROM accepted WHERE commit_id = ?1 AND bundle IS NOT NULL",
+                "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest)
+                 FROM accepted a LEFT JOIN source_capture c USING (commit_id)
+                 WHERE a.commit_id = ?1 AND a.bundle IS NOT NULL",
                 [commit],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -149,11 +151,10 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
+            let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
+            super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
             super::write_scope::finish(tx, completion)?;
             let id = &fence.invocation;
-            if let Some(capture) = capture {
-                super::checkpoint::validate_advance(tx, id, capture)?;
-            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
@@ -163,7 +164,7 @@ impl SqliteTaskStore {
                     completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some()],
             )?;
             if let Some(capture) = capture {
-                super::checkpoint::record_advance(tx, &completion.commit, capture)?;
+                super::checkpoint::record_advance(tx, &completion.commit, capture, batch_digest.as_deref())?;
             }
             tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
             tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",

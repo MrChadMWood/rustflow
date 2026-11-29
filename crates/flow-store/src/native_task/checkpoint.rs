@@ -1,4 +1,4 @@
-//! Atomic capture progress for an explicitly completed-empty window.
+//! Atomic source progress for completed-empty and materialized captures.
 
 use super::*;
 use flow_model::native_task::{Checkpoint, EmptyCapture};
@@ -25,7 +25,7 @@ impl SqliteTaskStore {
 fn read_checkpoint(tx: &Connection, source: &str) -> Result<Checkpoint> {
     let row: Option<(i64, String)> = tx
         .query_row(
-            "SELECT revision, cursor FROM empty_capture
+            "SELECT revision, cursor FROM source_capture
         WHERE source = ?1 ORDER BY revision DESC LIMIT 1",
             [source],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -42,7 +42,7 @@ fn read_checkpoint(tx: &Connection, source: &str) -> Result<Checkpoint> {
 }
 
 pub(super) fn lookup_capture(tx: &Connection, commit: &str) -> Result<Option<EmptyCapture>> {
-    let capture = tx.query_row("SELECT source, revision - 1, cursor, window, schema FROM empty_capture WHERE commit_id = ?1", [commit], |r| {
+    let capture = tx.query_row("SELECT source, revision - 1, cursor, window, schema FROM source_capture WHERE commit_id = ?1", [commit], |r| {
         Ok(EmptyCapture { source: r.get(0)?, expected_revision: r.get(1)?, next_cursor: r.get(2)?, window: r.get(3)?, schema: r.get(4)? })
     }).optional()?;
     if capture
@@ -54,13 +54,35 @@ pub(super) fn lookup_capture(tx: &Connection, commit: &str) -> Result<Option<Emp
     Ok(capture)
 }
 
+pub(super) fn read_contract(tx: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT capture_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn validate_advance(
     tx: &Connection,
-    id: &InvocationId,
-    capture: &EmptyCapture,
+    completion: &Completion,
+    capture: Option<&EmptyCapture>,
+    batch: Option<&str>,
 ) -> Result<()> {
+    let id = &completion.fence.invocation;
+    let pinned = read_contract(tx, id)?;
+    let Some(capture) = capture else {
+        if pinned.is_some() && completion.status == OutcomeStatus::Succeeded {
+            return Err(Rejection::Conflict.into());
+        }
+        return Ok(());
+    };
     let current = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
-    if capture.contract_digest().as_deref() != Some(current.invocation.output_contract.as_str()) {
+    let expected = capture.contract_digest().ok_or(Rejection::Invalid)?;
+    if if batch.is_some() {
+        pinned.as_deref() != Some(&expected)
+    } else {
+        pinned.is_some() || current.invocation.output_contract != expected
+    } {
         return Err(Rejection::Conflict.into());
     }
     if read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision {
@@ -69,18 +91,24 @@ pub(super) fn validate_advance(
     Ok(())
 }
 
-pub(super) fn record_advance(tx: &Connection, commit: &str, capture: &EmptyCapture) -> Result<()> {
+pub(super) fn record_advance(
+    tx: &Connection,
+    commit: &str,
+    capture: &EmptyCapture,
+    batch: Option<&str>,
+) -> Result<()> {
     let revision = capture.revision().ok_or(Rejection::Invalid)?;
     tx.execute(
-        "INSERT INTO empty_capture (source, revision, commit_id, cursor, window, schema)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO source_capture (source, revision, commit_id, cursor, window, schema, batch_digest)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             capture.source,
             revision,
             commit,
             capture.next_cursor,
             capture.window,
-            capture.schema
+            capture.schema,
+            batch,
         ],
     )?;
     Ok(())

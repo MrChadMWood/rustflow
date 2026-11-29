@@ -36,6 +36,7 @@ impl SqliteTaskStore {
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
+            None,
         )
     }
 
