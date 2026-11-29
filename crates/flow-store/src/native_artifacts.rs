@@ -226,6 +226,30 @@ impl LocalArtifacts {
         Ok(bytes)
     }
 
+    /// Verify the exact object and complete its durability steps without
+    /// buffering its contents. The configured namespace must remain immutable
+    /// and excluded from collection through acceptance and retention.
+    pub(crate) fn verify_durable(
+        &self,
+        reference: &ArtifactRef,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let name = self.name(reference)?;
+        self.check_namespace()?;
+        live(deadline)?;
+        let mut file = self.object(&name)?;
+        let before = object_metadata(&file)?;
+        if before.len() != reference.byte_count() {
+            return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
+        }
+        verify_content(reference, &mut file, byte_limit, deadline)?;
+        sync(&file)?;
+        sync(&self.objects)?;
+        sync(&self.root)?;
+        self.recheck(&name, &file, &before, deadline)
+    }
+
     fn name(&self, reference: &ArtifactRef) -> Result<String, Error> {
         let name = reference
             .local_blob_name()

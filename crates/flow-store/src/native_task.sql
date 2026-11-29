@@ -62,6 +62,7 @@ CREATE TABLE accepted (
     succeeded INTEGER NOT NULL CHECK (succeeded IN (0, 1)),
     digest TEXT NOT NULL,
     bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 512)),
+    bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1 AND bundle IS NULL)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)

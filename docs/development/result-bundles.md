@@ -38,7 +38,7 @@ values, credentials, raw errors, paths, or signed URLs. No authentication
 material belongs in artifacts or identity fields either; shape checks are
 not secret screening. Proposals are not accepted by serializing or hashing them.
 
-## SQLite inline acceptance
+## SQLite ordinary result acceptance
 
 `status()` and `outcome_digest()` match the existing [native command
 boundary](native-task-commands.md). `SqliteTaskStore::complete_bundle` accepts
@@ -56,11 +56,21 @@ completion. After a lost response, compare the returned receipt and bundle with
 the request. Exact replay returns the receipt without re-enqueueing the event;
 changing the fence, content, or presence of a bundle is not replay.
 
+On Linux, `complete_local_bundle` accepts a single ordinary return from the
+deployment's trusted `LocalArtifacts` root, with no output coverage or checks.
+It verifies the exact byte count and SHA-256, syncs the file and namespace
+directories, and rechecks the entry before the SQL transaction. Missing or
+mismatched content cannot be published. If SQL fails, the installed bytes remain
+unreferenced. The runtime must use one configured root per workspace and keep
+that namespace immutable and free from collection; this call does not pin files
+against out-of-band deletion. Replacement readers use the retained reference
+with `read_verified`, not a producer path. Replay of an already recorded
+commit compares the retained request without reopening the artifact; replay
+does not establish current reachability. Inactive restore
+validates retained bundle metadata but does not copy or verify the object bytes.
+
 This is a store API for prebound ordinary tasks, not an automatic worker path,
-PostgreSQL parity, or an R32-M1-03 exit. No output contract is interpreted here:
-do not use it for tasks requiring semantic publication, resource admission or
-external-effect guarantees. A future broader boundary must resolve artifact
-references against pinned durable bytes outside SQL, protect them from collection,
-and validate retained check subjects, output permissions, required coverage,
-resource generations and retention evidence in the acceptance protocol. It must
-not infer physical exclusion or distributed atomicity from native acceptance.
+PostgreSQL parity, or an R32-M1-03 exit. The pinned output contract is not
+interpreted here. Do not use this API for semantic publication, resource
+admission or external-effect guarantees. S3 acceptance, required coverage,
+retention and collection coordination remain separate work.

@@ -23,7 +23,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 11;
+const FORMAT_VERSION: i32 = 12;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -31,6 +31,7 @@ pub enum CommandError {
     PlacementDenied(PlacementDenial),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
+    Artifact(flow_model::Error),
     Format,
 }
 
@@ -48,6 +49,9 @@ impl fmt::Display for CommandError {
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
             Self::Io(_) => f.write_str("native task database filesystem operation failed"),
+            Self::Artifact(reason) => {
+                write!(f, "native task artifact verification failed: {reason}")
+            }
             Self::Format => f.write_str("unsupported native task database format or journal mode"),
         }
     }

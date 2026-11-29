@@ -48,20 +48,18 @@ handle to reopen. Its explicit byte limit also bounds the returned buffer; this
 slice has no large-result streaming consumption API. Deadlines are checked
 around work but cannot interrupt a blocking syscall or caller-supplied reader.
 
-The future metadata writer must use a durably installed reference, protect it
-against collection during validation, and bind it to the exact accepted
-[result bundle](result-bundles.md) in the native acceptance transaction. Keep
-artifact I/O outside that transaction. This module does not implement metadata
-acceptance or GC and does not claim an atomic commit across SQL and files.
+The [SQLite ordinary-result command](result-bundles.md) checks durability before
+binding the exact reference to the receipt. Keep artifact I/O outside that
+transaction and leave the CAS free from collection. This module does not
+implement GC or claim an atomic commit across SQL and files.
 
 The focused tests race two independent handles through equal installation and
 have two fresh processes read the serialized reference after the installers
 close. They also cover unnamed staging, bounded rejection, corrupt existing
 bytes, nonreplacement, and malformed or unsafe addresses. They do not simulate
-power loss or exercise publication/GC.
+power loss or exercise GC.
 
-The composed SQLite test `installed_bytes_do_not_publish_a_rejected_outcome`
-installs exact bytes, submits a stale fenced proposal digest, and checks that a
-fresh connection sees no receipt or completion event although the file remains
-readable. The valid fence then accepts the digest. The transaction does not yet
-retain or validate the bundle's artifact references.
+The composed SQLite test forces a deferred commit failure after the reference,
+receipt and event have been written, checks that none are visible while the
+installed bytes remain readable, then accepts the same proposal with the valid
+fence. A fresh CAS handle reads and verifies bytes using the retained reference.

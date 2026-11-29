@@ -168,6 +168,20 @@ fn validate_history(conn: &Connection) -> Result<()> {
     if bad {
         return Err(CommandError::Format);
     }
+    let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    let mut bundles =
+        conn.prepare("SELECT bundle, succeeded, digest FROM accepted WHERE bundled = 1")?;
+    let mut rows = bundles.query([])?;
+    while let Some(row) = rows.next()? {
+        super::bundle::decode_retained_bundle(
+            row.get_ref(0)?
+                .as_blob()
+                .map_err(|_| CommandError::Format)?,
+            row.get(1)?,
+            row.get_ref(2)?.as_str().map_err(|_| CommandError::Format)?,
+            &namespace,
+        )?;
+    }
     let mut captures = conn.prepare("SELECT c.source, c.revision, c.cursor, c.window, c.schema, a.succeeded,
         a.digest, i.output_contract FROM empty_capture c JOIN accepted a ON a.commit_id = c.commit_id
         JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)

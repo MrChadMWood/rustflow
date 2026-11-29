@@ -3,8 +3,8 @@
 `flow_model::artifact_ref::ArtifactRef` names exact managed bytes independently of
 the SQL coordination backend. It is not a fetch grant, staging receipt, result
 record, materialization, or retention pin. Its canonical encoding is available
-for a future accepted outcome bundle to bind; the first native completion
-command's SHA-256 outcome digest is not changed by this slice.
+for a native outcome bundle to bind. See [SQLite ordinary result acceptance](result-bundles.md)
+for the local artifact-backed return path.
 
 ## Identity and verification
 
@@ -59,6 +59,7 @@ deleting it. No cross-system transaction is implied.
 
 The focused tests exercise wire admission, physical local verification (including
 a seeded orphan that does not change metadata), and the S3 identity/content
-checks with in-memory streams. They do not exercise a live S3 adapter, crash
-durability, atomic outcome acceptance, replacement-worker reachability, resource
-fencing, or garbage collection. This is not an R32-M1-03 exit result.
+checks with in-memory streams. The local SQLite bundle fixture also verifies
+atomic outcome acceptance and a fresh CAS read from the retained reference.
+There is no live S3 adapter, power-loss test, resource fencing, or garbage
+collection here. This is not an R32-M1-03 exit result.

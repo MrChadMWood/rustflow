@@ -1,4 +1,4 @@
-//! Fenced outcome acceptance and inline ordinary results. No artifact I/O.
+//! Fenced outcome acceptance. Artifact verification stays outside SQL.
 
 use super::{
     CommandError, Completion, OutcomeStatus, Receipt, Rejection, Result, SqliteTaskStore,
@@ -7,6 +7,37 @@ use super::{
 use flow_model::native_task::EmptyCapture;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use rusqlite::{OptionalExtension, params};
+
+fn artifact_return(bundle: &ResultBundle) -> Option<&flow_model::artifact_ref::ArtifactRef> {
+    match bundle.proposal() {
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs,
+            checks,
+        } if outputs.is_empty() && checks.is_empty() && reference.s3_object().is_none() => {
+            Some(reference)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn decode_retained_bundle(
+    bytes: &[u8],
+    succeeded: bool,
+    digest: &str,
+    namespace: &str,
+) -> Result<ResultBundle> {
+    let bundle = ResultBundle::parse(bytes).map_err(|_| CommandError::Format)?;
+    if !succeeded
+        || !(inline_ordinary(&bundle) || artifact_return(&bundle).is_some())
+        || bundle.workspace() != namespace
+        || bundle.canonical_bytes() != bytes
+        || bundle.outcome_digest() != digest
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(bundle)
+}
 
 fn inline_ordinary(bundle: &ResultBundle) -> bool {
     matches!(bundle.proposal(), ProposedOutcome::Succeeded {
@@ -33,9 +64,41 @@ impl SqliteTaskStore {
         self.complete_prepared(completion, Some(bundle.canonical_bytes()), None)
     }
 
+    /// Accept one ordinary return backed by this deployment's trusted local CAS.
+    /// No asset outputs or checks are accepted here. Verification and sync run
+    /// before entering SQL; the CAS must not be mutated or collected behind the API.
+    #[cfg(target_os = "linux")]
+    pub fn complete_local_bundle(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<Receipt> {
+        require(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && bundle.workspace() == self.deployment.namespace
+                && bundle.status() == completion.status
+                && bundle.outcome_digest() == completion.outcome,
+        )?;
+        let reference = artifact_return(bundle).ok_or(Rejection::Invalid)?;
+        // Historical acceptance is independent of present object availability.
+        // The transaction still rechecks deployment authority and compares the
+        // entire command. Accepted rows are immutable and never removed.
+        if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
+            return self.complete_prepared(completion, Some(bundle.canonical_bytes()), None);
+        }
+        artifacts
+            .verify_durable(reference, byte_limit, deadline)
+            .map_err(CommandError::Artifact)?;
+        self.complete_prepared(completion, Some(bundle.canonical_bytes()), None)
+    }
+
     /// Read a verified canonical bundle by commit ID, including while inactive.
-    /// None means no inline bundle was accepted under that ID; independent
-    /// receipt lookup distinguishes an absent commit from a digest-only one.
+    /// This verifies metadata, not artifact bytes. Independent receipt lookup
+    /// distinguishes an absent commit from a completion without a bundle.
     pub fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>> {
         require(valid_key(commit))?;
         let stored: Option<(Vec<u8>, bool, String)> = self
@@ -49,16 +112,7 @@ impl SqliteTaskStore {
         let Some((bytes, succeeded, digest)) = stored else {
             return Ok(None);
         };
-        let bundle = ResultBundle::parse(&bytes).map_err(|_| CommandError::Format)?;
-        if !succeeded
-            || !inline_ordinary(&bundle)
-            || bundle.workspace() != self.deployment.namespace
-            || bundle.canonical_bytes() != bytes
-            || bundle.outcome_digest() != digest
-        {
-            return Err(CommandError::Format);
-        }
-        Ok(Some(bundle))
+        decode_retained_bundle(&bytes, succeeded, &digest, &self.deployment.namespace).map(Some)
     }
 
     pub(super) fn complete_prepared(
@@ -103,10 +157,10 @@ impl SqliteTaskStore {
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bundle, capture.is_some()],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bundle, capture.is_some(), bundle.is_some()],
             )?;
             if let Some(capture) = capture {
                 super::checkpoint::record_advance(tx, &completion.commit, capture)?;

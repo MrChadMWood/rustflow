@@ -55,7 +55,7 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn installed_bytes_do_not_publish_a_rejected_outcome() {
+fn exact_local_result_acceptance_rolls_back_without_publishing_the_installed_bytes() {
     let scratch = Scratch::new();
     let artifacts = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
     let path = scratch.0.join("tasks.db");
@@ -78,9 +78,7 @@ fn installed_bytes_do_not_publish_a_rejected_outcome() {
         .unwrap()
         .unwrap();
 
-    let reference = artifacts
-        .install(PAYLOAD, PAYLOAD.len() as u64, deadline())
-        .unwrap();
+    let reference = ArtifactRef::local(WS, &blob_digest(PAYLOAD), PAYLOAD.len() as u64).unwrap();
     let bundle = ResultBundle::new(
         WS,
         ProposedOutcome::Succeeded {
@@ -93,17 +91,65 @@ fn installed_bytes_do_not_publish_a_rejected_outcome() {
     let mut invalid_fence = granted.fence.clone();
     invalid_fence.epoch += 1;
     let mut request = Completion {
-        fence: invalid_fence,
+        fence: granted.fence.clone(),
         commit: "result".into(),
         status: bundle.status(),
         outcome: bundle.outcome_digest(),
     };
+    let publish = |store: &mut SqliteTaskStore, request: &Completion| {
+        store.complete_local_bundle(request, &bundle, &artifacts, 1024, deadline())
+    };
     assert!(matches!(
-        store.complete(&request),
+        publish(&mut store, &request),
+        Err(CommandError::Artifact(Error("ARTIFACT_UNAVAILABLE")))
+    ));
+    let object = scratch.object(&reference);
+    fs::write(&object, vec![0; PAYLOAD.len()]).unwrap();
+    fs::set_permissions(&object, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(matches!(
+        publish(&mut store, &request),
+        Err(CommandError::Artifact(Error("ARTIFACT_DIGEST_MISMATCH")))
+    ));
+    fs::remove_file(&object).unwrap();
+    assert_eq!(
+        artifacts.install(PAYLOAD, 1024, deadline()).unwrap(),
+        reference
+    );
+    request.fence = invalid_fence;
+    assert!(matches!(
+        publish(&mut store, &request),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
-    let observer = SqliteTaskStore::open(&path).unwrap();
+    request.fence = granted.fence;
+    assert!(matches!(
+        store.complete_bundle(&request, &bundle),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+
+    // Force COMMIT to fail only after the bundle, attempt, and event are present.
+    let control = rusqlite::Connection::open(&path).unwrap();
+    control.execute_batch("CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE fixture_failure (id INTEGER REFERENCES fixture_parent DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fixture_commit_failure AFTER UPDATE OF state ON invocation
+         WHEN NEW.state = 'accepted' BEGIN
+           SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM accepted a
+             JOIN outcome_outbox o USING (commit_id) JOIN attempt t USING (run, revision, task, epoch)
+             WHERE a.commit_id = 'result' AND a.bundle IS NOT NULL AND o.pending = 1 AND t.state = 'accepted')
+           THEN RAISE(ABORT, 'publication writes did not occur') END;
+           INSERT INTO fixture_failure VALUES (1);
+         END;").unwrap();
+    let Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(error, _))) =
+        publish(&mut store, &request)
+    else {
+        panic!("expected deferred SQLite foreign key failure");
+    };
+    assert_eq!(
+        error.extended_code,
+        rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+    );
+    let mut observer = SqliteTaskStore::open(&path).unwrap();
     assert!(observer.lookup(&request.commit).unwrap().is_none());
+    assert!(observer.lookup_bundle(&request.commit).unwrap().is_none());
     assert!(observer.pending_outcomes(1).unwrap().is_empty());
     assert_eq!(
         LocalArtifacts::open(&scratch.0, WS)
@@ -113,9 +159,57 @@ fn installed_bytes_do_not_publish_a_rejected_outcome() {
         PAYLOAD
     );
 
-    request.fence = granted.fence;
-    assert_eq!(store.complete(&request).unwrap().completion, request);
-    assert_eq!(observer.pending_outcomes(1).unwrap(), [request.commit]);
+    control
+        .execute_batch("DROP TRIGGER fixture_commit_failure;")
+        .unwrap();
+    let receipt = publish(&mut store, &request).unwrap();
+    drop(store);
+    assert_eq!(
+        observer.lookup(&request.commit).unwrap(),
+        Some(receipt.clone())
+    );
+    let retained = observer.lookup_bundle(&request.commit).unwrap().unwrap();
+    assert_eq!(retained.canonical_bytes(), bundle.canonical_bytes());
+    assert_eq!(
+        observer.pending_outcomes(1).unwrap(),
+        [request.commit.as_str()]
+    );
+    assert_eq!(
+        LocalArtifacts::open(&scratch.0, WS)
+            .unwrap()
+            .read_verified(retained.artifacts().next().unwrap(), 1024, deadline())
+            .unwrap(),
+        PAYLOAD
+    );
+    assert!(observer.acknowledge_outcome(&request.commit).unwrap());
+    // Simulate out-of-band loss: historical replay is not a fresh read or write.
+    fs::remove_file(scratch.object(&reference)).unwrap();
+    assert_eq!(publish(&mut observer, &request).unwrap(), receipt);
+    assert!(observer.pending_outcomes(1).unwrap().is_empty());
+    assert!(matches!(
+        observer.complete(&request),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    observer.deactivate().unwrap();
+    let copy = scratch.0.join("restored.db");
+    let restored = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
+    assert_eq!(
+        restored.lookup_bundle(&request.commit).unwrap(),
+        Some(bundle)
+    );
+    control
+        .execute(
+            "UPDATE accepted SET digest = ?1",
+            [blob_digest(b"different")],
+        )
+        .unwrap();
+    let rejected = scratch.0.join("rejected.db");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &rejected),
+        Err(CommandError::Format)
+    ));
+    assert!(!rejected.exists());
 }
 
 #[test]
