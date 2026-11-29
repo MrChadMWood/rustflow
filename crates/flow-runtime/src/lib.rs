@@ -6,6 +6,7 @@ pub mod driver_authority;
 #[cfg(unix)]
 pub mod ipc;
 pub mod metrics;
+pub mod native_worker;
 #[cfg(target_os = "linux")]
 pub mod observation;
 #[cfg(target_os = "linux")]

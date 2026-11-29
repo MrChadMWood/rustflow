@@ -1,0 +1,419 @@
+//! Each child opens its own real store connection. Files are test barriers only.
+
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{
+    Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Recovery, Rejection,
+    TaskCommands,
+};
+use flow_runtime::native_worker::{RunError, run_ordinary};
+use flow_store::native_task::{CommandError, SqliteTaskStore};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEADLINE: Duration = Duration::from_secs(20);
+const LONG_LEASE: u32 = 90_000;
+const EXPIRING_LEASE: u32 = 100;
+const CHILD_ROOT: &str = "RUSTFLOW_NATIVE_TEST_CHILD";
+
+fn id(task: &str) -> InvocationId {
+    InvocationId {
+        run: "run".into(),
+        revision: "rev".into(),
+        task: task.into(),
+    }
+}
+
+fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) {
+    store
+        .submit(&Invocation {
+            id: id(task),
+            definition: blob_digest(b"definition"),
+            inputs: blob_digest(b"inputs"),
+            output_contract: blob_digest(b"ordinary-return"),
+            loss_policy,
+        })
+        .unwrap();
+}
+
+// Gate on observable events. The sleep only bounds polling load; it is not the oracle.
+fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let t = Instant::now();
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(t.elapsed() < DEADLINE, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn mark(dir: &Path, name: &str) {
+    fs::write(dir.join(name), b"").unwrap();
+}
+
+fn assert_rejection(actual: CommandError, expected: Rejection) {
+    assert!(
+        matches!(actual, CommandError::Rejected(reason) if reason == expected),
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(name: &str) -> (Self, SqliteTaskStore) {
+        let parent = if Path::new("/tmp/opencode").is_dir() {
+            PathBuf::from("/tmp/opencode")
+        } else {
+            std::env::temp_dir()
+        };
+        let mut nonce = 0;
+        let root = loop {
+            let candidate = parent.join(format!(
+                "rustflow-native-{name}-{}-{nonce}",
+                std::process::id()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => nonce += 1,
+                Err(e) => panic!("create fixture directory: {e}"),
+            }
+        };
+        let fixture = Self(root);
+        let store = SqliteTaskStore::initialize(&fixture.db(), "native-worker").unwrap();
+        (fixture, store)
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("coord.sqlite")
+    }
+
+    fn start(&self, name: &str, task: &str, mode: &str, lease: u32) -> Worker {
+        let dir = self.0.join(name);
+        fs::create_dir(&dir).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "worker_process", "--nocapture"])
+            .env(CHILD_ROOT, &self.0)
+            .env("RUSTFLOW_NATIVE_TEST_NAME", name)
+            .env("RUSTFLOW_NATIVE_TEST_TASK", task)
+            .env("RUSTFLOW_NATIVE_TEST_MODE", mode)
+            .env("RUSTFLOW_NATIVE_TEST_LEASE", lease.to_string())
+            .spawn()
+            .unwrap();
+        Worker { child, dir }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Worker {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Worker {
+    fn saw(&mut self, event: &str) -> bool {
+        if self.dir.join(event).exists() {
+            return true;
+        }
+        if let Some(status) = self.child.try_wait().unwrap() {
+            // The marker may have been created between exists() and try_wait().
+            assert!(
+                status.success() && self.dir.join(event).exists(),
+                "{} exited ({status}) before event {event}",
+                self.dir.display()
+            );
+            return true;
+        }
+        false
+    }
+
+    fn wait_for(&mut self, event: &str) {
+        until(event, || self.saw(event).then_some(()));
+    }
+
+    fn release(&self) {
+        mark(&self.dir, "return");
+    }
+
+    fn finish(&mut self) {
+        assert!(until("child exit", || self.child.try_wait().unwrap()).success());
+    }
+
+    fn completion(&self) -> Completion {
+        serde_json::from_slice(&fs::read(self.dir.join("completion.json")).unwrap()).unwrap()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[test]
+#[ignore = "subprocess entry invoked by the parent acceptance tests"]
+fn worker_process() {
+    let Some(root) = std::env::var_os(CHILD_ROOT).map(PathBuf::from) else {
+        return;
+    };
+    let param = |key| std::env::var(key).unwrap();
+    let dir = root.join(param("RUSTFLOW_NATIVE_TEST_NAME"));
+    let task = param("RUSTFLOW_NATIVE_TEST_TASK");
+    let mode = param("RUSTFLOW_NATIVE_TEST_MODE");
+    let lease = param("RUSTFLOW_NATIVE_TEST_LEASE").parse().unwrap();
+    let mut store = SqliteTaskStore::open(&root.join("coord.sqlite")).unwrap();
+    // Even workers with the same logical name must have independent incarnations.
+    let worker = store.register_worker("local-worker").unwrap();
+    mark(&dir, "ready-to-claim");
+    until("start gate", || root.join("go").exists().then_some(()));
+    let invocation = if task.is_empty() {
+        store
+            .ready(None, 1)
+            .unwrap()
+            .pop()
+            .expect("fresh discovery found nothing")
+    } else {
+        id(&task)
+    };
+
+    // Use actual typed Rust return values, not a status supplied by the fixture.
+    let body_gate = |_: &flow_model::native_task::Admission| {
+        mark(&dir, "body-entered");
+        until("return gate", || dir.join("return").exists().then_some(()));
+    };
+    let result = if mode == "none" {
+        run_ordinary(
+            &mut store,
+            &invocation,
+            &worker,
+            lease,
+            |a| {
+                body_gate(a);
+                None::<bool>
+            },
+            serde_json::to_vec,
+        )
+        .map(|r| {
+            r.map(|a| {
+                assert_eq!(a.value, None);
+                a.receipt
+            })
+        })
+    } else {
+        run_ordinary(
+            &mut store,
+            &invocation,
+            &worker,
+            lease,
+            |a| {
+                body_gate(a);
+                false
+            },
+            serde_json::to_vec,
+        )
+        .map(|r| {
+            r.map(|a| {
+                assert!(!a.value);
+                a.receipt
+            })
+        })
+    };
+    let completion = match result {
+        Ok(Some(receipt)) => {
+            assert_ne!(mode, "stale", "stale attempt unexpectedly accepted");
+            receipt.completion
+        }
+        Ok(None) => {
+            assert_eq!(mode, "race", "fixture must admit this worker");
+            mark(&dir, "not-admitted");
+            return;
+        }
+        Err(RunError::Complete { request, source }) if mode == "stale" => {
+            assert_rejection(source, Rejection::Stale);
+            *request
+        }
+        err => panic!("worker unexpected result: {err:?}"),
+    };
+    fs::write(
+        dir.join("completion.json"),
+        serde_json::to_vec(&completion).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn synchronized_same_task_race_and_receipt_replay() {
+    let (fixture, mut store) = Fixture::new("race");
+    submit(&mut store, "one", LossPolicy::Hold);
+    let mut a = fixture.start("a", "one", "race", LONG_LEASE);
+    let mut b = fixture.start("b", "one", "race", LONG_LEASE);
+    a.wait_for("ready-to-claim");
+    b.wait_for("ready-to-claim");
+    mark(&fixture.0, "go");
+
+    // The loser observes denial while the winner is still inside its body, not
+    // merely after the winner has already accepted the task.
+    let a_won = until("one claim winner and a denied contender", || {
+        if a.dir.join("body-entered").exists() && b.dir.join("not-admitted").exists() {
+            Some(true)
+        } else if b.dir.join("body-entered").exists() && a.dir.join("not-admitted").exists() {
+            Some(false)
+        } else {
+            assert!(
+                !(a.dir.join("body-entered").exists() && b.dir.join("body-entered").exists()),
+                "both workers dispatched the same task"
+            );
+            for worker in [&mut a, &mut b] {
+                if let Some(status) = worker.child.try_wait().unwrap() {
+                    assert!(
+                        status.success(),
+                        "worker exited during claim race: {status}"
+                    );
+                }
+            }
+            None
+        }
+    });
+    let (winner, loser) = if a_won {
+        (&mut a, &mut b)
+    } else {
+        (&mut b, &mut a)
+    };
+    loser.finish();
+    assert!(!loser.dir.join("body-entered").exists());
+    assert!(
+        store.ready(None, 1).unwrap().is_empty(),
+        "claim not visible from a second connection"
+    );
+    winner.release();
+    winner.finish();
+    let original = winner.completion();
+    assert_eq!(original.status, OutcomeStatus::Succeeded);
+    assert_eq!(original.outcome, blob_digest(b"false"));
+
+    // Only the request envelope was handed back, not the acceptance receipt.
+    drop(store);
+    let mut reopened = SqliteTaskStore::open(&fixture.db()).unwrap();
+    let receipt = reopened.lookup(&original.commit).unwrap().unwrap();
+    assert_eq!(receipt.completion, original);
+    assert_eq!(reopened.complete(&original).unwrap(), receipt);
+    let mut changed = original.clone();
+    changed.outcome = blob_digest(b"changed");
+    assert_rejection(
+        reopened.complete(&changed).unwrap_err(),
+        Rejection::Conflict,
+    );
+    assert_eq!(reopened.lookup(&original.commit).unwrap(), Some(receipt));
+}
+
+#[test]
+fn independent_same_run_bodies_overlap_and_false_and_none_succeed() {
+    let (fixture, mut store) = Fixture::new("parallel");
+    submit(&mut store, "false", LossPolicy::Hold);
+    submit(&mut store, "none", LossPolicy::Hold);
+    mark(&fixture.0, "go");
+    let mut a = fixture.start("first", "false", "false", LONG_LEASE);
+    a.wait_for("body-entered");
+    let mut b = fixture.start("joining", "none", "none", LONG_LEASE);
+    b.wait_for("body-entered");
+    // Even acceptance can commit on the joining worker while the first body is held.
+    b.release();
+    b.finish();
+    let none = b.completion();
+    assert_eq!(none.status, OutcomeStatus::Succeeded);
+    assert_eq!(none.outcome, blob_digest(b"null"));
+    assert_eq!(
+        store.lookup(&none.commit).unwrap().unwrap().completion,
+        none
+    );
+    assert!(a.child.try_wait().unwrap().is_none());
+
+    a.release();
+    a.finish();
+    let returned_false = a.completion();
+    assert_eq!(returned_false.status, OutcomeStatus::Succeeded);
+    assert_eq!(returned_false.outcome, blob_digest(b"false"));
+    assert_eq!(
+        store
+            .lookup(&returned_false.commit)
+            .unwrap()
+            .unwrap()
+            .completion,
+        returned_false
+    );
+    assert_ne!(
+        none.fence.worker_incarnation,
+        returned_false.fence.worker_incarnation
+    );
+    assert_eq!(
+        none.fence.invocation.run,
+        returned_false.fence.invocation.run
+    );
+}
+
+fn recover(store: &mut SqliteTaskStore, task: &str) -> Recovery {
+    until("authoritative lease recovery", || {
+        let result = store.recover_expired(&id(task)).unwrap();
+        (result != Recovery::NotExpired).then_some(result)
+    })
+}
+
+#[test]
+fn loss_fences_late_body_and_fresh_discovery_progresses_past_a_hold() {
+    let (fixture, mut store) = Fixture::new("recovery");
+    submit(&mut store, "hold", LossPolicy::Hold);
+    submit(&mut store, "retry", LossPolicy::RetrySafe);
+    mark(&fixture.0, "go");
+    let mut crashed = fixture.start("crashed", "hold", "false", EXPIRING_LEASE);
+    crashed.wait_for("body-entered");
+    crashed.child.kill().unwrap();
+    assert!(!crashed.child.wait().unwrap().success());
+    assert_eq!(recover(&mut store, "hold"), Recovery::Held);
+
+    let mut old = fixture.start("old", "retry", "stale", EXPIRING_LEASE);
+    old.wait_for("body-entered");
+    assert_eq!(recover(&mut store, "retry"), Recovery::Ready);
+    drop(store);
+    // No hint, old cursor, or task ID is forwarded to the new process. A new
+    // connection discovers the recovered task in an authoritative fresh sweep.
+    let mut fresh = fixture.start("fresh", "", "none", LONG_LEASE);
+    fresh.wait_for("body-entered");
+    fresh.release();
+    fresh.finish();
+    let accepted = fresh.completion();
+    assert_eq!(accepted.fence.invocation, id("retry"));
+
+    old.release();
+    old.finish();
+    let stale = old.completion();
+    assert_eq!(stale.fence.invocation, accepted.fence.invocation);
+    assert_ne!(stale.fence.attempt, accepted.fence.attempt);
+    assert!(stale.fence.epoch < accepted.fence.epoch);
+    let mut reopened = SqliteTaskStore::open(&fixture.db()).unwrap();
+    assert_eq!(reopened.lookup(&stale.commit).unwrap(), None);
+    assert_eq!(
+        reopened
+            .lookup(&accepted.commit)
+            .unwrap()
+            .unwrap()
+            .completion,
+        accepted
+    );
+    assert!(reopened.ready(None, 1).unwrap().is_empty());
+    let worker = reopened.register_worker("hold-check").unwrap();
+    assert_eq!(
+        reopened.claim(&id("hold"), &worker, LONG_LEASE).unwrap(),
+        None
+    );
+}

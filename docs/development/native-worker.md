@@ -1,0 +1,45 @@
+# Native ordinary task worker
+
+`flow_runtime::native_worker::run_ordinary` consumes the
+[native command seam](native-task-commands.md). Give it a backend command handle,
+a prebound invocation key, a registered process's worker incarnation, a lease,
+the task body, and an outcome encoder. There is no run owner. The worker calls
+the body only after confirmed admission, outside the claim transaction. No
+admission (including losing a same-task race) runs neither callback. An uncertain
+claim acknowledgement does not authorize dispatch.
+
+A body returning `false` or `None` succeeds just like any other ordinary
+return. The runtime prepares the outcome outside SQL and automatically submits
+`Succeeded` using a commit ID derived from the admitted fence. The encoder must
+prepare nonsecret bytes; only their digest and fenced control metadata enter
+the command. Hashing a raw credential is not a redaction strategy. Outcome bytes
+and artifact durability remain the caller's responsibility. The runtime returns
+the original value with its accepted receipt only after confirmed completion.
+
+If completion returns an error, retain its exact envelope. After a lost reply,
+look up the commit and compare the whole envelope, or replay that same envelope;
+do not run the body again to recover a receipt. A panic, crash or preparation
+error is not an accepted failure or proof that an external effect stopped. This
+entry leaves such attempts for lease recovery under their submitted loss policies.
+
+This bounded entry does not replace the legacy driver or provide scheduling,
+renewal, remote/process supervision, artifact publication, placement checks, or
+protected external admission. Use it only for eligible, prebound ordinary work.
+
+## SQLite process fixture
+
+Run `cargo test -p flow-runtime --test native_worker_sqlite --locked` with the
+native SQLite store present. Each child opens the coordination database itself.
+The fixture releases both same-task contenders from a start gate, then checks
+that the loser is denied while the winner is still in its body. In a separate
+case, a joining worker accepts its own task while the first body remains paused.
+A third case kills a worker, observes a hold after lease expiry, recovers an
+unrelated retry-safe task without forwarding a discovery hint, then resumes the
+old body and checks that its completion is stale. Release gates and observed
+backend transitions are the oracles, not fixed timing assumptions.
+
+The replay case discards the receipt and checks lookup, exact replay, and changed
+payload rejection on another connection. It does not inject a SQLite I/O fault;
+the runtime's unit tests separately script lost acknowledgement. These tests do
+not demonstrate PostgreSQL, a Python or CLI journey, or arbitrary external effect
+safety.

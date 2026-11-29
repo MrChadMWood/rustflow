@@ -1,0 +1,265 @@
+//! Run prebound ordinary tasks through the native per-invocation command seam.
+
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{
+    Admission, Completion, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+};
+
+#[derive(Debug)]
+pub struct Accepted<T> {
+    pub value: T,
+    pub receipt: Receipt,
+}
+
+#[derive(Debug)]
+pub enum RunError<C, P> {
+    /// Admission was not confirmed. The body did not run, even if admission committed.
+    Claim(C),
+    /// The body returned, but its outcome could not be prepared. No completion was sent.
+    Prepare(P),
+    /// The outcome was prepared, but acceptance was not confirmed. The retained envelope
+    /// can be compared with a receipt from lookup or replayed verbatim; do not rerun the body.
+    Complete { request: Box<Completion>, source: C },
+}
+
+/// Claim, run and accept one ordinary task. `Ok(None)` means no admission; neither
+/// callback ran. `worker_incarnation` must come from a committed worker registration.
+///
+/// The command implementation must return the admission only after commit, and keep
+/// no open transaction across callbacks. Every ordinary return succeeds (`false`
+/// and `None` are values, not status signals). `prepare` encodes or persists the
+/// exact nonsecret outcome bytes for this contract, outside SQL. Only their digest
+/// and fenced control metadata go to the store. Do not use a hash as secret redaction.
+///
+/// This entry does not catch panics, renew claims, or stop a body on expiry. A
+/// panic or preparation error leaves the attempt for lease recovery; the store
+/// rejects a late completion even if the body returned normally.
+pub fn run_ordinary<S: TaskCommands, T, P>(
+    store: &mut S,
+    invocation: &InvocationId,
+    worker_incarnation: &str,
+    lease_ms: u32,
+    body: impl FnOnce(&Admission) -> T,
+    prepare: impl FnOnce(&T) -> Result<Vec<u8>, P>,
+) -> Result<Option<Accepted<T>>, RunError<S::Error, P>> {
+    let Some(admission) = store
+        .claim(invocation, worker_incarnation, lease_ms)
+        .map_err(RunError::Claim)?
+    else {
+        return Ok(None);
+    };
+    let value = body(&admission);
+    let outcome = prepare(&value).map_err(RunError::Prepare)?;
+    let request = Completion {
+        commit: ordinary_commit(&admission.fence),
+        fence: admission.fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(&outcome),
+    };
+    let receipt = store
+        .complete(&request)
+        .map_err(|source| RunError::Complete {
+            request: Box::new(request),
+            source,
+        })?;
+    Ok(Some(Accepted { value, receipt }))
+}
+
+// The fence's bounded keys cannot contain NUL. Include the complete fence so that
+// even reused keys under a future deployment incarnation cannot reuse a commit ID.
+fn ordinary_commit(fence: &Fence) -> String {
+    blob_digest(
+        format!(
+            "rustflow-ordinary-task-v1\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+            fence.deployment.namespace,
+            fence.deployment.incarnation,
+            fence.invocation.run,
+            fence.invocation.revision,
+            fence.invocation.task,
+            fence.worker_incarnation,
+            fence.attempt,
+            fence.epoch,
+        )
+        .as_bytes(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_model::native_task::{Deployment, Invocation, LossPolicy, Recovery, Rejection};
+
+    #[derive(Clone, Copy, Debug)]
+    enum AckError {
+        Rejected,
+        Lost,
+    }
+
+    impl From<Rejection> for AckError {
+        fn from(_: Rejection) -> Self {
+            Self::Rejected
+        }
+    }
+
+    // Script only the command acknowledgements needed for runtime control-flow tests.
+    // Durable admission and concurrency are exercised by native_worker_sqlite.rs.
+    struct Commands {
+        admission: Result<Option<Admission>, AckError>,
+        accepted: Option<Receipt>,
+    }
+
+    impl TaskCommands for Commands {
+        type Error = AckError;
+
+        fn claim(
+            &mut self,
+            _: &InvocationId,
+            _: &str,
+            _: u32,
+        ) -> Result<Option<Admission>, AckError> {
+            self.admission.clone()
+        }
+
+        fn complete(&mut self, completion: &Completion) -> Result<Receipt, AckError> {
+            assert!(self.accepted.is_none());
+            self.accepted = Some(Receipt {
+                completion: completion.clone(),
+            });
+            // The command committed in the script, but its caller did not receive a receipt.
+            Err(AckError::Lost)
+        }
+
+        fn lookup(&self, commit: &str) -> Result<Option<Receipt>, AckError> {
+            Ok(self
+                .accepted
+                .clone()
+                .filter(|r| r.completion.commit == commit))
+        }
+
+        fn deployment(&self) -> &Deployment {
+            unreachable!()
+        }
+        fn register_worker(&mut self, _: &str) -> Result<String, AckError> {
+            unreachable!()
+        }
+        fn submit(&mut self, _: &Invocation) -> Result<(), AckError> {
+            unreachable!()
+        }
+        fn ready(&self, _: Option<&InvocationId>, _: u32) -> Result<Vec<InvocationId>, AckError> {
+            unreachable!()
+        }
+        fn renew(&mut self, _: &Fence, _: u32) -> Result<i64, AckError> {
+            unreachable!()
+        }
+        fn recover_expired(&mut self, _: &InvocationId) -> Result<Recovery, AckError> {
+            unreachable!()
+        }
+    }
+
+    fn admission() -> Admission {
+        let id = InvocationId {
+            run: "r".into(),
+            revision: "rev".into(),
+            task: "t".into(),
+        };
+        Admission {
+            invocation: Invocation {
+                id: id.clone(),
+                definition: blob_digest(b"definition"),
+                inputs: blob_digest(b"inputs"),
+                output_contract: blob_digest(b"output"),
+                loss_policy: LossPolicy::Hold,
+            },
+            fence: Fence {
+                invocation: id,
+                deployment: Deployment {
+                    namespace: "ns".into(),
+                    incarnation: "d".into(),
+                },
+                worker_incarnation: "w".into(),
+                attempt: "a".into(),
+                epoch: 1,
+            },
+            lease_until_ms: 100,
+        }
+    }
+
+    #[test]
+    fn no_dispatch_without_confirmed_admission() {
+        let mut store = Commands {
+            admission: Ok(None),
+            accepted: None,
+        };
+        let id = admission().invocation.id;
+        let never = |_: &Admission| -> bool { panic!("body ran without admission") };
+        let prepare = |_: &bool| -> Result<Vec<u8>, ()> { panic!("prepared without a body") };
+        assert!(matches!(
+            run_ordinary(&mut store, &id, "w", 10, never, prepare),
+            Ok(None)
+        ));
+        store.admission = Err(AckError::Lost);
+        assert!(matches!(
+            run_ordinary(&mut store, &id, "w", 10, never, prepare),
+            Err(RunError::Claim(AckError::Lost))
+        ));
+        assert!(store.accepted.is_none());
+    }
+
+    #[test]
+    fn preparation_failure_does_not_submit_completion() {
+        let admission = admission();
+        let id = admission.invocation.id.clone();
+        let mut store = Commands {
+            admission: Ok(Some(admission)),
+            accepted: None,
+        };
+        assert!(matches!(
+            run_ordinary(
+                &mut store,
+                &id,
+                "w",
+                10,
+                |_| false,
+                |_| Err("encoding failed")
+            ),
+            Err(RunError::Prepare("encoding failed"))
+        ));
+        assert!(store.accepted.is_none());
+    }
+
+    #[test]
+    fn completion_error_preserves_exact_reconciliation_envelope() {
+        let admission = admission();
+        let id = admission.invocation.id.clone();
+        let mut store = Commands {
+            admission: Ok(Some(admission.clone())),
+            accepted: None,
+        };
+        let Err(RunError::Complete {
+            request,
+            source: AckError::Lost,
+        }) = run_ordinary(
+            &mut store,
+            &id,
+            "w",
+            10,
+            |actual| {
+                assert_eq!(*actual, admission);
+                false
+            },
+            |value| {
+                assert!(!value);
+                serde_json::to_vec(value)
+            },
+        )
+        else {
+            panic!("missing completion envelope")
+        };
+        assert_eq!(request.status, OutcomeStatus::Succeeded);
+        assert_eq!(request.outcome, blob_digest(b"false"));
+        assert_eq!(
+            store.lookup(&request.commit).unwrap().unwrap().completion,
+            *request
+        );
+    }
+}
