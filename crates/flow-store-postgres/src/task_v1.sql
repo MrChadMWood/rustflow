@@ -44,7 +44,7 @@ CREATE TABLE flow_native_v1.invocation (
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
-    empty_output_contract text CHECK (empty_output_contract IS NULL OR (scope_count > 0 AND octet_length(empty_output_contract) BETWEEN 1 AND 24576)),
+    required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
@@ -81,7 +81,7 @@ CREATE TABLE flow_native_v1.acceptance (
     succeeded boolean NOT NULL,
     outcome text NOT NULL,
     completed_empty boolean NOT NULL DEFAULT false CHECK (NOT completed_empty OR succeeded),
-    bundle bytea CONSTRAINT acceptance_bundle_v3 CHECK (bundle IS NULL OR (succeeded AND NOT completed_empty AND octet_length(bundle) BETWEEN 1 AND 24576)),
+    bundle bytea CONSTRAINT acceptance_bundle_v4 CHECK (bundle IS NULL OR (succeeded AND NOT completed_empty AND octet_length(bundle) BETWEEN 1 AND 131072)),
     bundled boolean NOT NULL DEFAULT false CHECK (bundled = (bundle IS NOT NULL)),
     FOREIGN KEY (run, revision, task, attempt)
         REFERENCES flow_native_v1.attempt (run, revision, task, id),

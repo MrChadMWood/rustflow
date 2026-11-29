@@ -412,12 +412,12 @@ fn stage_verify_and_activate_dump() {
     let raw = EmptyOutputContract::new(coverage_slots())
         .unwrap()
         .canonical_json();
-    admin.execute("UPDATE flow_native_v1.invocation SET empty_output_contract = NULL WHERE task = 'required-coverage'", &[]).unwrap();
+    admin.execute("UPDATE flow_native_v1.invocation SET required_outputs = NULL WHERE task = 'required-coverage'", &[]).unwrap();
     assert!(matches!(
         PostgresTasks::validate_restore(&mut admin, &copied),
         Err(Error::Invariant)
     ));
-    admin.execute("UPDATE flow_native_v1.invocation SET empty_output_contract = $1 WHERE task = 'required-coverage'", &[&raw]).unwrap();
+    admin.execute("UPDATE flow_native_v1.invocation SET required_outputs = $1 WHERE task = 'required-coverage'", &[&raw]).unwrap();
     // A restored outstanding writer cannot silently lose its exclusion.
     admin
         .execute(

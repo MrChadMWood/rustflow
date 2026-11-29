@@ -72,7 +72,7 @@ impl PostgresTasks {
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, empty_output_contract)
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
                    &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract],

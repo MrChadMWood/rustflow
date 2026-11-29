@@ -1,19 +1,9 @@
 //! Bounded native materializations backed by the canonical accepted bundle.
 use super::*;
-use flow_model::{
-    artifact_ref::ArtifactRef,
-    identity::blob_digest,
-    result_bundle::{Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle},
+pub use flow_model::result_bundle::NativeMaterialization;
+use flow_model::result_bundle::{
+    Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeMaterialization {
-    pub id: String,
-    pub commit: String,
-    pub binding: String,
-    pub coordinate: String,
-    pub artifact: ArtifactRef,
-}
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
     bundle.materialized_outputs().filter(|outputs| {
@@ -84,33 +74,7 @@ impl SqliteTaskStore {
         let Some(bundle) = self.lookup_bundle(commit)? else {
             return Ok(Vec::new());
         };
-        let Some(outputs) = local_outputs(&bundle) else {
-            return Ok(Vec::new());
-        };
-        outputs
-            .iter()
-            .map(|output| {
-                let Coverage::Materialized(artifact) = &output.coverage else {
-                    return Err(CommandError::Format);
-                };
-                let digest = blob_digest(
-                    format!(
-                        "rustflow/native-materialization/v1\0{}\0{}\0{}",
-                        bundle.workspace(),
-                        commit,
-                        output.coordinate
-                    )
-                    .as_bytes(),
-                );
-                Ok(NativeMaterialization {
-                    id: format!("materialization:{digest}"),
-                    commit: commit.into(),
-                    binding: output.binding.clone(),
-                    coordinate: output.coordinate.clone(),
-                    artifact: artifact.clone(),
-                })
-            })
-            .collect()
+        Ok(NativeMaterialization::from_accepted_bundle(commit, &bundle))
     }
 }
 

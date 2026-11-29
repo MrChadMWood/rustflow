@@ -114,8 +114,17 @@ not current object availability.
 one stable native materialization ID per workspace, commit and coordinate.
 The ID is distinct from the artifact digest and does not assert logical data
 change. Restore validates metadata without copying or verifying object bytes.
-This slice has no cross-commit catalog index, PostgreSQL parity, optional coverage,
-checks, checkpoint advance, or destination consumption.
+This slice has no cross-commit catalog index, optional coverage, checks,
+checkpoint advance, or destination consumption.
+
+PostgreSQL uses the same required contract and publication identities with
+`complete_s3_materializations`. A trusted deployment `S3VersionReader` must
+read the exact version of every object in the configured workspace bucket,
+under one byte budget and deadline, before SQL accepts the batch. Uploads and
+retention are separate from SQL; no production transport is supplied here.
+The opt-in MinIO fixture rejects the wrong version even when its bytes match,
+forces commit rollback, and checks exact replay before and after inactive
+dump/restore and fresh activation. Replay does not read object bytes.
 
 ## PostgreSQL inline acceptance
 

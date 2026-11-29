@@ -1,6 +1,7 @@
 use super::*;
 use crate::{native_artifacts::LocalArtifacts, test_scratch::Scratch};
 use flow_model::result_bundle::{EmptyOutputSlot, ProposedOutcome};
+use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";

@@ -1,6 +1,26 @@
 //! Required completed-empty output coverage, not materialization.
 use super::*;
-use flow_model::result_bundle::{EmptyOutputContract, ResultBundle};
+use flow_model::result_bundle::{EmptyOutputContract, MaterializedOutputContract, ResultBundle};
+
+pub(super) enum RequiredOutputs {
+    Empty(EmptyOutputContract),
+    Materialized(MaterializedOutputContract),
+}
+
+impl RequiredOutputs {
+    pub(super) fn matches(&self, bundle: &ResultBundle) -> bool {
+        match self {
+            Self::Empty(contract) => contract.matches(bundle),
+            Self::Materialized(contract) => {
+                contract.matches(bundle) && super::materialization::s3_outputs(bundle).is_some()
+            }
+        }
+    }
+}
+
+pub(super) fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
+    bundle.empty_outputs().is_some() || bundle.materialized_outputs().is_some()
+}
 
 impl PostgresTasks {
     /// Pin exact required coverage and its planner-resolved whole-asset scopes.
@@ -44,7 +64,7 @@ pub(super) fn read_contract(
 ) -> Result<Option<String>, Error> {
     Ok(tx
         .query_one(
-            "SELECT empty_output_contract FROM flow_native_v1.invocation
+            "SELECT required_outputs FROM flow_native_v1.invocation
         WHERE (run,revision,task) = ($1,$2,$3)",
             &params(id),
         )?
@@ -57,13 +77,20 @@ pub(super) fn check_pin(
     digest: &str,
     namespace: &str,
     raw: &str,
-) -> Result<EmptyOutputContract, Error> {
+) -> Result<RequiredOutputs, Error> {
     let contract = EmptyOutputContract::parse(raw).map_err(|_| Error::Invariant)?;
     let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
-    if contract.digest() != digest || !write_scope::matches_declaration(tx, id, Some(&writes))? {
+    if !write_scope::matches_declaration(tx, id, Some(&writes))? {
         return Err(Error::Invariant);
     }
-    Ok(contract)
+    if contract.digest() == digest {
+        return Ok(RequiredOutputs::Empty(contract));
+    }
+    let materialized = MaterializedOutputContract::parse(raw).map_err(|_| Error::Invariant)?;
+    if materialized.digest() != digest {
+        return Err(Error::Invariant);
+    }
+    Ok(RequiredOutputs::Materialized(materialized))
 }
 
 pub(super) fn validate_pin(
@@ -91,7 +118,7 @@ pub(super) fn validate_completion(
     namespace: &str,
 ) -> Result<(), Error> {
     let Some(raw) = read_contract(tx, &invocation.id)? else {
-        return if bundle.and_then(ResultBundle::empty_outputs).is_none() {
+        return if !bundle.is_some_and(has_semantic_outputs) {
             Ok(())
         } else {
             Err(Rejection::Conflict.into())

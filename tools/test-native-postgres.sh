@@ -99,4 +99,12 @@ if [[ ${1:-} == --with-minio ]]; then
     curl -fsS --noproxy '*' --max-time 2 "$RUSTFLOW_TEST_MINIO/minio/health/ready" >/dev/null
     docker exec "$cid" createdb -U postgres native_s3_result
     run_case native_s3_result s3_bundle_postgres exact_s3_version_is_accepted_with_the_fenced_result
+    docker exec "$cid" pg_dump -U postgres --format=custom \
+        --file=/tmp/native-s3-result.dump native_s3_result
+    docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+        'ALTER DATABASE native_s3_result ALLOW_CONNECTIONS false'
+    docker exec "$cid" createdb -U postgres native_s3_restored
+    docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+        --no-owner --no-privileges --dbname=native_s3_restored /tmp/native-s3-result.dump
+    run_case native_s3_restored s3_bundle_postgres s3_materializations_survive_inactive_restore
 fi

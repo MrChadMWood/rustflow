@@ -88,7 +88,8 @@ fn decode_bytes(bytes: &[u8], digest: &str, namespace: &str) -> Result<ResultBun
     let bundle = ResultBundle::parse(bytes).map_err(|_| Error::Invariant)?;
     if !(bundle.is_inline_ordinary()
         || s3_return(&bundle).is_some()
-        || bundle.empty_outputs().is_some())
+        || bundle.empty_outputs().is_some()
+        || materialization::s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -102,9 +103,9 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
     tx.batch_execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
          SELECT a.bundle, a.outcome, i.run, i.revision, i.task, i.output_contract,
-                i.empty_output_contract, a.succeeded
+                i.required_outputs, a.succeeded
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
-         WHERE i.empty_output_contract IS NOT NULL OR a.bundled",
+         WHERE i.required_outputs IS NOT NULL OR a.bundled",
     )?;
     loop {
         let rows = tx.query("FETCH FORWARD 64 FROM restored_bundles", &[])?;
@@ -130,11 +131,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
                 {
                     return Err(Error::Invariant);
                 }
-            } else if bundle
-                .as_ref()
-                .and_then(ResultBundle::empty_outputs)
-                .is_some()
-            {
+            } else if bundle.as_ref().is_some_and(coverage::has_semantic_outputs) {
                 return Err(Error::Invariant);
             }
         }

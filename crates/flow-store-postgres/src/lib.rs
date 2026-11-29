@@ -13,6 +13,8 @@ mod bundle;
 mod catalog_task;
 mod checkpoint;
 mod coverage;
+mod materialization;
+pub use flow_model::result_bundle::NativeMaterialization;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -187,10 +189,10 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
-                   AND conname = 'acceptance_bundle_v3' AND contype = 'c')
+                   AND conname = 'acceptance_bundle_v4' AND contype = 'c')
                AND 3 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'empty_output_contract') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')

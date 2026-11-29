@@ -44,6 +44,48 @@ pub struct OutputEvidence {
     pub coverage: Coverage,
 }
 
+/// Per-coordinate view of an accepted materialization bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeMaterialization {
+    pub id: String,
+    pub commit: String,
+    pub binding: String,
+    pub coordinate: String,
+    pub artifact: ArtifactRef,
+}
+
+impl NativeMaterialization {
+    /// Project accepted metadata only. This does not verify storage or confer authority.
+    pub fn from_accepted_bundle(commit: &str, bundle: &ResultBundle) -> Vec<Self> {
+        bundle
+            .materialized_outputs()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|output| {
+                let Coverage::Materialized(artifact) = &output.coverage else {
+                    return None;
+                };
+                let digest = identity::blob_digest(
+                    format!(
+                        "rustflow/native-materialization/v1\0{}\0{}\0{}",
+                        bundle.workspace(),
+                        commit,
+                        output.coordinate
+                    )
+                    .as_bytes(),
+                );
+                Some(Self {
+                    id: format!("materialization:{digest}"),
+                    commit: commit.into(),
+                    binding: output.binding.clone(),
+                    coordinate: output.coordinate.clone(),
+                    artifact: artifact.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
 /// One required output slot and its canonical whole-asset scope key.
 /// The trusted planner resolves the relationship between these identities.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
