@@ -410,11 +410,21 @@ fn verify_consumption(
             .is_none()
     );
     assert_eq!(fresh.plan_pending_capture_inputs(&scan).unwrap(), pending);
+    let annotated = fresh.pending_capture_page(&scan).unwrap();
+    assert_eq!(annotated.selection, pending);
+    assert_eq!(annotated.gaps, [gap]);
     assert_eq!(fresh.plan_capture_inputs(selection).unwrap(), plan);
     let replacement = flow_model::native_selection::CaptureSelectionRequest {
         target_incarnation: "target-v2",
         ..*history_request
     };
+    assert!(
+        fresh
+            .pending_capture_page(&replacement)
+            .unwrap()
+            .gaps
+            .is_empty()
+    );
     assert_eq!(
         fresh
             .plan_pending_capture_inputs(&replacement)

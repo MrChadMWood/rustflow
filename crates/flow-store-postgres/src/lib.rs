@@ -15,7 +15,7 @@ mod checkpoint;
 mod consumption;
 mod coverage;
 mod retention_gap;
-pub use flow_store::native_task::{RetentionDecision, RetentionGap};
+pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod materialization;
 pub use flow_model::result_bundle::NativeMaterialization;
 mod outbox;

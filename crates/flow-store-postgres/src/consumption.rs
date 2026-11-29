@@ -32,6 +32,22 @@ impl PostgresTasks {
         &self,
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<flow_model::native_selection::PendingCaptureSelection, Error> {
+        Ok(self.read_pending_capture_page(request, false)?.selection)
+    }
+
+    /// Read pending inputs and their recorded expiry gaps in one snapshot.
+    pub fn pending_capture_page(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<PendingCapturePage, Error> {
+        self.read_pending_capture_page(request, true)
+    }
+
+    fn read_pending_capture_page(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+        include_gaps: bool,
+    ) -> Result<PendingCapturePage, Error> {
         validate(request.is_valid() && request.exact_inputs.is_none())?;
         let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
@@ -42,17 +58,16 @@ impl PostgresTasks {
             request.generation,
         )
         .map_err(Error::Selection)?;
-        let (page, confirmed) = self.inspect(|tx| {
+        self.inspect(|tx| {
             let page = self.read_capture_batches(tx, request.source, request.cut, request.after, request.limit)?;
             let ids: Vec<_> = page.batches.iter().flat_map(|batch| &batch.materializations).map(|m| m.id.as_str()).collect();
             let confirmed = tx.query("SELECT materialization FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = ANY($2)",
                 &[&scope.digest(), &ids])?.into_iter().map(|row| row.try_get(0)).collect::<Result<_,_>>()?;
-            Ok((page, confirmed))
-        })?;
-        flow_model::native_selection::PendingCaptureSelection::from_scan(
-            namespace, request, page, &confirmed,
-        )
-        .map_err(Error::Selection)
+            let selection = flow_model::native_selection::PendingCaptureSelection::from_scan(namespace, request, page, &confirmed)
+                .map_err(Error::Selection)?;
+            let gaps = if include_gaps { retention_gap::read_pending(tx, &selection)? } else { Vec::new() };
+            Ok(PendingCapturePage { selection, gaps })
+        })
     }
 
     /// Pin the exact selection and operation for a confirmation-only invocation.

@@ -264,6 +264,9 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         Some(gap.clone())
     );
     assert_eq!(peer.plan_pending_capture_inputs(&request).unwrap(), pending);
+    let annotated = store.pending_capture_page(&request).unwrap();
+    assert_eq!(annotated.selection, pending);
+    assert_eq!(annotated.gaps.as_slice(), std::slice::from_ref(&gap));
     assert!(object.exists());
     assert_eq!(
         peer.record_retention_gap(&gap_request, &decision, |_, _, _| panic!(
@@ -420,6 +423,9 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let pending = peer.plan_pending_capture_inputs(&scanned).unwrap();
     assert!(pending.batches().is_empty());
     assert_eq!(pending.next_after(), Some(1));
+    let annotated = store.pending_capture_page(&scanned).unwrap();
+    assert_eq!(annotated.selection, pending);
+    assert!(annotated.gaps.is_empty());
     let empty = peer
         .inspect_pending_local_inputs(&scanned, &cas, 0, deadline())
         .unwrap();

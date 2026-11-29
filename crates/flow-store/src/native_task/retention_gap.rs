@@ -18,6 +18,63 @@ pub struct RetentionGap {
     pub recorded_ms: i64,
 }
 
+/// One pending metadata page with its recorded gaps, in input order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingCapturePage {
+    pub selection: flow_model::native_selection::PendingCaptureSelection,
+    pub gaps: Vec<RetentionGap>,
+}
+
+pub(super) fn read_pending(
+    conn: &Connection,
+    selection: &flow_model::native_selection::PendingCaptureSelection,
+) -> Result<Vec<RetentionGap>> {
+    let inputs: Vec<_> = selection
+        .batches()
+        .iter()
+        .flat_map(|b| &b.batch.materializations)
+        .collect();
+    let ids: Vec<_> = inputs.iter().map(|m| m.id.as_str()).collect();
+    let keys = serde_json::to_string(&ids).map_err(|_| CommandError::Format)?;
+    let scope = selection.scope().digest();
+    let mut query = conn.prepare(
+        "SELECT materialization,capture_commit,actor,decision,recorded_ms FROM retention_gap
+        WHERE scope = ?1 AND materialization IN (SELECT value FROM json_each(?2))",
+    )?;
+    let mut rows = query.query(params![scope, keys])?;
+    let mut gaps = std::collections::BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        gaps.insert(
+            id.clone(),
+            RetentionGap {
+                scope: scope.clone(),
+                materialization: id,
+                capture_commit: row.get(1)?,
+                decision: RetentionDecision {
+                    actor: row.get(2)?,
+                    digest: row.get(3)?,
+                },
+                recorded_ms: row.get(4)?,
+            },
+        );
+    }
+    inputs
+        .into_iter()
+        .filter_map(|input| {
+            gaps.remove(&input.id).map(|gap| {
+                if gap.capture_commit != input.commit
+                    || !valid_key(&gap.decision.actor)
+                    || !valid_digest(&gap.decision.digest)
+                {
+                    return Err(CommandError::Format);
+                }
+                Ok(gap)
+            })
+        })
+        .collect()
+}
+
 impl SqliteTaskStore {
     /// Retain a decision for one exact accepted input. The trusted operator
     /// adapter must check authority and policy for this scope and materialization.

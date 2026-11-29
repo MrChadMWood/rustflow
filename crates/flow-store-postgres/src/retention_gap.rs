@@ -1,5 +1,36 @@
 //! Operator-authorized metadata, not artifact deletion or consumption.
 use super::*;
+
+pub(super) fn read_pending(
+    tx: &mut Transaction<'_>,
+    selection: &flow_model::native_selection::PendingCaptureSelection,
+) -> Result<Vec<RetentionGap>, Error> {
+    let inputs: Vec<_> = selection
+        .batches()
+        .iter()
+        .flat_map(|b| &b.batch.materializations)
+        .collect();
+    let ids: Vec<_> = inputs.iter().map(|m| m.id.as_str()).collect();
+    let scope = selection.scope().digest();
+    let mut gaps = std::collections::BTreeMap::new();
+    for row in tx.query("SELECT materialization,capture_commit,actor,decision,recorded_ms FROM flow_native_v1.retention_gap
+        WHERE scope = $1 AND materialization = ANY($2)", &[&scope, &ids])? {
+        let id: String = row.try_get(0)?;
+        gaps.insert(id.clone(), RetentionGap { scope: scope.clone(), materialization: id, capture_commit: row.try_get(1)?,
+            decision: RetentionDecision { actor: row.try_get(2)?, digest: row.try_get(3)? }, recorded_ms: row.try_get(4)? });
+    }
+    inputs
+        .into_iter()
+        .filter_map(|input| {
+            gaps.remove(&input.id).map(|gap| {
+                if gap.capture_commit != input.commit {
+                    return Err(Error::Invariant);
+                }
+                Ok(gap)
+            })
+        })
+        .collect()
+}
 use flow_model::{native_consumption::ConsumptionScope, native_selection::CaptureSelectionRequest};
 
 impl PostgresTasks {

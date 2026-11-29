@@ -37,6 +37,22 @@ impl SqliteTaskStore {
         &self,
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<flow_model::native_selection::PendingCaptureSelection> {
+        Ok(self.read_pending_capture_page(request, false)?.selection)
+    }
+
+    /// Read pending inputs and their recorded expiry gaps in one snapshot.
+    pub fn pending_capture_page(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<PendingCapturePage> {
+        self.read_pending_capture_page(request, true)
+    }
+
+    fn read_pending_capture_page(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+        include_gaps: bool,
+    ) -> Result<PendingCapturePage> {
         require(request.is_valid() && request.exact_inputs.is_none())?;
         let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
@@ -67,11 +83,17 @@ impl SqliteTaskStore {
                 .query_map(params![scope.digest(), keys], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        tx.commit()?;
-        flow_model::native_selection::PendingCaptureSelection::from_scan(
+        let selection = flow_model::native_selection::PendingCaptureSelection::from_scan(
             namespace, request, page, &confirmed,
         )
-        .map_err(CommandError::Selection)
+        .map_err(CommandError::Selection)?;
+        let gaps = if include_gaps {
+            retention_gap::read_pending(&tx, &selection)?
+        } else {
+            Vec::new()
+        };
+        tx.commit()?;
+        Ok(PendingCapturePage { selection, gaps })
     }
 
     /// Pin a store-read selection and operation with declared destination writes.

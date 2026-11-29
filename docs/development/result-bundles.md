@@ -254,6 +254,12 @@ A gap is separate from both current availability and consumption. It does not
 delete anything, filter the input from pending discovery, clear a recovery
 hold, or authorize another execution. A later trustworthy confirmation of an
 already-applied input is still possible and does not erase the gap history.
+Use `pending_capture_page` on either backend to read the bounded pending
+selection and its recorded gaps from the same metadata snapshot. Gaps are
+returned in input order and only for materializations still pending in that
+consumer scope. A gap leaves the selection and continuation unchanged and
+does not report whether the object is currently readable. After confirmation,
+the gap is still readable through historical `retention_gap` lookup.
 Inactive restore validates the gap's capture and materialization references.
 PostgreSQL serializes gap creation and confirmation for the same consumer
 scope with a transaction-scoped advisory lock. After waiting, the gap writer

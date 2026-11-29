@@ -20,7 +20,7 @@ mod outbox;
 mod placement;
 mod predecessors;
 mod retention_gap;
-pub use retention_gap::{RetentionDecision, RetentionGap};
+pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
 mod restore;
 mod trigger;
