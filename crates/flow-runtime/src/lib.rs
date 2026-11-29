@@ -16,6 +16,7 @@ pub mod provider_registry;
 pub mod python;
 #[cfg(target_os = "linux")]
 pub mod python_builder;
+pub mod python_environment;
 mod python_location;
 #[cfg(target_os = "linux")]
 pub mod python_worker;
