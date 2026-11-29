@@ -10,6 +10,7 @@ use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 mod bundle;
 mod checkpoint;
+mod coverage;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -24,7 +25,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 13;
+const FORMAT_VERSION: i32 = 14;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -337,7 +338,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        self.submit_bound(invocation, None, &[], None)
+        self.submit_bound(invocation, None, &[], None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
@@ -400,6 +401,7 @@ impl TaskCommands for SqliteTaskStore {
             let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
             let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
             let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
+            coverage::validate_pin(tx, &invocation, &deployment.namespace)?;
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let lease_until_ms = now(tx)? + i64::from(lease_ms);
             let attempt = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)

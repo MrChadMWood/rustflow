@@ -14,7 +14,7 @@ impl SqliteTaskStore {
         let bytes = placement
             .map(TaskPlacement::encode_for_submit)
             .transpose()?;
-        self.submit_bound(invocation, bytes.as_deref(), tasks, None)
+        self.submit_bound(invocation, bytes.as_deref(), tasks, None, None)
     }
 }
 

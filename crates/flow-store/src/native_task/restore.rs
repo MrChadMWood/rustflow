@@ -170,6 +170,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    super::coverage::validate_history(conn, &namespace)?;
     let mut bundles =
         conn.prepare("SELECT bundle, succeeded, digest FROM accepted WHERE bundled = 1")?;
     let mut rows = bundles.query([])?;

@@ -1,0 +1,156 @@
+//! Required completed-empty output evidence, distinct from materialization.
+use super::*;
+use flow_model::result_bundle::{EmptyOutputContract, ResultBundle};
+
+impl SqliteTaskStore {
+    /// Submit a prebound root with a pinned empty-output contract and the
+    /// whole-asset reservations derived from the trusted planner's slots.
+    pub fn submit_empty_outputs(
+        &mut self,
+        invocation: &Invocation,
+        contract: &EmptyOutputContract,
+    ) -> Result<()> {
+        require(invocation.output_contract == contract.digest())?;
+        let writes = contract
+            .writes(&self.deployment.namespace)
+            .map_err(|_| Rejection::Invalid)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(&writes),
+            Some(&contract.canonical_json()),
+        )
+    }
+
+    /// Accept exactly the invocation's required completed-empty outputs.
+    pub fn complete_empty_outputs(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt> {
+        require(
+            bundle.empty_outputs().is_some()
+                && bundle.workspace() == self.deployment.namespace
+                && completion.status == bundle.status()
+                && completion.outcome == bundle.outcome_digest(),
+        )?;
+        self.complete_prepared(completion, Some(bundle), None)
+    }
+}
+
+pub(super) fn read_contract(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT empty_output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
+}
+
+fn check_pin(
+    conn: &Connection,
+    id: &InvocationId,
+    digest: &str,
+    namespace: &str,
+    raw: &str,
+) -> Result<EmptyOutputContract> {
+    let contract = EmptyOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
+    let writes = contract
+        .writes(namespace)
+        .map_err(|_| CommandError::Format)?;
+    if contract.digest() != digest || !write_scope::matches_declaration(conn, id, Some(&writes))? {
+        return Err(CommandError::Format);
+    }
+    Ok(contract)
+}
+
+pub(super) fn validate_pin(
+    conn: &Connection,
+    invocation: &Invocation,
+    namespace: &str,
+) -> Result<()> {
+    if let Some(raw) = read_contract(conn, &invocation.id)? {
+        check_pin(
+            conn,
+            &invocation.id,
+            &invocation.output_contract,
+            namespace,
+            &raw,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_completion(
+    conn: &Connection,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+    namespace: &str,
+) -> Result<()> {
+    let id = &completion.fence.invocation;
+    let Some(raw) = read_contract(conn, id)? else {
+        return if bundle.and_then(ResultBundle::empty_outputs).is_none() {
+            Ok(())
+        } else {
+            Err(Rejection::Conflict.into())
+        };
+    };
+    // A terminal failure may be recorded, but cannot publish or release scope.
+    if completion.status == OutcomeStatus::Failed && bundle.is_none() {
+        return Ok(());
+    }
+    let digest: String = conn.query_row(
+        "SELECT output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?;
+    let contract = check_pin(conn, id, &digest, namespace, &raw)?;
+    if !bundle.is_some_and(|bundle| contract.matches(bundle)) {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT i.run,i.revision,i.task,i.output_contract,i.empty_output_contract,
+        a.succeeded,a.bundle FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
+        WHERE i.empty_output_contract IS NOT NULL OR a.bundle IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let raw: Option<String> = row.get(4)?;
+        let succeeded: Option<bool> = row.get(5)?;
+        let bytes: Option<Vec<u8>> = row.get(6)?;
+        let bundle = bytes
+            .as_deref()
+            .map(ResultBundle::parse)
+            .transpose()
+            .map_err(|_| CommandError::Format)?;
+        if let Some(raw) = raw {
+            let id = InvocationId {
+                run: row.get(0)?,
+                revision: row.get(1)?,
+                task: row.get(2)?,
+            };
+            let digest: String = row.get(3)?;
+            let contract = check_pin(conn, &id, &digest, namespace, &raw)?;
+            if (succeeded == Some(true) && !bundle.as_ref().is_some_and(|b| contract.matches(b)))
+                || (succeeded != Some(true) && bundle.is_some())
+            {
+                return Err(CommandError::Format);
+            }
+        } else if bundle
+            .as_ref()
+            .and_then(ResultBundle::empty_outputs)
+            .is_some()
+        {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

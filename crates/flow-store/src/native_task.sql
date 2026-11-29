@@ -31,6 +31,7 @@ CREATE TABLE invocation (
     predecessors TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(predecessors) AND json_type(predecessors) = 'array' AND json_array_length(predecessors) <= 64 AND length(predecessors) <= 8385),
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
+    empty_output_contract TEXT CHECK (empty_output_contract IS NULL OR (scope_count > 0 AND length(empty_output_contract) BETWEEN 1 AND 24576)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -86,7 +87,7 @@ CREATE TABLE accepted (
     epoch INTEGER NOT NULL,
     succeeded INTEGER NOT NULL CHECK (succeeded IN (0, 1)),
     digest TEXT NOT NULL,
-    bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 512)),
+    bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 24576)),
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1 AND bundle IS NULL)),
     UNIQUE (run, revision, task),

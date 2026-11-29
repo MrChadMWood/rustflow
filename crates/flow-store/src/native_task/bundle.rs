@@ -29,7 +29,9 @@ pub(super) fn decode_retained_bundle(
 ) -> Result<ResultBundle> {
     let bundle = ResultBundle::parse(bytes).map_err(|_| CommandError::Format)?;
     if !succeeded
-        || !(bundle.is_inline_ordinary() || artifact_return(&bundle).is_some())
+        || !(bundle.is_inline_ordinary()
+            || artifact_return(&bundle).is_some()
+            || bundle.empty_outputs().is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -55,7 +57,7 @@ impl SqliteTaskStore {
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
-        self.complete_prepared(completion, Some(bundle.canonical_bytes()), None)
+        self.complete_prepared(completion, Some(bundle), None)
     }
 
     /// Accept one ordinary return backed by this deployment's trusted local CAS.
@@ -82,12 +84,12 @@ impl SqliteTaskStore {
         // The transaction still rechecks deployment authority and compares the
         // entire command. Accepted rows are immutable and never removed.
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
-            return self.complete_prepared(completion, Some(bundle.canonical_bytes()), None);
+            return self.complete_prepared(completion, Some(bundle), None);
         }
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(CommandError::Artifact)?;
-        self.complete_prepared(completion, Some(bundle.canonical_bytes()), None)
+        self.complete_prepared(completion, Some(bundle), None)
     }
 
     /// Read a verified canonical bundle by commit ID, including while inactive.
@@ -112,7 +114,7 @@ impl SqliteTaskStore {
     pub(super) fn complete_prepared(
         &mut self,
         completion: &Completion,
-        bundle: Option<&[u8]>,
+        bundle: Option<&ResultBundle>,
         capture: Option<&EmptyCapture>,
     ) -> Result<Receipt> {
         require(
@@ -121,6 +123,7 @@ impl SqliteTaskStore {
                 && valid_digest(&completion.outcome),
         )?;
         self.write(|tx, deployment| {
+            let bytes = bundle.map(ResultBundle::canonical_bytes);
             if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
                 // Compare the full fenced command and the exact canonical bytes (or
                 // their absence); a digest-only acceptance cannot later gain a bundle.
@@ -136,7 +139,7 @@ impl SqliteTaskStore {
                 if captured != retained.is_some() {
                     return Err(CommandError::Format);
                 }
-                return if stored.as_deref() == bundle && retained.as_ref() == capture {
+                return if stored.as_deref() == bytes && retained.as_ref() == capture {
                     Ok(receipt)
                 } else {
                     Err(Rejection::Conflict.into())
@@ -144,6 +147,7 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
             super::write_scope::finish(tx, completion)?;
             let id = &fence.invocation;
             if let Some(capture) = capture {
@@ -155,7 +159,7 @@ impl SqliteTaskStore {
                 "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bundle, capture.is_some(), bundle.is_some()],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some()],
             )?;
             if let Some(capture) = capture {
                 super::checkpoint::record_advance(tx, &completion.commit, capture)?;

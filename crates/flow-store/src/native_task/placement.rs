@@ -46,7 +46,7 @@ impl SqliteTaskStore {
         placement: &TaskPlacement,
     ) -> Result<()> {
         let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes), &[], None)
+        self.submit_bound(invocation, Some(&bytes), &[], None, None)
     }
 
     pub(super) fn submit_bound(
@@ -55,6 +55,7 @@ impl SqliteTaskStore {
         placement: Option<&[u8]>,
         predecessors: &[String],
         writes: Option<&flow_model::protected_admission::WriteSet>,
+        output_contract: Option<&str>,
     ) -> Result<()> {
         require(
             invocation.is_valid()
@@ -74,7 +75,8 @@ impl SqliteTaskStore {
             let id = &invocation.id;
             if let Some(stored) = read_invocation(tx, id)? {
                 return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys
-                    && write_scope::matches_declaration(tx, id, writes)? {
+                    && write_scope::matches_declaration(tx, id, writes)?
+                    && coverage::read_contract(tx, id)?.as_deref() == output_contract {
                     Ok(())
                 } else {
                     Err(Rejection::Conflict.into())
@@ -85,10 +87,10 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)", params![id.run, id.revision, id.task, invocation.definition,
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, empty_output_contract)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64)])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract])?;
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }

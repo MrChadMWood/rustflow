@@ -44,6 +44,90 @@ pub struct OutputEvidence {
     pub coverage: Coverage,
 }
 
+/// One required empty-coverage slot and its canonical whole-asset scope key.
+/// The trusted planner resolves the relationship between these identities.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyOutputSlot {
+    pub coordinate: String,
+    pub binding: String,
+    pub asset: String,
+}
+
+/// Exact required coverage for a bounded prebound invocation.
+pub struct EmptyOutputContract(Vec<EmptyOutputSlot>);
+
+impl EmptyOutputContract {
+    pub fn new(mut slots: Vec<EmptyOutputSlot>) -> Result<Self, Error> {
+        if !(1..=64).contains(&slots.len()) {
+            return Err(INVALID);
+        }
+        for slot in &slots {
+            asset::content_ref(&slot.coordinate, "asset_coordinate")?;
+            asset::content_ref(&slot.binding, "asset_binding")?;
+            crate::protected_admission::StableKey::new(&slot.asset)?;
+        }
+        slots.sort_unstable();
+        if slots
+            .windows(2)
+            .any(|pair| pair[0].coordinate == pair[1].coordinate)
+        {
+            return Err(INVALID);
+        }
+        Ok(Self(slots))
+    }
+
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(&self.0).expect("serialization of validated string fields")
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        if raw.len() > 24 * 1024 {
+            return Err(RESOURCE_LIMIT);
+        }
+        let contract = Self::new(serde_json::from_str(raw).map_err(|_| INVALID)?)?;
+        if contract.canonical_json() != raw {
+            return Err(INVALID);
+        }
+        Ok(contract)
+    }
+
+    pub fn digest(&self) -> String {
+        identity::blob_digest(
+            format!(
+                "rustflow/empty-output-contract/v1\0{}",
+                self.canonical_json()
+            )
+            .as_bytes(),
+        )
+    }
+
+    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
+        use crate::protected_admission::{StableKey, WriteScope, WriteSet};
+        let keys: std::collections::BTreeSet<_> =
+            self.0.iter().map(|slot| slot.asset.as_str()).collect();
+        let scopes = keys
+            .into_iter()
+            .map(|key| {
+                Ok(WriteScope::Asset {
+                    asset: StableKey::new(key)?,
+                    partition: None,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        WriteSet::new(StableKey::new(namespace)?, &scopes)
+    }
+
+    pub fn matches(&self, bundle: &ResultBundle) -> bool {
+        bundle.empty_outputs().is_some_and(|outputs| {
+            outputs.len() == self.0.len()
+                && outputs.iter().zip(&self.0).all(|(output, slot)| {
+                    output.coordinate == slot.coordinate && output.binding == slot.binding
+                })
+        })
+    }
+}
+
 /// Proposed verdict against one exact existing native materialization/result
 /// pair. Not proof that the subject exists, was examined, or passed a gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +258,24 @@ impl ResultBundle {
         matches!(&self.proposal, ProposedOutcome::Succeeded {
             returned: Some(ReturnValue::Null | ReturnValue::Bool(false)), outputs, checks,
         } if outputs.is_empty() && checks.is_empty())
+    }
+
+    pub fn empty_outputs(&self) -> Option<&[OutputEvidence]> {
+        match &self.proposal {
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks,
+            } if (1..=64).contains(&outputs.len())
+                && checks.is_empty()
+                && outputs
+                    .iter()
+                    .all(|output| output.coverage == Coverage::CompletedEmpty) =>
+            {
+                Some(outputs)
+            }
+            _ => None,
+        }
     }
 
     pub fn proposal(&self) -> &ProposedOutcome {

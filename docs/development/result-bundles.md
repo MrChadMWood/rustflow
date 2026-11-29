@@ -75,6 +75,23 @@ interpreted here. Do not use this API for semantic publication, resource
 admission or external-effect guarantees. S3 acceptance, required coverage,
 retention and collection coordination remain separate work.
 
+## SQLite required empty output coverage
+
+A trusted planner can bind up to 64 required coordinates with
+`EmptyOutputContract`, mapping each exact coordinate and binding to its canonical
+whole-asset reservation key. `submit_empty_outputs` pins the contract digest and
+declares those reservations for a prebound root with hold-on-loss. The store
+does not infer aliases or derive catalog bindings from a producer's report.
+
+`complete_empty_outputs` accepts only the exact required set, all explicitly
+completed-empty, without return values, artifacts, or checks. A partial or
+misbound result cannot publish, and ordinary success cannot bypass the contract.
+Fenced success commits the canonical coverage, receipt, outbox and reservation
+release together. Terminal failure may be recorded without coverage and leaves
+the reservation held. Restore validates the contract, scopes and accepted
+coverage. This does not create a materialization, advance a source checkpoint,
+implement optional coverage, or provide PostgreSQL parity for semantic outputs.
+
 ## PostgreSQL inline acceptance
 
 `PostgresTasks::complete_bundle` accepts the same inline false/null subset
