@@ -5,8 +5,8 @@ use std::{
 };
 
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-    Recovery, Rejection, TaskCommands,
+    Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, MAX_DISCOVERY_PAGE,
+    OutcomeStatus, Recovery, Rejection, TaskCommands,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -398,4 +398,226 @@ fn acknowledged_decisions_after_restart() {
     let held = invocation("held", LossPolicy::Hold);
     assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
     assert!(store.claim(&held.id, &owner, 60_000).unwrap().is_none());
+
+    discover_expired_and_validate_pins(url);
+    inactive_and_rotated_incarnation(url);
+}
+
+fn discover_expired_and_validate_pins(url: &str) {
+    let mut admin = client(url);
+    let (mut issuing, owner, _) = worker(url);
+    let prefix = "expiry-probe";
+    for (name, policy) in [
+        ("expiry-probe-z", LossPolicy::Hold),
+        ("expiry-probe-a", LossPolicy::RetrySafe),
+        ("expiry-probe-B", LossPolicy::Hold),
+    ] {
+        let task = invocation(name, policy);
+        issuing.submit(&task).unwrap();
+        issuing.claim(&task.id, &owner, 60_000).unwrap().unwrap();
+    }
+    drop(issuing);
+    // Pin a deterministic tie and seed enough future dispatches to exercise the
+    // bounded index selection under the normal planner settings.
+    admin.batch_execute(
+        "UPDATE flow_native_v1.attempt SET deadline_ms = CASE WHEN task = 'expiry-probe-z' THEN 0 ELSE 1 END
+            WHERE task LIKE 'expiry-probe-%';
+         WITH seeds AS (
+            INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, state, epoch)
+            SELECT 'expiry-seed', 'r', n::text, 'sha256:' || repeat('a', 64), 'sha256:' || repeat('b', 64),
+                   'sha256:' || repeat('c', 64), false, 'active', 1 FROM generate_series(1, 2048) AS t(n)
+            RETURNING run, revision, task, epoch
+         ) INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms)
+           SELECT seeds.*, (SELECT incarnation FROM flow_native_v1.worker LIMIT 1), 9223372036854775807 FROM seeds;
+         ANALYZE flow_native_v1.attempt;",
+    ).unwrap();
+    let explain = format!("EXPLAIN {}", include_str!("../src/expired.sql"));
+    let plan = admin
+        .query(&explain, &[&2i64])
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        plan.contains("attempt_expiry") && plan.contains("Index Cond: (deadline_ms <="),
+        "{plan}"
+    );
+
+    // A fresh session has no dispatch hints. Earlier tests may leave an expired
+    // collision loser, but its much later deadline cannot hide these first pages.
+    let (mut recovering, owner, _) = worker(url);
+    assert!(matches!(
+        recovering.expired(0),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        recovering.expired(MAX_DISCOVERY_PAGE + 1),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let batch = recovering.expired(2).unwrap();
+    assert_eq!(
+        batch.iter().map(|id| id.task.as_str()).collect::<Vec<_>>(),
+        ["expiry-probe-z", "expiry-probe-B"]
+    );
+    for candidate in batch {
+        assert_eq!(
+            recovering.recover_expired(&candidate).unwrap(),
+            Recovery::Held
+        );
+    }
+    let last = recovering.expired(1).unwrap().remove(0);
+    assert_eq!(last.task, "expiry-probe-a");
+    assert_eq!(recovering.recover_expired(&last).unwrap(), Recovery::Ready);
+    assert!(
+        recovering
+            .expired(MAX_DISCOVERY_PAGE)
+            .unwrap()
+            .iter()
+            .all(|id| !id.task.starts_with(prefix))
+    );
+
+    let corrupt = invocation("malformed-pin", LossPolicy::RetrySafe);
+    recovering.submit(&corrupt).unwrap();
+    for (column, digest) in [
+        ("definition", &corrupt.definition),
+        ("inputs", &corrupt.inputs),
+        ("output_contract", &corrupt.output_contract),
+    ] {
+        // The columns are fixed test inputs. Simulate corruption bypassing submit.
+        admin
+            .execute(
+                &format!(
+                    "UPDATE flow_native_v1.invocation SET {column} = 'invalid' WHERE task = $1"
+                ),
+                &[&corrupt.id.task],
+            )
+            .unwrap();
+        assert!(matches!(
+            recovering.claim(&corrupt.id, &owner, 60_000),
+            Err(Error::Invariant)
+        ));
+        let state = admin
+            .query_one(
+                "SELECT state, epoch FROM flow_native_v1.invocation WHERE task = $1",
+                &[&corrupt.id.task],
+            )
+            .unwrap();
+        assert_eq!(state.get::<_, String>(0), "ready");
+        assert_eq!(state.get::<_, i64>(1), 0);
+        assert_eq!(
+            admin
+                .query_one(
+                    "SELECT count(*) FROM flow_native_v1.attempt WHERE task = $1",
+                    &[&corrupt.id.task]
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        admin
+            .execute(
+                &format!("UPDATE flow_native_v1.invocation SET {column} = $2 WHERE task = $1"),
+                &[&corrupt.id.task, digest],
+            )
+            .unwrap();
+    }
+    let admitted = recovering
+        .claim(&corrupt.id, &owner, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+    assert_eq!(admitted.invocation, corrupt);
+    recovering
+        .complete(&completion(&admitted, "corrected-pins"))
+        .unwrap();
+}
+
+fn inactive_and_rotated_incarnation(url: &str) {
+    let mut admin = client(url);
+    let (mut old, owner, _) = worker(url);
+    let ready = invocation("inspect-ready", LossPolicy::RetrySafe);
+    let active = invocation("old-active", LossPolicy::RetrySafe);
+    old.submit(&ready).unwrap();
+    old.submit(&active).unwrap();
+    let dispatched = old.claim(&active.id, &owner, 60_000).unwrap().unwrap();
+    let accepted = old.lookup("same-commit").unwrap().unwrap();
+
+    // Fixture-only administrative changes exercise the schema and command
+    // fences. They are not a supported restore/activation procedure.
+    admin
+        .batch_execute("UPDATE flow_native_v1.deployment SET active = false")
+        .unwrap();
+    let mut passive_client = client(url);
+    passive_client
+        .batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    let passive = PostgresTasks::attach(passive_client, deployment()).unwrap();
+    assert!(passive.ready(None, 32).unwrap().contains(&ready.id));
+    assert_eq!(
+        passive.lookup("same-commit").unwrap(),
+        Some(accepted.clone())
+    );
+    assert!(passive.expired(1).is_ok());
+    assert!(matches!(
+        old.claim(&ready.id, &owner, 60_000),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        old.complete(&accepted.completion),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+
+    let next = Deployment {
+        incarnation: "incarnation-after-fixture-rotation".into(),
+        ..deployment()
+    };
+    admin
+        .execute(
+            "UPDATE flow_native_v1.deployment SET incarnation = $1",
+            &[&next.incarnation],
+        )
+        .unwrap();
+    assert!(matches!(
+        passive.ready(None, 1),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        passive.lookup("same-commit"),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        passive.expired(1),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let mut current = PostgresTasks::attach(client(url), next.clone()).unwrap();
+    assert_eq!(current.lookup("same-commit").unwrap(), Some(accepted));
+    admin
+        .batch_execute("UPDATE flow_native_v1.deployment SET active = true")
+        .unwrap();
+    assert!(matches!(
+        current.claim(&ready.id, &owner, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+
+    // Keep the old worker, epoch and attempt, but relabel the deployment. The
+    // unchanged stored worker history must fence both writes under the new one.
+    let mut relabelled = completion(&dispatched, "stale-after-rotation");
+    relabelled.fence.deployment = next;
+    assert!(matches!(
+        current.renew(&relabelled.fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        current.complete(&relabelled),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(current.lookup(&relabelled.commit).unwrap().is_none());
+    let current_worker = current.register_worker("logical-worker").unwrap();
+    assert!(
+        current
+            .claim(&ready.id, &current_worker, 60_000)
+            .unwrap()
+            .is_some()
+    );
 }

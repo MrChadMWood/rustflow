@@ -5,6 +5,10 @@ boundary](native-task-commands.md). Initialize a **dedicated fresh database**
 with a newly allocated namespace/incarnation pair, then attach independent
 authenticated sessions using that expected identity. The caller supplies the
 connected Rust `postgres::Client` (including transport security and timeouts).
+Attach, READY, expiry discovery and receipt lookup use read-only snapshots and
+require the expected namespace and incarnation, even when inactive. They don't
+authorize writes or dispatch. A previously attached handle is rejected once the
+current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
 `READ COMMITTED` writers share-lock deployment and (for claims) the registered
@@ -14,8 +18,16 @@ on every write, and the deadline uses `clock_timestamp()` after row lock
 acquisition. A committed attempt row is durable dispatch intent, not proof that
 execution started or stopped. Dispatch only after a confirmed claim; execute
 outside the transaction. READY is durable, prebound, and paged with binary key
-ordering. Discovery doesn't authorize dispatch; claim rechecks READY under lock.
-No `SKIP LOCKED` is used.
+ordering. Claim rechecks READY and the format of all three persisted pins under
+the invocation lock, before writing an attempt or advancing the epoch. This
+does not establish the content or availability of bytes behind a digest. No
+`SKIP LOCKED` is used.
+
+`expired(limit)` uses a partial index over active dispatches to find the oldest
+expired deadlines first, breaking ties by the binary invocation key. It needs
+no process-local IDs or hints. The bounded page is advisory: call
+`recover_expired` for each candidate to recheck the deadline under lock and
+record READY or a hold, then sweep again. Renewal can make a candidate ineligible.
 
 Acceptance records and terminal task/attempt updates commit together. Same-task
 completion rereads the receipt after the invocation lock; cross-task commit-ID
@@ -40,7 +52,13 @@ not packet loss at the exact WAL commit boundary.
 
 The second test runs after `SIGKILL` and restart of the same PostgreSQL 16.4
 container with the same data volume. It checks that acknowledged receipts still
-replay and a recovery hold persists. This is a single primary with
+replay and a recovery hold persists. It also confirms the expiry query uses the
+deadline index, discovers dropped dispatches from a fresh session, and rejects
+malformed pins before admission. Fixture-only deployment rotation checks passive
+reads while inactive and rejects old attempts even when a request substitutes the
+new deployment incarnation. Historical workers and receipts retain their original
+incarnation; the attempt checks it through its immutable worker registration.
+This is a single primary with
 `fsync=on`, `full_page_writes=on`, `synchronous_commit=on`, no standby, and
 transaction-local `synchronous_commit=on` in the adapter. It tests process-crash
 recovery on the same storage, not host power loss, volume loss, replication or

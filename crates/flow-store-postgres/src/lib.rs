@@ -68,15 +68,54 @@ impl PostgresTasks {
         Ok(())
     }
 
-    /// Bind to the expected database identity, never activate or replace it.
+    /// Bind to the expected database identity, which may be inactive.
     pub fn attach(client: Client, deployment: Deployment) -> Result<Self, Error> {
         validate(valid_deployment(&deployment))?;
         let store = Self {
             client: RefCell::new(client),
             deployment,
         };
-        store.command(|_| Ok(()))?;
+        store.inspect(|_| Ok(()))?;
         Ok(store)
+    }
+
+    /// Discover a bounded oldest-first page of expired dispatch candidates.
+    /// Only `recover_expired` can change their state.
+    pub fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        self.inspect(|tx| {
+            // A statement-stable database clock is usable as an index bound.
+            let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
+            invocation_ids(rows)
+        })
+    }
+
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut client = self.client.borrow_mut();
+        // Verify the identity and read the data from the same snapshot without
+        // taking a deployment row lock or requiring a writable connection.
+        let mut tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()?;
+        tx.batch_execute("SET LOCAL search_path TO pg_catalog")?;
+        if tx
+            .query_opt(
+                "SELECT 1 FROM flow_native_v1.deployment
+             WHERE singleton AND namespace = $1 AND incarnation = $2",
+                &[&self.deployment.namespace, &self.deployment.incarnation],
+            )?
+            .is_none()
+        {
+            return Err(Rejection::Inactive.into());
+        }
+        let value = f(&mut tx)?;
+        tx.commit()?;
+        Ok(value)
     }
 
     fn command<T>(
@@ -179,6 +218,7 @@ struct LockedAttempt {
     id: String,
     worker: String,
     deadline: i64,
+    deployment: String,
 }
 
 fn lock_attempt(
@@ -188,8 +228,10 @@ fn lock_attempt(
     let [run, rev, task] = params(&invocation.invocation.id);
     let row = tx
         .query_opt(
-            "SELECT id, worker, deadline_ms FROM flow_native_v1.attempt
-         WHERE (run, revision, task, epoch) = ($1, $2, $3, $4) AND state = 'active' FOR UPDATE",
+            "SELECT a.id, a.worker, a.deadline_ms, w.deployment
+             FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+             WHERE (a.run, a.revision, a.task, a.epoch) = ($1, $2, $3, $4) AND a.state = 'active'
+             FOR UPDATE OF a",
             &[run, rev, task, &invocation.epoch],
         )?
         .ok_or(Error::Invariant)?;
@@ -197,6 +239,7 @@ fn lock_attempt(
         id: row.get(0),
         worker: row.get(1),
         deadline: row.get(2),
+        deployment: row.get(3),
     })
 }
 
@@ -212,6 +255,7 @@ fn active_fence(
     let now = clock_ms(tx)?;
     if attempt.id != fence.attempt
         || attempt.worker != fence.worker_incarnation
+        || attempt.deployment != fence.deployment.incarnation
         || now >= attempt.deadline
     {
         return Err(Rejection::Stale.into());
@@ -241,8 +285,7 @@ const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epo
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
-    JOIN flow_native_v1.deployment d ON d.singleton
-    WHERE d.namespace = $1 AND ac.commit_id = $2";
+    WHERE ac.commit_id = $1";
 
 fn invocation_id(row: &Row) -> InvocationId {
     InvocationId {
@@ -250,6 +293,18 @@ fn invocation_id(row: &Row) -> InvocationId {
         revision: row.get(1),
         task: row.get(2),
     }
+}
+
+fn invocation_ids(rows: Vec<Row>) -> Result<Vec<InvocationId>, Error> {
+    rows.iter()
+        .map(|row| {
+            let id = invocation_id(row);
+            if !id.is_valid() {
+                return Err(Error::Invariant);
+            }
+            Ok(id)
+        })
+        .collect()
 }
 
 fn receipt(row: Row, namespace: &str) -> Receipt {
@@ -323,7 +378,7 @@ impl TaskCommands for PostgresTasks {
         validate(
             (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
         )?;
-        self.command(|tx| {
+        self.inspect(|tx| {
             let limit = i64::from(limit);
             let rows = match after {
                 Some(after) => {
@@ -341,7 +396,7 @@ impl TaskCommands for PostgresTasks {
                     &[&limit],
                 )?,
             };
-            Ok(rows.iter().map(invocation_id).collect())
+            invocation_ids(rows)
         })
     }
 
@@ -364,6 +419,9 @@ impl TaskCommands for PostgresTasks {
             let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready") else {
                 return Ok(None);
             };
+            if !invocation.invocation.is_valid() {
+                return Err(Error::Invariant);
+            }
             let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
@@ -429,7 +487,7 @@ impl TaskCommands for PostgresTasks {
                 && valid_digest(&completion.outcome),
         )?;
         self.command(|tx| {
-            let lookup: &[&(dyn ToSql + Sync)] = &[&self.deployment.namespace, &completion.commit];
+            let lookup: &[&(dyn ToSql + Sync)] = &[&completion.commit];
             let read = |tx: &mut Transaction<'_>| Ok::<_, Error>(tx.query_opt(LOOKUP, lookup)?
                 .map(|row| receipt(row, &self.deployment.namespace)));
             if let Some(accepted) = read(tx)? {
@@ -464,10 +522,10 @@ impl TaskCommands for PostgresTasks {
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {
         validate(valid_key(commit))?;
-        Ok(self
-            .client
-            .borrow_mut()
-            .query_opt(LOOKUP, &[&self.deployment.namespace, &commit])?
-            .map(|row| receipt(row, &self.deployment.namespace)))
+        self.inspect(|tx| {
+            Ok(tx
+                .query_opt(LOOKUP, &[&commit])?
+                .map(|row| receipt(row, &self.deployment.namespace)))
+        })
     }
 }

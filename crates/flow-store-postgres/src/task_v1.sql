@@ -10,7 +10,8 @@ CREATE TABLE flow_native_v1.deployment (
 
 CREATE TABLE flow_native_v1.worker (
     incarnation text COLLATE "C" PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid()::text,
-    deployment text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment (incarnation),
+    -- Historical identity, not a reference to the mutable current incarnation.
+    deployment text COLLATE "C" NOT NULL,
     logical_id text COLLATE "C" NOT NULL
 );
 
@@ -58,3 +59,6 @@ CREATE TABLE flow_native_v1.acceptance (
         REFERENCES flow_native_v1.attempt (run, revision, task, id),
     UNIQUE (run, revision, task)
 );
+
+CREATE INDEX attempt_expiry ON flow_native_v1.attempt (deadline_ms, run, revision, task)
+    WHERE state = 'active';
