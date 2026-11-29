@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 16 includes nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 17 includes destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including

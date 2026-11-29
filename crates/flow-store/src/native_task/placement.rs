@@ -1,6 +1,11 @@
 //! SQLite publication and transaction ordering for shared prebound placement.
 
 use super::*;
+
+pub(super) enum CompletionPin<'a> {
+    Capture(&'a str),
+    Consumption(&'a str),
+}
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
@@ -56,7 +61,7 @@ impl SqliteTaskStore {
         predecessors: &[String],
         writes: Option<&flow_model::protected_admission::WriteSet>,
         output_contract: Option<&str>,
-        capture_contract: Option<&str>,
+        pin: Option<CompletionPin<'_>>,
     ) -> Result<()> {
         require(
             invocation.is_valid()
@@ -68,6 +73,11 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
+        let (capture_contract, consumption_contract) = match pin {
+            Some(CompletionPin::Capture(pin)) => (Some(pin), None),
+            Some(CompletionPin::Consumption(pin)) => (None, Some(pin)),
+            None => (None, None),
+        };
         self.write(|tx, deployment| {
             if let Some(writes) = writes {
                 require(writes.namespace().as_str() == deployment.namespace
@@ -78,7 +88,8 @@ impl SqliteTaskStore {
                 return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys
                     && write_scope::matches_declaration(tx, id, writes)?
                     && coverage::read_contract(tx, id)?.as_deref() == output_contract
-                    && checkpoint::read_contract(tx, id)?.as_deref() == capture_contract {
+                    && checkpoint::read_contract(tx, id)?.as_deref() == capture_contract
+                    && consumption::read_contract(tx, id)?.as_deref() == consumption_contract {
                     Ok(())
                 } else {
                     Err(Rejection::Conflict.into())
@@ -89,10 +100,10 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", params![id.run, id.revision, id.task, invocation.definition,
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract])?;
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }

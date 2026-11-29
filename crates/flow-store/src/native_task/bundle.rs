@@ -120,6 +120,16 @@ impl SqliteTaskStore {
         bundle: Option<&ResultBundle>,
         capture: Option<&EmptyCapture>,
     ) -> Result<Receipt> {
+        self.complete_evidence(completion, bundle, capture, None)
+    }
+
+    pub(super) fn complete_evidence(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        capture: Option<&EmptyCapture>,
+        confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
+    ) -> Result<Receipt> {
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -127,22 +137,23 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let bytes = bundle.map(ResultBundle::canonical_bytes);
+            let consumed = confirmation.map(|value| value.canonical_json());
             if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
                 // Compare the full fenced command and the exact canonical bytes (or
                 // their absence); a digest-only acceptance cannot later gain a bundle.
                 if &receipt.completion != completion {
                     return Err(Rejection::Conflict.into());
                 }
-                let (stored, captured): (Option<Vec<u8>>, bool) = tx.query_row(
-                    "SELECT bundle, captured FROM accepted WHERE commit_id = ?1",
+                let (stored, captured, prior): (Option<Vec<u8>>, bool, Option<String>) = tx.query_row(
+                    "SELECT bundle, captured, consumption FROM accepted WHERE commit_id = ?1",
                     [&completion.commit],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 let retained = super::checkpoint::lookup_capture(tx, &completion.commit)?;
                 if captured != retained.is_some() {
                     return Err(CommandError::Format);
                 }
-                return if stored.as_deref() == bytes && retained.as_ref() == capture {
+                return if stored.as_deref() == bytes && retained.as_ref() == capture && prior == consumed {
                     Ok(receipt)
                 } else {
                     Err(Rejection::Conflict.into())
@@ -150,6 +161,7 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            super::consumption::validate_completion(tx, completion, confirmation)?;
             super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
@@ -158,11 +170,14 @@ impl SqliteTaskStore {
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some()],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed],
             )?;
+            if let Some(confirmation) = confirmation {
+                super::consumption::record(tx, &completion.commit, confirmation)?;
+            }
             if let Some(capture) = capture {
                 super::checkpoint::record_advance(tx, &completion.commit, capture, batch_digest.as_deref())?;
             }

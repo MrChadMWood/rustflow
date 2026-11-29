@@ -53,7 +53,7 @@ impl SqliteTaskStore {
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            capture_pin,
+            capture_pin.map(super::placement::CompletionPin::Capture),
         )
     }
 

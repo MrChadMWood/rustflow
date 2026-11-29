@@ -33,6 +33,7 @@ CREATE TABLE invocation (
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
     capture_contract TEXT CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND length(capture_contract) = 71)),
+    consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -91,9 +92,19 @@ CREATE TABLE accepted (
     bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 65536)),
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
+    consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND bundle IS NULL AND length(consumption) BETWEEN 1 AND 196608)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
+
+CREATE TABLE consumed_input (
+    scope TEXT NOT NULL CHECK (length(scope) = 71),
+    materialization TEXT NOT NULL CHECK (length(materialization) = 87),
+    commit_id TEXT NOT NULL REFERENCES accepted (commit_id),
+    PRIMARY KEY (scope, materialization)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX consumed_input_commit ON consumed_input (commit_id);
 
 -- Delivery acknowledgement changes only this projection, never the receipt.
 CREATE TABLE outcome_outbox (

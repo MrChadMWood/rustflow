@@ -200,6 +200,120 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         changed_rows: 0,
     };
     let confirmed = ConsumptionConfirmation::for_selection(&plan, &evidence).unwrap();
+    // A separate, durable destination transaction records its no-op receipt.
+    // The read-only verifier runs against that record, not the native ledger.
+    let destination = scratch.path().join("destination");
+    let mut remote = rusqlite::Connection::open(&destination).unwrap();
+    remote
+        .execute_batch(
+            "CREATE TABLE applied (operation TEXT PRIMARY KEY, evidence TEXT NOT NULL);
+            CREATE TABLE target (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO target VALUES (1, 'unchanged');",
+        )
+        .unwrap();
+    let verify = |confirmation: &ConsumptionConfirmation| {
+        let reject = |_| flow_model::Error("FIXTURE_DESTINATION_UNCONFIRMED");
+        let connection = rusqlite::Connection::open_with_flags(
+            &destination,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(reject)?;
+        let saved: String = connection
+            .query_row(
+                "SELECT evidence FROM applied WHERE operation = ?1",
+                [confirmation.operation()],
+                |row| row.get(0),
+            )
+            .map_err(reject)?;
+        if saved != confirmation.canonical_json() {
+            return Err(flow_model::Error("FIXTURE_DESTINATION_MISMATCH"));
+        }
+        Ok(())
+    };
+    let writes = flow_model::protected_admission::WriteSet::new(
+        flow_model::protected_admission::StableKey::new(WS).unwrap(),
+        &[flow_model::protected_admission::WriteScope::Resource(
+            flow_model::protected_admission::StableKey::new("warehouse").unwrap(),
+        )],
+    )
+    .unwrap();
+    let mut load = invocation("load", confirmed.contract_digest());
+    load.inputs = plan.digest().into();
+    peer.submit_consumption(&load, &request, evidence.operation, &writes)
+        .unwrap();
+    let cmd = Completion {
+        fence: peer
+            .claim(&load.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "load-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmed.outcome_digest(),
+    };
+    assert!(matches!(
+        peer.complete(&cmd),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        peer.complete_consumption(&cmd, &request, &evidence, verify),
+        Err(CommandError::Selection(flow_model::Error(
+            "DESTINATION_CONFIRMATION_FAILED"
+        )))
+    ));
+    let tx = remote.transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE target SET value = 'unchanged' WHERE id = 1 AND value <> 'unchanged'",
+            []
+        )
+        .unwrap(),
+        0
+    );
+    tx.execute(
+        "INSERT INTO applied VALUES (?1, ?2)",
+        params![evidence.operation, confirmed.canonical_json()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO applied VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        params![evidence.operation, confirmed.canonical_json()],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    peer.conn.execute_batch("CREATE TEMP TRIGGER fail_consume AFTER INSERT ON consumed_input BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(matches!(
+        peer.complete_consumption(&cmd, &request, &evidence, verify),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(store.lookup(&cmd.commit).unwrap().is_none());
+    assert!(!store.pending_outcomes(10).unwrap().contains(&cmd.commit));
+    assert!(
+        store
+            .consumed_input(plan.scope(), &applied[0])
+            .unwrap()
+            .is_none()
+    );
+    peer.conn
+        .execute_batch("DROP TRIGGER fail_consume")
+        .unwrap();
+    let load_receipt = peer
+        .complete_consumption(&cmd, &request, &evidence, verify)
+        .unwrap();
+    assert_eq!(
+        peer.complete_consumption(&cmd, &request, &evidence, |_| panic!(
+            "replay must not reread destination"
+        ))
+        .unwrap(),
+        load_receipt
+    );
+    for id in &applied {
+        assert_eq!(
+            store.consumed_input(plan.scope(), id).unwrap().as_deref(),
+            Some(cmd.commit.as_str())
+        );
+    }
+    assert!(peer.materializations(&cmd.commit).unwrap().is_empty());
     assert_eq!(confirmed.applied(), applied);
     assert_eq!(confirmed.changed_rows(), 0);
     assert_eq!(
@@ -287,6 +401,30 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
     assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
     assert_eq!(copy.plan_capture_inputs(&request).unwrap(), plan);
+    assert_eq!(
+        copy.consumed_input(plan.scope(), &applied[0]).unwrap(),
+        Some(cmd.commit)
+    );
+    let corrupt = scratch.path().join("corrupt-progress");
+    store
+        .conn
+        .execute(
+            "DELETE FROM consumed_input WHERE materialization = ?1",
+            [&applied[0]],
+        )
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &corrupt),
+        Err(CommandError::Format)
+    ));
+    assert!(!corrupt.exists());
+    store
+        .conn
+        .execute(
+            "INSERT INTO consumed_input VALUES (?1, ?2, 'load-confirmed')",
+            params![plan.scope().digest(), applied[0]],
+        )
+        .unwrap();
     assert_eq!(
         copy.materializations("batch").unwrap(),
         peer.materializations("batch").unwrap()

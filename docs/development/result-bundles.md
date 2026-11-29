@@ -179,8 +179,25 @@ destination operation to one exact selection before dispatch.
 digest to match and all applied input IDs to match in order. A receipt digest
 binds adapter evidence without storing the raw receipt. Confirmed zero changed
 rows is distinct from missing confirmation and implies no new materialization.
-This model only validates shape and exact binding. It does not authenticate a
-destination response, persist progress, suppress dispatch, or authorize repeats.
+The model validates shape and exact binding; it does not authenticate a
+destination response.
+
+SQLite `submit_consumption` pins the plan and operation on a prebound
+confirmation-only invocation with a declared target write scope and hold-on-loss.
+`complete_consumption` recomputes the plan from accepted history and requires a
+trusted read-only destination verifier outside the native transaction. The
+verifier must check the original operation and exact receipt against the
+destination's durable state; an ambiguous result must not be accepted. The
+native transaction records the confirmation, exact per-input progress, task
+receipt and outbox together. A zero-row change publishes no materialization.
+Repeating the exact native command returns the original receipt without calling
+the verifier; a different command cannot record the same scope/input again.
+Inactive restore checks the confirmation and its index against retained receipts.
+
+This API does not implement destination apply/deduplication or protected
+external dispatch. A claim on a confirmation-only invocation must not be used
+to execute or repeat the destination operation. PostgreSQL parity, recovery of
+unconfirmed destination effects, and pending-only selection remain separate.
 
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must

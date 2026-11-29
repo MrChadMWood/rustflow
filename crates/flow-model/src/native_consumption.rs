@@ -7,7 +7,7 @@ use crate::{
     native_selection::CaptureSelection,
     native_task::{valid_digest, valid_key},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 const INVALID: Error = Error("INVALID_CONSUMPTION_EVIDENCE");
@@ -15,7 +15,7 @@ const MISMATCH: Error = Error("CONSUMPTION_SELECTION_MISMATCH");
 
 /// Stable progress domain. Policy, schema reader, operation, page and attempt
 /// are not part of this key: changing them cannot erase prior progress.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ConsumptionScope {
     namespace: String,
     consumer: String,
@@ -80,13 +80,11 @@ pub fn contract_digest(selection: &CaptureSelection, operation: &str) -> Result<
     if !valid_key(operation) || selection.batches().is_empty() {
         return Err(INVALID);
     }
-    Ok(blob_digest(
-        format!(
-            "rustflow/consumption-contract/v1\0{operation}\0{}",
-            selection.digest()
-        )
-        .as_bytes(),
-    ))
+    Ok(binding_digest(selection.digest(), operation))
+}
+
+fn binding_digest(selection: &str, operation: &str) -> String {
+    blob_digest(format!("rustflow/consumption-contract/v1\0{operation}\0{selection}").as_bytes())
 }
 
 /// Evidence reported by a trusted destination adapter after apply/dedup or
@@ -104,7 +102,7 @@ pub struct DestinationEvidence<'a> {
 
 /// Immutable, structurally validated confirmation. Persisting this requires
 /// trusted evidence and native arbitration; creating it does neither.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumptionConfirmation {
     scope: ConsumptionScope,
     operation: String,
@@ -163,6 +161,46 @@ impl ConsumptionConfirmation {
         ))
         .expect("bounded serializable confirmation fields");
         blob_digest(&encoded)
+    }
+
+    pub fn contract_digest(&self) -> String {
+        binding_digest(&self.selection_digest, &self.operation)
+    }
+
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(self).expect("serializable confirmation")
+    }
+
+    /// Validate persisted shape only, not authenticity or referential integrity.
+    pub fn parse_retained(raw: &str, namespace: &str) -> Result<Self, Error> {
+        if raw.len() > 192 * 1024 {
+            return Err(INVALID);
+        }
+        let value: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        let scope = &value.scope;
+        if scope.namespace != namespace
+            || ![
+                &scope.namespace,
+                &scope.consumer,
+                &scope.target,
+                &scope.target_incarnation,
+                &value.operation,
+            ]
+            .into_iter()
+            .all(|v| valid_key(v))
+            || !valid_digest(&value.selection_digest)
+            || !valid_digest(&value.receipt_digest)
+            || !(1..=2048).contains(&value.applied.len())
+            || value
+                .applied
+                .iter()
+                .any(|id| crate::asset::content_ref(id, "materialization").is_err())
+            || value.applied.iter().collect::<BTreeSet<_>>().len() != value.applied.len()
+            || value.canonical_json() != raw
+        {
+            return Err(INVALID);
+        }
+        Ok(value)
     }
 
     pub fn scope(&self) -> &ConsumptionScope {
