@@ -16,6 +16,7 @@ mod predecessors;
 #[cfg(target_os = "linux")]
 mod restore;
 mod trigger;
+mod write_scope;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
@@ -23,7 +24,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 12;
+const FORMAT_VERSION: i32 = 13;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -336,7 +337,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        self.submit_bound(invocation, None, &[])
+        self.submit_bound(invocation, None, &[], None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
@@ -398,11 +399,15 @@ impl TaskCommands for SqliteTaskStore {
             if state != "ready" { return Ok(None); }
             let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
             let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
+            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let lease_until_ms = now(tx)? + i64::from(lease_ms);
             let attempt = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)
                 VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch') RETURNING id",
                 params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
+            if scoped {
+                write_scope::reserve(tx, id, epoch)?;
+            }
             tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task, epoch])?;
             Ok(Some(Admission { invocation, lease_until_ms, predecessors, fence: Fence {

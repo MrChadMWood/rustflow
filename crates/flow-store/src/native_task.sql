@@ -30,6 +30,7 @@ CREATE TABLE invocation (
     retry_safe INTEGER NOT NULL CHECK (retry_safe IN (0, 1)),
     predecessors TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(predecessors) AND json_type(predecessors) = 'array' AND json_array_length(predecessors) <= 64 AND length(predecessors) <= 8385),
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -52,6 +53,30 @@ CREATE TABLE attempt (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX attempt_expired ON attempt (deadline, run, revision, task) WHERE state = 'dispatch';
+
+CREATE TABLE declared_write (
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('asset', 'resource')),
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 128),
+    slice TEXT NOT NULL CHECK (length(slice) <= 128 AND (kind = 'asset' OR slice = '')),
+    PRIMARY KEY (run, revision, task, kind, name, slice),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX declared_overlap ON declared_write (kind, name, slice);
+
+CREATE TABLE write_reservation (
+    generation INTEGER PRIMARY KEY AUTOINCREMENT,
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch = 1),
+    released INTEGER NOT NULL DEFAULT 0 CHECK (released IN (0, 1)),
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
+) STRICT;
 
 CREATE TABLE accepted (
     commit_id TEXT PRIMARY KEY,

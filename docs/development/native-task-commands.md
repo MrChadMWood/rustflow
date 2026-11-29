@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 12 includes local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 13 includes declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -119,3 +119,27 @@ current revision; the digest-only completion command is not an exact replay.
 This slice does not accept nonempty artifacts or imply destination consumption.
 Inactive restore validates contiguous revisions and rejects missing or altered
 capture evidence before activation.
+
+### Declared write reservations (SQLite)
+
+Trusted native callers can use `submit_scoped` to pin a nonempty `WriteSet`
+for a prebound root invocation with hold-on-loss. Use stable, canonical names
+within the deployment namespace and declare every affected scope before claim.
+An exact resubmit keeps the original declaration; changing or omitting it
+conflicts. A whole asset conflicts with all of its slices, different slices can
+run concurrently, and resource keys conflict on exact equality.
+
+Claim checks the entire set and reserves it atomically with the dispatch
+permit. A conflicting task remains queued; ready discovery is only a hint.
+The store retains a monotonic reservation generation bound to that attempt.
+Successful fenced acceptance checks and releases the matching reservation in
+the same transaction as the receipt and outbox. Use success only when this
+native write is complete and has no unresolved effects. Failure, cancellation,
+lease loss and restore do not release an unresolved reservation. Exact replay
+does not release any later attempt's reservation.
+
+This is opt-in native coordination, not resource alias discovery, an external
+fence token, or proof that any process stopped. Unscoped work does not assert
+or check a write set and must not be used to write these targets. PostgreSQL
+parity, semantic publication, operation/application deduplication, and
+inspection and operator resolution of holds are separate work.

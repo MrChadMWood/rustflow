@@ -144,6 +144,7 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            super::write_scope::finish(tx, completion)?;
             let id = &fence.invocation;
             if let Some(capture) = capture {
                 super::checkpoint::validate_advance(tx, id, capture)?;
