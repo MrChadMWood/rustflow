@@ -1,6 +1,11 @@
 //! PostgreSQL publication and transaction ordering for shared prebound placement.
 
 use super::*;
+
+pub(super) enum CompletionPin<'a> {
+    Capture(&'a str),
+    Consumption(&'a str),
+}
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
@@ -51,7 +56,7 @@ impl PostgresTasks {
         predecessors: &[String],
         writes: Option<&flow_model::protected_admission::WriteSet>,
         output_contract: Option<&str>,
-        capture_contract: Option<&str>,
+        pin: Option<CompletionPin<'_>>,
     ) -> Result<(), Error> {
         validate(
             invocation.is_valid()
@@ -69,21 +74,27 @@ impl PostgresTasks {
                     && invocation.loss_policy == LossPolicy::Hold,
             )?;
         }
+        let (capture_contract, consumption_contract) = match pin {
+            Some(CompletionPin::Capture(pin)) => (Some(pin), None),
+            Some(CompletionPin::Consumption(pin)) => (None, Some(pin)),
+            None => (None, None),
+        };
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
                 if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors
                     || !write_scope::matches_declaration(tx, &invocation.id, writes)?
                     || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract
-                    || checkpoint::read_contract(tx, &invocation.id)?.as_deref() != capture_contract {
+                    || checkpoint::read_contract(tx, &invocation.id)?.as_deref() != capture_contract
+                    || consumption::read_contract(tx, &invocation.id)?.as_deref() != consumption_contract {
                     return Err(Rejection::Conflict.into());
                 }
             } else if !predecessors.is_empty() {

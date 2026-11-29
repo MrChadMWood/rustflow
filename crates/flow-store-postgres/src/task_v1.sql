@@ -46,6 +46,7 @@ CREATE TABLE flow_native_v1.invocation (
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
     required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
     capture_contract text CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND capture_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
+    consumption_contract text CHECK (consumption_contract IS NULL OR (required_outputs IS NULL AND NOT retry_safe AND scope_count > 0 AND consumption_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
@@ -84,6 +85,7 @@ CREATE TABLE flow_native_v1.acceptance (
     captured boolean NOT NULL DEFAULT false CHECK (NOT captured OR succeeded),
     bundle bytea CONSTRAINT acceptance_bundle_v5 CHECK (bundle IS NULL OR (succeeded AND octet_length(bundle) BETWEEN 1 AND 131072)),
     bundled boolean NOT NULL DEFAULT false CHECK (bundled = (bundle IS NOT NULL)),
+    consumption text CHECK (consumption IS NULL OR (succeeded AND NOT captured AND NOT bundled AND octet_length(consumption) BETWEEN 1 AND 196608)),
     FOREIGN KEY (run, revision, task, attempt)
         REFERENCES flow_native_v1.attempt (run, revision, task, id),
     UNIQUE (run, revision, task)
@@ -91,3 +93,11 @@ CREATE TABLE flow_native_v1.acceptance (
 
 CREATE INDEX attempt_expiry ON flow_native_v1.attempt (deadline_ms, run, revision, task)
     WHERE state = 'active';
+
+CREATE TABLE flow_native_v1.consumed_input (
+    scope text COLLATE "C" NOT NULL CHECK (scope ~ '^sha256:[a-f0-9]{64}$'),
+    materialization text COLLATE "C" NOT NULL CHECK (materialization ~ '^materialization:sha256:[a-f0-9]{64}$'),
+    commit_id text COLLATE "C" NOT NULL REFERENCES flow_native_v1.acceptance (commit_id),
+    PRIMARY KEY (scope, materialization)
+);
+CREATE INDEX consumed_input_commit ON flow_native_v1.consumed_input (commit_id);

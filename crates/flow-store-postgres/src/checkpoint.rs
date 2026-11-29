@@ -1,4 +1,5 @@
 use super::*;
+use flow_model::native_consumption::ConsumptionConfirmation;
 use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture};
 use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
 
@@ -79,6 +80,16 @@ impl PostgresTasks {
         capture: Option<&EmptyCapture>,
         bundle: Option<&ResultBundle>,
     ) -> Result<Receipt, Error> {
+        self.complete_evidence(completion, capture, bundle, None)
+    }
+
+    pub(super) fn complete_evidence(
+        &self,
+        completion: &Completion,
+        capture: Option<&EmptyCapture>,
+        bundle: Option<&ResultBundle>,
+        confirmation: Option<&ConsumptionConfirmation>,
+    ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -103,8 +114,9 @@ impl PostgresTasks {
 
         self.command(|tx| {
             let bytes = bundle.map(ResultBundle::canonical_bytes);
+            let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
             let replay = |tx: &mut Transaction<'_>| {
-                replay_completion(tx, &self.deployment.namespace, completion, capture, bytes)
+                replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())
             };
             if let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
@@ -129,6 +141,7 @@ impl PostgresTasks {
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            consumption::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation, completion, confirmation)?;
             if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
@@ -142,8 +155,8 @@ impl PostgresTasks {
             let [run, rev, task] = params(id);
             let inserted = tx.execute(
                 "INSERT INTO flow_native_v1.acceptance
-                   (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (commit_id) DO NOTHING",
+                   (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled, consumption)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (commit_id) DO NOTHING",
                 &[
                     &completion.commit,
                     run,
@@ -155,6 +168,7 @@ impl PostgresTasks {
                     &prepared.is_some(),
                     &bytes,
                     &bytes.is_some(),
+                    &consumed,
                 ],
             )?;
             if inserted == 0 {
@@ -162,7 +176,10 @@ impl PostgresTasks {
                 // after the unique index wait; a conflict rolls back this transaction.
                 return replay(tx)?.ok_or(Error::Invariant);
             }
-            // A competing receipt insert may have waited and then rolled back.
+            if let Some(confirmation) = confirmation {
+                consumption::record(tx, &completion.commit, confirmation)?;
+            }
+            // Competing inserts may have waited on receipt or application keys.
             if clock_ms(tx)? >= attempt.deadline {
                 return Err(Rejection::Stale.into());
             }
@@ -237,13 +254,14 @@ fn replay_completion(
     requested: &Completion,
     capture: Option<&EmptyCapture>,
     bundle: Option<&[u8]>,
+    consumption: Option<&str>,
 ) -> Result<Option<Receipt>, Error> {
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
     };
     let captured: bool = row.try_get(10)?;
     let retained: Option<&[u8]> = row.try_get(11)?;
-    if retained != bundle {
+    if retained != bundle || row.try_get::<_, Option<&str>>(12)? != consumption {
         return Err(Rejection::Conflict.into());
     }
     let accepted = receipt(row, namespace);

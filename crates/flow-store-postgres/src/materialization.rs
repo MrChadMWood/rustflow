@@ -51,7 +51,7 @@ impl PostgresTasks {
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            pin,
+            pin.map(placement::CompletionPin::Capture),
         )
     }
 

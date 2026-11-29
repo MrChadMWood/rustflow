@@ -131,6 +131,178 @@ fn client() -> Client {
         .unwrap()
 }
 
+fn verify_consumption(
+    admin: &mut Client,
+    fresh: &mut PostgresTasks,
+    worker: &str,
+    selection: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+) {
+    use flow_model::{
+        native_consumption::{ConsumptionConfirmation, DestinationEvidence},
+        native_task::OutcomeStatus,
+        protected_admission::{StableKey, WriteScope, WriteSet},
+    };
+    let mut destination = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .unwrap()
+        .parse::<Config>()
+        .unwrap();
+    destination
+        .dbname("native_fixture_destination")
+        .connect_timeout(Duration::from_secs(5));
+    let mut remote = destination.connect(NoTls).unwrap();
+    remote.batch_execute("CREATE TABLE applied (operation text PRIMARY KEY, evidence text NOT NULL);
+        CREATE TABLE target (id int PRIMARY KEY, value int NOT NULL); INSERT INTO target VALUES (1, 0)").unwrap();
+    let plan = fresh.plan_capture_inputs(selection).unwrap();
+    let ids: Vec<_> = plan
+        .batches()
+        .iter()
+        .flat_map(|b| &b.batch.materializations)
+        .map(|m| m.id.clone())
+        .collect();
+    let digest = blob_digest(b"fixture receipt");
+    let evidence = DestinationEvidence {
+        scope: plan.scope(),
+        operation: "load",
+        selection_digest: plan.digest(),
+        receipt_digest: &digest,
+        applied: &ids,
+        changed_rows: 0,
+    };
+    let confirmed = ConsumptionConfirmation::for_selection(&plan, &evidence).unwrap();
+    let verify = |confirmation: &ConsumptionConfirmation| {
+        let err = |_| ArtifactError("FIXTURE_DESTINATION_UNCONFIRMED");
+        let mut conn = destination.connect(NoTls).map_err(err)?;
+        let saved: String = conn
+            .query_one(
+                "SELECT evidence FROM applied WHERE operation = $1",
+                &[&confirmation.operation()],
+            )
+            .map_err(err)?
+            .get(0);
+        if saved != confirmation.canonical_json() {
+            return Err(ArtifactError("FIXTURE_DESTINATION_MISMATCH"));
+        }
+        Ok(())
+    };
+    let key = |value| StableKey::new(value).unwrap();
+    let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
+    let mut inv = Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: "confirm-load".into(),
+        },
+        definition: blob_digest(b"confirmation"),
+        inputs: plan.digest().into(),
+        output_contract: confirmed.contract_digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    fresh
+        .submit_consumption(&inv, selection, evidence.operation, &writes)
+        .unwrap();
+    let cmd = Completion {
+        fence: fresh.claim(&inv.id, worker, 60_000).unwrap().unwrap().fence,
+        commit: "load-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmed.outcome_digest(),
+    };
+    assert!(matches!(
+        fresh.complete(&cmd),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        fresh.complete_consumption(&cmd, selection, &evidence, verify),
+        Err(Error::Selection(ArtifactError(
+            "DESTINATION_CONFIRMATION_FAILED"
+        )))
+    ));
+    let mut apply = remote.transaction().unwrap();
+    assert_eq!(
+        apply
+            .execute(
+                "UPDATE target SET value = 0 WHERE id = 1 AND value <> 0",
+                &[]
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        apply
+            .execute(
+                "INSERT INTO applied VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                &[&evidence.operation, &confirmed.canonical_json()]
+            )
+            .unwrap(),
+        1
+    );
+    apply.commit().unwrap();
+    assert_eq!(
+        remote
+            .execute(
+                "INSERT INTO applied VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                &[&evidence.operation, &confirmed.canonical_json()]
+            )
+            .unwrap(),
+        0
+    );
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_fail_consumption() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture commit failure' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_fail_consumption AFTER INSERT ON flow_native_v1.consumed_input
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_fail_consumption();").unwrap();
+    let Err(Error::Database(error)) =
+        fresh.complete_consumption(&cmd, selection, &evidence, verify)
+    else {
+        panic!("expected deferred commit failure");
+    };
+    assert_eq!(
+        error.code(),
+        Some(&postgres::error::SqlState::CHECK_VIOLATION)
+    );
+    assert!(fresh.lookup(&cmd.commit).unwrap().is_none());
+    assert!(fresh.pending_outcomes(10).unwrap().is_empty());
+    assert!(
+        fresh
+            .consumed_input(plan.scope(), &ids[0])
+            .unwrap()
+            .is_none()
+    );
+    admin.batch_execute("DROP TRIGGER fixture_fail_consumption ON flow_native_v1.consumed_input; DROP FUNCTION flow_native_v1.fixture_fail_consumption()").unwrap();
+    let receipt = fresh
+        .complete_consumption(&cmd, selection, &evidence, verify)
+        .unwrap();
+    assert_eq!(
+        fresh
+            .complete_consumption(&cmd, selection, &evidence, |_| panic!(
+                "replay must not consult destination"
+            ))
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(fresh.pending_outcomes(10).unwrap(), [cmd.commit.as_str()]);
+    assert!(fresh.acknowledge_outcome(&cmd.commit).unwrap());
+    assert!(fresh.materializations(&cmd.commit).unwrap().is_empty());
+    for id in &ids {
+        assert_eq!(
+            fresh.consumed_input(plan.scope(), id).unwrap().as_deref(),
+            Some(cmd.commit.as_str())
+        );
+    }
+    inv.id.task = "duplicate-confirmation".into();
+    fresh
+        .submit_consumption(&inv, selection, evidence.operation, &writes)
+        .unwrap();
+    let duplicate = Completion {
+        fence: fresh.claim(&inv.id, worker, 60_000).unwrap().unwrap().fence,
+        commit: "duplicate".into(),
+        ..cmd
+    };
+    assert!(matches!(
+        fresh.complete_consumption(&duplicate, selection, &evidence, verify),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(fresh.lookup("duplicate").unwrap().is_none());
+}
+
 fn capture_window() -> flow_model::native_task::EmptyCapture {
     flow_model::native_task::EmptyCapture {
         source: "s3-source".into(),
@@ -496,6 +668,7 @@ fn verify_materialization_batch(
         fresh.plan_capture_inputs(&request_for(&readers)).unwrap(),
         plan
     );
+    verify_consumption(admin, &mut fresh, worker, &request_for(&readers));
     assert_eq!(
         fresh
             .complete_s3_capture_batch(&request, &complete, &capture, reader, 0, Instant::now())
@@ -673,11 +846,49 @@ fn s3_materializations_survive_inactive_restore() {
     let passive = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let records = passive.materializations("s3-batch").unwrap();
     assert_eq!(records.len(), 2);
+    let scope = flow_model::native_consumption::ConsumptionScope::new(
+        WS,
+        "loader",
+        "warehouse",
+        "target-v1",
+        std::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(
+        passive
+            .consumed_input(&scope, &records[0].id)
+            .unwrap()
+            .as_deref(),
+        Some("load-confirmed")
+    );
+    admin
+        .execute(
+            "DELETE FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = $2",
+            &[&scope.digest(), &records[0].id],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.consumed_input VALUES ($1,$2,'load-confirmed')",
+            &[&scope.digest(), &records[0].id],
+        )
+        .unwrap();
     let bundle = passive.lookup_bundle("s3-batch").unwrap().unwrap();
     let receipt = passive.lookup("s3-batch").unwrap().unwrap();
     PostgresTasks::activate_restore(&mut admin, &copied, &activated).unwrap();
     let mut fresh = PostgresTasks::attach(client(), activated).unwrap();
     assert_eq!(fresh.materializations("s3-batch").unwrap(), records);
+    assert_eq!(
+        fresh
+            .consumed_input(&scope, &records[0].id)
+            .unwrap()
+            .as_deref(),
+        Some("load-confirmed")
+    );
     assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 3);
     let page = fresh.capture_batches(&capture.source, 3, 0, 2).unwrap();
     assert_eq!(page.batches.len(), 2);

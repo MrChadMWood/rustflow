@@ -182,7 +182,7 @@ rows is distinct from missing confirmation and implies no new materialization.
 The model validates shape and exact binding; it does not authenticate a
 destination response.
 
-SQLite `submit_consumption` pins the plan and operation on a prebound
+On SQLite and PostgreSQL, `submit_consumption` pins the plan and operation on a prebound
 confirmation-only invocation with a declared target write scope and hold-on-loss.
 `complete_consumption` recomputes the plan from accepted history and requires a
 trusted read-only destination verifier outside the native transaction. The
@@ -196,8 +196,13 @@ Inactive restore checks the confirmation and its index against retained receipts
 
 This API does not implement destination apply/deduplication or protected
 external dispatch. A claim on a confirmation-only invocation must not be used
-to execute or repeat the destination operation. PostgreSQL parity, recovery of
-unconfirmed destination effects, and pending-only selection remain separate.
+to execute or repeat the destination operation. Recovery of unconfirmed
+destination effects and pending-only selection remain separate.
+
+PostgreSQL inserts application keys in a stable order and rolls back the whole
+confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a
+separate destination database for the no-op update and receipt, and verifies
+rollback, replay, duplicate rejection, and progress across inactive restore.
 
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must
