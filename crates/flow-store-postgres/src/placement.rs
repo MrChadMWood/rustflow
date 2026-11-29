@@ -41,7 +41,7 @@ impl PostgresTasks {
         placement: &TaskPlacement,
     ) -> Result<(), Error> {
         let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes), &[])
+        self.submit_bound(invocation, Some(&bytes), &[], None)
     }
 
     pub(super) fn submit_bound(
@@ -49,6 +49,7 @@ impl PostgresTasks {
         invocation: &Invocation,
         placement: Option<&[u8]>,
         predecessors: &[String],
+        writes: Option<&flow_model::protected_admission::WriteSet>,
     ) -> Result<(), Error> {
         validate(
             invocation.is_valid()
@@ -59,17 +60,26 @@ impl PostgresTasks {
         )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
+        if let Some(writes) = writes {
+            validate(
+                writes.namespace().as_str() == self.deployment.namespace
+                    && !writes.scopes().is_empty()
+                    && invocation.loss_policy == LossPolicy::Hold,
+            )?;
+        }
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);
+            let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
-                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors {
+                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors
+                    || !write_scope::matches_declaration(tx, &invocation.id, writes)? {
                     return Err(Rejection::Conflict.into());
                 }
             } else if !predecessors.is_empty() {
@@ -81,6 +91,9 @@ impl PostgresTasks {
                     &[run, rev, &predecessors],
                 )?.get(0);
                 validate(found == predecessors.len() as i64)?;
+            }
+            if written != 0 && let Some(writes) = writes {
+                write_scope::declare(tx, &invocation.id, writes)?;
             }
             Ok(())
         })

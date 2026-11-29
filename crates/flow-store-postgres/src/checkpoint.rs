@@ -97,6 +97,7 @@ impl PostgresTasks {
             if clock_ms(tx)? >= attempt.deadline {
                 return Err(Rejection::Stale.into());
             }
+            write_scope::finish(tx, completion)?;
             if let Some((capture, revision, _)) = prepared {
                 tx.execute(
                     "INSERT INTO flow_native_v1.empty_capture

@@ -120,7 +120,7 @@ This slice does not accept nonempty artifacts or imply destination consumption.
 Inactive restore validates contiguous revisions and rejects missing or altered
 capture evidence before activation.
 
-### Declared write reservations (SQLite)
+### Declared write reservations
 
 Trusted native callers can use `submit_scoped` to pin a nonempty `WriteSet`
 for a prebound root invocation with hold-on-loss. Use stable, canonical names
@@ -140,6 +140,6 @@ does not release any later attempt's reservation.
 
 This is opt-in native coordination, not resource alias discovery, an external
 fence token, or proof that any process stopped. Unscoped work does not assert
-or check a write set and must not be used to write these targets. PostgreSQL
-parity, semantic publication, operation/application deduplication, and
+or check a write set and must not be used to write these targets. Semantic
+publication, operation/application deduplication, and
 inspection and operator resolution of holds are separate work.

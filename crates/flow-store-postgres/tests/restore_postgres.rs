@@ -5,6 +5,7 @@ use flow_model::native_task::{
     Admission, Checkpoint, Completion, Deployment, EmptyCapture, Invocation, InvocationId,
     LossPolicy, OutcomeStatus, Recovery, Rejection, TaskCommands,
 };
+use flow_model::protected_admission::{StableKey, WriteScope, WriteSet};
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use flow_store_postgres::{
     CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation, TriggerRequest,
@@ -55,6 +56,16 @@ fn task(name: &str, loss_policy: LossPolicy) -> Invocation {
     }
 }
 
+fn writes() -> WriteSet {
+    WriteSet::new(
+        StableKey::new(&copied().namespace).unwrap(),
+        &[WriteScope::Resource(
+            StableKey::new("restore-target").unwrap(),
+        )],
+    )
+    .unwrap()
+}
+
 fn completion(admission: &Admission, commit: &str) -> Completion {
     Completion {
         fence: admission.fence.clone(),
@@ -82,7 +93,7 @@ fn seed_restore_source() {
     let mut store = PostgresTasks::attach(client(), copied()).unwrap();
     let worker = store.register_worker("worker").unwrap();
     for (name, loss) in [
-        ("running", LossPolicy::RetrySafe),
+        ("running", LossPolicy::Hold),
         ("retry", LossPolicy::RetrySafe),
         ("held", LossPolicy::Hold),
         ("done", LossPolicy::RetrySafe),
@@ -91,7 +102,11 @@ fn seed_restore_source() {
         ("cancel-held", LossPolicy::RetrySafe),
     ] {
         let inv = task(name, loss);
-        store.submit(&inv).unwrap();
+        if name == "running" {
+            store.submit_scoped(&inv, &writes()).unwrap();
+        } else {
+            store.submit(&inv).unwrap();
+        }
         if name == "queued" {
             continue;
         }
@@ -284,6 +299,23 @@ fn stage_verify_and_activate_dump() {
         Err(Error::Rejected(Rejection::Inactive))
     ));
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    // A restored outstanding writer cannot silently lose its exclusion.
+    admin
+        .execute(
+            "UPDATE flow_native_v1.write_reservation SET released = true WHERE task = 'running'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.write_reservation SET released = false WHERE task = 'running'",
+            &[],
+        )
+        .unwrap();
 
     // Cross-row corruption passes the ordinary schema constraints, but cannot
     // activate. Then repair only the test corruption, not restore metadata.
@@ -487,6 +519,14 @@ fn stage_verify_and_activate_dump() {
         .unwrap()
         .unwrap();
     assert_eq!(child.predecessors[0].commit, "receipt");
+    let blocked = task("scoped-replacement", LossPolicy::Hold);
+    store.submit_scoped(&blocked, &writes()).unwrap();
+    assert!(
+        store
+            .claim(&blocked.id, &new_worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
 
     // The next restore cannot bring an earlier retained incarnation back.
     PostgresTasks::stage_restore(&mut admin, &fresh).unwrap();

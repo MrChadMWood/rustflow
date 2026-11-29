@@ -69,7 +69,8 @@ return original receipt provenance, not a new acceptance.
 Validation uses the restored SQL constraints plus offline scans of attempt
 continuity and current state, receipts/outbox, predecessor references and
 dispatched predecessor success, placement generations, trigger history,
-typed catalog bindings, checkpoint history and canonical inline bundles. This verifies retained metadata
+typed catalog bindings, checkpoint history, canonical bundles and declared write
+reservations. This verifies retained metadata
 consistency, not the authenticity or freshness of a cut, opaque payload contents,
 artifact reachability or bytes behind pins, general graph validity, protected resources,
 or effects in external systems. Scans and updates can take time proportional
@@ -145,6 +146,24 @@ invocations at both first use and an established source, checks progress on
 unrelated sources, and exercises expiry during a source-lock wait and a fault
 after all publication writes. The dump fixture checks retained capture replay
 under the new incarnation and rejects inconsistent capture evidence.
+
+## Declared write reservations
+
+`submit_scoped` pins the same hold-on-loss declaration as the
+[SQLite command](native-task-commands.md#declared-write-reservations).
+Claim locks transaction-local anchors in binary `(kind, name)` order then
+checks for overlapping unreleased reservations in a fresh statement. Asset
+slices share an anchor with their whole asset, but disjoint slices can both
+retain reservations. Different asset and resource names do not share anchors.
+The anchor lock ends with the transaction; the attempt-bound reservation
+persists. Fenced success releases that reservation atomically; failure, lease
+loss, and cancellation do not release it or establish physical stop. A claim
+racing a release may still see the exclusion and can try again later.
+
+The real-server fixture observes contending sessions and unrelated progress,
+injects an error at commit, and verifies retained holds on the dump/restore
+path. Scoped declarations require the current schema and do not provide
+external fencing, protected operation deduplication, or operator resolution.
 
 ## Task cancellation
 

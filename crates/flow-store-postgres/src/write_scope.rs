@@ -1,0 +1,181 @@
+//! Predeclared write exclusion with transaction-scoped lock anchors.
+use super::*;
+use flow_model::protected_admission::{WriteScope, WriteSet};
+
+impl PostgresTasks {
+    /// Pin a nonempty write set for a prebound root invocation with hold-on-loss.
+    pub fn submit_scoped(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        self.submit_bound(invocation, None, &[], Some(writes))
+    }
+}
+
+fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
+    let mut keys: Vec<_> = writes
+        .scopes()
+        .iter()
+        .map(|scope| match scope {
+            WriteScope::Asset { asset, partition } => (
+                "asset",
+                asset.as_str(),
+                partition.as_ref().map_or("", |p| p.as_str()),
+            ),
+            WriteScope::Resource(resource) => ("resource", resource.as_str(), ""),
+        })
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn declaration(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Vec<Row>, Error> {
+    let rows = tx.query(
+        "SELECT kind,name,slice FROM flow_native_v1.declared_write
+        WHERE (run,revision,task) = ($1,$2,$3) ORDER BY kind,name,slice LIMIT 257",
+        &params(id),
+    )?;
+    let count: i32 = tx
+        .query_one(
+            "SELECT scope_count FROM flow_native_v1.invocation
+        WHERE (run,revision,task) = ($1,$2,$3)",
+            &params(id),
+        )?
+        .try_get(0)?;
+    if !((0..=256).contains(&count) && rows.len() == count as usize) {
+        return Err(Error::Invariant);
+    }
+    Ok(rows)
+}
+
+pub(super) fn matches_declaration(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    writes: Option<&WriteSet>,
+) -> Result<bool, Error> {
+    let rows = declaration(tx, id)?;
+    let keys = writes.map_or_else(Vec::new, keys);
+    if rows.len() != keys.len() {
+        return Ok(false);
+    }
+    for (row, key) in rows.iter().zip(keys) {
+        if (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?) != key {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn declare(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    writes: &WriteSet,
+) -> Result<(), Error> {
+    let [run, rev, task] = params(id);
+    let insert =
+        tx.prepare("INSERT INTO flow_native_v1.declared_write VALUES ($1,$2,$3,$4,$5,$6)")?;
+    for (kind, name, slice) in keys(writes) {
+        tx.execute(&insert, &[run, rev, task, &kind, &name, &slice])?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_claim(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<Option<bool>, Error> {
+    let rows = declaration(tx, id)?;
+    if rows.is_empty() {
+        return Ok(Some(false));
+    }
+    let mut previous = None;
+    for row in &rows {
+        let key: (&str, &str) = (row.try_get(0)?, row.try_get(1)?);
+        if previous == Some(key) {
+            continue;
+        }
+        previous = Some(key);
+        tx.execute(
+            "INSERT INTO flow_native_v1.write_anchor VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            &[&key.0, &key.1],
+        )?;
+        tx.query_one(
+            "SELECT 1 FROM flow_native_v1.write_anchor WHERE (kind,name) = ($1,$2) FOR UPDATE",
+            &[&key.0, &key.1],
+        )?;
+    }
+    // Use a new READ COMMITTED statement after all ordered lock waits, so an
+    // admission that committed while we waited participates in the check.
+    let blocked: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
+        JOIN flow_native_v1.declared_write p ON p.kind = d.kind AND p.name = d.name
+            AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
+        JOIN flow_native_v1.write_reservation r ON (r.run,r.revision,r.task) = (p.run,p.revision,p.task) AND NOT r.released
+        WHERE (d.run,d.revision,d.task) = ($1,$2,$3))", &params(id))?.try_get(0)?;
+    Ok((!blocked).then_some(true))
+}
+
+pub(super) fn reserve(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    epoch: i64,
+) -> Result<(), Error> {
+    let [run, rev, task] = params(id);
+    tx.execute("INSERT INTO flow_native_v1.write_reservation (run,revision,task,epoch) VALUES ($1,$2,$3,$4)", &[run,rev,task,&epoch])?;
+    Ok(())
+}
+
+pub(super) fn finish(tx: &mut Transaction<'_>, completion: &Completion) -> Result<(), Error> {
+    let fence = &completion.fence;
+    if declaration(tx, &fence.invocation)?.is_empty() {
+        return Ok(());
+    }
+    let [run, rev, task] = params(&fence.invocation);
+    let generation: i64 = tx
+        .query_opt(
+            "SELECT generation FROM flow_native_v1.write_reservation
+        WHERE (run,revision,task,epoch) = ($1,$2,$3,$4) AND NOT released",
+            &[run, rev, task, &fence.epoch],
+        )?
+        .ok_or(Error::Invariant)?
+        .try_get(0)?;
+    // The invocation lock protects its reservation. Release only removes a
+    // blocker; a concurrent claim may conservatively see the old exclusion.
+    if completion.status == OutcomeStatus::Succeeded {
+        tx.execute(
+            "UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1",
+            &[&generation],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    let invalid: bool = tx.query_one("SELECT EXISTS (
+        SELECT 1 FROM flow_native_v1.invocation i
+        LEFT JOIN flow_native_v1.write_reservation r USING (run,revision,task)
+        LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
+        WHERE i.scope_count != (SELECT count(*) FROM flow_native_v1.declared_write d
+            WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
+           OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
+           OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
+               OR r.released != coalesce(a.succeeded, false)))
+        UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
+        JOIN flow_native_v1.declared_write d USING (run,revision,task)
+        LEFT JOIN flow_native_v1.write_anchor k USING (kind,name)
+        WHERE k.kind IS NULL
+        UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
+        JOIN flow_native_v1.declared_write d USING (run,revision,task)
+        JOIN flow_native_v1.declared_write p ON p.kind = d.kind AND p.name = d.name
+            AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
+        JOIN flow_native_v1.write_reservation s ON (s.run,s.revision,s.task) = (p.run,p.revision,p.task)
+        WHERE NOT r.released AND NOT s.released AND r.generation < s.generation
+        UNION ALL SELECT 1 FROM flow_native_v1.write_reservation
+        WHERE generation > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+            FROM flow_native_v1.write_reservation_generation_seq)
+    )", &[])?.try_get(0)?;
+    if invalid {
+        return Err(Error::Invariant);
+    }
+    Ok(())
+}

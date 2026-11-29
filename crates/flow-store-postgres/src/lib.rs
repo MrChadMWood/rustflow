@@ -18,6 +18,7 @@ mod predecessors;
 mod restore;
 mod trigger;
 mod trigger_delivery;
+mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
@@ -89,6 +90,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("trigger_delivery.sql"))?;
         tx.batch_execute(include_str!("catalog_task.sql"))?;
         tx.batch_execute(include_str!("checkpoint.sql"))?;
+        tx.batch_execute(include_str!("write_scope.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -171,6 +173,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
                AND to_regclass('flow_native_v1.empty_capture') IS NOT NULL
+               AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
+               AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
+               AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
@@ -182,10 +187,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
                    AND conname = 'acceptance_bundle_v2' AND contype = 'c')
-               AND EXISTS (
-                 SELECT 1 FROM pg_catalog.pg_attribute
+               AND 2 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname = 'predecessors' AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
@@ -418,7 +422,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[])
+        self.submit_bound(invocation, None, &[], None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {
@@ -492,12 +496,16 @@ impl TaskCommands for PostgresTasks {
             if let Some(revision) = policy {
                 placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
             }
+            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
             let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
             let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision)
                  VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
                 &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy])?.get(0);
+            if scoped {
+                write_scope::reserve(tx, id, epoch)?;
+            }
             tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
                 &[run, rev, task, &epoch])?;
             Ok(Some(Admission {

@@ -71,6 +71,9 @@ run_case native_cancellation cancellation_postgres cancellation_and_completion_a
 docker exec "$cid" createdb -U postgres native_checkpoint
 run_case native_checkpoint checkpoint_postgres checkpoint_races_rollback_and_exact_replay
 
+docker exec "$cid" createdb -U postgres native_write_scope
+run_case native_write_scope write_scope_postgres declared_overlap_arbitrates_without_blocking_other_assets
+
 # The seed process exits before the cut (no source workers or other writers).
 # Only this fixture owns the credentials; do not route anything to the clone.
 docker exec "$cid" createdb -U postgres native_restore_source

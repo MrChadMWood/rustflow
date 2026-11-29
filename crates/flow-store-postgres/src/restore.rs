@@ -171,5 +171,6 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
     tx.batch_execute("CLOSE restored_cuts")?;
     checkpoint::validate_capture_history(tx)?;
     bundle::validate_history(tx, &copied.namespace)?;
+    write_scope::validate_history(tx)?;
     Ok(())
 }
