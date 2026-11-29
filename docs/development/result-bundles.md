@@ -207,8 +207,17 @@ The limit bounds the number of nonempty history batches scanned, not the number
 of pending batches returned. Follow `next_after` even when a whole page is
 confirmed. Keep the same source cut and scope across pages. Confirmations may
 advance between calls; the source cut freezes capture history, not consumer
-progress. The result is a read-only pending view, not a replayable confirmation
-plan, dispatch permit, or retention check.
+progress. The pending view is not a dispatch permit or retention check.
+
+To pin an exact subset from that view, retain the request (including the cut,
+page bounds, scope, policy, and reader pins) and put the chosen materialization
+IDs in `exact_inputs` in returned order. `plan_capture_inputs` reconstructs that
+subset from immutable accepted history and rejects missing, duplicate, or
+out-of-order IDs. Use the exact request at both submission and confirmation.
+The invocation pins its digest; the caller must retain the request itself.
+Reconstruction never filters against current progress, so an exact replay
+still works after those inputs disappear from the pending view. A new command
+cannot confirm the same input twice. This is not protected admission.
 
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a

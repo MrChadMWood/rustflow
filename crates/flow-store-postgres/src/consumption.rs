@@ -14,7 +14,7 @@ impl PostgresTasks {
         &self,
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<flow_model::native_selection::PendingCaptureSelection, Error> {
-        validate(request.is_valid())?;
+        validate(request.is_valid() && request.exact_inputs.is_none())?;
         let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
             namespace,

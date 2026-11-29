@@ -152,6 +152,20 @@ fn verify_consumption(
     let mut remote = destination.connect(NoTls).unwrap();
     remote.batch_execute("CREATE TABLE applied (operation text PRIMARY KEY, evidence text NOT NULL);
         CREATE TABLE target (id int PRIMARY KEY, value int NOT NULL); INSERT INTO target VALUES (1, 0)").unwrap();
+    let backlog = fresh.plan_pending_capture_inputs(selection).unwrap();
+    let first = &backlog.batches()[0].batch.materializations;
+    let reversed = [first[1].id.clone(), first[0].id.clone()];
+    let invalid = flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&reversed),
+        ..*selection
+    };
+    assert!(fresh.plan_capture_inputs(&invalid).is_err());
+    let picked = [first[0].id.clone()];
+    let history_request = selection;
+    let selection = &flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&picked),
+        ..*selection
+    };
     let plan = fresh.plan_capture_inputs(selection).unwrap();
     let ids: Vec<_> = plan
         .batches()
@@ -287,42 +301,25 @@ fn verify_consumption(
             Some(cmd.commit.as_str())
         );
     }
-    let no_readers = Default::default();
     let scan = flow_model::native_selection::CaptureSelectionRequest {
         limit: 1,
-        readers: &no_readers,
-        ..*selection
+        ..*history_request
     };
     let pending = fresh.plan_pending_capture_inputs(&scan).unwrap();
-    assert!(pending.batches().is_empty());
+    assert_eq!(pending.batches()[0].batch.materializations, first[1..]);
     assert_eq!(pending.next_after(), Some(1));
+    assert_eq!(fresh.plan_capture_inputs(selection).unwrap(), plan);
     let replacement = flow_model::native_selection::CaptureSelectionRequest {
         target_incarnation: "target-v2",
-        ..*selection
+        ..*history_request
     };
     assert_eq!(
         fresh
             .plan_pending_capture_inputs(&replacement)
             .unwrap()
             .batches(),
-        plan.batches()
+        backlog.batches()
     );
-    let page = fresh
-        .capture_batches(selection.source, selection.cut, 0, 1)
-        .unwrap();
-    let filtered = flow_model::native_selection::PendingCaptureSelection::from_scan(
-        WS,
-        &flow_model::native_selection::CaptureSelectionRequest {
-            limit: 1,
-            ..*selection
-        },
-        page,
-        &[ids[0].clone()].into(),
-    )
-    .unwrap();
-    assert_eq!(filtered.batches()[0].batch.materializations.len(), 1);
-    assert_eq!(filtered.batches()[0].batch.materializations[0].id, ids[1]);
-    assert_eq!(filtered.next_after(), Some(1));
     inv.id.task = "duplicate-confirmation".into();
     fresh
         .submit_consumption(&inv, selection, evidence.operation, &writes)
@@ -687,6 +684,7 @@ fn verify_materialization_batch(
         after: 0,
         limit: 2,
         readers,
+        exact_inputs: None,
     };
     assert!(matches!(
         fresh.plan_capture_inputs(&request_for(&initial_readers)),

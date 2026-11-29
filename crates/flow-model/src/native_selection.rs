@@ -26,6 +26,16 @@ pub struct CaptureSelectionRequest<'a> {
     pub limit: u32,
     /// Exact accepted schema digest -> reader/normalizer contract digest.
     pub readers: &'a BTreeMap<String, String>,
+    /// Explicit ordered IDs to reconstruct from this immutable history page.
+    /// None selects the whole page. Pending discovery requires None.
+    pub exact_inputs: Option<&'a [String]>,
+}
+
+#[derive(Clone, Copy)]
+enum SelectionKind {
+    Whole,
+    Pending,
+    Exact,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +64,9 @@ impl PendingCaptureSelection {
         mut page: CaptureBatchPage,
         confirmed: &BTreeSet<String>,
     ) -> Result<Self, Error> {
+        if request.exact_inputs.is_some() {
+            return Err(INVALID);
+        }
         for batch in &mut page.batches {
             batch
                 .materializations
@@ -61,7 +74,7 @@ impl PendingCaptureSelection {
         }
         page.batches
             .retain(|batch| !batch.materializations.is_empty());
-        CaptureSelection::build(namespace, request, page, true).map(Self)
+        CaptureSelection::build(namespace, request, page, SelectionKind::Pending).map(Self)
     }
 
     pub fn digest(&self) -> &str {
@@ -92,6 +105,13 @@ impl CaptureSelectionRequest<'_> {
             && valid_digest(self.policy)
             && CaptureBatchPage::valid_range(self.cut, self.after, self.limit)
             && self.readers.len() <= 256
+            && self.exact_inputs.is_none_or(|ids| {
+                !ids.is_empty()
+                    && ids.len() <= self.limit as usize * 64
+                    && ids
+                        .iter()
+                        .all(|id| crate::asset::content_ref(id, "materialization").is_ok())
+            })
             && self
                 .readers
                 .iter()
@@ -105,16 +125,39 @@ impl CaptureSelection {
     pub fn from_page(
         namespace: &str,
         request: &CaptureSelectionRequest<'_>,
-        page: CaptureBatchPage,
+        mut page: CaptureBatchPage,
     ) -> Result<Self, Error> {
-        Self::build(namespace, request, page, false)
+        if !request.is_valid() {
+            return Err(INVALID);
+        }
+        let Some(ids) = request.exact_inputs else {
+            return Self::build(namespace, request, page, SelectionKind::Whole);
+        };
+        let wanted: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+        for batch in &mut page.batches {
+            batch
+                .materializations
+                .retain(|m| wanted.contains(m.id.as_str()));
+        }
+        page.batches.retain(|b| !b.materializations.is_empty());
+        if !page
+            .batches
+            .iter()
+            .flat_map(|b| &b.materializations)
+            .map(|m| m.id.as_str())
+            .eq(ids.iter().map(String::as_str))
+        {
+            return Err(INVALID);
+        }
+        page.next_after = None;
+        Self::build(namespace, request, page, SelectionKind::Exact)
     }
 
     fn build(
         namespace: &str,
         request: &CaptureSelectionRequest<'_>,
         page: CaptureBatchPage,
-        pending: bool,
+        kind: SelectionKind,
     ) -> Result<Self, Error> {
         if !valid_key(namespace)
             || !request.is_valid()
@@ -159,7 +202,7 @@ impl CaptureSelection {
             });
         }
         if page.next_after.is_some_and(|after| {
-            if pending {
+            if matches!(kind, SelectionKind::Pending) {
                 after < prior || after <= request.after || after >= request.cut
             } else {
                 after != prior || batches.len() != request.limit as usize
@@ -198,10 +241,10 @@ impl CaptureSelection {
             })
             .collect();
         let encoded = serde_json::to_vec(&(
-            if pending {
-                "rustflow/pending-capture-selection/v1"
-            } else {
-                "rustflow/capture-selection/v1"
+            match kind {
+                SelectionKind::Pending => "rustflow/pending-capture-selection/v1",
+                SelectionKind::Whole => "rustflow/capture-selection/v1",
+                SelectionKind::Exact => "rustflow/exact-capture-selection/v1",
             },
             namespace,
             request.consumer,

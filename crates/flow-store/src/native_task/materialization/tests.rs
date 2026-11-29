@@ -179,6 +179,18 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         after: 0,
         limit: 2,
         readers: &readers,
+        exact_inputs: None,
+    };
+    let pending = peer.plan_pending_capture_inputs(&request).unwrap();
+    let ids: Vec<_> = pending
+        .batches()
+        .iter()
+        .flat_map(|b| &b.batch.materializations)
+        .map(|m| m.id.clone())
+        .collect();
+    let request = flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&ids),
+        ..request
     };
     let plan = peer.plan_capture_inputs(&request).unwrap();
     use flow_model::native_consumption::{
@@ -304,6 +316,7 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let scanned = flow_model::native_selection::CaptureSelectionRequest {
         limit: 1,
         readers: &no_readers,
+        exact_inputs: None,
         ..request
     };
     let pending = peer.plan_pending_capture_inputs(&scanned).unwrap();
@@ -371,6 +384,7 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let regrouped = peer
         .plan_capture_inputs(&flow_model::native_selection::CaptureSelectionRequest {
             limit: 1,
+            exact_inputs: None,
             ..request
         })
         .unwrap();
@@ -391,7 +405,12 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         ..request
     };
     let replacement = peer.plan_capture_inputs(&changed).unwrap();
-    let pending = peer.plan_pending_capture_inputs(&changed).unwrap();
+    let pending = peer
+        .plan_pending_capture_inputs(&flow_model::native_selection::CaptureSelectionRequest {
+            exact_inputs: None,
+            ..changed
+        })
+        .unwrap();
     assert_eq!(pending.batches(), replacement.batches());
     assert_ne!(pending.digest(), replacement.digest());
     assert!(ConsumptionConfirmation::for_selection(&replacement, &evidence).is_err());

@@ -14,7 +14,7 @@ impl SqliteTaskStore {
         &self,
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<flow_model::native_selection::PendingCaptureSelection> {
-        require(request.is_valid())?;
+        require(request.is_valid() && request.exact_inputs.is_none())?;
         let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
             namespace,
