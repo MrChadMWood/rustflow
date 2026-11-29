@@ -11,9 +11,11 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
-`READ COMMITTED` writers share-lock deployment and (for claims) the registered
-worker, then lock the invocation and its attempt. Neither a deployment-wide
-exclusive lock nor a run lock is taken. The deployment predicate is rechecked
+`READ COMMITTED` writers share-lock deployment. Claims then share-lock the
+placement head and registered worker before locking the invocation. Renewal,
+recovery, and completion use the invocation/attempt fence, not the latest
+placement head. Neither a deployment-wide exclusive lock nor a run lock is
+taken by ordinary commands. The deployment predicate is rechecked
 on every write, and the deadline uses `clock_timestamp()` after row lock
 acquisition. A committed attempt row is durable dispatch intent, not proof that
 execution started or stopped. Dispatch only after a confirmed claim; execute
@@ -22,6 +24,16 @@ ordering. Claim rechecks READY and the format of all three persisted pins under
 the invocation lock, before writing an attempt or advancing the epoch. This
 does not establish the content or availability of bytes behind a digest. No
 `SKIP LOCKED` is used.
+
+The [prebound placement API](worker-policy.md) uses a singleton head row even
+before first activation. Only policy activation takes the head exclusively,
+verifies its expected revision and approved registrations, and publishes the new
+immutable snapshot and head in one commit. A waiting claim reads the current head
+under a shared lock, then reads that immutable snapshot in a new statement. This
+matters in `READ COMMITTED` because the new snapshot may have committed during the
+lock wait. A successful attempt records the accepted revision. Earlier prototype
+schemas without the placement head are refused on attach; initialize a fresh
+dedicated database.
 
 `expired(limit)` uses a partial index over active dispatches to find the oldest
 expired deadlines first, breaking ties by the binary invocation key. It needs
@@ -79,10 +91,19 @@ the joining worker's envelope. The fixture also recovers a paused process's
 expired retry-safe task via a database sweep, accepts a replacement worker's
 result, and rejects the original process's late completion.
 
-This same-host subprocess journey does not ship a worker CLI, a production
+The fourth test (`placement_postgres::accepted_placement_and_policy_edit_races`)
+uses another fresh database. It observes actual PostgreSQL lock waits in both
+orders between claim and policy activation. A configured independent claim
+progresses while the hot invocation is locked; a claim that wins records the old
+revision and can complete after the policy edit. An edit that wins leaves the
+denied invocation READY with no dispatch and epoch zero. The fixture checks
+exact executable revisions, runtime capabilities, routes, incarnation binding,
+and separate mapped-instance inputs.
+
+This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
-M1-02 exit: no DAG/predecessor snapshot or input selection, routing/policy
-validation, automations or trigger/event outbox, protected scope, artifact
+M1-02 exit: no DAG/predecessor snapshot or input selection, automations
+or trigger/event outbox, protected scope, artifact
 promotion, or external-effect reconciliation is implemented here. No restore
 or activation operation is provided: do not attach workers to a backup or
 clone. A supported restore must retain history, start inactive and activate

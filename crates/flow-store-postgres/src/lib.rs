@@ -9,9 +9,14 @@ use flow_model::native_task::{
 };
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
+mod placement;
+pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
+
 pub enum Error {
     Rejected(Rejection),
+    PlacementDenied(PlacementDenial),
     Database(postgres::Error),
+    UnsupportedFormat,
     /// A database invariant was violated; not a domain rejection.
     Invariant,
 }
@@ -32,7 +37,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
+            Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
+            Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Invariant => f.write_str("PostgreSQL native task invariant violated"),
         }
     }
@@ -75,7 +82,18 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
         };
-        store.inspect(|_| Ok(()))?;
+        store.inspect(|tx| {
+            let current: bool = tx
+                .query_one(
+                    "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL",
+                    &[],
+                )?
+                .get(0);
+            if !current {
+                return Err(Error::UnsupportedFormat);
+            }
+            Ok(())
+        })?;
         Ok(store)
     }
 
@@ -175,6 +193,7 @@ struct LockedInvocation {
     invocation: Invocation,
     state: String,
     epoch: i64,
+    placement: Option<Vec<u8>>,
 }
 
 fn lock_invocation(
@@ -182,7 +201,7 @@ fn lock_invocation(
     id: &InvocationId,
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
-        "SELECT definition, inputs, output_contract, retry_safe, state, epoch
+        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
         &params(id),
     )?;
@@ -200,6 +219,7 @@ fn lock_invocation(
         },
         state: row.get(4),
         epoch: row.get(5),
+        placement: row.get(6),
     }))
 }
 
@@ -344,23 +364,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        validate(invocation.is_valid())?;
-        self.command(|tx| {
-            let [run, rev, task] = params(&invocation.id);
-            let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run, revision, task) DO NOTHING",
-                &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                  &(invocation.loss_policy == LossPolicy::RetrySafe)],
-            )?;
-            if written == 0 {
-                let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
-                if &prior.invocation != invocation {
-                    return Err(Rejection::Conflict.into());
-                }
-            }
-            Ok(())
-        })
+        self.submit_bound(invocation, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>, Error> {
@@ -410,22 +414,23 @@ impl TaskCommands for PostgresTasks {
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
         self.command(|tx| {
-            if tx.query_opt("SELECT 1 FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2 FOR SHARE",
-                &[&worker_incarnation, &self.deployment.incarnation])?.is_none() {
-                return Err(Rejection::Stale.into());
-            }
+            let policy = placement::lock_head(tx, false)?;
+            let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
             let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready") else {
                 return Ok(None);
             };
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
+            if let Some(revision) = policy {
+                placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
+            }
             let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
-            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms)
-                VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms])?.get(0);
+            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy])?.get(0);
             tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
                 &[run, rev, task, &epoch])?;
             Ok(Some(Admission {

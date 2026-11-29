@@ -12,7 +12,7 @@ and advances the invocation epoch. Commit IDs are unique in the namespace.
 | Submit | Insert immutable definition/input/output-contract digests and loss policy with durable READY state; exact resubmission is a no-op, different content conflicts. |
 | Discover | Read READY from authoritative indexed state in bounded key order with an exclusive continuation key. Start a new sweep from the beginning; polling does not grant authority. |
 | Discover expired | Read a bounded oldest-first page of candidates from a dispatch deadline index. Apply `recover_expired` separately to recheck each candidate under its task's write arbitration. |
-| Claim | Check active deployment, registered worker in that incarnation and READY; SQLite also checks [accepted hard placement](worker-policy.md) when configured. Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
+| Claim | Check active deployment, registered worker in that incarnation, READY and [accepted hard placement](worker-policy.md) when configured. Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
 | Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
 | Recover | An expired active claim ends the old attempt. Only explicitly retry-safe work returns to READY; otherwise preserve the attempt and set a nonexpiring hold. Recovery is not evidence the old process stopped. |
 | Complete | In active deployment, look for commit first: exact fenced envelope and outcome digest/status returns the original receipt, differing content conflicts. Otherwise require current unexpired fence then atomically end the attempt and insert one immutable outcome. A stale attempt with a new commit ID is rejected. |
@@ -28,13 +28,15 @@ credentials or raw errors. Plain function return values are not truth tests.
 
 SQLite serializes short writes with `BEGIN IMMEDIATE`. PostgreSQL should use
 READ COMMITTED with deterministic lock order: deployment (shared for ordinary
-commands; exclusive for activation), worker registration when needed, invocation,
-then attempt and acceptance. Re-read mutable predicates after acquiring locks.
+commands; exclusive for deployment activation), placement head (shared for
+claims, exclusive for policy activation), worker registration when needed,
+invocation, then attempt and acceptance. Re-read mutable predicates after
+acquiring locks.
 Use binary ordering for keyset discovery. Uniqueness of commit ID and accepted
 invocation arbitrates concurrent completion; resolve uniqueness losers through
 the original committed receipt without publishing a partial outcome. Ordinary
 commands must not take an exclusive deployment or run lock. Future protected
-scope and policy records need a documented lock/revision order before admission.
+scope records need a documented lock/revision order before admission.
 
 An I/O exception, lost connection or commit timeout is not a domain rejection or
 proof of rollback; check the receipt, and do not dispatch on ambiguous claim
@@ -49,7 +51,7 @@ restart discovery without hints and progress unrelated work while a hold remains
 Test these against actual SQLite and PostgreSQL separately.
 
 This first seam only accepts prebound task invocations. It does not yet perform
-DAG/predecessor evaluation, shared cross-backend routing, artifact/output-scope admission,
+DAG/predecessor evaluation, artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.
 Do not route protected external operations through it until those predicates
 exist. Copying a live coordination database is not a supported restore procedure;

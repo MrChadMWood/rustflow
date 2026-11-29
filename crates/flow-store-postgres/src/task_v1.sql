@@ -15,6 +15,19 @@ CREATE TABLE flow_native_v1.worker (
     logical_id text COLLATE "C" NOT NULL
 );
 
+CREATE TABLE flow_native_v1.placement_policy (
+    revision bigint PRIMARY KEY CHECK (revision > 0),
+    snapshot bytea NOT NULL CHECK (octet_length(snapshot) BETWEEN 1 AND 262144)
+);
+
+-- The row exists even in unconfigured mode so first activation and claims
+-- serialize on the same lock as subsequent policy changes.
+CREATE TABLE flow_native_v1.placement_head (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    revision bigint REFERENCES flow_native_v1.placement_policy (revision)
+);
+INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
+
 CREATE TABLE flow_native_v1.invocation (
     run text COLLATE "C" NOT NULL,
     revision text COLLATE "C" NOT NULL,
@@ -22,6 +35,7 @@ CREATE TABLE flow_native_v1.invocation (
     definition text NOT NULL,
     inputs text NOT NULL,
     output_contract text NOT NULL,
+    placement bytea CHECK (octet_length(placement) BETWEEN 1 AND 8192),
     retry_safe boolean NOT NULL,
     state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'active', 'held', 'complete')),
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
@@ -41,6 +55,7 @@ CREATE TABLE flow_native_v1.attempt (
     epoch bigint NOT NULL CHECK (epoch > 0),
     worker text COLLATE "C" NOT NULL REFERENCES flow_native_v1.worker (incarnation),
     deadline_ms bigint NOT NULL,
+    placement_revision bigint REFERENCES flow_native_v1.placement_policy (revision),
     state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete')),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,
     UNIQUE (run, revision, task, epoch),

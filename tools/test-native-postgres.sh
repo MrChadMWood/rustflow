@@ -35,3 +35,6 @@ run_case postgres real_postgres acknowledged_decisions_after_restart
 
 docker exec "$cid" createdb -U postgres native_workers
 run_case native_workers native_worker_postgres join_running_workers
+
+docker exec "$cid" createdb -U postgres native_placement
+run_case native_placement placement_postgres accepted_placement_and_policy_edit_races

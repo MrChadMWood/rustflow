@@ -1,0 +1,123 @@
+//! PostgreSQL publication and transaction ordering for shared prebound placement.
+
+use super::*;
+use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
+pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
+
+impl PostgresTasks {
+    /// Publish a complete replacement snapshot with compare-and-set on the head.
+    pub fn activate_placement(
+        &mut self,
+        expected_revision: Option<i64>,
+        snapshot: &PolicySnapshot,
+    ) -> Result<i64, Error> {
+        validate(expected_revision.is_none_or(|revision| revision > 0))?;
+        let bytes = snapshot.encode_for_activation()?;
+        self.command(|tx| {
+            let head = lock_head(tx, true)?;
+            if head != expected_revision {
+                return Err(Rejection::Conflict.into());
+            }
+            for (incarnation, worker) in &snapshot.workers {
+                validate(registered_slot(tx, &self.deployment, incarnation)? == worker.slot)?;
+            }
+            let revision = head.unwrap_or(0).checked_add(1).ok_or(Error::Invariant)?;
+            tx.execute(
+                "INSERT INTO flow_native_v1.placement_policy (revision, snapshot) VALUES ($1, $2)",
+                &[&revision, &bytes],
+            )?;
+            tx.execute(
+                "UPDATE flow_native_v1.placement_head SET revision = $1 WHERE singleton",
+                &[&revision],
+            )?;
+            Ok(revision)
+        })
+    }
+
+    /// Submit with immutable definition placement metadata from a trusted planner.
+    pub fn submit_placed(
+        &mut self,
+        invocation: &Invocation,
+        placement: &TaskPlacement,
+    ) -> Result<(), Error> {
+        let bytes = placement.encode_for_submit()?;
+        self.submit_bound(invocation, Some(&bytes))
+    }
+
+    pub(super) fn submit_bound(
+        &mut self,
+        invocation: &Invocation,
+        placement: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        validate(invocation.is_valid())?;
+        self.command(|tx| {
+            let [run, rev, task] = params(&invocation.id);
+            let written = tx.execute(
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (run, revision, task) DO NOTHING",
+                &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
+                  &(invocation.loss_policy == LossPolicy::RetrySafe), &placement],
+            )?;
+            if written == 0 {
+                let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
+                if &prior.invocation != invocation || prior.placement.as_deref() != placement {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Option<i64>, Error> {
+    let sql = if activation {
+        "SELECT revision FROM flow_native_v1.placement_head WHERE singleton FOR UPDATE"
+    } else {
+        "SELECT revision FROM flow_native_v1.placement_head WHERE singleton FOR SHARE"
+    };
+    // In READ COMMITTED the locking read returns the latest row after a wait.
+    // Do not join the snapshot here: it may have committed while this statement waited.
+    Ok(tx.query_opt(sql, &[])?.ok_or(Error::Invariant)?.get(0))
+}
+
+pub(super) fn registered_slot(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    incarnation: &str,
+) -> Result<String, Error> {
+    let slot: String = tx.query_opt(
+        "SELECT logical_id FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2 FOR SHARE",
+        &[&incarnation, &deployment.incarnation],
+    )?.ok_or(Rejection::Stale)?.get(0);
+    if !valid_key(&slot) {
+        return Err(Error::Invariant);
+    }
+    Ok(slot)
+}
+
+pub(super) fn check_claim(
+    tx: &mut Transaction<'_>,
+    revision: i64,
+    invocation: &LockedInvocation,
+    incarnation: &str,
+    slot: &str,
+) -> Result<(), Error> {
+    let snapshot: Vec<u8> = tx
+        .query_opt(
+            "SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = $1",
+            &[&revision],
+        )?
+        .ok_or(Error::Invariant)?
+        .get(0);
+    check_accepted(
+        &snapshot,
+        invocation.placement.as_deref(),
+        &invocation.invocation.definition,
+        incarnation,
+        slot,
+    )
+    .map_err(|error| match error {
+        PlacementCheckError::Denied(reason) => Error::PlacementDenied(reason),
+        PlacementCheckError::InvalidStoredFacts => Error::Invariant,
+    })
+}

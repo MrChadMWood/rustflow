@@ -1,6 +1,7 @@
 //! Deterministic hard placement checks over accepted facts, not claim authority.
 
 mod groups;
+pub mod prebound;
 pub use groups::{GroupError, GroupScope, GroupSelector, TaskGroup, TaskGroups, TaskSelection};
 
 use serde::{Deserialize, Serialize};

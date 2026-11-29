@@ -2,7 +2,7 @@
 
 This implements part of the adopted
 [worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
-Rust predicate and its use by the prebound SQLite claim command. It is not yet
+Rust predicate and its use by prebound SQLite and PostgreSQL claims. It is not yet
 configurable from the CLI/SDK.
 
 ## Core API
@@ -52,10 +52,11 @@ which worker produced their inputs. Routing recovery work never authorizes
 repeating the protected business operation. Non-execution control commands and
 task readiness/recovery remain separate from these predicates.
 
-## Prebound SQLite commands
+## Prebound SQLite and PostgreSQL commands
 
-`SqliteTaskStore::submit_placed` adds a trusted, immutable `TaskPlacement` to a
-prebound invocation. The planner supplies the qualified executable task name and
+`SqliteTaskStore::submit_placed` and `PostgresTasks::submit_placed` add a trusted,
+immutable `TaskPlacement` to a prebound invocation. The planner supplies the
+qualified executable task name and
 capability requirements for the exact `Invocation.definition` digest. The store
 does not resolve that digest to installed code or independently derive facts.
 `InvocationId.task` is an opaque execution-instance key: two mapped instances
@@ -65,7 +66,7 @@ revision. The API does not infer placement from an instance suffix or allow a
 resubmission to change or add its binding. Existing unbound invocations cannot
 claim under configured placement.
 
-`SqliteTaskStore::activate_placement` accepts a complete `PolicySnapshot` from a
+On both backends, `activate_placement` accepts a complete `PolicySnapshot` from a
 trusted deployment controller. One monotonic revision covers the task-name
 catalog, groups, routes and accepted worker facts. Activation compares the
 expected head before publishing; `None` is valid only before the first update.
@@ -83,8 +84,10 @@ Before the first activation only, the native store is in **unrestricted prebound
 coordination mode**: registered workers may claim ready tasks without a placement
 check. Once configured there is no fallback, including for an empty snapshot,
 omitted incarnation, unbound invocation, or incompatible capabilities. `ready`
-still discovers candidates without regard to placement. Claim and activation
-both use `BEGIN IMMEDIATE`. Claim checks the authoritative snapshot inside the
+still discovers candidates without regard to placement. SQLite uses `BEGIN
+IMMEDIATE` for both commands. PostgreSQL shares the placement-head row for claims
+and locks it exclusively for activation. Independent claims can hold the shared
+lock concurrently. Claim checks the authoritative snapshot inside the
 transaction, before inserting a dispatch or advancing the epoch. The attempt
 records the immutable snapshot revision (or NULL before activation) along with
 its worker incarnation. A claim that wins the race records the old revision;
@@ -92,16 +95,17 @@ an activation that wins makes claims check the new one. Completion and renewal
 use the existing individual task fence, not the latest snapshot. Policy edits
 do not reset attempts or holds.
 
-This intentionally small SQLite slice recompiles the current snapshot on claim
-and stores accepted revisions without garbage collection. Limits: 256 KiB per
+Both adapters share bounded snapshot validation in
+`flow_core::worker_policy::prebound`. They recompile the current snapshot on claim
+and store accepted revisions without garbage collection. Limits: 256 KiB per
 snapshot, 256 catalog tasks and supported definition revisions per worker, 64
 groups, 32 approved incarnations, 32 required or advertised capability labels,
 and 32 values per pool, queue or route dimension. Labels use the native control
 key grammar (ASCII letters, digits, `_`, `-`, `.`, `:`, at most 128 bytes).
 There is no automatic registration from installed definitions, configured
-coverage vs. liveness diagnosis, CLI/SDK configuration, or cross-backend policy
-activation in this slice. PostgreSQL will need its own lock/revision protocol
-with the same transactional order. The prebound commands still do not implement
+coverage vs. liveness diagnosis, CLI/SDK configuration, or synchronized activation
+across independent SQLite and PostgreSQL databases. Each database is its own
+placement authority. The prebound commands still do not implement
 cross-run protected admission; denial is verified against native dispatch and
 epoch state only.
 
@@ -110,4 +114,5 @@ Focused behavioral tests:
 ```sh
 cargo test -p flow-core --test worker_policy --locked
 cargo test -p flow-store --lib native_task::tests::placement --locked
+bash tools/test-native-postgres.sh
 ```

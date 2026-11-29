@@ -248,6 +248,7 @@ dependencies = [
 name = "flow-store-postgres"
 version = "0.0.0"
 dependencies = [
+ "flow-core",
  "flow-model",
  "flow-runtime",
  "postgres",
