@@ -142,7 +142,7 @@ impl SqliteTaskStore {
 }
 
 fn validate_history(conn: &Connection) -> Result<()> {
-    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    let check: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     let mut foreign = conn.prepare("PRAGMA foreign_key_check")?;
     if check != "ok" || foreign.query([])?.next()?.is_some() {
         return Err(CommandError::Format);
