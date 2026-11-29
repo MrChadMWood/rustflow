@@ -144,7 +144,7 @@ pub(super) fn read_contract(conn: &Connection, id: &InvocationId) -> Result<Opti
     )?)
 }
 
-fn lookup_input(conn: &Connection, scope: &str, id: &str) -> Result<Option<String>> {
+pub(super) fn lookup_input(conn: &Connection, scope: &str, id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
             "SELECT commit_id FROM consumed_input WHERE scope = ?1 AND materialization = ?2",

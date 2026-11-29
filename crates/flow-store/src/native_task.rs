@@ -19,6 +19,8 @@ pub use materialization::NativeMaterialization;
 mod outbox;
 mod placement;
 mod predecessors;
+mod retention_gap;
+pub use retention_gap::{RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
 mod restore;
 mod trigger;
@@ -30,7 +32,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 17;
+const FORMAT_VERSION: i32 = 18;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

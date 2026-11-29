@@ -206,6 +206,16 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     ));
     std::fs::remove_file(&object).unwrap();
     let missing = inspect();
+    let gap_ids = [missing.observations[0].0.clone()];
+    let gap_request = flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&gap_ids),
+        ..request
+    };
+    assert!(
+        peer.retention_gap(pending.scope(), &gap_ids[0])
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(missing.selection, pending);
     assert_eq!(
         missing.observations.iter().map(|o| o.1).collect::<Vec<_>>(),
@@ -223,6 +233,44 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     assert_eq!(
         cas.install(&b"batch"[..], 5, deadline()).unwrap(),
         *artifact
+    );
+    let decision = crate::native_task::RetentionDecision {
+        actor: "operator".into(),
+        digest: blob_digest(b"authorized retention decision"),
+    };
+    assert!(matches!(
+        peer.record_retention_gap(&gap_request, &decision, |_, _, _| false),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    peer.conn.execute_batch("CREATE TEMP TRIGGER fail_gap AFTER INSERT ON retention_gap BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(matches!(
+        peer.record_retention_gap(&gap_request, &decision, |_, _, _| true),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(
+        store
+            .retention_gap(pending.scope(), &gap_ids[0])
+            .unwrap()
+            .is_none()
+    );
+    peer.conn.execute_batch("DROP TRIGGER fail_gap").unwrap();
+    let gap = peer
+        .record_retention_gap(&gap_request, &decision, |scope, exact, presented| {
+            scope == pending.scope() && exact.id == gap_ids[0] && presented == &decision
+        })
+        .unwrap();
+    assert_eq!(
+        peer.retention_gap(pending.scope(), &gap_ids[0]).unwrap(),
+        Some(gap.clone())
+    );
+    assert_eq!(peer.plan_pending_capture_inputs(&request).unwrap(), pending);
+    assert!(object.exists());
+    assert_eq!(
+        peer.record_retention_gap(&gap_request, &decision, |_, _, _| panic!(
+            "exact replay needs no new decision"
+        ))
+        .unwrap(),
+        gap
     );
     let ids: Vec<_> = pending
         .batches()
@@ -354,6 +402,14 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let load_receipt = peer
         .complete_consumption(&cmd, &request, &evidence, verify)
         .unwrap();
+    let consumed_request = flow_model::native_selection::CaptureSelectionRequest {
+        exact_inputs: Some(&applied[1..]),
+        ..request
+    };
+    assert!(matches!(
+        peer.record_retention_gap(&consumed_request, &decision, |_, _, _| true),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     let no_readers = Default::default();
     let scanned = flow_model::native_selection::CaptureSelectionRequest {
         limit: 1,
@@ -491,6 +547,10 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         Some(cmd.commit)
     );
     let corrupt = scratch.path().join("corrupt-progress");
+    assert_eq!(
+        copy.retention_gap(plan.scope(), &gap_ids[0]).unwrap(),
+        Some(gap)
+    );
     store
         .conn
         .execute(

@@ -239,6 +239,25 @@ There is no fallback to the latest version. The disposable MinIO fixture checks
 absence of a deleted exact version while an identical newer version remains
 readable. This does not add a production transport or a durable expiry record.
 
+### Record an explicit retention gap
+
+On SQLite, `record_retention_gap` takes a request naming one exact accepted
+capture input and a decision digest with an operator identity. The trusted
+operator adapter must authorize the decision against that consumer scope and
+input. A missing-object observation is not authorization. The native write
+checks that the input has not already been confirmed consumed, and records an
+immutable gap with its capture commit and recording time. `retention_gap` reads
+this history by consumer scope and materialization. Exact replay returns the
+original record; a different decision for the same input conflicts.
+
+A gap is separate from both current availability and consumption. It does not
+delete anything, filter the input from pending discovery, clear a recovery
+hold, or authorize another execution. A later trustworthy confirmation of an
+already-applied input is still possible and does not erase the gap history.
+Inactive restore validates the gap's capture and materialization references.
+This trusted library boundary does not implement operator authentication,
+retention policy enforcement, garbage collection, or PostgreSQL parity.
+
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a
 separate destination database for the no-op update and receipt, and verifies
