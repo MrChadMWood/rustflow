@@ -299,6 +299,7 @@ fn synchronized_same_task_race_and_receipt_replay() {
     winner.release();
     winner.finish();
     let original = winner.completion();
+    assert_eq!(original.fence.epoch, 1);
     assert_eq!(original.status, OutcomeStatus::Succeeded);
     assert_eq!(original.outcome, blob_digest(b"false"));
 
@@ -362,28 +363,46 @@ fn independent_same_run_bodies_overlap_and_false_and_none_succeed() {
     );
 }
 
-fn recover(store: &mut SqliteTaskStore, task: &str) -> Recovery {
+fn recover(store: &mut SqliteTaskStore, expected: &str, recovery: Recovery) {
     until("authoritative lease recovery", || {
-        let result = store.recover_expired(&id(task)).unwrap();
-        (result != Recovery::NotExpired).then_some(result)
-    })
+        let key = store.expired(1).unwrap().into_iter().next()?;
+        assert_eq!(key, id(expected));
+        assert_eq!(store.recover_expired(&key).unwrap(), recovery);
+        Some(())
+    });
 }
 
 #[test]
 fn loss_fences_late_body_and_fresh_discovery_progresses_past_a_hold() {
     let (fixture, mut store) = Fixture::new("recovery");
     submit(&mut store, "hold", LossPolicy::Hold);
+    submit(&mut store, "lost", LossPolicy::RetrySafe);
     submit(&mut store, "retry", LossPolicy::RetrySafe);
     mark(&fixture.0, "go");
     let mut crashed = fixture.start("crashed", "hold", "false", EXPIRING_LEASE);
     crashed.wait_for("body-entered");
     crashed.child.kill().unwrap();
     assert!(!crashed.child.wait().unwrap().success());
-    assert_eq!(recover(&mut store, "hold"), Recovery::Held);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&fixture.db()).unwrap();
+    recover(&mut store, "hold", Recovery::Held);
+
+    let mut lost = fixture.start("lost", "lost", "false", EXPIRING_LEASE);
+    lost.wait_for("body-entered");
+    lost.child.kill().unwrap();
+    assert!(!lost.child.wait().unwrap().success());
+    recover(&mut store, "lost", Recovery::Ready);
+    let mut replacement = fixture.start("replacement", "", "none", LONG_LEASE);
+    replacement.wait_for("body-entered");
+    replacement.release();
+    replacement.finish();
+    let replaced = replacement.completion();
+    assert_eq!(replaced.fence.invocation, id("lost"));
+    assert_eq!(replaced.fence.epoch, 2);
 
     let mut old = fixture.start("old", "retry", "stale", EXPIRING_LEASE);
     old.wait_for("body-entered");
-    assert_eq!(recover(&mut store, "retry"), Recovery::Ready);
+    recover(&mut store, "retry", Recovery::Ready);
     drop(store);
     // No hint, old cursor, or task ID is forwarded to the new process. A new
     // connection discovers the recovered task in an authoritative fresh sweep.

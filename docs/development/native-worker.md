@@ -33,10 +33,12 @@ native SQLite store present. Each child opens the coordination database itself.
 The fixture releases both same-task contenders from a start gate, then checks
 that the loser is denied while the winner is still in its body. In a separate
 case, a joining worker accepts its own task while the first body remains paused.
-A third case kills a worker, observes a hold after lease expiry, recovers an
-unrelated retry-safe task without forwarding a discovery hint, then resumes the
-old body and checks that its completion is stale. Release gates and observed
-backend transitions are the oracles, not fixed timing assumptions.
+A third case kills both a hold-policy worker and a retry-safe worker. A fresh
+connection discovers expired dispatches without knowing their keys, preserves
+the hold, and returns the retry-safe task to ready. A replacement process
+discovers and completes that task. A separate paused body returns after takeover
+and is rejected as stale. Release gates and observed backend transitions are
+the oracles, not fixed timing assumptions.
 
 The replay case discards the receipt and checks lookup, exact replay, and changed
 payload rejection on another connection. It does not inject a SQLite I/O fault;
