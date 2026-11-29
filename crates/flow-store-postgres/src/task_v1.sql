@@ -38,9 +38,11 @@ CREATE TABLE flow_native_v1.invocation (
     placement bytea CHECK (octet_length(placement) BETWEEN 1 AND 8192),
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
-    state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'active', 'held', 'complete')),
+    state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
-    PRIMARY KEY (run, revision, task)
+    PRIMARY KEY (run, revision, task),
+    -- Named to let attach refuse prototype layouts without cancellation.
+    CONSTRAINT invocation_state_v2 CHECK (state IN ('ready', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)

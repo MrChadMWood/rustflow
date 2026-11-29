@@ -47,6 +47,30 @@ collisions leave the losing task unchanged. A transport/database error is not a
 domain rejection or proof of rollback. Reconnect, look up the commit ID, and
 verify the full completion envelope. Don't redispatch on an ambiguous claim.
 
+## Task cancellation
+
+`cancel` takes the same invocation row lock as claim, renewal, recovery, and
+new completion. It does not take a run lock. Unknown invocations return
+`NotFound`; an accepted success or failure returns `AlreadyAccepted` without
+changing its receipt. A queued task with no dispatch returns
+`CancelledBeforeDispatch` and is no longer claimable or discoverable as READY.
+A task with any dispatch history instead returns `HeldForRecovery`. Cancellation
+retains the attempt and epoch, marking an active attempt held without rewriting
+attempt history already ended by loss recovery. Even retry-safe tasks cannot be
+reclaimed after cancellation. Renewal and new completion are fenced;
+`recover_expired` returns `Held` for a cancellation hold. Reissuing cancellation
+returns the stored disposition, and exact accepted completion replay is unchanged.
+
+A hold records uncertainty, not confirmation of process or remote stop, and
+does not authorize repeat execution. Attach refuses prototype schemas without
+the cancellation state constraint; initialize a fresh dedicated database.
+
+The `cancellation_postgres` fixture observes real lock waits in both orders
+between cancellation and completion, with an independent task of the same run
+claiming and committing in each order before the winner commits. It also checks
+queued cancellation and that ordinary loss recovery cannot erase the earlier
+dispatch or let cancellation release it for reuse.
+
 ## Trigger cursors and request intents
 
 `trigger_cursor` initially returns revision zero and empty bytes. Evaluate

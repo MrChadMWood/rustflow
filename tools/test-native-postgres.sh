@@ -59,3 +59,6 @@ run_case native_trigger_delivery trigger_delivery_postgres trigger_delivery_race
 
 docker exec "$cid" createdb -U postgres native_catalog_task
 run_case native_catalog_task catalog_task_postgres exact_catalog_task_waits_then_replays_under_intent_lock
+
+docker exec "$cid" createdb -U postgres native_cancellation
+run_case native_cancellation cancellation_postgres cancellation_and_completion_arbitrate_on_the_invocation

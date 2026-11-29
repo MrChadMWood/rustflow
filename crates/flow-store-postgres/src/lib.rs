@@ -3,7 +3,7 @@
 use std::{cell::RefCell, fmt};
 
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+    Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
@@ -101,10 +101,15 @@ impl PostgresTasks {
                 .query_one(
                     "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL
                        AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
-                       AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM pg_catalog.pg_attribute
-                        WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                          AND attname = 'predecessors' AND NOT attisdropped)",
+                       AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
+                       AND EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_attribute
+                         WHERE attrelid = to_regclass('flow_native_v1.invocation')
+                           AND attname = 'predecessors' AND NOT attisdropped)
+                       AND EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_constraint
+                         WHERE conrelid = to_regclass('flow_native_v1.invocation')
+                           AND conname = 'invocation_state_v2' AND contype = 'c')",
                     &[],
                 )?
                 .get(0);
@@ -300,13 +305,21 @@ fn end_attempt(
     attempt_state: &str,
     invocation_state: &str,
 ) -> Result<(), Error> {
-    let [run, rev, task] = params(id);
     tx.execute(
         "UPDATE flow_native_v1.attempt SET state = $2 WHERE id = $1",
         &[&attempt, &attempt_state],
     )?;
+    set_invocation_state(tx, id, invocation_state)
+}
+
+fn set_invocation_state(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    state: &str,
+) -> Result<(), Error> {
+    let [run, rev, task] = params(id);
     tx.execute("UPDATE flow_native_v1.invocation SET state = $4 WHERE (run, revision, task) = ($1, $2, $3)",
-               &[run, rev, task, &invocation_state])?;
+               &[run, rev, task, &state])?;
     Ok(())
 }
 
@@ -501,7 +514,7 @@ impl TaskCommands for PostgresTasks {
                 return Ok(Recovery::NotExpired);
             };
             match invocation.state.as_str() {
-                "held" => return Ok(Recovery::Held),
+                "held" | "cancel_held" => return Ok(Recovery::Held),
                 "active" => (),
                 _ => return Ok(Recovery::NotExpired),
             }
@@ -515,6 +528,37 @@ impl TaskCommands for PostgresTasks {
             };
             end_attempt(tx, id, &attempt.id, attempt_state, state)?;
             Ok(recovery)
+        })
+    }
+
+    fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Error> {
+        validate(id.is_valid())?;
+        self.command(|tx| {
+            let Some(invocation) = lock_invocation(tx, id)? else {
+                return Ok(Cancellation::NotFound);
+            };
+            match invocation.state.as_str() {
+                "complete" => Ok(Cancellation::AlreadyAccepted),
+                "cancelled" => Ok(Cancellation::CancelledBeforeDispatch),
+                "cancel_held" => Ok(Cancellation::HeldForRecovery),
+                "ready" if invocation.epoch == 0 => {
+                    set_invocation_state(tx, id, "cancelled")?;
+                    Ok(Cancellation::CancelledBeforeDispatch)
+                }
+                "active" => {
+                    // Fence the current dispatch even if its lease has elapsed.
+                    // Keep its identity and never turn cancellation into repeat permission.
+                    let attempt = lock_attempt(tx, &invocation)?;
+                    end_attempt(tx, id, &attempt.id, "held", "cancel_held")?;
+                    Ok(Cancellation::HeldForRecovery)
+                }
+                "held" | "ready" => {
+                    // Loss recovery already ended this attempt; do not rewrite history.
+                    set_invocation_state(tx, id, "cancel_held")?;
+                    Ok(Cancellation::HeldForRecovery)
+                }
+                _ => Err(Error::Invariant),
+            }
         })
     }
 
