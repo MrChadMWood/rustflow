@@ -69,9 +69,9 @@ impl SqliteTaskStore {
                 };
             }
             if !predecessors.is_empty() {
-                let found: usize = tx.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2
+                let found: i64 = tx.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
-                require(found == predecessors.len())?;
+                require(found == predecessors.len() as i64)?;
             }
             tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![id.run, id.revision, id.task, invocation.definition,
