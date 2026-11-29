@@ -53,3 +53,10 @@ remote reconciliation, retry budgeting, or cross-run protected admissions.
 Do not route protected external operations through it until those predicates
 exist. Copying a live coordination database is not a supported restore procedure;
 restore must be inactive, preserve history, and activate under a fresh incarnation.
+
+The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
+Initialize a new file with `initialize` and use `open` from separate processes.
+The file format is marked independently of the older candidate workspace.
+It uses local SQLite WAL with full synchronous writes; do not share the file
+across hosts. The deployment guard is checked at every write. Reads including
+receipt lookup are passive, even when the deployment is inactive.

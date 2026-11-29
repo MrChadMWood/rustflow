@@ -12,12 +12,17 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 const FORMAT_VERSION: i32 = 1;
 const SCHEMA: &str = include_str!("native_task.sql");
 
-#[derive(Debug)]
 pub enum CommandError {
     Rejected(Rejection),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Format,
+}
+
+impl fmt::Debug for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 impl fmt::Display for CommandError {
@@ -57,11 +62,14 @@ impl SqliteTaskStore {
     /// Create a fresh authority. Existing files are never adopted or overwritten.
     pub fn initialize(path: &Path, namespace: &str) -> Result<Self> {
         require(valid_key(namespace))?;
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(CommandError::Io)?;
+        let mut file = OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            file.mode(0o600);
+        }
+        file.open(path).map_err(CommandError::Io)?;
         let mut conn = connect(path)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         check_wal(&mode)?;
@@ -283,7 +291,7 @@ impl TaskCommands for SqliteTaskStore {
         let (run, revision, task) = after.map_or((&empty, &empty, &empty), |id| {
             (&id.run, &id.revision, &id.task)
         });
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare(
             "SELECT run, revision, task FROM invocation WHERE state = 'ready'
             AND (run, revision, task) > (?1, ?2, ?3) ORDER BY run, revision, task LIMIT ?4",
         )?;
@@ -383,3 +391,6 @@ impl TaskCommands for SqliteTaskStore {
         lookup(&self.conn, &self.deployment.namespace, commit)
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
