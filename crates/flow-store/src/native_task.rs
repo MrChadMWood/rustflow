@@ -107,7 +107,21 @@ impl SqliteTaskStore {
                 })
             },
         )?;
+        if !valid_key(&deployment.namespace) || !valid_key(&deployment.incarnation) {
+            return Err(CommandError::Format);
+        }
         Ok(Self { conn, deployment })
+    }
+
+    /// Discover an oldest-first page of potentially expired dispatches. Call
+    /// `recover_expired` for each candidate; this passive read grants no authority.
+    pub fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT run, revision, task FROM attempt WHERE state = 'dispatch'
+             AND deadline <= ?1 ORDER BY deadline, run, revision, task LIMIT ?2",
+        )?;
+        validated_ids(stmt.query_map(params![now(&self.conn)?, limit], read_id)?)
     }
 
     fn write<T>(
@@ -185,41 +199,70 @@ fn read_id(row: &Row<'_>) -> rusqlite::Result<InvocationId> {
     })
 }
 
+fn validated_ids(
+    ids: impl Iterator<Item = rusqlite::Result<InvocationId>>,
+) -> Result<Vec<InvocationId>> {
+    ids.map(|id| {
+        let id = id?;
+        if id.is_valid() {
+            Ok(id)
+        } else {
+            Err(CommandError::Format)
+        }
+    })
+    .collect()
+}
+
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<(Invocation, i64, String)>> {
-    Ok(c.query_row(
-        "SELECT definition, inputs, output_contract, retry_safe, epoch, state FROM invocation
+    let row = c
+        .query_row(
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state FROM invocation
          WHERE (run, revision, task) = (?1, ?2, ?3)",
-        params![id.run, id.revision, id.task],
-        |r| {
-            Ok((
-                Invocation {
-                    id: id.clone(),
-                    definition: r.get(0)?,
-                    inputs: r.get(1)?,
-                    output_contract: r.get(2)?,
-                    loss_policy: if r.get(3)? {
-                        LossPolicy::RetrySafe
-                    } else {
-                        LossPolicy::Hold
+            params![id.run, id.revision, id.task],
+            |r| {
+                Ok((
+                    Invocation {
+                        id: id.clone(),
+                        definition: r.get(0)?,
+                        inputs: r.get(1)?,
+                        output_contract: r.get(2)?,
+                        loss_policy: if r.get(3)? {
+                            LossPolicy::RetrySafe
+                        } else {
+                            LossPolicy::Hold
+                        },
                     },
-                },
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        },
-    )
-    .optional()?)
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    if row
+        .as_ref()
+        .is_some_and(|(invocation, _, _)| !invocation.is_valid())
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(row)
 }
 
 fn lookup(c: &Connection, namespace: &str, commit: &str) -> Result<Option<Receipt>> {
-    Ok(c.query_row("SELECT a.run, a.revision, a.task, a.epoch, t.deployment, t.worker, t.id, a.succeeded, a.digest
+    let receipt = c.query_row("SELECT a.run, a.revision, a.task, a.epoch, t.deployment, t.worker, t.id, a.succeeded, a.digest
          FROM accepted a JOIN attempt t USING (run, revision, task, epoch) WHERE a.commit_id = ?1",
         [commit], |r| Ok(Receipt { completion: Completion {
             fence: Fence { deployment: Deployment { namespace: namespace.to_owned(), incarnation: r.get(4)? },
                 invocation: read_id(r)?, epoch: r.get(3)?, worker_incarnation: r.get(5)?, attempt: r.get(6)? },
             commit: commit.to_owned(), status: if r.get(7)? { OutcomeStatus::Succeeded } else { OutcomeStatus::Failed },
             outcome: r.get(8)?,
-        }})).optional()?)
+         }})).optional()?;
+    if receipt
+        .as_ref()
+        .is_some_and(|r| !valid_fence(&r.completion.fence) || !valid_digest(&r.completion.outcome))
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(receipt)
 }
 
 fn active_deadline(
@@ -295,9 +338,7 @@ impl TaskCommands for SqliteTaskStore {
             "SELECT run, revision, task FROM invocation WHERE state = 'ready'
             AND (run, revision, task) > (?1, ?2, ?3) ORDER BY run, revision, task LIMIT ?4",
         )?;
-        Ok(stmt
-            .query_map(params![run, revision, task, limit], read_id)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        validated_ids(stmt.query_map(params![run, revision, task, limit], read_id)?)
     }
 
     fn claim(
