@@ -400,7 +400,6 @@ fn acknowledged_decisions_after_restart() {
     assert!(store.claim(&held.id, &owner, 60_000).unwrap().is_none());
 
     discover_expired_and_validate_pins(url);
-    inactive_and_rotated_incarnation(url);
 }
 
 fn discover_expired_and_validate_pins(url: &str) {
@@ -531,93 +530,4 @@ fn discover_expired_and_validate_pins(url: &str) {
     recovering
         .complete(&completion(&admitted, "corrected-pins"))
         .unwrap();
-}
-
-fn inactive_and_rotated_incarnation(url: &str) {
-    let mut admin = client(url);
-    let (mut old, owner, _) = worker(url);
-    let ready = invocation("inspect-ready", LossPolicy::RetrySafe);
-    let active = invocation("old-active", LossPolicy::RetrySafe);
-    old.submit(&ready).unwrap();
-    old.submit(&active).unwrap();
-    let dispatched = old.claim(&active.id, &owner, 60_000).unwrap().unwrap();
-    let accepted = old.lookup("same-commit").unwrap().unwrap();
-
-    // Fixture-only administrative changes exercise the schema and command
-    // fences. They are not a supported restore/activation procedure.
-    admin
-        .batch_execute("UPDATE flow_native_v1.deployment SET active = false")
-        .unwrap();
-    let mut passive_client = client(url);
-    passive_client
-        .batch_execute("SET default_transaction_read_only = on")
-        .unwrap();
-    let passive = PostgresTasks::attach(passive_client, deployment()).unwrap();
-    assert!(passive.ready(None, 32).unwrap().ready.contains(&ready.id));
-    assert_eq!(
-        passive.lookup("same-commit").unwrap(),
-        Some(accepted.clone())
-    );
-    assert!(passive.expired(1).is_ok());
-    assert!(matches!(
-        old.claim(&ready.id, &owner, 60_000),
-        Err(Error::Rejected(Rejection::Inactive))
-    ));
-    assert!(matches!(
-        old.complete(&accepted.completion),
-        Err(Error::Rejected(Rejection::Inactive))
-    ));
-
-    let next = Deployment {
-        incarnation: "incarnation-after-fixture-rotation".into(),
-        ..deployment()
-    };
-    admin
-        .execute(
-            "UPDATE flow_native_v1.deployment SET incarnation = $1",
-            &[&next.incarnation],
-        )
-        .unwrap();
-    assert!(matches!(
-        passive.ready(None, 1),
-        Err(Error::Rejected(Rejection::Inactive))
-    ));
-    assert!(matches!(
-        passive.lookup("same-commit"),
-        Err(Error::Rejected(Rejection::Inactive))
-    ));
-    assert!(matches!(
-        passive.expired(1),
-        Err(Error::Rejected(Rejection::Inactive))
-    ));
-    let mut current = PostgresTasks::attach(client(url), next.clone()).unwrap();
-    assert_eq!(current.lookup("same-commit").unwrap(), Some(accepted));
-    admin
-        .batch_execute("UPDATE flow_native_v1.deployment SET active = true")
-        .unwrap();
-    assert!(matches!(
-        current.claim(&ready.id, &owner, 60_000),
-        Err(Error::Rejected(Rejection::Stale))
-    ));
-
-    // Keep the old worker, epoch and attempt, but relabel the deployment. The
-    // unchanged stored worker history must fence both writes under the new one.
-    let mut relabelled = completion(&dispatched, "stale-after-rotation");
-    relabelled.fence.deployment = next;
-    assert!(matches!(
-        current.renew(&relabelled.fence, 60_000),
-        Err(Error::Rejected(Rejection::Stale))
-    ));
-    assert!(matches!(
-        current.complete(&relabelled),
-        Err(Error::Rejected(Rejection::Stale))
-    ));
-    assert!(current.lookup(&relabelled.commit).unwrap().is_none());
-    let current_worker = current.register_worker("logical-worker").unwrap();
-    assert!(
-        current
-            .claim(&ready.id, &current_worker, 60_000)
-            .unwrap()
-            .is_some()
-    );
 }

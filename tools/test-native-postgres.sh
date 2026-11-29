@@ -62,3 +62,16 @@ run_case native_catalog_task catalog_task_postgres exact_catalog_task_waits_then
 
 docker exec "$cid" createdb -U postgres native_cancellation
 run_case native_cancellation cancellation_postgres cancellation_and_completion_arbitrate_on_the_invocation
+
+# The seed process exits before the cut (no source workers or other writers).
+# Only this fixture owns the credentials; do not route anything to the clone.
+docker exec "$cid" createdb -U postgres native_restore_source
+run_case native_restore_source restore_postgres seed_restore_source
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-restore.dump native_restore_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_restore_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_restore_target
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_restore_target /tmp/native-restore.dump
+run_case native_restore_target restore_postgres stage_verify_and_activate_dump

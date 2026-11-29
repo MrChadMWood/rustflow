@@ -11,6 +11,71 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
+## Restore a native metadata cut
+
+This operator workflow requires a **trusted, current-format full dump of a
+dedicated native control database**. Older prototype schemas without retained
+deployment incarnation history are unsupported. Use an administrative client.
+
+1. **Quiesce the source before the cut.** Stop dispatch and all other writers
+   (including schedulers, sinks and operators), drain database transactions,
+   and keep the source isolated from writers through and after cutover.
+   Uncertain attempts can remain in the cut; this workflow does not stop
+   physical work or resolve external effects. A backup cannot recover
+   post-cut decisions, attempts, receipts, acknowledgements or holds.
+   In particular, queued epoch zero only means no dispatch *in the cut*;
+   do not resume queues from an older cut if work may have been dispatched
+   after it. There is no automatic reconciliation for such a cut. A fresh
+   incarnation on the copy does **not** fence a live independent source.
+2. Restore a `pg_dump --format=custom` archive with
+   `pg_restore --single-transaction --exit-on-error` into a dedicated empty
+   database reachable **only by restore administrators**. Set up isolation
+   before loading: no worker routes, credentials or role access to the
+   target. Do not disable constraints or triggers or load untrusted dumps.
+   **A raw restore contains the source's identity and active bit.** It is
+   not yet staged. Never attach workers to it or initialize it.
+3. Call `PostgresTasks::stage_restore(&mut admin, &copied)` with the exact
+   dumped namespace/incarnation. It durably disables native writes on the
+   copy without changing task/history rows. Then call
+   `PostgresTasks::validate_restore(&mut admin, &copied)`. Keep an invalid
+   or unverified copy isolated. A staged exact-identity attach can inspect
+   history but cannot issue commands, including receipt replay.
+4. Allocate a globally new incarnation (e.g. the result of
+   `SELECT pg_catalog.gen_random_uuid()::text`) and record it before activation.
+   Pass it in `fresh` with the unchanged namespace to
+   `PostgresTasks::activate_restore(&mut admin, &copied, &fresh)`. In one commit,
+   under the exclusive deployment lock, it rechecks metadata, reserves the
+   incarnation (rejecting any already retained in the dump) and fences old
+   dispatches before enabling writes. If the commit response is lost, use a
+   fresh admin connection to check the stored namespace, incarnation and
+   active bit before routing workers. Retry only if the exact copied
+   deployment is still staged; otherwise confirm the intended fresh active
+   identity or stop and inspect.
+5. Route workers only to the activated copy, with the fresh identity and new
+   registrations. An existing placement head and its revision history are
+   preserved; if configured, publish a higher revision approving the new
+   registrations before claims. No new attach or subsequent adapter read or
+   write works under the copied identity. This does not revoke credentials
+   or interrupt passive reads that began before activation.
+
+Activation holds every active task and every READY task with dispatch history,
+including retry-safe tasks. It ends active attempts as held but leaves
+already-ended attempts untouched. Never-dispatched READY tasks keep epoch zero.
+Existing holds, cancellation, receipts and outbox and trigger delivery state
+stay as recorded. Attempts retain their epochs, IDs, policy revision and
+historical worker identities. Lookup and exact replay via the new deployment
+return original receipt provenance, not a new acceptance.
+
+Validation uses the restored SQL constraints plus offline scans of attempt
+continuity and current state, receipts/outbox, predecessor references and
+dispatched predecessor success, placement generations, trigger history and
+typed catalog bindings. This verifies retained metadata consistency, not the
+authenticity or freshness of a cut, contents of opaque payloads, artifact
+reachability or bytes behind pins, general graph validity, protected resources,
+or effects in external systems. Scans and updates can take time proportional
+to retained history. There is no artifact backup or retention policy change,
+automatic reconciliation, PITR or distributed failover in this slice.
+
 `READ COMMITTED` writers share-lock deployment. Claims then share-lock the
 placement head and registered worker before locking the invocation. Renewal,
 recovery, and completion use the invocation/attempt fence, not the latest
@@ -172,11 +237,7 @@ The second test runs after `SIGKILL` and restart of the same PostgreSQL 16.4
 container with the same data volume. It checks that acknowledged receipts still
 replay and a recovery hold persists. It also confirms the expiry query uses the
 deadline index, discovers dropped dispatches from a fresh session, and rejects
-malformed pins before admission. Fixture-only deployment rotation checks passive
-reads while inactive and rejects old attempts even when a request substitutes the
-new deployment incarnation. Historical workers and receipts retain their original
-incarnation; the attempt checks it through its immutable worker registration.
-This is a single primary with
+malformed pins before admission. This is a single primary with
 `fsync=on`, `full_page_writes=on`, `synchronous_commit=on`, no standby, and
 transaction-local `synchronous_commit=on` in the adapter. It tests process-crash
 recovery on the same storage, not host power loss, volume loss, replication or
@@ -247,10 +308,17 @@ This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
 M1-02 exit: general DAG planning and input selection, automation request
 dispatch, protected scope, artifact promotion and external-effect
-reconciliation are not covered here. No restore
-or activation operation is provided: do not attach workers to a backup or
-clone. A supported restore must retain history, start inactive and activate
-under a fresh incarnation.
+reconciliation are not covered here.
+
+The `restore_postgres` fixture seeds a disposable source, waits for the seeder
+to exit, takes a `pg_dump` cut, disables source connections, and loads a
+separate disposable database via `pg_restore`. It verifies passive inactive
+inspection, rejection of inconsistent metadata, rollback after a fault at
+the activation write, and only one successful activation under contention.
+It checks old attach and command fencing, retained receipts, acknowledgements
+and attempts, durable holds for active and previously dispatched-ready copies,
+and fresh claims on unrelated queued work with retained predecessor evidence.
+It does not test physical stop, post-cut recovery or independent-source fencing.
 
 The worker-session-loss fixture terminates a real server session during a
 confirmed task body, before completion starts. The worker receives a database

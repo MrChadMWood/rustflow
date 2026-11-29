@@ -1,0 +1,173 @@
+//! Operator-only restore of a quarantined, dedicated database.
+
+use super::*;
+use flow_model::native_task::trigger_run_id;
+
+impl PostgresTasks {
+    /// After a successful pg_restore, disable commands on the isolated copy.
+    /// Never call on the source; quarantine is required before loading the dump.
+    /// Retrying with the same identity while staged is harmless.
+    pub fn stage_restore(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
+        let mut tx = transaction(client)?;
+        if lock_deployment(&mut tx, copied)? {
+            tx.execute("UPDATE flow_native_v1.deployment SET active = false", &[])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Verify the retained native metadata while inactive. No external data
+    /// or effects are inspected. Keep the copy isolated if this fails.
+    pub fn validate_restore(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
+        let mut tx = transaction(client)?;
+        require_staged(&mut tx, copied)?;
+        validate_history(&mut tx, copied)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Revalidate and activate the staged copy in one transaction. The caller
+    /// must supply a globally fresh incarnation (allocate a random UUID) in
+    /// the same namespace and ensure the old source cannot continue dispatch.
+    /// A database error can mean an ambiguous commit; check the expected new
+    /// identity before retrying or exposing the destination.
+    pub fn activate_restore(
+        client: &mut Client,
+        copied: &Deployment,
+        fresh: &Deployment,
+    ) -> Result<(), Error> {
+        validate(
+            valid_deployment(fresh)
+                && fresh.namespace == copied.namespace
+                && fresh.incarnation != copied.incarnation,
+        )?;
+        let mut tx = transaction(client)?;
+        require_staged(&mut tx, copied)?;
+        validate_history(&mut tx, copied)?;
+        if tx.execute(
+            "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)
+             ON CONFLICT DO NOTHING",
+            &[&fresh.incarnation],
+        )? == 0
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        // End current dispatch authority, but retain the attempt ID, epoch,
+        // worker, lease and policy revision. Already expired attempts stay so.
+        tx.batch_execute(
+            "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
+             UPDATE flow_native_v1.invocation SET state = 'held'
+             WHERE state = 'active' OR (state = 'ready' AND epoch > 0);",
+        )?;
+        tx.execute(
+            "UPDATE flow_native_v1.deployment SET incarnation = $1, active = true",
+            &[&fresh.incarnation],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn lock_deployment(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<bool, Error> {
+    validate(valid_deployment(copied))?;
+    check_format(tx)?;
+    // Exclusive against every ordinary writer, not passive snapshot reads.
+    Ok(tx
+        .query_opt(
+            "SELECT active FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2 FOR UPDATE",
+            &[&copied.namespace, &copied.incarnation],
+        )?
+        .ok_or(Rejection::Inactive)?
+        .try_get(0)?)
+}
+
+fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    if lock_deployment(tx, copied)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    if !tx
+        .query_one(include_str!("restore.sql"), &[&copied.incarnation])?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::Invariant);
+    }
+
+    // Check native trigger identities and typed references using the same
+    // decoders as live commands. Cursor pages bound client memory.
+    tx.batch_execute(
+        "DECLARE restored_intents NO SCROLL CURSOR FOR
+           SELECT i.trigger_key, i.request_key, i.payload, i.pending, r.run_id
+           FROM flow_native_v1.trigger_request_intent i
+           LEFT JOIN flow_native_v1.trigger_logical_run r USING (trigger_key, request_key)",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM restored_intents", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let trigger: &str = row.try_get(0)?;
+            let request = TriggerRequest {
+                key: row.try_get(1)?,
+                payload: row.try_get(2)?,
+            };
+            let pending: bool = row.try_get(3)?;
+            let run: Option<&str> = row.try_get(4)?;
+            if !request.is_valid() || !valid_key(trigger) {
+                return Err(Error::Invariant);
+            }
+            let Some(run) = run else {
+                if !pending {
+                    return Err(Error::Invariant);
+                }
+                continue;
+            };
+            if trigger_run_id(&copied.namespace, trigger, &request.key).as_deref() != Some(run) {
+                return Err(Error::Invariant);
+            }
+            let has_task: bool = tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE run = $1)",
+                    &[&run],
+                )?
+                .try_get(0)?;
+            if has_task || !pending && request.catalog_cut()?.is_some() {
+                let digest = request.catalog_cut()?.ok_or(Error::Invariant)?;
+                let task = catalog_task::CatalogInvocation::load(tx, run, digest)?
+                    .ok_or(Error::Invariant)?;
+                match task.is_persisted(tx) {
+                    Ok(true) => (),
+                    Ok(false) | Err(Error::Rejected(_)) => return Err(Error::Invariant),
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+    }
+    tx.batch_execute("CLOSE restored_intents;
+        DECLARE restored_cuts NO SCROLL CURSOR FOR
+        SELECT digest, task, definition, inputs, output_contract FROM flow_native_v1.catalog_task_cut")?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM restored_cuts", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let cut = CatalogTaskCut {
+                task: row.try_get(1)?,
+                definition: row.try_get(2)?,
+                inputs: row.try_get(3)?,
+                output_contract: row.try_get(4)?,
+            };
+            if cut.digest().as_deref() != Some(row.try_get(0)?) {
+                return Err(Error::Invariant);
+            }
+        }
+    }
+    tx.batch_execute("CLOSE restored_cuts")?;
+    Ok(())
+}

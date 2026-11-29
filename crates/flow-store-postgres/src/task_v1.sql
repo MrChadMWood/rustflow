@@ -1,17 +1,22 @@
--- One coordination namespace per dedicated database. No restore/activation API.
+-- One coordination namespace per dedicated database.
 CREATE SCHEMA flow_native_v1;
+
+-- Keep even incarnations that did not register a worker or dispatch a task.
+CREATE TABLE flow_native_v1.deployment_incarnation (
+    id text COLLATE "C" PRIMARY KEY
+);
 
 CREATE TABLE flow_native_v1.deployment (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     namespace text COLLATE "C" NOT NULL,
-    incarnation text COLLATE "C" NOT NULL UNIQUE,
+    incarnation text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
     active boolean NOT NULL
 );
 
 CREATE TABLE flow_native_v1.worker (
     incarnation text COLLATE "C" PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid()::text,
     -- Historical identity, not a reference to the mutable current incarnation.
-    deployment text COLLATE "C" NOT NULL,
+    deployment text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
     logical_id text COLLATE "C" NOT NULL
 );
 

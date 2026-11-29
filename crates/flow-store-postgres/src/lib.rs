@@ -13,6 +13,7 @@ mod catalog_task;
 mod outbox;
 mod placement;
 mod predecessors;
+mod restore;
 mod trigger;
 mod trigger_delivery;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
@@ -72,7 +73,7 @@ pub struct PostgresTasks {
 
 impl PostgresTasks {
     /// Initialize once in a dedicated writable database with a newly allocated
-    /// deployment incarnation. Never attach/activate a restore.
+    /// deployment incarnation. Use the separate restore API for a snapshot.
     pub fn initialize(client: &mut Client, deployment: &Deployment) -> Result<(), Error> {
         validate(valid_deployment(deployment))?;
         let mut tx = transaction(client)?;
@@ -81,6 +82,10 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("trigger.sql"))?;
         tx.batch_execute(include_str!("trigger_delivery.sql"))?;
         tx.batch_execute(include_str!("catalog_task.sql"))?;
+        tx.execute(
+            "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
+            &[&deployment.incarnation],
+        )?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
             &[&deployment.namespace, &deployment.incarnation],
@@ -96,28 +101,7 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
         };
-        store.inspect(|tx| {
-            let current: bool = tx
-                .query_one(
-                    "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL
-                       AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
-                       AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
-                       AND EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_attribute
-                         WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                           AND attname = 'predecessors' AND NOT attisdropped)
-                       AND EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_constraint
-                         WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                           AND conname = 'invocation_state_v2' AND contype = 'c')",
-                    &[],
-                )?
-                .get(0);
-            if !current {
-                return Err(Error::UnsupportedFormat);
-            }
-            Ok(())
-        })?;
+        store.inspect(check_format)?;
         Ok(store)
     }
 
@@ -169,6 +153,30 @@ impl PostgresTasks {
         tx.commit()?;
         Ok(value)
     }
+}
+
+fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    let current: bool = tx
+        .query_one(
+            "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
+               AND to_regclass('flow_native_v1.placement_head') IS NOT NULL
+               AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
+               AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.invocation')
+                   AND attname = 'predecessors' AND NOT attisdropped)
+               AND EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.invocation')
+                   AND conname = 'invocation_state_v2' AND contype = 'c')",
+            &[],
+        )?
+        .get(0);
+    if !current {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(())
 }
 
 fn transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
