@@ -5,6 +5,7 @@ use flow_model::native_task::{
     Admission, Checkpoint, Completion, Deployment, EmptyCapture, Invocation, InvocationId,
     LossPolicy, OutcomeStatus, Recovery, Rejection, TaskCommands,
 };
+use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use flow_store_postgres::{
     CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation, TriggerRequest,
 };
@@ -23,9 +24,21 @@ fn client() -> Client {
 
 fn copied() -> Deployment {
     Deployment {
-        namespace: "restore-fixture".into(),
+        namespace: "workspace:r128:0123456789abcdef0123456789abcdef".into(),
         incarnation: "original-cut".into(),
     }
+}
+
+fn inline(value: ReturnValue) -> ResultBundle {
+    ResultBundle::new(
+        &copied().namespace,
+        ProposedOutcome::Succeeded {
+            returned: Some(value),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
 }
 
 fn task(name: &str, loss_policy: LossPolicy) -> Invocation {
@@ -88,8 +101,64 @@ fn seed_restore_source() {
         }
         let admission = store.claim(&inv.id, &worker, 60_000).unwrap().unwrap();
         if name == "done" {
-            store.complete(&completion(&admission, "receipt")).unwrap();
+            let bundle = inline(ReturnValue::Bool(false));
+            let mut request = completion(&admission, "receipt");
+            request.outcome = bundle.outcome_digest();
+            let mut stale = request.clone();
+            stale.fence.epoch += 1;
+            assert!(matches!(
+                store.complete_bundle(&stale, &bundle),
+                Err(Error::Rejected(Rejection::Stale))
+            ));
+            // Defer the FK failure until COMMIT, after checking all acceptance writes.
+            admin.batch_execute("CREATE TABLE flow_native_v1.fixture_parent (id int PRIMARY KEY);
+                CREATE TABLE flow_native_v1.fixture_child (id int REFERENCES flow_native_v1.fixture_parent DEFERRABLE INITIALLY DEFERRED);
+                CREATE FUNCTION flow_native_v1.fixture_fail_bundle() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM flow_native_v1.acceptance a
+                        JOIN flow_native_v1.attempt t ON t.id = a.attempt
+                        JOIN flow_native_v1.outcome_outbox o USING (commit_id)
+                        WHERE a.commit_id = 'receipt' AND a.bundled AND o.pending AND t.state = 'complete') THEN
+                        RAISE EXCEPTION 'missing publication writes';
+                    END IF;
+                    INSERT INTO flow_native_v1.fixture_child VALUES (1);
+                    RETURN NULL;
+                END; $$;
+                CREATE TRIGGER fixture_fail_bundle AFTER UPDATE OF state ON flow_native_v1.invocation
+                    FOR EACH ROW WHEN (NEW.state = 'complete') EXECUTE FUNCTION flow_native_v1.fixture_fail_bundle();").unwrap();
+            let Err(Error::Database(error)) = store.complete_bundle(&request, &bundle) else {
+                panic!("expected deferred database failure");
+            };
+            assert_eq!(
+                error.code(),
+                Some(&postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+            );
+            let mut fresh = PostgresTasks::attach(client(), copied()).unwrap();
+            assert_eq!(fresh.lookup("receipt").unwrap(), None);
+            assert_eq!(fresh.lookup_bundle("receipt").unwrap(), None);
+            assert!(fresh.pending_outcomes(32).unwrap().is_empty());
+            admin
+                .batch_execute(
+                    "DROP TRIGGER fixture_fail_bundle ON flow_native_v1.invocation;
+                DROP FUNCTION flow_native_v1.fixture_fail_bundle();
+                DROP TABLE flow_native_v1.fixture_child, flow_native_v1.fixture_parent;",
+                )
+                .unwrap();
+            let receipt = fresh.complete_bundle(&request, &bundle).unwrap();
             assert!(store.acknowledge_outcome("receipt").unwrap());
+            assert_eq!(store.complete_bundle(&request, &bundle).unwrap(), receipt);
+            assert!(store.pending_outcomes(32).unwrap().is_empty());
+            let null = inline(ReturnValue::Null);
+            let mut changed = request.clone();
+            changed.outcome = null.outcome_digest();
+            assert!(matches!(
+                store.complete_bundle(&changed, &null),
+                Err(Error::Rejected(Rejection::Conflict))
+            ));
+            assert!(matches!(
+                store.complete(&request),
+                Err(Error::Rejected(Rejection::Conflict))
+            ));
         } else if name == "retry" || name == "held" {
             admin
                 .execute(
@@ -184,6 +253,11 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
     let passive = PostgresTasks::attach(read_only, copied.clone()).unwrap();
     let receipt = passive.lookup("receipt").unwrap().unwrap();
+    let bundle = inline(ReturnValue::Bool(false));
+    assert_eq!(
+        passive.lookup_bundle("receipt").unwrap(),
+        Some(bundle.clone())
+    );
     let capture_receipt = passive.lookup("capture-1").unwrap().unwrap();
     let checkpoint = Checkpoint {
         revision: 2,
@@ -236,6 +310,22 @@ fn stage_verify_and_activate_dump() {
     ));
     admin
         .batch_execute("INSERT INTO flow_native_v1.outcome_outbox VALUES ('receipt', false)")
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET bundle = $1 WHERE commit_id = 'receipt'",
+            &[&inline(ReturnValue::Null).canonical_bytes()],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET bundle = $1 WHERE commit_id = 'receipt'",
+            &[&bundle.canonical_bytes()],
+        )
         .unwrap();
 
     for (damage, repair) in [
@@ -312,7 +402,10 @@ fn stage_verify_and_activate_dump() {
     ));
     let mut store = PostgresTasks::attach(client(), fresh.clone()).unwrap();
     assert_eq!(store.lookup("receipt").unwrap(), Some(receipt.clone()));
-    assert_eq!(store.complete(&receipt.completion).unwrap(), receipt); // exact read/replay, no old writes
+    assert_eq!(
+        store.complete_bundle(&receipt.completion, &bundle).unwrap(),
+        receipt
+    ); // historical replay
     assert_eq!(store.checkpoint("restore-source").unwrap(), checkpoint);
     assert_eq!(
         store
@@ -384,6 +477,11 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
     assert_eq!(admission.fence.epoch, 1); // queued was epoch zero, untouched
     assert_eq!(admission.fence.deployment, fresh);
+    let null = inline(ReturnValue::Null);
+    let mut request = completion(&admission, "restored-null");
+    request.outcome = null.outcome_digest();
+    store.complete_bundle(&request, &null).unwrap();
+    assert_eq!(store.lookup_bundle("restored-null").unwrap(), Some(null));
     let child = store
         .claim(&task("child", LossPolicy::Hold).id, &new_worker, 60_000)
         .unwrap()

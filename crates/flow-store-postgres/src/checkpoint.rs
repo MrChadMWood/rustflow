@@ -14,13 +14,14 @@ impl PostgresTasks {
         completion: &Completion,
         capture: &EmptyCapture,
     ) -> Result<Receipt, Error> {
-        self.complete_inner(completion, Some(capture))
+        self.complete_inner(completion, Some(capture), None)
     }
 
     pub(super) fn complete_inner(
         &self,
         completion: &Completion,
         capture: Option<&EmptyCapture>,
+        bundle: Option<&[u8]>,
     ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
@@ -41,7 +42,7 @@ impl PostgresTasks {
 
         self.command(|tx| {
             let replay = |tx: &mut Transaction<'_>| {
-                replay_completion(tx, &self.deployment.namespace, completion, capture)
+                replay_completion(tx, &self.deployment.namespace, completion, capture, bundle)
             };
             if let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
@@ -72,8 +73,8 @@ impl PostgresTasks {
             let [run, rev, task] = params(id);
             let inserted = tx.execute(
                 "INSERT INTO flow_native_v1.acceptance
-                   (commit_id, run, revision, task, attempt, succeeded, outcome, completed_empty)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (commit_id) DO NOTHING",
+                   (commit_id, run, revision, task, attempt, succeeded, outcome, completed_empty, bundle, bundled)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (commit_id) DO NOTHING",
                 &[
                     &completion.commit,
                     run,
@@ -83,6 +84,8 @@ impl PostgresTasks {
                     &(completion.status == OutcomeStatus::Succeeded),
                     &completion.outcome,
                     &prepared.is_some(),
+                    &bundle,
+                    &bundle.is_some(),
                 ],
             )?;
             if inserted == 0 {
@@ -90,11 +93,11 @@ impl PostgresTasks {
                 // after the unique index wait; a conflict rolls back this transaction.
                 return replay(tx)?.ok_or(Error::Invariant);
             }
+            // A competing receipt insert may have waited and then rolled back.
+            if clock_ms(tx)? >= attempt.deadline {
+                return Err(Rejection::Stale.into());
+            }
             if let Some((capture, revision, _)) = prepared {
-                // A competing receipt insert may have waited and then rolled back.
-                if clock_ms(tx)? >= attempt.deadline {
-                    return Err(Rejection::Stale.into());
-                }
                 tx.execute(
                     "INSERT INTO flow_native_v1.empty_capture
                        (source, revision, commit_id, next_cursor, window_digest, schema_digest)
@@ -162,11 +165,16 @@ fn replay_completion(
     namespace: &str,
     requested: &Completion,
     capture: Option<&EmptyCapture>,
+    bundle: Option<&[u8]>,
 ) -> Result<Option<Receipt>, Error> {
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
     };
     let completed_empty: bool = row.try_get(10)?;
+    let retained: Option<&[u8]> = row.try_get(11)?;
+    if retained != bundle {
+        return Err(Rejection::Conflict.into());
+    }
     let accepted = receipt(row, namespace);
     if &accepted.completion != requested || completed_empty != capture.is_some() {
         return Err(Rejection::Conflict.into());

@@ -9,6 +9,7 @@ use flow_model::native_task::{
 };
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
+mod bundle;
 mod catalog_task;
 mod checkpoint;
 mod outbox;
@@ -170,6 +171,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname = 'completed_empty' AND NOT attisdropped)
+               AND 2 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.acceptance')
+                   AND attname IN ('bundle', 'bundled') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
@@ -340,7 +344,7 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.completed_empty
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.completed_empty, ac.bundle
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
@@ -571,7 +575,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt, Error> {
-        self.complete_inner(completion, None)
+        self.complete_inner(completion, None, None)
     }
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {

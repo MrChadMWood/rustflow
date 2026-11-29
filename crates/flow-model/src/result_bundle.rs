@@ -169,6 +169,13 @@ impl ResultBundle {
         &self.workspace
     }
 
+    /// The bounded inline return subset admitted by the native stores.
+    pub fn is_inline_ordinary(&self) -> bool {
+        matches!(&self.proposal, ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null | ReturnValue::Bool(false)), outputs, checks,
+        } if outputs.is_empty() && checks.is_empty())
+    }
+
     pub fn proposal(&self) -> &ProposedOutcome {
         &self.proposal
     }

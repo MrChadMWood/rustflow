@@ -79,6 +79,8 @@ CREATE TABLE flow_native_v1.acceptance (
     succeeded boolean NOT NULL,
     outcome text NOT NULL,
     completed_empty boolean NOT NULL DEFAULT false CHECK (NOT completed_empty OR succeeded),
+    bundle bytea CHECK (bundle IS NULL OR (succeeded AND NOT completed_empty AND octet_length(bundle) BETWEEN 1 AND 512)),
+    bundled boolean NOT NULL DEFAULT false CHECK (bundled = (bundle IS NOT NULL)),
     FOREIGN KEY (run, revision, task, attempt)
         REFERENCES flow_native_v1.attempt (run, revision, task, id),
     UNIQUE (run, revision, task)

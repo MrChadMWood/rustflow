@@ -69,8 +69,21 @@ commit compares the retained request without reopening the artifact; replay
 does not establish current reachability. Inactive restore
 validates retained bundle metadata but does not copy or verify the object bytes.
 
-This is a store API for prebound ordinary tasks, not an automatic worker path,
-PostgreSQL parity, or an R32-M1-03 exit. The pinned output contract is not
+This is a store API for prebound ordinary tasks, not an automatic worker path
+or an R32-M1-03 exit. The pinned output contract is not
 interpreted here. Do not use this API for semantic publication, resource
 admission or external-effect guarantees. S3 acceptance, required coverage,
 retention and collection coordination remain separate work.
+
+## PostgreSQL inline acceptance
+
+`PostgresTasks::complete_bundle` accepts the same inline false/null subset
+as SQLite, for a deployment whose namespace is the stable workspace ID. It
+atomically retains the canonical bytes, receipt, terminal state and outbox
+event. Exact replay compares the entire fenced request and canonical bytes;
+neither a digest-only completion nor a capture command can replay this request.
+`lookup_bundle` verifies canonical metadata including while inactive. The real
+server fixture forces a deferred commit failure and checks replay and bundle
+integrity through `pg_dump`, `pg_restore`, and fresh-incarnation activation.
+This command does not admit local or S3 references: in particular, bytes
+available on one worker's local filesystem are not proof of cross-host access.

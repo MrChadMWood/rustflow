@@ -69,7 +69,7 @@ return original receipt provenance, not a new acceptance.
 Validation uses the restored SQL constraints plus offline scans of attempt
 continuity and current state, receipts/outbox, predecessor references and
 dispatched predecessor success, placement generations, trigger history,
-typed catalog bindings and checkpoint history. This verifies retained metadata
+typed catalog bindings, checkpoint history and canonical inline bundles. This verifies retained metadata
 consistency, not the authenticity or freshness of a cut, opaque payload contents,
 artifact reachability or bytes behind pins, general graph validity, protected resources,
 or effects in external systems. Scans and updates can take time proportional

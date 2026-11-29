@@ -29,7 +29,7 @@ pub(super) fn decode_retained_bundle(
 ) -> Result<ResultBundle> {
     let bundle = ResultBundle::parse(bytes).map_err(|_| CommandError::Format)?;
     if !succeeded
-        || !(inline_ordinary(&bundle) || artifact_return(&bundle).is_some())
+        || !(bundle.is_inline_ordinary() || artifact_return(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -37,12 +37,6 @@ pub(super) fn decode_retained_bundle(
         return Err(CommandError::Format);
     }
     Ok(bundle)
-}
-
-fn inline_ordinary(bundle: &ResultBundle) -> bool {
-    matches!(bundle.proposal(), ProposedOutcome::Succeeded {
-        returned: Some(ReturnValue::Null | ReturnValue::Bool(false)), outputs, checks,
-    } if outputs.is_empty() && checks.is_empty())
 }
 
 impl SqliteTaskStore {
@@ -56,7 +50,7 @@ impl SqliteTaskStore {
         bundle: &ResultBundle,
     ) -> Result<Receipt> {
         require(
-            inline_ordinary(bundle)
+            bundle.is_inline_ordinary()
                 && bundle.workspace() == self.deployment.namespace
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
