@@ -1,46 +1,13 @@
 //! Trigger progress and durable request intent, without catalog or dispatch authority.
 
-use std::collections::HashSet;
+pub use flow_model::native_trigger::{
+    MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES, MAX_TRIGGER_REQUESTS, TriggerCursor,
+    TriggerEvaluation, TriggerRequest,
+};
 
 use super::{
     Error, MAX_DISCOVERY_PAGE, PostgresTasks, Rejection, Transaction, valid_key, validate,
 };
-
-pub const MAX_TRIGGER_CURSOR_BYTES: usize = 4096;
-pub const MAX_TRIGGER_REQUEST_BYTES: usize = 4096;
-pub const MAX_TRIGGER_REQUESTS: usize = 64;
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TriggerCursor {
-    pub revision: i64,
-    /// Opaque, secret-free bytes. Initially empty at revision zero.
-    pub value: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriggerRequest {
-    pub key: String,
-    /// Exact, secret-free intent bytes (not an inline credential or signed URL).
-    pub payload: Vec<u8>,
-}
-
-impl TriggerRequest {
-    fn is_valid(&self) -> bool {
-        valid_key(&self.key) && (1..=MAX_TRIGGER_REQUEST_BYTES).contains(&self.payload.len())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriggerEvaluation {
-    /// Stable trigger namespace within this deployment database.
-    pub trigger: String,
-    /// Stable evaluation ID within this trigger namespace.
-    pub id: String,
-    pub expected_revision: i64,
-    pub next_cursor: Vec<u8>,
-    /// Ordered proposal. Each request key may appear at most once per evaluation.
-    pub requests: Vec<TriggerRequest>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredTriggerRequest {
@@ -80,23 +47,8 @@ impl PostgresTasks {
         evaluation: &TriggerEvaluation,
     ) -> Result<TriggerCursor, Error> {
         let revision = evaluation
-            .expected_revision
-            .checked_add(1)
+            .validated_next_revision()
             .ok_or(Rejection::Invalid)?;
-        validate(
-            valid_key(&evaluation.trigger)
-                && valid_key(&evaluation.id)
-                && revision > 0
-                && evaluation.next_cursor.len() <= MAX_TRIGGER_CURSOR_BYTES
-                && evaluation.requests.len() <= MAX_TRIGGER_REQUESTS,
-        )?;
-        let mut keys = HashSet::new();
-        validate(
-            evaluation
-                .requests
-                .iter()
-                .all(|request| request.is_valid() && keys.insert(&request.key)),
-        )?;
 
         let trigger = &evaluation.trigger;
         self.command(|tx| {
