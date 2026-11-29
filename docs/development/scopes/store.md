@@ -37,6 +37,9 @@ Batches allow at most 64 distinct request keys and 4 KiB each per cursor and
 nonempty request payload. `discover_trigger_requests` pages up to 256 retained
 intents by insertion position, without requiring a wakeup, claiming delivery,
 or treating the pagination token as a logical identity.
+The common `flow_model::native_trigger` envelope validates these limits before
+entering the store and omits opaque bytes from routine debug output. Callers
+must still keep secrets out of persisted cursors and request payloads.
 
 This is a SQLite store primitive, not a sensor or dispatcher. It does not
 publish catalog changes, create runs, acknowledge delivery, implement a reset
