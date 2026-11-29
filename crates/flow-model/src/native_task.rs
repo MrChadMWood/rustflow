@@ -147,6 +147,61 @@ pub struct Receipt {
     pub completion: Completion,
 }
 
+/// Accepted cursor head. Revision zero and an absent digest mean no capture.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Checkpoint {
+    pub revision: i64,
+    pub cursor: Option<String>,
+}
+
+/// Explicit declaration of a completed-empty capture window. Pins identify
+/// exact prepared evidence; this command does not accept artifact references.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyCapture {
+    pub source: String,
+    pub expected_revision: i64,
+    pub next_cursor: String,
+    pub window: String,
+    pub schema: String,
+}
+
+impl EmptyCapture {
+    pub fn revision(&self) -> Option<i64> {
+        if self.expected_revision < 0
+            || !valid_key(&self.source)
+            || ![&self.next_cursor, &self.window, &self.schema]
+                .into_iter()
+                .all(|pin| valid_digest(pin))
+        {
+            return None;
+        }
+        self.expected_revision.checked_add(1)
+    }
+
+    /// Pin the source and expected revision before invocation admission.
+    pub fn contract_digest(&self) -> Option<String> {
+        self.revision()?;
+        Some(crate::identity::blob_digest(
+            format!(
+                "rustflow/empty-capture-contract/v1\0{}\0{}",
+                self.source, self.expected_revision
+            )
+            .as_bytes(),
+        ))
+    }
+
+    pub fn outcome_digest(&self) -> Option<String> {
+        let contract = self.contract_digest()?;
+        Some(crate::identity::blob_digest(
+            format!(
+                "rustflow/completed-empty-capture/v1\0{}\0{}\0{}\0{}",
+                contract, self.next_cursor, self.window, self.schema
+            )
+            .as_bytes(),
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recovery {
     NotExpired,
