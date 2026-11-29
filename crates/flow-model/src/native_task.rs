@@ -162,6 +162,17 @@ pub enum Rejection {
     Inactive,
 }
 
+/// One bounded sweep step. Advance by the last examined candidate, not by the
+/// last eligible item. An empty page can have a continuation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyPage {
+    pub ready: Vec<InvocationId>,
+    pub scanned: u32,
+    /// None ends this sweep; start the next sweep from None to see new work
+    /// behind the cursor. This token is not a durable watermark.
+    pub next: Option<InvocationId>,
+}
+
 /// Backends return domain rejections distinctly from transport or storage failures.
 pub trait TaskCommands {
     type Error: From<Rejection>;
@@ -169,11 +180,12 @@ pub trait TaskCommands {
     fn deployment(&self) -> &Deployment;
     fn register_worker(&mut self, worker: &str) -> Result<String, Self::Error>;
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Self::Error>;
+    /// Examine at most `limit` queued candidates in one database snapshot.
     fn ready(
         &self,
         after: Option<&InvocationId>,
         limit: u32,
-    ) -> Result<Vec<InvocationId>, Self::Error>;
+    ) -> Result<ReadyPage, Self::Error>;
     /// Oldest-first bounded page of potentially expired dispatches. Recovery
     /// must revalidate the lease and state; discovery is not a claim.
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Self::Error>;
