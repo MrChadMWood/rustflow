@@ -289,5 +289,5 @@ fn trigger_delivery_races_and_recovers_after_dispatcher_exit() {
         )
         .unwrap();
     assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (2, 0));
-    assert!(fresh.ready(None, 1).unwrap().is_empty());
+    assert!(fresh.ready(None, 1).unwrap().ready.is_empty());
 }

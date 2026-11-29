@@ -4,8 +4,8 @@ use std::{cell::RefCell, fmt};
 
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
-    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, Receipt, Recovery,
-    Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
+    Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
@@ -388,17 +388,39 @@ impl TaskCommands for PostgresTasks {
         self.submit_bound(invocation, None, &[])
     }
 
-    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>, Error> {
+    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {
         validate(
             (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
         )?;
         self.inspect(|tx| {
-            let limit = i64::from(limit);
             let (run, revision, task) = after.map_or(("", "", ""), |key| {
                 (key.run.as_str(), key.revision.as_str(), key.task.as_str())
             });
-            let rows = tx.query(include_str!("ready.sql"), &[&run, &revision, &task, &limit])?;
-            invocation_ids(rows)
+            let rows = tx.query(
+                include_str!("ready.sql"),
+                &[&run, &revision, &task, &i64::from(limit)],
+            )?;
+            let scanned = u32::try_from(rows.len()).map_err(|_| Error::Invariant)?;
+            let next = if scanned == limit {
+                rows.last().map(invocation_id)
+            } else {
+                None
+            };
+            let mut ready = Vec::new();
+            for row in rows {
+                let id = invocation_id(&row);
+                if !id.is_valid() {
+                    return Err(Error::Invariant);
+                }
+                if row.get::<_, bool>(3) {
+                    ready.push(id);
+                }
+            }
+            Ok(ReadyPage {
+                ready,
+                scanned,
+                next,
+            })
         })
     }
 

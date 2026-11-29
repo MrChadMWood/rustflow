@@ -128,7 +128,7 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
         store.acknowledge_trigger_request(&run),
         Err(Error::Rejected(Rejection::Stale))
     ));
-    assert!(store.ready(None, 10).unwrap().is_empty());
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
     let placement = TaskPlacement {
         task: pinned.task.clone(),
         capabilities: BTreeSet::new(),
@@ -163,7 +163,7 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
         ));
     }
     assert_eq!(store.pending_trigger_requests(10).unwrap().len(), 2);
-    assert!(store.ready(None, 10).unwrap().is_empty());
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
     drop(store);
 
     // A new dispatcher recovers the same pending run after catalog lag.
@@ -232,13 +232,16 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
     let right_run = run.clone();
     let replaying = thread::spawn(move || right.plan_catalog_trigger_task(&right_run));
     wait_blocked(&mut observer, right_pid, left_pid);
-    assert!(store.ready(None, 10).unwrap().is_empty());
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
     assert_eq!(
         store.plan_catalog_trigger_task(&other).unwrap(),
         Some(expected_other.clone())
     );
     store.acknowledge_trigger_request(&other).unwrap();
-    assert_eq!(store.ready(None, 10).unwrap(), vec![expected_other.id]);
+    assert_eq!(
+        store.ready(None, 10).unwrap().ready,
+        vec![expected_other.id]
+    );
     let pending = store.pending_trigger_requests(10).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].request, run.request);

@@ -140,11 +140,11 @@ fn races_recovery_and_replay_on_postgres() {
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert_eq!(
-        second.ready(None, 1).unwrap(),
+        second.ready(None, 1).unwrap().ready,
         std::slice::from_ref(&left.id)
     );
     assert_eq!(
-        second.ready(Some(&left.id), 2).unwrap(),
+        second.ready(Some(&left.id), 2).unwrap().ready,
         [right.id.clone(), hot.id.clone()]
     );
 
@@ -343,7 +343,7 @@ fn races_recovery_and_replay_on_postgres() {
     drop(reopened);
     let (mut worker, owner, pid) = worker(url);
     assert_eq!(
-        worker.ready(None, 32).unwrap(),
+        worker.ready(None, 32).unwrap().ready,
         std::slice::from_ref(&ready.id)
     );
     assert_eq!(worker.recover_expired(&held.id).unwrap(), Recovery::Held);
@@ -366,7 +366,7 @@ fn races_recovery_and_replay_on_postgres() {
         Err(Error::Database(_))
     ));
     let replacement_client = PostgresTasks::attach(client(url), deployment()).unwrap();
-    assert!(replacement_client.ready(None, 32).unwrap().is_empty());
+    assert!(replacement_client.ready(None, 32).unwrap().ready.is_empty());
     assert_eq!(
         replacement_client
             .lookup("unrelated-result")
@@ -553,7 +553,7 @@ fn inactive_and_rotated_incarnation(url: &str) {
         .batch_execute("SET default_transaction_read_only = on")
         .unwrap();
     let passive = PostgresTasks::attach(passive_client, deployment()).unwrap();
-    assert!(passive.ready(None, 32).unwrap().contains(&ready.id));
+    assert!(passive.ready(None, 32).unwrap().ready.contains(&ready.id));
     assert_eq!(
         passive.lookup("same-commit").unwrap(),
         Some(accepted.clone())

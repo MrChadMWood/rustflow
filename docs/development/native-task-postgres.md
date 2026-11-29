@@ -196,18 +196,28 @@ and separate mapped-instance inputs.
 
 `submit_after` pins up to 64 distinct task keys in the invocation's run and
 revision. Submit parents before children. Edges cannot be edited by replay.
-Root submissions remain unchanged. READY discovery filters on immutable
-successful acceptances within its read snapshot; claim rechecks them in one
-statement after locking the child and before allocating an attempt. Admission
-returns each parent's exact commit ID and outcome digest. A newer revision or
+Root submissions remain unchanged. `ready(after, limit)` takes an indexed,
+materialized window of at most `limit` queued candidates in binary key order,
+then checks immutable successful acceptances in the same read snapshot.
+`ReadyPage.ready` contains only eligible candidates; `scanned` counts the entire
+window. A full window returns its last scanned key as `next`, even when no
+candidate is eligible. A short window ends the sweep. Continue through empty
+pages with a `next` key, then start a fresh sweep at `None`: a predecessor can
+commit behind the cursor between pages. The cursor is not a durable watermark.
+
+Claim rechecks predecessor evidence in one statement after locking the child
+and before allocating an attempt. Admission returns each parent's exact commit
+ID and outcome digest. A newer revision or
 uncommitted/failed result cannot unblock work. There is no lock on the parent's
 invocation: accepted outcomes and edges are immutable. The durable evidence is
 the edge set joined against those retained acceptances.
 
-The backend fixture uses separate sessions to observe the child before rollback
-and after commit. Discovery bounds the returned page, not the work to scan past
-blocked candidates. This slice does not implement trigger-rule variants, mapped
-data selection, admission of dynamic graphs, or cross-run input selection.
+The backend fixtures use separate sessions to observe a child before rollback
+and after commit, and sweep through 2,048 blocked candidates. They verify that a
+predecessor commit behind the cursor is seen on a fresh sweep and that PostgreSQL
+uses the queued index for the bounded continuation. This slice does not implement
+trigger-rule variants, mapped data selection, admission of dynamic graphs, or
+cross-run input selection.
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full

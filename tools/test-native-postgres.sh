@@ -48,6 +48,9 @@ run_case native_outbox outbox_postgres outbox_commit_order_and_rollback
 docker exec "$cid" createdb -U postgres native_predecessors
 run_case native_predecessors predecessors_postgres required_success_uses_only_committed_same_revision_evidence
 
+docker exec "$cid" createdb -U postgres native_ready_sweep
+run_case native_ready_sweep predecessors_postgres bounded_ready_sweep_revisits_newly_unblocked_work
+
 docker exec "$cid" createdb -U postgres native_backend_loss
 run_case native_backend_loss backend_loss_postgres lost_worker_session_cannot_publish_or_dispatch_again
 

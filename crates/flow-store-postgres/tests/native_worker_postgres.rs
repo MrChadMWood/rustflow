@@ -86,6 +86,7 @@ fn postgres_worker_process() {
     let invocation = store
         .ready(None, 1)
         .unwrap()
+        .ready
         .pop()
         .expect("prebound READY task");
     let result = run_ordinary(
@@ -285,5 +286,5 @@ fn join_running_workers() {
             .completion,
         accepted
     );
-    assert!(witness.ready(None, 1).unwrap().is_empty());
+    assert!(witness.ready(None, 1).unwrap().ready.is_empty());
 }
