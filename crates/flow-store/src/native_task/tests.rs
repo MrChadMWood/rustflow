@@ -2,6 +2,68 @@ use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::identity::blob_digest;
 
+#[test]
+fn required_success_stays_pinned_across_reopen() {
+    let scratch = Scratch::new("native-predecessors");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let parent = submit(&mut store, "parent", LossPolicy::Hold);
+    let mut child = parent.clone();
+    child.id.task = "child".into();
+    let mut other_revision = parent.clone();
+    other_revision.id.revision = "v2".into();
+    store.submit(&other_revision).unwrap();
+    let edges = [parent.id.task.clone()];
+    store.submit_after(&child, None, &edges).unwrap();
+    store.submit_after(&child, None, &edges).unwrap();
+    assert!(matches!(
+        store.submit(&child),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.submit_after(&parent, None, &edges),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let worker = store.register_worker("producer").unwrap();
+    let different = store
+        .claim(&other_revision.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    store.complete(&completion(different, "other")).unwrap();
+    let mut observer = SqliteTaskStore::open(&path).unwrap();
+    let reader = observer.register_worker("consumer").unwrap();
+    assert_eq!(
+        observer.ready(None, 1).unwrap(),
+        std::slice::from_ref(&parent.id)
+    );
+    assert!(
+        observer
+            .claim(&child.id, &reader, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let parent = store.claim(&parent.id, &worker, 60_000).unwrap().unwrap();
+    let exact = completion(parent, "right");
+    store.complete(&exact).unwrap();
+    drop(store);
+    drop(observer);
+    let mut observer = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(
+        observer.ready(None, 1).unwrap(),
+        std::slice::from_ref(&child.id)
+    );
+    let admitted = observer.claim(&child.id, &reader, 60_000).unwrap().unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+    assert_eq!(
+        admitted.predecessors,
+        [PredecessorEvidence {
+            task: "parent".into(),
+            commit: exact.commit,
+            outcome: exact.outcome
+        }]
+    );
+}
+
 mod placement;
 
 fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) -> Invocation {

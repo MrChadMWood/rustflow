@@ -4,13 +4,14 @@ use std::{cell::RefCell, fmt};
 
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
-    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Receipt, Recovery, Rejection, TaskCommands,
-    valid_digest, valid_key,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, Receipt, Recovery,
+    Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
 mod outbox;
 mod placement;
+mod predecessors;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
 pub enum Error {
@@ -87,7 +88,10 @@ impl PostgresTasks {
         store.inspect(|tx| {
             let current: bool = tx
                 .query_one(
-                    "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL",
+                    "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute
+                        WHERE attrelid = to_regclass('flow_native_v1.invocation')
+                          AND attname = 'predecessors' AND NOT attisdropped)",
                     &[],
                 )?
                 .get(0);
@@ -196,6 +200,7 @@ struct LockedInvocation {
     state: String,
     epoch: i64,
     placement: Option<Vec<u8>>,
+    predecessors: Vec<String>,
 }
 
 fn lock_invocation(
@@ -203,7 +208,7 @@ fn lock_invocation(
     id: &InvocationId,
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
-        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement
+        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
         &params(id),
     )?;
@@ -222,6 +227,7 @@ fn lock_invocation(
         state: row.get(4),
         epoch: row.get(5),
         placement: row.get(6),
+        predecessors: row.get(7),
     }))
 }
 
@@ -366,7 +372,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        self.submit_bound(invocation, None)
+        self.submit_bound(invocation, None, &[])
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>, Error> {
@@ -375,22 +381,10 @@ impl TaskCommands for PostgresTasks {
         )?;
         self.inspect(|tx| {
             let limit = i64::from(limit);
-            let rows = match after {
-                Some(after) => {
-                    let [run, rev, task] = params(after);
-                    tx.query(
-                        "SELECT run, revision, task FROM flow_native_v1.invocation
-                        WHERE state = 'ready' AND (run, revision, task) > ($1, $2, $3)
-                        ORDER BY run, revision, task LIMIT $4",
-                        &[run, rev, task, &limit],
-                    )?
-                }
-                None => tx.query(
-                    "SELECT run, revision, task FROM flow_native_v1.invocation
-                    WHERE state = 'ready' ORDER BY run, revision, task LIMIT $1",
-                    &[&limit],
-                )?,
-            };
+            let (run, revision, task) = after.map_or(("", "", ""), |key| {
+                (key.run.as_str(), key.revision.as_str(), key.task.as_str())
+            });
+            let rows = tx.query(include_str!("ready.sql"), &[&run, &revision, &task, &limit])?;
             invocation_ids(rows)
         })
     }
@@ -424,6 +418,9 @@ impl TaskCommands for PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
+            let Some(predecessors) = predecessors::successful(tx, id, &invocation.predecessors)? else {
+                return Ok(None);
+            };
             if let Some(revision) = policy {
                 placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
             }
@@ -440,6 +437,7 @@ impl TaskCommands for PostgresTasks {
                     worker_incarnation: worker_incarnation.to_owned(), attempt, epoch },
                 invocation: invocation.invocation,
                 lease_until_ms,
+                predecessors,
             }))
         })
     }

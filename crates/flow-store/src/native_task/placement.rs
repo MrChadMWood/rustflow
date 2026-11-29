@@ -46,27 +46,36 @@ impl SqliteTaskStore {
         placement: &TaskPlacement,
     ) -> Result<()> {
         let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes))
+        self.submit_bound(invocation, Some(&bytes), &[])
     }
 
     pub(super) fn submit_bound(
         &mut self,
         invocation: &Invocation,
         placement: Option<&[u8]>,
+        predecessors: &[String],
     ) -> Result<()> {
         require(invocation.is_valid())?;
+        let predecessors =
+            canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
+        let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
         self.write(|tx, _| {
             let id = &invocation.id;
             if let Some(stored) = read_invocation(tx, id)? {
-                return if &stored.invocation == invocation && stored.placement.as_deref() == placement {
+                return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys {
                     Ok(())
                 } else {
                     Err(Rejection::Conflict.into())
                 };
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![id.run, id.revision, id.task, invocation.definition,
-                 invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement])?;
+            if !predecessors.is_empty() {
+                let found: usize = tx.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2
+                    AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
+                require(found == predecessors.len())?;
+            }
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![id.run, id.revision, id.task, invocation.definition,
+                 invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys])?;
             Ok(())
         })
     }

@@ -196,6 +196,7 @@ mod tests {
                 epoch: 1,
             },
             lease_until_ms: 100,
+            predecessors: vec![],
         }
     }
 

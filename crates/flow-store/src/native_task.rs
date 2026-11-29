@@ -2,18 +2,19 @@
 
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
-    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Receipt, Recovery, Rejection, TaskCommands,
-    valid_digest, valid_key,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, Receipt, Recovery,
+    Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 mod outbox;
 mod placement;
+mod predecessors;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 3;
+const FORMAT_VERSION: i32 = 4;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -213,12 +214,13 @@ struct StoredInvocation {
     epoch: i64,
     state: String,
     placement: Option<Vec<u8>>,
+    predecessors: String,
 }
 
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement FROM invocation
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors FROM invocation
          WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
@@ -237,6 +239,7 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
                     epoch: r.get(4)?,
                     state: r.get(5)?,
                     placement: r.get(6)?,
+                    predecessors: r.get(7)?,
                 })
             },
         )
@@ -316,7 +319,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        self.submit_bound(invocation, None)
+        self.submit_bound(invocation, None, &[])
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>> {
@@ -327,10 +330,7 @@ impl TaskCommands for SqliteTaskStore {
         let (run, revision, task) = after.map_or((&empty, &empty, &empty), |id| {
             (&id.run, &id.revision, &id.task)
         });
-        let mut stmt = self.conn.prepare(
-            "SELECT run, revision, task FROM invocation WHERE state = 'ready'
-            AND (run, revision, task) > (?1, ?2, ?3) ORDER BY run, revision, task LIMIT ?4",
-        )?;
+        let mut stmt = self.conn.prepare(include_str!("native_task/ready.sql"))?;
         validated_ids(stmt.query_map(params![run, revision, task, limit], read_id)?)
     }
 
@@ -356,8 +356,9 @@ impl TaskCommands for SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
-            let Some(StoredInvocation { invocation, epoch, state, placement }) = read_invocation(tx, id)? else { return Ok(None) };
+            let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
             if state != "ready" { return Ok(None); }
+            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
             let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let lease_until_ms = now(tx)? + i64::from(lease_ms);
@@ -366,7 +367,7 @@ impl TaskCommands for SqliteTaskStore {
                 params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
             tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task, epoch])?;
-            Ok(Some(Admission { invocation, lease_until_ms, fence: Fence {
+            Ok(Some(Admission { invocation, lease_until_ms, predecessors, fence: Fence {
                 deployment: deployment.clone(), invocation: id.clone(), worker_incarnation: worker_incarnation.to_owned(), attempt, epoch,
             }}))
         })

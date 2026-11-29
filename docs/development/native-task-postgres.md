@@ -100,9 +100,26 @@ denied invocation READY with no dispatch and epoch zero. The fixture checks
 exact executable revisions, runtime capabilities, routes, incarnation binding,
 and separate mapped-instance inputs.
 
+### Required-success predecessors
+
+`submit_after` pins up to 64 distinct task keys in the invocation's run and
+revision. Submit parents before children. Edges cannot be edited by replay.
+Root submissions remain unchanged. READY discovery filters on immutable
+successful acceptances within its read snapshot; claim rechecks them in one
+statement after locking the child and before allocating an attempt. Admission
+returns each parent's exact commit ID and outcome digest. A newer revision or
+uncommitted/failed result cannot unblock work. There is no lock on the parent's
+invocation: accepted outcomes and edges are immutable. The durable evidence is
+the edge set joined against those retained acceptances.
+
+The backend fixture uses separate sessions to observe the child before rollback
+and after commit. Discovery bounds the returned page, not the work to scan past
+blocked candidates. This slice does not implement trigger-rule variants, mapped
+data selection, admission of dynamic graphs, or cross-run input selection.
+
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
-M1-02 exit: no DAG/predecessor snapshot or input selection, automation
+M1-02 exit: general DAG planning and input selection, automation
 trigger/cursor acceptance, protected scope, artifact
 promotion, or external-effect reconciliation is implemented here. No restore
 or activation operation is provided: do not attach workers to a backup or

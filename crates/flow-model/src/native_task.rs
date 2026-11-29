@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DISCOVERY_PAGE: u32 = 256;
+pub const MAX_PREDECESSORS: usize = 64;
 pub const MAX_LEASE_MS: u32 = 3_600_000;
 
 /// Control-plane key, never an environment value, credential or signed URL.
@@ -83,6 +84,27 @@ pub struct Admission {
     pub fence: Fence,
     pub invocation: Invocation,
     pub lease_until_ms: i64,
+    /// Successful required predecessors in the same run/revision, sorted by task key.
+    pub predecessors: Vec<PredecessorEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PredecessorEvidence {
+    pub task: String,
+    pub commit: String,
+    pub outcome: String,
+}
+
+/// A topologically submitted graph uses task keys within the same run/revision.
+pub fn canonical_predecessors(id: &InvocationId, tasks: &[String]) -> Option<Vec<String>> {
+    if tasks.len() > MAX_PREDECESSORS
+        || !tasks.iter().all(|task| valid_key(task) && task != &id.task)
+    {
+        return None;
+    }
+    let mut sorted = tasks.to_vec();
+    sorted.sort_unstable();
+    (!sorted.windows(2).any(|pair| pair[0] == pair[1])).then_some(sorted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

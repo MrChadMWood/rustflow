@@ -41,28 +41,40 @@ impl PostgresTasks {
         placement: &TaskPlacement,
     ) -> Result<(), Error> {
         let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes))
+        self.submit_bound(invocation, Some(&bytes), &[])
     }
 
     pub(super) fn submit_bound(
         &mut self,
         invocation: &Invocation,
         placement: Option<&[u8]>,
+        predecessors: &[String],
     ) -> Result<(), Error> {
         validate(invocation.is_valid())?;
+        let predecessors =
+            canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                  &(invocation.loss_policy == LossPolicy::RetrySafe), &placement],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
-                if &prior.invocation != invocation || prior.placement.as_deref() != placement {
+                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors {
                     return Err(Rejection::Conflict.into());
                 }
+            } else if !predecessors.is_empty() {
+                // The child key cannot be in its own edge list. A concurrently
+                // submitted parent can satisfy this only after committing;
+                // mutually dependent submissions cannot both observe the other.
+                let found: i64 = tx.query_one(
+                    "SELECT count(*) FROM flow_native_v1.invocation WHERE run = $1 AND revision = $2 AND task = ANY($3)",
+                    &[run, rev, &predecessors],
+                )?.get(0);
+                validate(found == predecessors.len() as i64)?;
             }
             Ok(())
         })

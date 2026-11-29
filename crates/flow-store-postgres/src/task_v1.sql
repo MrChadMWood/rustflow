@@ -36,6 +36,7 @@ CREATE TABLE flow_native_v1.invocation (
     inputs text NOT NULL,
     output_contract text NOT NULL,
     placement bytea CHECK (octet_length(placement) BETWEEN 1 AND 8192),
+    predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
     state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'active', 'held', 'complete')),
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
