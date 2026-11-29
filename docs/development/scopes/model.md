@@ -14,3 +14,5 @@ compatibility or frozen-golden requirement overrides the adopted semantics.
 
 The [managed artifact reference format](../artifact-references.md) distinguishes
 byte identity from access, retention, and acceptance.
+The [proposed result bundle](../result-bundles.md) binds exact terminal content
+without granting acceptance authority.

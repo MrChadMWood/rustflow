@@ -99,4 +99,5 @@ pub mod effects;
 pub mod external_ref;
 pub mod prepared_identity;
 pub mod prepared_project;
+pub mod result_bundle;
 pub mod result_reporting;

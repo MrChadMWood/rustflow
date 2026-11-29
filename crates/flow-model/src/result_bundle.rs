@@ -1,0 +1,300 @@
+//! Bounded proposals for native completion. A digest binds content, not authority.
+use crate::{
+    Error, Limits,
+    artifact_ref::ArtifactRef,
+    asset,
+    check::{CheckSubject, Verdict},
+    identity, json,
+    native_task::OutcomeStatus,
+    value::exact_fields,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const FORMAT: &str = "result-bundle-v1";
+const INVALID: Error = Error("INVALID_RESULT_BUNDLE");
+const RESOURCE_LIMIT: Error = Error("RESOURCE_LIMIT");
+const WIRE: Limits = Limits {
+    bytes: 128 * 1024,
+    nodes: 8192,
+    depth: 5,
+    integer_digits: 20,
+};
+const MAX_EVIDENCE: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnValue {
+    Null,
+    Bool(bool),
+    /// Other ordinary values may be encoded in a managed artifact. The output
+    /// contract, not the bundle, specifies the decoder and expected schema.
+    Artifact(ArtifactRef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coverage {
+    CompletedEmpty,
+    Materialized(ArtifactRef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputEvidence {
+    pub binding: String,
+    pub coordinate: String,
+    pub coverage: Coverage,
+}
+
+/// Proposed verdict against one exact existing native materialization/result
+/// pair. Not proof that the subject exists, was examined, or passed a gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedCheck {
+    pub contract: String,
+    pub subject: CheckSubject,
+    pub verdict: Verdict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposedOutcome {
+    Succeeded {
+        returned: Option<ReturnValue>,
+        outputs: Vec<OutputEvidence>,
+        checks: Vec<ProposedCheck>,
+    },
+    /// No publishable results and no raw exception payload. An earlier yield
+    /// or an external effect must not become native success evidence here.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultBundle {
+    workspace: String,
+    proposal: ProposedOutcome,
+    canonical: Vec<u8>,
+}
+
+impl ResultBundle {
+    pub fn new(workspace: &str, mut proposal: ProposedOutcome) -> Result<Self, Error> {
+        if !identity::is_event_id("workspace", workspace) {
+            return Err(INVALID);
+        }
+        if let ProposedOutcome::Succeeded {
+            returned,
+            outputs,
+            checks,
+        } = &mut proposal
+        {
+            if outputs.len().saturating_add(checks.len()) > MAX_EVIDENCE {
+                return Err(RESOURCE_LIMIT);
+            }
+            if let Some(ReturnValue::Artifact(reference)) = returned {
+                in_workspace(workspace, reference)?;
+            }
+            for entry in outputs.iter() {
+                asset::content_ref(&entry.binding, "asset_binding")?;
+                asset::content_ref(&entry.coordinate, "asset_coordinate")?;
+                if let Coverage::Materialized(reference) = &entry.coverage {
+                    in_workspace(workspace, reference)?;
+                }
+            }
+            for check in checks.iter() {
+                asset::content_ref(&check.contract, "contract")?;
+                check.subject.validate()?;
+            }
+            outputs.sort_unstable_by(|a, b| a.coordinate.cmp(&b.coordinate));
+            checks.sort_unstable_by(|a, b| check_key(a).cmp(&check_key(b)));
+            if outputs
+                .windows(2)
+                .any(|pair| pair[0].coordinate == pair[1].coordinate)
+                || checks
+                    .windows(2)
+                    .any(|pair| check_key(&pair[0]) == check_key(&pair[1]))
+            {
+                return Err(Error("DUPLICATE_RESULT_EVIDENCE"));
+            }
+        }
+        let canonical = identity::canonical(&wire(workspace, &proposal), WIRE)?;
+        Ok(Self {
+            workspace: workspace.to_owned(),
+            proposal,
+            canonical,
+        })
+    }
+
+    /// Strict bounded wire admission. Field order and order within evidence
+    /// sets do not affect the digest; duplicates and extra fields are refused.
+    pub fn parse(raw: &[u8]) -> Result<Self, Error> {
+        let wire = json::parse(raw, WIRE)?;
+        if text(&wire, "format")? != FORMAT {
+            return Err(INVALID);
+        }
+        let workspace = text(&wire, "workspace")?;
+        let proposal = match text(&wire, "status")? {
+            "FAILED" => {
+                fields(&wire, &["format", "workspace", "status"])?;
+                ProposedOutcome::Failed
+            }
+            "SUCCEEDED" => {
+                fields(
+                    &wire,
+                    &[
+                        "format",
+                        "workspace",
+                        "status",
+                        "returned",
+                        "outputs",
+                        "checks",
+                    ],
+                )?;
+                let outputs = wire["outputs"].as_array().ok_or(INVALID)?;
+                let checks = wire["checks"].as_array().ok_or(INVALID)?;
+                if outputs.len().saturating_add(checks.len()) > MAX_EVIDENCE {
+                    return Err(RESOURCE_LIMIT);
+                }
+                ProposedOutcome::Succeeded {
+                    returned: parse_return(&wire["returned"])?,
+                    outputs: outputs.iter().map(parse_output).collect::<Result<_, _>>()?,
+                    checks: checks
+                        .iter()
+                        .map(|entry| ProposedCheck::deserialize(entry).map_err(|_| INVALID))
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+            _ => return Err(INVALID),
+        };
+        Self::new(workspace, proposal)
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    pub fn proposal(&self) -> &ProposedOutcome {
+        &self.proposal
+    }
+
+    pub fn status(&self) -> OutcomeStatus {
+        match self.proposal {
+            ProposedOutcome::Succeeded { .. } => OutcomeStatus::Succeeded,
+            ProposedOutcome::Failed => OutcomeStatus::Failed,
+        }
+    }
+
+    pub fn canonical_bytes(&self) -> &[u8] {
+        &self.canonical
+    }
+
+    /// Exact SHA-256 over the canonical, version-tagged bundle. A completion
+    /// caller must separately bind the fence, commit ID and status.
+    pub fn outcome_digest(&self) -> String {
+        identity::blob_digest(self.canonical_bytes())
+    }
+
+    /// Enumerate all proposed new artifact references for validation before
+    /// acceptance. Existing subjects named by checks are resolved separately.
+    pub fn artifacts(&self) -> impl Iterator<Item = &ArtifactRef> {
+        let (returned, outputs) = match &self.proposal {
+            ProposedOutcome::Succeeded {
+                returned, outputs, ..
+            } => (returned.as_ref(), outputs.as_slice()),
+            ProposedOutcome::Failed => (None, &[][..]),
+        };
+        returned
+            .into_iter()
+            .filter_map(|value| match value {
+                ReturnValue::Artifact(reference) => Some(reference),
+                _ => None,
+            })
+            .chain(outputs.iter().filter_map(|entry| match &entry.coverage {
+                Coverage::Materialized(reference) => Some(reference),
+                Coverage::CompletedEmpty => None,
+            }))
+    }
+}
+
+fn in_workspace(workspace: &str, artifact: &ArtifactRef) -> Result<(), Error> {
+    if artifact.workspace_id() != workspace {
+        return Err(Error("ARTIFACT_WORKSPACE_MISMATCH"));
+    }
+    Ok(())
+}
+
+fn check_key(check: &ProposedCheck) -> (&str, &str) {
+    (&check.contract, &check.subject.materialization_id)
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Error> {
+    value.get(field).and_then(Value::as_str).ok_or(INVALID)
+}
+
+fn fields(value: &Value, names: &[&str]) -> Result<(), Error> {
+    exact_fields(value.as_object().ok_or(INVALID)?, names).map_err(|_| INVALID)
+}
+
+fn parse_return(value: &Value) -> Result<Option<ReturnValue>, Error> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(match text(value, "kind")? {
+        "null" => {
+            fields(value, &["kind"])?;
+            ReturnValue::Null
+        }
+        "bool" => {
+            fields(value, &["kind", "value"])?;
+            ReturnValue::Bool(value["value"].as_bool().ok_or(INVALID)?)
+        }
+        "artifact" => {
+            fields(value, &["kind", "artifact"])?;
+            ReturnValue::Artifact(ArtifactRef::parse_value(&value["artifact"])?)
+        }
+        _ => return Err(INVALID),
+    }))
+}
+
+fn parse_output(value: &Value) -> Result<OutputEvidence, Error> {
+    let coverage = match text(value, "kind")? {
+        "completed_empty" => {
+            fields(value, &["kind", "binding", "coordinate"])?;
+            Coverage::CompletedEmpty
+        }
+        "materialized" => {
+            fields(value, &["kind", "binding", "coordinate", "artifact"])?;
+            Coverage::Materialized(ArtifactRef::parse_value(&value["artifact"])?)
+        }
+        _ => return Err(INVALID),
+    };
+    Ok(OutputEvidence {
+        binding: text(value, "binding")?.to_owned(),
+        coordinate: text(value, "coordinate")?.to_owned(),
+        coverage,
+    })
+}
+
+fn wire(workspace: &str, proposal: &ProposedOutcome) -> Value {
+    match proposal {
+        ProposedOutcome::Failed => {
+            json!({"format": FORMAT,"workspace":workspace,"status":"FAILED"})
+        }
+        ProposedOutcome::Succeeded {
+            returned,
+            outputs,
+            checks,
+        } => {
+            let returned = match returned {
+                None => Value::Null,
+                Some(ReturnValue::Null) => json!({"kind":"null"}),
+                Some(ReturnValue::Bool(value)) => json!({"kind":"bool","value":value}),
+                Some(ReturnValue::Artifact(reference)) => {
+                    json!({"kind":"artifact","artifact":reference.to_value()})
+                }
+            };
+            let outputs: Vec<_> = outputs.iter().map(|entry| match &entry.coverage {
+                Coverage::CompletedEmpty => json!({"kind":"completed_empty","binding":entry.binding,"coordinate":entry.coordinate}),
+                Coverage::Materialized(reference) => json!({"kind":"materialized","binding":entry.binding,"coordinate":entry.coordinate,"artifact":reference.to_value()}),
+            }).collect();
+            json!({"format":FORMAT,"workspace":workspace,"status":"SUCCEEDED",
+                "returned":returned,"outputs":outputs,"checks":checks})
+        }
+    }
+}

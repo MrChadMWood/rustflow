@@ -88,6 +88,12 @@ impl ArtifactRef {
     /// Bounded raw JSON decoder; refuses duplicate and unknown fields.
     pub fn parse(raw: &[u8]) -> Result<Self, Error> {
         let input = json::parse(raw, WIRE_LIMITS)?;
+        Self::parse_value(&input)
+    }
+
+    // For bounded enclosing wire decoders. The exact flat shape and constructor
+    // limits still apply to embedded references.
+    pub(crate) fn parse_value(input: &Value) -> Result<Self, Error> {
         let field = |name: &str| input.get(name).and_then(Value::as_str).ok_or(INVALID);
         let object = input.as_object().ok_or(INVALID)?;
         if field("format")? != FORMAT {
