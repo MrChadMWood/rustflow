@@ -18,7 +18,7 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
-### Native SQLite trigger acceptance
+### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its
 revision in an immediate write transaction. Revision zero has an empty cursor;
@@ -41,8 +41,9 @@ The common `flow_model::native_trigger` envelope validates these limits before
 entering the store and omits opaque bytes from routine debug output. Callers
 must still keep secrets out of persisted cursors and request payloads.
 
-This is a SQLite store primitive, not a sensor or dispatcher. It does not
-publish catalog changes, create runs, acknowledge delivery, implement a reset
-or retention policy, or establish PostgreSQL parity. Catalog-dependent
-acceptance and dispatch must establish their own protocol boundaries; the
-primitive does not activate the legacy workspace route.
+PostgreSQL uses the same trigger envelope and revision predicates, with
+per-trigger locking and stable keyset discovery. See the
+[PostgreSQL verification notes](../native-task-postgres.md); the page token
+is not a committed delivery watermark. Cursor acceptance itself does not
+publish catalog changes, create runs, or acknowledge delivery. Catalog-dependent
+dispatch needs its own protocol boundary; no legacy route is activated.
