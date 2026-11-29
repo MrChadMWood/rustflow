@@ -17,3 +17,29 @@ not invariants to preserve.
 
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
+
+### Native SQLite trigger acceptance
+
+`SqliteTaskStore` reads a trigger cursor before evaluation and compares its
+revision in an immediate write transaction. Revision zero has an empty cursor;
+each accepted evaluation installs its next cursor, including an empty one or an
+evaluation with no requests. The immutable evaluation at the highest revision
+is the current cursor. The same transaction retains the ordered request list
+and every unique intent. Exact evaluation replay returns its original accepted
+cursor even after later progress. A reused evaluation ID with changed content
+conflicts; a fresh evaluation at an old revision is stale.
+
+Within a deployment database, `(trigger, request key)` identifies the logical
+intent. The caller supplies exact, stable, secret-free payload bytes; identical
+bytes reuse that intent even at a later revision, while changed bytes reject
+the entire evaluation. Emptying a cursor doesn't clear request identities.
+Batches allow at most 64 distinct request keys and 4 KiB each per cursor and
+nonempty request payload. `discover_trigger_requests` pages up to 256 retained
+intents by insertion position, without requiring a wakeup, claiming delivery,
+or treating the pagination token as a logical identity.
+
+This is a SQLite store primitive, not a sensor or dispatcher. It does not
+publish catalog changes, create runs, acknowledge delivery, implement a reset
+or retention policy, or establish PostgreSQL parity. Catalog-dependent
+acceptance and dispatch must establish their own protocol boundaries; the
+primitive does not activate the legacy workspace route.

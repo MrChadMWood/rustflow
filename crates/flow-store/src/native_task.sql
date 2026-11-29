@@ -74,3 +74,35 @@ CREATE INDEX outcome_pending ON outcome_outbox (commit_id) WHERE pending = 1;
 CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN
     INSERT INTO outcome_outbox (commit_id) VALUES (new.commit_id);
 END;
+
+-- Each immutable evaluation stores the cursor it installed. The unique
+-- revision index also serves the latest-cursor point read; zero is implicit.
+CREATE TABLE trigger_evaluation (
+    trigger_key TEXT NOT NULL,
+    evaluation_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    cursor BLOB NOT NULL CHECK (length(cursor) <= 4096),
+    PRIMARY KEY (trigger_key, evaluation_id),
+    UNIQUE (trigger_key, revision)
+) STRICT, WITHOUT ROWID;
+
+-- This authoritative outbox has no delivery mutations yet. The rowid is a
+-- continuation token, not the logical request identity.
+CREATE TABLE trigger_request_intent (
+    position INTEGER PRIMARY KEY AUTOINCREMENT CHECK (position > 0),
+    trigger_key TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    payload BLOB NOT NULL CHECK (length(payload) BETWEEN 1 AND 4096),
+    UNIQUE (trigger_key, request_key)
+) STRICT;
+
+CREATE TABLE trigger_evaluation_request (
+    trigger_key TEXT NOT NULL,
+    evaluation_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 0 AND 63),
+    request_key TEXT NOT NULL,
+    PRIMARY KEY (trigger_key, evaluation_id, ordinal),
+    UNIQUE (trigger_key, evaluation_id, request_key),
+    FOREIGN KEY (trigger_key, evaluation_id) REFERENCES trigger_evaluation (trigger_key, evaluation_id),
+    FOREIGN KEY (trigger_key, request_key) REFERENCES trigger_request_intent (trigger_key, request_key)
+) STRICT, WITHOUT ROWID;

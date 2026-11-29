@@ -11,10 +11,15 @@ use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 mod outbox;
 mod placement;
 mod predecessors;
+mod trigger;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use trigger::{
+    DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
+    MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
+};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 4;
+const FORMAT_VERSION: i32 = 5;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
