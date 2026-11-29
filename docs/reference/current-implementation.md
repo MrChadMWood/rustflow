@@ -9,7 +9,7 @@ this documentation correction.
 
 | Subsystem | Source evidence and implication | Current work |
 | --- | --- | --- |
-| Native store | `crates/flow-store` retains workspace ownership and unfinished-work admission gates; execution is not shared per-task claiming | M1 atomic commands/backends |
+| Native store | A separate [native task command store](../development/native-task-commands.md) supports short SQLite per-task claims; the existing candidate CLI path still uses workspace ownership | M1 atomic commands/backends; M2 public execution wiring |
 | Environment/profile | `crates/flow-runtime` and `profiles/candidates` encode exact candidate host/interpreter admission | M2 ordinary environments |
 | Execution policy | `crates/flow-model/src/execution_policy.rs` rejects nonzero fresh retry counts | M2 durable retry |
 | Public operations | CLI/SDK have useful candidate execution and inspection, but not the complete proposed worker/resume/recovery journey | M1–M3 |

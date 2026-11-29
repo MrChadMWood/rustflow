@@ -1,0 +1,62 @@
+# Native task commands — M1 coordination boundary
+
+`flow_model::native_task::TaskCommands` is the SQLite/PostgreSQL command seam.
+One coordination database represents one deployment namespace. A deployment
+incarnation fences writers; a logical run, immutable revision and invocation
+form the task key. A worker registration allocates a fresh process incarnation
+even for the same logical worker. Each successful claim allocates an attempt
+and advances the invocation epoch. Commit IDs are unique in the namespace.
+
+| Command | Atomic condition and effect |
+| --- | --- |
+| Submit | Insert immutable definition/input/output-contract digests and loss policy with durable READY state; exact resubmission is a no-op, different content conflicts. |
+| Discover | Read READY from authoritative indexed state in bounded key order with an exclusive continuation key. Start a new sweep from the beginning; polling does not grant authority. |
+| Claim | Check active deployment, registered worker in that incarnation and READY; allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
+| Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
+| Recover | An expired active claim ends the old attempt. Only explicitly retry-safe work returns to READY; otherwise preserve the attempt and set a nonexpiring hold. Recovery is not evidence the old process stopped. |
+| Complete | In active deployment, look for commit first: exact fenced envelope and outcome digest/status returns the original receipt, differing content conflicts. Otherwise require current unexpired fence then atomically end the attempt and insert one immutable outcome. A stale attempt with a new commit ID is rejected. |
+| Lookup | Read the original receipt by commit ID; check its full identity against the request after a lost response. No inferred new attempt. |
+
+Time is milliseconds from the coordination database's host clock, sampled
+after writer/row lock acquisition. `now >= deadline` expires a claim. Time is a
+recovery condition, not a substitute for the identity predicate. Hosts need
+sensible clocks; the native fence does not make physical effects atomic.
+The caller executes tasks and prepares outcome bytes outside transactions. SQL
+stores bounded control identifiers and SHA-256 digests, not task payloads,
+credentials or raw errors. Plain function return values are not truth tests.
+
+SQLite serializes short writes with `BEGIN IMMEDIATE`. PostgreSQL should use
+READ COMMITTED with deterministic lock order: deployment (shared for ordinary
+commands; exclusive for activation), worker registration when needed, invocation,
+then attempt and acceptance. Re-read mutable predicates after acquiring locks.
+Use binary ordering for keyset discovery. Uniqueness of commit ID and accepted
+invocation arbitrates concurrent completion; resolve uniqueness losers through
+the original committed receipt without publishing a partial outcome. Ordinary
+commands must not take an exclusive deployment or run lock. Future protected
+scope and policy records need a documented lock/revision order before admission.
+
+An I/O exception, lost connection or commit timeout is not a domain rejection or
+proof of rollback; check the receipt, and do not dispatch on ambiguous claim
+acknowledgement. Inspect/recover conservatively instead. Backend-specific
+durability, server restart and PostgreSQL HA need their own verification.
+
+Bounded conformance: two connections/processes race for one task (one winner);
+two separate tasks in one run execute without an open transaction across either
+body; discard acknowledgement and replay lookup/exact completion; conflict on
+changed content; expire and recover an attempt, then reject its late completion;
+restart discovery without hints and progress unrelated work while a hold remains.
+Test these against actual SQLite and PostgreSQL separately.
+
+This first seam only accepts prebound task invocations. It does not yet perform
+DAG/predecessor evaluation, versioned routing, artifact/output-scope admission,
+remote reconciliation, retry budgeting, or cross-run protected admissions.
+Do not route protected external operations through it until those predicates
+exist. Copying a live coordination database is not a supported restore procedure;
+restore must be inactive, preserve history, and activate under a fresh incarnation.
+
+The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
+Initialize a new file with `initialize` and use `open` from separate processes.
+The file format is marked independently of the older candidate workspace.
+It uses local SQLite WAL with full synchronous writes; do not share the file
+across hosts. The deployment guard is checked at every write. Reads including
+receipt lookup are passive, even when the deployment is inactive.

@@ -1,0 +1,160 @@
+use super::*;
+use crate::test_scratch::Scratch;
+use flow_model::identity::blob_digest;
+
+fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) -> Invocation {
+    let invocation = Invocation {
+        id: InvocationId {
+            run: "one-run".into(),
+            revision: "v1".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(task.as_bytes()),
+        inputs: blob_digest(b"pinned-input"),
+        output_contract: blob_digest(b"output-contract"),
+        loss_policy,
+    };
+    store.submit(&invocation).unwrap();
+    invocation
+}
+
+fn completion(admission: Admission, commit: &str) -> Completion {
+    Completion {
+        fence: admission.fence,
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(b"null"),
+    }
+}
+
+#[test]
+fn pinned_inputs_and_durable_bounded_discovery() {
+    let scratch = Scratch::new("native-discovery");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let a = submit(&mut store, "a", LossPolicy::RetrySafe);
+    let b = submit(&mut store, "b", LossPolicy::Hold);
+    store.submit(&a).unwrap();
+    let mut changed = a.clone();
+    changed.inputs = blob_digest(b"different");
+    assert!(matches!(
+        store.submit(&changed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    drop(store);
+
+    let mut second = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(second.ready(None, 1).unwrap(), [a.id.clone()]);
+    assert_eq!(second.ready(Some(&a.id), 1).unwrap(), [b.id]);
+    let old_worker = second.register_worker("same-name").unwrap();
+    let new_worker = second.register_worker("same-name").unwrap();
+    assert_ne!(old_worker, new_worker);
+    assert!(matches!(
+        second.claim(&a.id, "unregistered", 10),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let admitted = second.claim(&a.id, &new_worker, 60_000).unwrap().unwrap();
+    assert_eq!(admitted.invocation, a);
+    assert_eq!(admitted.fence.worker_incarnation, new_worker);
+}
+
+#[test]
+fn completion_rollback_and_exact_receipt_replay() {
+    let scratch = Scratch::new("native-atomic");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let invocation = submit(&mut store, "a", LossPolicy::RetrySafe);
+    let worker = store.register_worker("worker").unwrap();
+    let admitted = store
+        .claim(&invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let request = completion(admitted, "commit-a");
+    // Fail after the receipt insert but before the transaction can accept it.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_accept BEFORE UPDATE ON invocation
+        WHEN new.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.complete(&request),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(store.lookup(&request.commit).unwrap(), None);
+    store.renew(&request.fence, 60_000).unwrap();
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_accept")
+        .unwrap();
+    let _discarded_ack = store.complete(&request).unwrap();
+    drop(store);
+
+    let mut reader = SqliteTaskStore::open(&path).unwrap();
+    let receipt = reader.lookup(&request.commit).unwrap().unwrap();
+    assert_eq!(receipt.completion, request);
+    assert_eq!(reader.complete(&request).unwrap(), receipt);
+    let mut changed = request.clone();
+    changed.outcome = blob_digest(b"false");
+    assert!(matches!(
+        reader.complete(&changed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    changed.commit = "new-commit".into();
+    assert!(matches!(
+        reader.complete(&changed),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(reader.lookup(&request.commit).unwrap(), Some(receipt));
+}
+
+#[test]
+fn expired_retry_fenced_and_held_work_does_not_block_others() {
+    let scratch = Scratch::new("native-recovery");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let retry = submit(&mut store, "retry", LossPolicy::RetrySafe);
+    let held = submit(&mut store, "held", LossPolicy::Hold);
+    let other = submit(&mut store, "other", LossPolicy::Hold);
+    let worker = store.register_worker("lost").unwrap();
+    let old = store.claim(&retry.id, &worker, 60_000).unwrap().unwrap();
+    store.claim(&held.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(
+        store.recover_expired(&retry.id).unwrap(),
+        Recovery::NotExpired
+    );
+    // Force the time predicate without sleeping or treating process death as proof.
+    store
+        .conn
+        .execute("UPDATE attempt SET deadline = 0", [])
+        .unwrap();
+    let stale = completion(old.clone(), "old");
+    assert!(matches!(
+        store.complete(&stale),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(store.recover_expired(&retry.id).unwrap(), Recovery::Ready);
+    assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
+    drop(store);
+
+    let mut second = SqliteTaskStore::open(&path).unwrap();
+    let worker = second.register_worker("replacement").unwrap();
+    assert_eq!(second.recover_expired(&held.id).unwrap(), Recovery::Held);
+    assert!(second.claim(&held.id, &worker, 60_000).unwrap().is_none());
+    let replacement = second.claim(&retry.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(replacement.fence.epoch, old.fence.epoch + 1);
+    assert_ne!(replacement.fence.attempt, old.fence.attempt);
+    let other = second.claim(&other.id, &worker, 60_000).unwrap().unwrap();
+    second.complete(&completion(other, "other")).unwrap();
+    let accepted = completion(replacement, "replacement");
+    second.complete(&accepted).unwrap();
+    assert!(matches!(
+        second.complete(&stale),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        second.lookup("replacement").unwrap().unwrap().completion,
+        accepted
+    );
+}

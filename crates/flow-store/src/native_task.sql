@@ -1,0 +1,53 @@
+CREATE TABLE deployment (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    namespace TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    active INTEGER NOT NULL CHECK (active IN (0, 1))
+) STRICT;
+
+CREATE TABLE worker (
+    incarnation TEXT PRIMARY KEY,
+    deployment TEXT NOT NULL,
+    logical_id TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE invocation (
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    inputs TEXT NOT NULL,
+    output_contract TEXT NOT NULL,
+    retry_safe INTEGER NOT NULL CHECK (retry_safe IN (0, 1)),
+    epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted')),
+    PRIMARY KEY (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 'ready';
+
+CREATE TABLE attempt (
+    id TEXT NOT NULL UNIQUE,
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch > 0),
+    deployment TEXT NOT NULL,
+    worker TEXT NOT NULL REFERENCES worker (incarnation),
+    deadline INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted')),
+    PRIMARY KEY (run, revision, task, epoch),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE accepted (
+    commit_id TEXT PRIMARY KEY,
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    succeeded INTEGER NOT NULL CHECK (succeeded IN (0, 1)),
+    digest TEXT NOT NULL,
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
+) STRICT;
