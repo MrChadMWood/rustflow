@@ -154,6 +154,15 @@ pub enum Recovery {
     Held,
 }
 
+/// Outcome of a scoped cancellation intent, not confirmation of physical stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancellation {
+    NotFound,
+    AlreadyAccepted,
+    CancelledBeforeDispatch,
+    HeldForRecovery,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Invalid,
@@ -193,6 +202,7 @@ pub trait TaskCommands {
     ) -> Result<Option<Admission>, Self::Error>;
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Self::Error>;
     fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery, Self::Error>;
+    fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Self::Error>;
     fn complete(&mut self, completion: &Completion) -> Result<Receipt, Self::Error>;
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Self::Error>;
 }
