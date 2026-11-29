@@ -37,6 +37,8 @@ that the loser is denied while the winner is still in its body. In a separate
 case, a joining worker accepts its own task while the first body remains paused.
 The catalog fixture starts a fresh worker without a task ID after exact-cut
 planning and verifies that it discovers and completes the planned invocation.
+Discovery follows bounded candidate continuations even when a page contains no
+eligible task. A finished sweep restarts from the beginning on subsequent polls.
 A third case kills both a hold-policy worker and a retry-safe worker. A fresh
 connection discovers expired dispatches without knowing their keys, preserves
 the hold, and returns the retry-safe task to ready. A replacement process

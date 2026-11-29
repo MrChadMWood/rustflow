@@ -6,6 +6,60 @@ mod bundle;
 mod placement;
 
 #[test]
+fn ready_sweep_bounds_blocked_pages_and_revisits_newly_unblocked_work() {
+    let scratch = Scratch::new("ready-sweep");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let parent = submit(&mut writer, "parent", LossPolicy::Hold);
+    let worker = writer.register_worker("producer").unwrap();
+    let admitted = writer.claim(&parent.id, &worker, 60_000).unwrap().unwrap();
+    let edges = [parent.id.task.clone()];
+    for number in 0..96 {
+        let mut child = parent.clone();
+        child.id.task = format!("blocked-{number:03}");
+        writer.submit_after(&child, None, &edges).unwrap();
+    }
+    let independent = submit(&mut writer, "unrelated", LossPolicy::Hold);
+    let observed = SqliteTaskStore::open(&path).unwrap();
+
+    let mut after = None;
+    for i in ["blocked-031", "blocked-063", "blocked-095"] {
+        let page = observed.ready(after.as_ref(), 32).unwrap();
+        assert_eq!(page.scanned, 32);
+        assert!(page.ready.is_empty());
+        after = page.next;
+        assert_eq!(after.as_ref().unwrap().task, i);
+    }
+    // An acceptance behind our cursor must not force rewinding or hide the tail.
+    writer
+        .complete(&completion(admitted, "parent-commit"))
+        .unwrap();
+    let tail = observed.ready(after.as_ref(), 32).unwrap();
+    assert_eq!(tail.scanned, 1);
+    assert_eq!(tail.ready, [independent.id]);
+    assert_eq!(tail.next, None);
+    let first = SqliteTaskStore::open(&path)
+        .unwrap()
+        .ready(None, 32)
+        .unwrap();
+    assert_eq!(first.scanned, 32);
+    assert_eq!(first.ready.len(), 32);
+    assert_eq!(first.ready[0].task, "blocked-000");
+
+    let sql = format!("EXPLAIN QUERY PLAN {}", include_str!("ready.sql"));
+    let mut plan = observed.conn.prepare(&sql).unwrap();
+    let details = plan
+        .query_map(params!["", "", "", 32], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        details.iter().any(|step| step.contains("invocation_ready")),
+        "{details:?}"
+    );
+}
+
+#[test]
 fn required_success_stays_pinned_across_reopen() {
     let scratch = Scratch::new("native-predecessors");
     let path = scratch.path().join("tasks.db");
@@ -36,7 +90,7 @@ fn required_success_stays_pinned_across_reopen() {
     let mut observer = SqliteTaskStore::open(&path).unwrap();
     let reader = observer.register_worker("consumer").unwrap();
     assert_eq!(
-        observer.ready(None, 1).unwrap(),
+        observer.ready(None, 2).unwrap().ready,
         std::slice::from_ref(&parent.id)
     );
     assert!(
@@ -52,7 +106,7 @@ fn required_success_stays_pinned_across_reopen() {
     drop(observer);
     let mut observer = SqliteTaskStore::open(&path).unwrap();
     assert_eq!(
-        observer.ready(None, 1).unwrap(),
+        observer.ready(None, 1).unwrap().ready,
         std::slice::from_ref(&child.id)
     );
     let admitted = observer.claim(&child.id, &reader, 60_000).unwrap().unwrap();
@@ -109,8 +163,11 @@ fn pinned_inputs_and_durable_bounded_discovery() {
     drop(store);
 
     let mut second = SqliteTaskStore::open(&path).unwrap();
-    assert_eq!(second.ready(None, 1).unwrap(), std::slice::from_ref(&a.id));
-    assert_eq!(second.ready(Some(&a.id), 1).unwrap(), [b.id]);
+    assert_eq!(
+        second.ready(None, 1).unwrap().ready,
+        std::slice::from_ref(&a.id)
+    );
+    assert_eq!(second.ready(Some(&a.id), 1).unwrap().ready, [b.id]);
     let old_worker = second.register_worker("same-name").unwrap();
     let new_worker = second.register_worker("same-name").unwrap();
     assert_ne!(old_worker, new_worker);

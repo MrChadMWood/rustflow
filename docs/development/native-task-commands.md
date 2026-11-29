@@ -10,7 +10,7 @@ and advances the invocation epoch. Commit IDs are unique in the namespace.
 | Command | Atomic condition and effect |
 | --- | --- |
 | Submit | Insert immutable definition/input/output-contract digests, loss policy and optional same-revision required predecessors; exact resubmission is a no-op, different content conflicts. |
-| Discover | Read READY from authoritative indexed state in bounded key order with an exclusive continuation key. Start a new sweep from the beginning; polling does not grant authority. |
+| Discover | Read one indexed page of queued candidates, then check predecessors within that bounded window. Continue by the last candidate examined even if no eligible task was returned. Start a new sweep from the beginning; polling does not grant authority. |
 | Discover expired | Read a bounded oldest-first page of candidates from a dispatch deadline index. Apply `recover_expired` separately to recheck each candidate under its task's write arbitration. |
 | Claim | Check active deployment, registered worker in that incarnation, READY, successful required predecessors and [accepted hard placement](worker-policy.md) when configured. Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
 | Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
@@ -58,7 +58,13 @@ task keys. Both discovery and claim use accepted success, not a separate hint.
 The admission carries exact predecessor commit IDs and outcome digests in task
 order, in addition to the independent static input digest. Required failures
 leave dependents blocked; richer trigger rules and input resolution are not
-implemented. Returned pages are bounded; work to skip blocked rows is not.
+implemented. Each `ready` call examines at most the requested number of queued
+candidates and at most 64 predecessor keys per candidate. `scanned` counts the
+candidate window and `ready` contains its eligible subset. Use `next` rather than
+the last ready task to continue. A full window can have no eligible tasks; a
+short window ends this sweep. Start another sweep from the beginning to discover
+changes behind the token. Each page is a new snapshot, not a durable cursor or
+a consistent whole-run view. Claim still rechecks admission.
 
 The commands do not yet perform artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.

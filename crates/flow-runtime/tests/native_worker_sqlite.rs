@@ -179,11 +179,12 @@ fn worker_process() {
     mark(&dir, "ready-to-claim");
     until("start gate", || root.join("go").exists().then_some(()));
     let invocation = if task.is_empty() {
-        store
-            .ready(None, 1)
-            .unwrap()
-            .pop()
-            .expect("fresh discovery found nothing")
+        let mut after = None;
+        until("eligible work in bounded ready sweeps", || {
+            let page = store.ready(after.as_ref(), 1).unwrap();
+            after = page.next;
+            page.ready.into_iter().next()
+        })
     } else {
         id(&task)
     };
@@ -256,6 +257,25 @@ fn worker_process() {
 #[test]
 fn fresh_worker_executes_catalog_planned_trigger_task() {
     let (fixture, mut store) = Fixture::new("catalog");
+    submit(&mut store, "predecessor", LossPolicy::Hold);
+    let owner = store.register_worker("held-parent").unwrap();
+    store
+        .claim(&id("predecessor"), &owner, LONG_LEASE)
+        .unwrap()
+        .unwrap();
+    store
+        .submit_after(
+            &Invocation {
+                id: id("blocked"),
+                definition: blob_digest(b"blocked definition"),
+                inputs: blob_digest(b"blocked inputs"),
+                output_contract: blob_digest(b"ordinary-return"),
+                loss_policy: LossPolicy::Hold,
+            },
+            None,
+            &["predecessor".into()],
+        )
+        .unwrap();
     let cut = CatalogTaskCut {
         task: "catalog-task".into(),
         definition: blob_digest(b"catalog definition"),
@@ -277,6 +297,9 @@ fn fresh_worker_executes_catalog_planned_trigger_task() {
     store.publish_catalog_task_cut(&cut).unwrap();
     let pinned = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
     store.acknowledge_trigger_request(&run).unwrap();
+    let first = store.ready(None, 1).unwrap();
+    assert!(first.ready.is_empty());
+    assert_eq!(first.next, Some(id("blocked")));
     mark(&fixture.0, "go");
     let mut worker = fixture.start("catalog-worker", "", "false", LONG_LEASE);
     worker.wait_for("body-entered");
@@ -294,7 +317,9 @@ fn fresh_worker_executes_catalog_planned_trigger_task() {
         completion
     );
     assert!(store.pending_trigger_requests(1).unwrap().is_empty());
-    assert!(store.ready(None, 1).unwrap().is_empty());
+    let remaining = store.ready(None, 2).unwrap();
+    assert!(remaining.ready.is_empty());
+    assert_eq!(remaining.scanned, 1);
 }
 
 #[test]
@@ -338,7 +363,7 @@ fn synchronized_same_task_race_and_receipt_replay() {
     loser.finish();
     assert!(!loser.dir.join("body-entered").exists());
     assert!(
-        store.ready(None, 1).unwrap().is_empty(),
+        store.ready(None, 1).unwrap().scanned == 0,
         "claim not visible from a second connection"
     );
     winner.release();
@@ -474,7 +499,7 @@ fn loss_fences_late_body_and_fresh_discovery_progresses_past_a_hold() {
             .completion,
         accepted
     );
-    assert!(reopened.ready(None, 1).unwrap().is_empty());
+    assert_eq!(reopened.ready(None, 1).unwrap().scanned, 0);
     let worker = reopened.register_worker("hold-check").unwrap();
     assert_eq!(
         reopened.claim(&id("hold"), &worker, LONG_LEASE).unwrap(),

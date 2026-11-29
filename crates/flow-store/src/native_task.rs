@@ -2,8 +2,8 @@
 
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
-    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, Receipt, Recovery,
-    Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
+    MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
+    Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
@@ -328,7 +328,7 @@ impl TaskCommands for SqliteTaskStore {
         self.submit_bound(invocation, None, &[])
     }
 
-    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>> {
+    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
         require(
             (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
         )?;
@@ -337,7 +337,28 @@ impl TaskCommands for SqliteTaskStore {
             (&id.run, &id.revision, &id.task)
         });
         let mut stmt = self.conn.prepare(include_str!("native_task/ready.sql"))?;
-        validated_ids(stmt.query_map(params![run, revision, task, limit], read_id)?)
+        let candidates = stmt.query_map(params![run, revision, task, limit], |row| {
+            Ok((read_id(row)?, row.get::<_, bool>(3)?))
+        })?;
+        let mut page = ReadyPage {
+            ready: vec![],
+            scanned: 0,
+            next: None,
+        };
+        for candidate in candidates {
+            let (id, eligible) = candidate?;
+            if !id.is_valid() {
+                return Err(CommandError::Format);
+            }
+            page.scanned += 1;
+            if page.scanned == limit {
+                page.next = Some(id.clone());
+            }
+            if eligible {
+                page.ready.push(id);
+            }
+        }
+        Ok(page)
     }
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {

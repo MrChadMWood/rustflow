@@ -157,7 +157,11 @@ mod tests {
         fn submit(&mut self, _: &Invocation) -> Result<(), AckError> {
             unreachable!()
         }
-        fn ready(&self, _: Option<&InvocationId>, _: u32) -> Result<Vec<InvocationId>, AckError> {
+        fn ready(
+            &self,
+            _: Option<&InvocationId>,
+            _: u32,
+        ) -> Result<flow_model::native_task::ReadyPage, AckError> {
             unreachable!()
         }
         fn expired(&self, _: u32) -> Result<Vec<InvocationId>, AckError> {

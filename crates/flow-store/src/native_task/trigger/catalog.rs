@@ -144,7 +144,7 @@ mod tests {
             dispatcher.acknowledge_trigger_request(&run),
             Err(CommandError::Rejected(Rejection::Stale))
         ));
-        assert!(dispatcher.ready(None, 1).unwrap().is_empty());
+        assert_eq!(dispatcher.ready(None, 1).unwrap().scanned, 0);
         assert_eq!(
             dispatcher.pending_trigger_requests(1).unwrap()[0].request,
             request
@@ -184,7 +184,7 @@ mod tests {
             Some(&exact)
         );
         assert_eq!(
-            dispatcher.ready(None, 1).unwrap(),
+            dispatcher.ready(None, 1).unwrap().ready,
             std::slice::from_ref(&exact.id)
         );
         assert_eq!(
@@ -201,7 +201,7 @@ mod tests {
         assert!(fresh.pending_trigger_requests(1).unwrap().is_empty());
         assert_eq!(fresh.plan_catalog_trigger_task(&run).unwrap(), Some(exact));
         assert!(
-            fresh.ready(None, 1).unwrap().is_empty(),
+            fresh.ready(None, 1).unwrap().scanned == 0,
             "plan replay cannot requeue a claim"
         );
     }

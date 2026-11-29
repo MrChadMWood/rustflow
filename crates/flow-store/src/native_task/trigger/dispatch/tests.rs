@@ -90,7 +90,7 @@ fn backend_reopen_recovers_same_run_after_dispatcher_exit() {
         .query_row("SELECT count(*) FROM trigger_logical_run", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 1);
-    assert!(store.ready(None, 10).unwrap().is_empty());
+    assert_eq!(store.ready(None, 10).unwrap().scanned, 0);
     let count: i64 = store
         .conn
         .query_row("SELECT count(*) FROM invocation", [], |r| r.get(0))
@@ -247,7 +247,7 @@ fn does_not_adopt_existing_tasks_under_derived_run_id() {
         store.pending_trigger_requests(1).unwrap()[0].request,
         intent
     );
-    assert_eq!(store.ready(None, 10).unwrap(), vec![id]);
+    assert_eq!(store.ready(None, 10).unwrap().ready, vec![id]);
 }
 
 #[test]
