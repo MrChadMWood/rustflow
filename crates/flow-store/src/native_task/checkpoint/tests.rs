@@ -147,6 +147,12 @@ fn rejected_capture_does_not_advance_or_enqueue() {
         SqliteTaskStore::initialize(&scratch.path().join("coord"), "deployment").unwrap();
     let capture = evidence();
     let request = prepare(&mut store, "capture", &capture);
+    let mut stale = request.clone();
+    stale.fence.epoch += 1;
+    assert!(matches!(
+        store.complete_empty_capture(&stale, &capture),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
     let mut wrong = capture.clone();
     wrong.source = "other".into();
     let mut forged = request.clone();
@@ -166,4 +172,21 @@ fn rejected_capture_does_not_advance_or_enqueue() {
         .unwrap();
     assert!(store.complete_empty_capture(&request, &capture).is_ok());
     assert_eq!(store.checkpoint("orders").unwrap().revision, 1);
+}
+
+#[test]
+fn ordinary_receipt_cannot_be_replayed_as_capture_evidence() {
+    let scratch = Scratch::new("capture-ordinary-replay");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("coord"), "deployment").unwrap();
+    let capture = evidence();
+    let request = prepare(&mut store, "ordinary", &capture);
+    let receipt = store.complete(&request).unwrap();
+    assert!(matches!(
+        store.complete_empty_capture(&request, &capture),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(store.checkpoint("orders").unwrap(), Checkpoint::default());
+    assert_eq!(store.complete(&request).unwrap(), receipt);
+    assert_eq!(store.pending_outcomes(10).unwrap(), [request.commit]);
 }
