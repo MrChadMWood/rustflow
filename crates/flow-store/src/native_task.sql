@@ -5,6 +5,8 @@ CREATE TABLE deployment (
     active INTEGER NOT NULL CHECK (active IN (0, 1))
 ) STRICT;
 
+CREATE TABLE deployment_history (incarnation TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+
 CREATE TABLE worker (
     incarnation TEXT PRIMARY KEY,
     deployment TEXT NOT NULL,

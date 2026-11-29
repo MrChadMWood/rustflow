@@ -77,13 +77,14 @@ accepted successful outcome. Run-wide intent and physical cancellation are separ
 The commands do not yet perform artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.
 Do not route protected external operations through it until those predicates
-exist. Copying a live coordination database is not a supported restore procedure;
-restore must be inactive, preserve history, and activate under a fresh incarnation.
+exist. Copying a live coordination database is not a supported restore procedure.
+See [native SQLite metadata restore](native-task-restore.md) for inactive copy
+and deliberate activation.
 
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 9 includes scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 10 includes incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including

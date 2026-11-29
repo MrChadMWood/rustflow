@@ -12,6 +12,8 @@ mod bundle;
 mod outbox;
 mod placement;
 mod predecessors;
+#[cfg(target_os = "linux")]
+mod restore;
 mod trigger;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
@@ -20,7 +22,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 9;
+const FORMAT_VERSION: i32 = 10;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -93,6 +95,10 @@ impl SqliteTaskStore {
         tx.execute(
             "INSERT INTO deployment VALUES (1, ?1, lower(hex(randomblob(16))), 1)",
             [namespace],
+        )?;
+        tx.execute(
+            "INSERT INTO deployment_history SELECT incarnation FROM deployment",
+            [],
         )?;
         tx.commit()?;
         Self::load(conn)
