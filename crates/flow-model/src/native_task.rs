@@ -181,11 +181,7 @@ pub trait TaskCommands {
     fn register_worker(&mut self, worker: &str) -> Result<String, Self::Error>;
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Self::Error>;
     /// Examine at most `limit` queued candidates in one database snapshot.
-    fn ready(
-        &self,
-        after: Option<&InvocationId>,
-        limit: u32,
-    ) -> Result<ReadyPage, Self::Error>;
+    fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Self::Error>;
     /// Oldest-first bounded page of potentially expired dispatches. Recovery
     /// must revalidate the lease and state; discovery is not a claim.
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Self::Error>;
