@@ -30,6 +30,14 @@ pub struct TriggerRequest {
     pub payload: Vec<u8>,
 }
 
+/// The immutable logical run for one accepted request, not a task plan or an ACK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerRun {
+    pub id: String,
+    pub trigger: String,
+    pub request: TriggerRequest,
+}
+
 impl TriggerRequest {
     pub fn is_valid(&self) -> bool {
         valid_key(&self.key) && (1..=MAX_TRIGGER_REQUEST_BYTES).contains(&self.payload.len())

@@ -55,7 +55,13 @@ impl SqliteTaskStore {
         placement: Option<&[u8]>,
         predecessors: &[String],
     ) -> Result<()> {
-        require(invocation.is_valid())?;
+        require(
+            invocation.is_valid()
+                && !invocation
+                    .id
+                    .run
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+        )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;

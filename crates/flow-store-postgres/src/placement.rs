@@ -50,7 +50,13 @@ impl PostgresTasks {
         placement: Option<&[u8]>,
         predecessors: &[String],
     ) -> Result<(), Error> {
-        validate(invocation.is_valid())?;
+        validate(
+            invocation.is_valid()
+                && !invocation
+                    .id
+                    .run
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+        )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         self.command(|tx| {

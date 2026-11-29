@@ -224,15 +224,20 @@ fn does_not_adopt_existing_tasks_under_derived_run_id() {
         revision: "r1".into(),
         task: "independent".into(),
     };
-    store
-        .submit(&Invocation {
+    assert!(matches!(
+        store.submit(&Invocation {
             id: id.clone(),
             definition: digest.clone(),
             inputs: digest.clone(),
             output_contract: digest,
             loss_policy: LossPolicy::Hold,
-        })
-        .unwrap();
+        }),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    // Inject the old collision directly. Even with existing unexpected rows,
+    // dispatch must not adopt a task submitted by an unrelated path.
+    store.conn.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
+        VALUES (?1, ?2, ?3, ?4, ?4, ?4, 0)", rusqlite::params![id.run, id.revision, id.task, flow_model::identity::blob_digest(b"foreign")]).unwrap();
     assert!(matches!(
         store.create_or_get_trigger_run("sensor-a", &intent),
         Err(CommandError::Rejected(Rejection::Conflict))

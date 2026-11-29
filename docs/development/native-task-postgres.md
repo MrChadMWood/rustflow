@@ -68,7 +68,7 @@ later revision. Changed bytes reject the entire evaluation, including any new
 intents in that batch. As on SQLite, proposals allow up to 64 distinct request
 keys, and the opaque cursor and nonempty payloads allow up to 4 KiB each. The
 caller supplies stable, secret-free bytes. Clearing a cursor does not clear
-request identities. Prototype schemas without the trigger head are refused on
+request identities. Prototype schemas without the trigger delivery table are refused on
 attach; use a fresh database.
 
 `discover_trigger_requests` pages retained intents by the binary primary key
@@ -77,10 +77,16 @@ positions, this page token names an exclusive keyset boundary. Pages use
 separate read snapshots. A transaction can commit a key behind the current
 page token, even if a later key was already observed, so periodic sweeps must
 restart from `None`. No sequence or page token is a committed delivery
-watermark. This is discovery, not a pending-only queue: rescans can return
-duplicates and revisit the retained history. Dispatch will need its own durable
-per-request progress and stable run identity. This API does not create runs,
-acknowledge delivery, mutate the catalog, or implement retention or reset.
+watermark. This history scan can return already delivered requests.
+
+For delivery use `pending_trigger_requests`, `create_or_get_trigger_run`, and
+`acknowledge_trigger_request`. Creation and acknowledgement lock only the
+individual accepted intent and use separate transactions. Reopening between
+them rediscovers the pending intent and finds the same run. Each operation
+checks the exact payload, and no acknowledgement advances a global watermark.
+Run creation records identity only; direct task submission under its reserved
+ID is refused until a catalog-aware planning path exists. No catalog mutation,
+retention policy, or sensor/dispatcher process is provided here.
 
 ## Real-server verification
 

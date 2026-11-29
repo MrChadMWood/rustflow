@@ -5,14 +5,7 @@ use super::{
 use flow_model::native_task::trigger_run_id;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// An immutable logical run bound to an accepted intent. This is neither a
-/// plan nor evidence of task submission, execution, or delivery acknowledgement.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriggerRun {
-    pub id: String,
-    pub trigger: String,
-    pub request: TriggerRequest,
-}
+pub use flow_model::native_trigger::TriggerRun;
 
 impl SqliteTaskStore {
     /// Read the oldest pending intents, including any whose run already exists.

@@ -13,6 +13,8 @@ mod outbox;
 mod placement;
 mod predecessors;
 mod trigger;
+mod trigger_delivery;
+pub use flow_model::native_trigger::TriggerRun;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
@@ -76,6 +78,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("task_v1.sql"))?;
         tx.batch_execute(include_str!("outbox.sql"))?;
         tx.batch_execute(include_str!("trigger.sql"))?;
+        tx.batch_execute(include_str!("trigger_delivery.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
             &[&deployment.namespace, &deployment.incarnation],
@@ -95,7 +98,7 @@ impl PostgresTasks {
             let current: bool = tx
                 .query_one(
                     "SELECT to_regclass('flow_native_v1.placement_head') IS NOT NULL
-                       AND to_regclass('flow_native_v1.trigger_head') IS NOT NULL AND EXISTS (
+                       AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL AND EXISTS (
                         SELECT 1 FROM pg_catalog.pg_attribute
                         WHERE attrelid = to_regclass('flow_native_v1.invocation')
                           AND attname = 'predecessors' AND NOT attisdropped)",

@@ -1,0 +1,128 @@
+//! Stable request-to-run delivery with a separate, per-request acknowledgement.
+
+use super::*;
+use flow_model::native_task::trigger_run_id;
+
+impl PostgresTasks {
+    /// Pending delivery is not a claim. Start each sweep at the first pending key.
+    pub fn pending_trigger_requests(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<DiscoveredTriggerRequest>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        self.inspect(|tx| {
+            tx.query("SELECT trigger_key, request_key, payload FROM flow_native_v1.trigger_request_intent
+                WHERE pending ORDER BY trigger_key, request_key LIMIT $1", &[&i64::from(limit)])?
+                .into_iter().map(|row| {
+                    let trigger: String = row.try_get(0)?;
+                    let request = TriggerRequest { key: row.try_get(1)?, payload: row.try_get(2)? };
+                    if !valid_key(&trigger) || !request.is_valid() { return Err(Error::Invariant); }
+                    Ok(DiscoveredTriggerRequest { trigger, request })
+                }).collect()
+        })
+    }
+
+    /// An exact accepted request always finds the same run. No task plan or ACK is written.
+    pub fn create_or_get_trigger_run(
+        &self,
+        trigger: &str,
+        request: &TriggerRequest,
+    ) -> Result<TriggerRun, Error> {
+        validate(request.is_valid())?;
+        let id = trigger_run_id(&self.deployment.namespace, trigger, &request.key)
+            .ok_or(Rejection::Invalid)?;
+        self.command(|tx| {
+            let payload = lock_request(tx, trigger, &request.key)?;
+            if payload != request.payload { return Err(Rejection::Conflict.into()); }
+            if let Some(existing) = run_id(tx, trigger, &request.key)? {
+                if existing != id { return Err(Error::Invariant); }
+            } else {
+                let inserted = tx.execute("INSERT INTO flow_native_v1.trigger_logical_run (run_id, trigger_key, request_key)
+                    SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE run = $1)
+                    ON CONFLICT (run_id) DO NOTHING", &[&id, &trigger, &request.key])?;
+                if inserted != 1 { return Err(Rejection::Conflict.into()); }
+            }
+            Ok(TriggerRun { id, trigger: trigger.into(), request: request.clone() })
+        })
+    }
+
+    pub fn lookup_trigger_run(
+        &self,
+        trigger: &str,
+        request_key: &str,
+    ) -> Result<Option<TriggerRun>, Error> {
+        let expected = trigger_run_id(&self.deployment.namespace, trigger, request_key)
+            .ok_or(Rejection::Invalid)?;
+        self.inspect(|tx| {
+            let Some(row) = tx.query_opt(
+                "SELECT r.run_id, i.payload FROM flow_native_v1.trigger_logical_run r
+                JOIN flow_native_v1.trigger_request_intent i USING (trigger_key, request_key)
+                WHERE (r.trigger_key, r.request_key) = ($1, $2)",
+                &[&trigger, &request_key],
+            )?
+            else {
+                return Ok(None);
+            };
+            let id: String = row.try_get(0)?;
+            let request = TriggerRequest {
+                key: request_key.into(),
+                payload: row.try_get(1)?,
+            };
+            if id != expected || !request.is_valid() {
+                return Err(Error::Invariant);
+            }
+            Ok(Some(TriggerRun {
+                id,
+                trigger: trigger.into(),
+                request,
+            }))
+        })
+    }
+
+    pub fn acknowledge_trigger_request(&self, binding: &TriggerRun) -> Result<(), Error> {
+        validate(valid_key(&binding.id) && binding.request.is_valid())?;
+        let trigger = &binding.trigger;
+        let key = &binding.request.key;
+        let expected =
+            trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(Rejection::Invalid)?;
+        self.command(|tx| {
+            let payload = lock_request(tx, trigger, key)?;
+            let id = run_id(tx, trigger, key)?.ok_or(Rejection::Stale)?;
+            if id != expected {
+                return Err(Error::Invariant);
+            }
+            if id != binding.id || payload != binding.request.payload {
+                return Err(Rejection::Conflict.into());
+            }
+            tx.execute(
+                "UPDATE flow_native_v1.trigger_request_intent SET pending = false
+                WHERE (trigger_key, request_key) = ($1, $2) AND pending",
+                &[trigger, key],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+fn lock_request(tx: &mut Transaction<'_>, trigger: &str, key: &str) -> Result<Vec<u8>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT payload FROM flow_native_v1.trigger_request_intent
+        WHERE (trigger_key, request_key) = ($1, $2) FOR NO KEY UPDATE",
+            &[&trigger, &key],
+        )?
+        .ok_or(Rejection::Stale)?
+        .try_get(0)?)
+}
+
+fn run_id(tx: &mut Transaction<'_>, trigger: &str, key: &str) -> Result<Option<String>, Error> {
+    // READ COMMITTED takes a fresh snapshot after a wait on the intent row.
+    tx.query_opt(
+        "SELECT run_id FROM flow_native_v1.trigger_logical_run
+        WHERE (trigger_key, request_key) = ($1, $2)",
+        &[&trigger, &key],
+    )?
+    .map(|row| row.try_get(0))
+    .transpose()
+    .map_err(Error::from)
+}

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_DISCOVERY_PAGE: u32 = 256;
 pub const MAX_PREDECESSORS: usize = 64;
+pub const TRIGGER_RUN_PREFIX: &str = "trigger-run-v1:";
 pub const MAX_LEASE_MS: u32 = 3_600_000;
 
 /// Control-plane key, never an environment value, credential or signed URL.
@@ -38,7 +39,7 @@ pub fn trigger_run_id(namespace: &str, trigger: &str, request: &str) -> Option<S
         bytes.extend_from_slice(key.as_bytes());
     }
     Some(format!(
-        "trigger-run-v1:{}",
+        "{TRIGGER_RUN_PREFIX}{}",
         crate::identity::blob_digest(&bytes)
     ))
 }

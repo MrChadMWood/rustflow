@@ -49,12 +49,13 @@ is not a committed delivery watermark. Cursor acceptance itself does not
 publish catalog changes, create runs, or acknowledge delivery. Catalog-dependent
 dispatch needs its own protocol boundary; no legacy route is activated.
 
-### SQLite request delivery
+### Native request delivery
 
-`pending_trigger_requests(limit)` returns a bounded oldest-first page of
+`pending_trigger_requests(limit)` returns a bounded page of
 unacknowledged intents, even when their logical run already exists. This is not
 a claim. Poll again after processing a page; acknowledgements apply to individual
 requests, not to a scan position or cumulative delivery watermark.
+SQLite orders by insertion position; PostgreSQL orders by binary intent key.
 
 `create_or_get_trigger_run(trigger, request)` checks the exact accepted payload
 and durably records or returns the same logical run. It rejects an unknown
@@ -64,7 +65,9 @@ intent. Its ID is `trigger-run-v1:sha256:<lowercase hex>`: hash the ASCII domain
 namespace, trigger key, and request key in that order, each encoded as one byte
 of length followed by the exact ASCII key. Incarnation, evaluation revision,
 payload, and insertion order are not inputs. Creation does not accept a plan or
-adopt existing tasks under the derived ID.
+adopt existing tasks under the derived ID. Direct invocation submission cannot
+use the reserved trigger-run prefix; future plan admission must tie tasks to the
+accepted request and pin any required catalog evidence.
 
 `lookup_trigger_run(trigger, request_key)` recovers the exact binding whether or
 not it was acknowledged. `acknowledge_trigger_request(run)` is a separate,
@@ -77,4 +80,5 @@ These primitives do not run a sensor or dispatcher, plan or submit invocations,
 establish execution or external-effect success, publish catalog changes, or
 implement reset or retention. Catalog-dependent acceptance and dispatch still
 need their own protocol boundaries. The primitives do not activate the legacy
-workspace route or establish PostgreSQL dispatch parity.
+workspace route. PostgreSQL locks only the individual intent for creation and
+acknowledgement; a separate statement reads the run after that lock is acquired.
