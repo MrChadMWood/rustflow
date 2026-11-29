@@ -44,7 +44,7 @@ fn pinned_inputs_and_durable_bounded_discovery() {
     drop(store);
 
     let mut second = SqliteTaskStore::open(&path).unwrap();
-    assert_eq!(second.ready(None, 1).unwrap(), [a.id.clone()]);
+    assert_eq!(second.ready(None, 1).unwrap(), std::slice::from_ref(&a.id));
     assert_eq!(second.ready(Some(&a.id), 1).unwrap(), [b.id]);
     let old_worker = second.register_worker("same-name").unwrap();
     let new_worker = second.register_worker("same-name").unwrap();
@@ -137,9 +137,9 @@ fn expired_retry_fenced_and_held_work_does_not_block_others() {
     drop(store);
 
     let mut second = SqliteTaskStore::open(&path).unwrap();
-    assert_eq!(second.expired(1).unwrap(), [held.id.clone()]);
+    assert_eq!(second.expired(1).unwrap(), std::slice::from_ref(&held.id));
     assert_eq!(second.recover_expired(&held.id).unwrap(), Recovery::Held);
-    assert_eq!(second.expired(1).unwrap(), [retry.id.clone()]);
+    assert_eq!(second.expired(1).unwrap(), std::slice::from_ref(&retry.id));
     assert_eq!(second.recover_expired(&retry.id).unwrap(), Recovery::Ready);
     assert!(second.expired(1).unwrap().is_empty());
     let worker = second.register_worker("replacement").unwrap();
