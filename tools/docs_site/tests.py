@@ -2,6 +2,7 @@
 
 import ast
 from functools import partial
+from html import unescape
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ PRIVATE_PATHS = (
     "docs/baseline/original.md",
     "docs/decisions/history/cut.md",
     "docs/history/pre-r3.2/cut.md",
+    "docs/architecture/r3.2/historical-review/cut.md",
     "docs/runbooks/local-candidate-quickstart.md",
     "docs/formats/execution-policy.md",
     "docs/packaging-evidence/check.md",
@@ -125,6 +127,30 @@ class Site(Fixture):
         home = (site / "index.html").read_text()
         self.assertIn("architecture/initial-release.html", home)
         self.assertIn("reference/current-implementation.html", home)
+
+        review = site / "architecture/r3.2"
+        plan = (review / "REVISED-PLAN.html").read_text()
+        self.assertIn("[S01]</p>", plan)
+        semantic = (review / "SEMANTIC-DETAILS.html").read_text()
+        self.assertIn("[P1 §§7–9; P2; P3 DEC23–DEC35]</p>", semantic)
+        for name, example in (
+            (
+                "WORKER-PLACEMENT",
+                "task_groups:\n  ingestion:\n    tasks: [pipeline.extract]",
+            ),
+            ("WORKFLOW-CASE-STUDY", "ordering:\n  group_by: [asset, region]"),
+        ):
+            with self.subTest(review_page=name):
+                rendered = (review / f"{name}.html").read_text()
+                blocks = re.findall(r"<pre\b[^>]*>(.*?)</pre>", rendered, re.DOTALL)
+                self.assertTrue(
+                    any(
+                        example in unescape(re.sub(r"<[^>]+>", "", block))
+                        for block in blocks
+                    ),
+                    f"missing rendered code example {example!r}",
+                )
+
         text = (site / "python-api.html").read_text()
         declared = subprocess.run(
             [sys.executable, "-B", "-c", "import flow_sdk; print(flow_sdk.__all__)"],
@@ -166,6 +192,20 @@ class Site(Fixture):
             file.write(b"\n[Private](../../qualification/result.md)\n")
         run = self.run_dir("strict-refusal")
         with self.assertRaisesRegex(ValueError, "reference outside public sources"):
+            public_docs.build_site(self.root, run)
+        self.assertFalse((run / "public-site").exists())
+
+    def test_unresolved_reference_in_review_still_fails_strict_build(self):
+        missing = b"\nMissing reference: [S01]\n"
+        plan = "architecture/r3.2/REVISED-PLAN.md"
+        changed = (self.root / "docs" / plan).read_bytes() + missing
+        self.assertEqual(public_docs.stage_review_page(plan, changed), changed)
+
+        register = self.root / "docs/architecture/r3.2/SOURCES.md"
+        with register.open("ab") as file:
+            file.write(missing)
+        run = self.run_dir("strict-unresolved")
+        with self.assertRaises(subprocess.CalledProcessError):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 

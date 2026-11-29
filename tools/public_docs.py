@@ -38,6 +38,21 @@ PUBLIC_PAGES = {
 }
 MEMORY_PROJECT = "rustflow-public-docs"
 
+# Presentation fixes are for these exact installed review pages, not a Markdown
+# dialect for new sources. A changed page gets the ordinary strict renderer.
+REVIEW_RENDER_HASHES = {
+    "OPENLINEAGE-TRANSFORMS.md": "962dbe49a69fc0320c41070c279ecd562614fdc58718af0bd6664da49ba89bd4",
+    "PROTOCOLS.md": "89552aea971d129587deaf878755b4f3f5cfb0ce09360a673b3b22b933a69961",
+    "REVISED-PLAN.md": "4a96b058eedcb78642a1efbed38013ba0a753b9ee4bdb7c8d905c30c09dda801",
+    "SEMANTIC-DETAILS.md": "115f53aaaee15cd31bceb3b62b6a52967eab83475dd96fe02629883c76857527",
+    "WORKER-PLACEMENT.md": "fb349b3888491bca2532cf1926dc39e89f3b7b41d28c18f6102f677b18885629",
+    "WORKFLOW-CASE-STUDY.md": "3bf6d34cb257519981812f912e296fa9abd9a0399ed6c0c5b911eba0448bacc6",
+}
+REVIEW_YAML_EXAMPLES = {
+    "WORKER-PLACEMENT.md": "task_groups:",
+    "WORKFLOW-CASE-STUDY.md": "ordering:",
+}
+
 
 def read_source(root, relative):
     path = root / relative
@@ -60,6 +75,35 @@ def source_hashes(sources):
 def fenced(text, language=""):
     fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
     return f"{fence}{language}\n{text}\n{fence}\n"
+
+
+def stage_review_page(page, data):
+    directory, _, name = page.rpartition("/")
+    if (
+        directory != "architecture/r3.2"
+        or REVIEW_RENDER_HASHES.get(name) != hashlib.sha256(data).hexdigest()
+    ):
+        return data
+
+    # These citation labels are plain text, not Markdown reference links.
+    text = re.sub(
+        r"(?<= )\[(?:[SADLO]\d+(?:[-–,; ]+[SADLO]\d+)*|P[123][^\]\n]*)\]"
+        r"(?=$|\. )",
+        lambda match: "\\" + match[0],
+        data.decode(),
+        flags=re.MULTILINE,
+    )
+    if start := REVIEW_YAML_EXAMPLES.get(name):
+        # Fence only the identified indented example, not arbitrary paragraphs.
+        text = re.sub(
+            rf"(?m)^    {re.escape(start)}\n(?:^    .*\n)+",
+            lambda match: fenced(
+                "\n".join(line[4:] for line in match[0].splitlines()), "yaml"
+            ),
+            text,
+            count=1,
+        )
+    return text.encode()
 
 
 def signature(node):
@@ -276,7 +320,7 @@ def build_site(root, run):
     for page, data in sources.items():
         target = staged / page
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        target.write_bytes(stage_review_page(page, data))
 
     (staged / "python-api.md").write_text(sdk_reference(root), encoding="utf-8")
     nav = {**PUBLIC_PAGES, "Python SDK exports": "python-api.md"}

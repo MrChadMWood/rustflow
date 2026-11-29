@@ -32,6 +32,12 @@ anchors across all rendered pages and the search index. External reference
 links are not crawled. The build does not rewrite sources, start a service,
 install the SDK, or require Basic Memory, Node, or an LLM.
 
+For the byte-exact r3.2 review, the site builder escapes literal citation labels
+and fences two indented YAML examples in the staged copies only. These fixes
+apply only to the matching installed page hashes; changed or newly admitted
+pages receive no such rewrite. The canonical packet, its manifest and the
+retrieval input stay unchanged. Strict link and anchor checks still apply.
+
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
 and includes only explicitly listed current architecture, status, review and ADR pages.
 The generated Python package export reference is source-derived, not a claim
