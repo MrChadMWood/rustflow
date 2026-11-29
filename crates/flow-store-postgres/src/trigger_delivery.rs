@@ -80,27 +80,43 @@ impl PostgresTasks {
     }
 
     pub fn acknowledge_trigger_request(&self, binding: &TriggerRun) -> Result<(), Error> {
+        self.command(|tx| {
+            self.lock_trigger_binding(tx, binding)?;
+            if let Some(digest) = binding.request.catalog_cut()? {
+                let task = catalog_task::CatalogInvocation::load(tx, &binding.id, digest)?
+                    .ok_or(Rejection::Stale)?;
+                if !task.is_persisted(tx)? {
+                    return Err(Rejection::Stale.into());
+                }
+            }
+            tx.execute(
+                "UPDATE flow_native_v1.trigger_request_intent SET pending = false
+                WHERE (trigger_key, request_key) = ($1, $2) AND pending",
+                &[&binding.trigger, &binding.request.key],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn lock_trigger_binding(
+        &self,
+        tx: &mut Transaction<'_>,
+        binding: &TriggerRun,
+    ) -> Result<(), Error> {
         validate(valid_key(&binding.id) && binding.request.is_valid())?;
         let trigger = &binding.trigger;
         let key = &binding.request.key;
         let expected =
             trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(Rejection::Invalid)?;
-        self.command(|tx| {
-            let payload = lock_request(tx, trigger, key)?;
-            let id = run_id(tx, trigger, key)?.ok_or(Rejection::Stale)?;
-            if id != expected {
-                return Err(Error::Invariant);
-            }
-            if id != binding.id || payload != binding.request.payload {
-                return Err(Rejection::Conflict.into());
-            }
-            tx.execute(
-                "UPDATE flow_native_v1.trigger_request_intent SET pending = false
-                WHERE (trigger_key, request_key) = ($1, $2) AND pending",
-                &[trigger, key],
-            )?;
-            Ok(())
-        })
+        let payload = lock_request(tx, trigger, key)?;
+        let id = run_id(tx, trigger, key)?.ok_or(Rejection::Stale)?;
+        if id != expected {
+            return Err(Error::Invariant);
+        }
+        if id != binding.id || payload != binding.request.payload {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
     }
 }
 

@@ -68,8 +68,8 @@ later revision. Changed bytes reject the entire evaluation, including any new
 intents in that batch. As on SQLite, proposals allow up to 64 distinct request
 keys, and the opaque cursor and nonempty payloads allow up to 4 KiB each. The
 caller supplies stable, secret-free bytes. Clearing a cursor does not clear
-request identities. Prototype schemas without the trigger delivery table are refused on
-attach; use a fresh database.
+request identities. Prototype schemas without the trigger delivery and catalog
+cut tables are refused on attach; use a fresh database.
 
 `discover_trigger_requests` pages retained intents by the binary primary key
 `(trigger, request key)`, up to 256 per call. Unlike SQLite's insertion
@@ -84,15 +84,50 @@ For delivery use `pending_trigger_requests`, `create_or_get_trigger_run`, and
 individual accepted intent and use separate transactions. Reopening between
 them rediscovers the pending intent and finds the same run. Each operation
 checks the exact payload, and no acknowledgement advances a global watermark.
-Run creation records identity only; direct task submission under its reserved
-ID is refused until a catalog-aware planning path exists. No catalog mutation,
-retention policy, or sensor/dispatcher process is provided here.
+Run creation records identity only. Generic task submission always refuses the
+reserved run prefix, including submissions with placement or predecessors.
 
 `trigger_delivery_postgres` verifies that racing dispatchers converge on one
 run, a process exit after creation but before acknowledgement leaves the request
 pending, and a fresh dispatcher recovers that same run. A late lower-key
 request remains visible after a higher-key request is acknowledged. The test
-also checks exact-payload rejection and that delivery creates no task rows.
+also checks exact-payload rejection and that opaque request delivery creates no
+task rows.
+
+### Exact catalog task cuts
+
+A trusted catalog publisher calls `publish_catalog_task_cut` with one task name
+and the definition, input, and output-contract digests. The store records that
+immutable cut under its content digest in a separate table. Exact publication
+replay returns the same digest; a conflicting row is never overwritten. This
+command is for the catalog authority, not for the evaluator. A typed evaluation
+intent created with `TriggerRequest::for_catalog_task` pins the cut digest in
+its exact request bytes. Evaluator acceptance does not publish a cut or submit
+a task, and does not require the cut to be locally available yet.
+
+After creating or looking up the logical run, call `plan_catalog_trigger_task`
+with its `TriggerRun`. The command locks the individual intent, verifies the
+stored run ID and exact request bytes, then reads and verifies that exact cut.
+If it has not arrived, it returns `None` without submitting anything; a newer
+or different cut never substitutes. If it has arrived, the command persists one
+READY invocation with the cut digest as its revision, the pinned task name and
+digests, and `LossPolicy::Hold`. Its placement binds the pinned task name with
+no extra capabilities, so ordinary placement policy still applies. There are no
+predecessors or caller-supplied plans. Replay verifies all immutable task facts
+and returns the same invocation without resetting its execution state.
+
+Typed acknowledgement is stale until the matching task is durable. It checks
+the same binding under the same per-intent lock, so catalog lag or interruption
+between planning and acknowledgement cannot lose the pending request. Other
+intents, including those on the same trigger, can progress independently.
+Opaque requests retain their identity-only acknowledgement semantics. This
+boundary does not implement dynamic plans, evaluator-atomic catalog mutation,
+retention policy, or a sensor/dispatcher process.
+
+The `catalog_task_postgres` fixture tests catalog lag, reconnection, exact-cut
+and stored-task mismatch rejection, reserved-ID refusal, planner replay and
+placement-aware claim and completion. It observes a real per-intent lock wait
+while an independent intent plans and acknowledges on the same trigger.
 
 ## Real-server verification
 

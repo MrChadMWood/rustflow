@@ -53,3 +53,6 @@ run_case native_backend_loss backend_loss_postgres lost_worker_session_cannot_pu
 
 docker exec "$cid" createdb -U postgres native_trigger_delivery
 run_case native_trigger_delivery trigger_delivery_postgres trigger_delivery_races_and_recovers_after_dispatcher_exit
+
+docker exec "$cid" createdb -U postgres native_catalog_task
+run_case native_catalog_task catalog_task_postgres exact_catalog_task_waits_then_replays_under_intent_lock
