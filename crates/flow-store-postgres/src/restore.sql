@@ -31,14 +31,17 @@ SELECT NOT EXISTS (
 ) AND NOT EXISTS (
     SELECT 1 FROM flow_native_v1.acceptance c
     LEFT JOIN flow_native_v1.outcome_outbox o USING (commit_id)
-    LEFT JOIN flow_native_v1.empty_capture e USING (commit_id)
+    LEFT JOIN flow_native_v1.source_capture e USING (commit_id)
+    JOIN flow_native_v1.invocation i ON (i.run,i.revision,i.task) = (c.run,c.revision,c.task)
     WHERE o.commit_id IS NULL OR c.commit_id !~ '^[a-zA-Z0-9_.:-]{1,128}$'
         OR c.outcome COLLATE "C" !~ '^sha256:[a-f0-9]{64}$'
-        OR c.completed_empty <> (e.commit_id IS NOT NULL)
-        OR (c.completed_empty AND NOT c.succeeded)
+        OR c.captured <> (e.commit_id IS NOT NULL)
+        OR (c.captured AND NOT c.succeeded)
+        OR (c.captured AND (e.batch_digest IS NOT NULL) <> c.bundled)
+        OR (c.succeeded AND (i.capture_contract IS NOT NULL) <> (e.batch_digest IS NOT NULL))
 ) AND NOT EXISTS (
     SELECT 1 FROM flow_native_v1.capture_source s
-    LEFT JOIN flow_native_v1.empty_capture e USING (source)
+    LEFT JOIN flow_native_v1.source_capture e USING (source)
     GROUP BY s.source HAVING count(e.revision) = 0 OR max(e.revision) <> count(e.revision)
 ) AND NOT EXISTS (
     SELECT 1 FROM flow_native_v1.invocation i

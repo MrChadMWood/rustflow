@@ -9,7 +9,7 @@ impl PostgresTasks {
         invocation: &Invocation,
         writes: &WriteSet,
     ) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[], Some(writes), None)
+        self.submit_bound(invocation, None, &[], Some(writes), None, None)
     }
 }
 

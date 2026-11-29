@@ -175,24 +175,24 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
-               AND to_regclass('flow_native_v1.empty_capture') IS NOT NULL
+               AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
-                   AND attname = 'completed_empty' AND NOT attisdropped)
+                   AND attname = 'captured' AND NOT attisdropped)
                AND 2 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname IN ('bundle', 'bundled') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
-                   AND conname = 'acceptance_bundle_v4' AND contype = 'c')
-               AND 3 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                   AND conname = 'acceptance_bundle_v5' AND contype = 'c')
+               AND 4 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
@@ -359,7 +359,7 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.completed_empty, ac.bundle
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
@@ -425,7 +425,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[], None, None)
+        self.submit_bound(invocation, None, &[], None, None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {

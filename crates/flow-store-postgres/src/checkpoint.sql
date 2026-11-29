@@ -3,7 +3,7 @@ CREATE TABLE flow_native_v1.capture_source (
     source text COLLATE "C" PRIMARY KEY CHECK (source ~ '^[a-zA-Z0-9_.:-]{1,128}$')
 );
 
-CREATE TABLE flow_native_v1.empty_capture (
+CREATE TABLE flow_native_v1.source_capture (
     source text COLLATE "C" NOT NULL REFERENCES flow_native_v1.capture_source (source),
     -- expected_revision is revision - 1.
     revision bigint NOT NULL CHECK (revision > 0),
@@ -11,5 +11,6 @@ CREATE TABLE flow_native_v1.empty_capture (
     next_cursor text COLLATE "C" NOT NULL CHECK (next_cursor ~ '^sha256:[a-f0-9]{64}$'),
     window_digest text COLLATE "C" NOT NULL CHECK (window_digest ~ '^sha256:[a-f0-9]{64}$'),
     schema_digest text COLLATE "C" NOT NULL CHECK (schema_digest ~ '^sha256:[a-f0-9]{64}$'),
+    batch_digest text COLLATE "C" CHECK (batch_digest ~ '^sha256:[a-f0-9]{64}$'),
     PRIMARY KEY (source, revision)
 );

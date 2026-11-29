@@ -480,15 +480,34 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
 
     for (damage, repair) in [
-        ("UPDATE flow_native_v1.acceptance SET completed_empty = false WHERE commit_id = 'capture-1'".into(),
-         "UPDATE flow_native_v1.acceptance SET completed_empty = true WHERE commit_id = 'capture-1'".into()),
-        ("UPDATE flow_native_v1.empty_capture SET revision = 3 WHERE commit_id = 'capture-1'".into(),
-         "UPDATE flow_native_v1.empty_capture SET revision = 1 WHERE commit_id = 'capture-1'".into()),
-        (format!("UPDATE flow_native_v1.empty_capture SET schema_digest = 'sha256:{}' WHERE commit_id = 'capture-1'", "f".repeat(64)),
-         format!("UPDATE flow_native_v1.empty_capture SET schema_digest = '{}' WHERE commit_id = 'capture-1'", capture(1).schema)),
+        (
+            "UPDATE flow_native_v1.acceptance SET captured = false WHERE commit_id = 'capture-1'"
+                .into(),
+            "UPDATE flow_native_v1.acceptance SET captured = true WHERE commit_id = 'capture-1'"
+                .into(),
+        ),
+        (
+            "UPDATE flow_native_v1.source_capture SET revision = 3 WHERE commit_id = 'capture-1'"
+                .into(),
+            "UPDATE flow_native_v1.source_capture SET revision = 1 WHERE commit_id = 'capture-1'"
+                .into(),
+        ),
+        (
+            format!(
+                "UPDATE flow_native_v1.source_capture SET schema_digest = 'sha256:{}' WHERE commit_id = 'capture-1'",
+                "f".repeat(64)
+            ),
+            format!(
+                "UPDATE flow_native_v1.source_capture SET schema_digest = '{}' WHERE commit_id = 'capture-1'",
+                capture(1).schema
+            ),
+        ),
     ] {
         admin.batch_execute(&damage).unwrap();
-        assert!(matches!(PostgresTasks::validate_restore(&mut admin, &copied), Err(Error::Invariant)));
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &copied),
+            Err(Error::Invariant)
+        ));
         admin.batch_execute(&repair).unwrap();
     }
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();

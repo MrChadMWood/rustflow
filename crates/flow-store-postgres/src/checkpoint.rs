@@ -2,6 +2,13 @@ use super::*;
 use flow_model::native_task::{Checkpoint, EmptyCapture};
 use flow_model::result_bundle::ResultBundle;
 
+pub(super) fn read_contract(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<Option<String>, Error> {
+    Ok(tx.query_one("SELECT capture_contract FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?.try_get(0)?)
+}
+
 impl PostgresTasks {
     /// Read the latest accepted revision in the same snapshot as deployment identity.
     pub fn checkpoint(&self, source: &str) -> Result<Checkpoint, Error> {
@@ -29,11 +36,16 @@ impl PostgresTasks {
                 && valid_key(&completion.commit)
                 && valid_digest(&completion.outcome),
         )?;
+        let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
             .map(|capture| {
+                let outcome = match &batch_digest {
+                    Some(digest) => capture.batch_outcome_digest(digest),
+                    None => capture.outcome_digest(),
+                };
                 validate(
                     completion.status == OutcomeStatus::Succeeded
-                        && capture.outcome_digest().as_ref() == Some(&completion.outcome),
+                        && outcome.as_ref() == Some(&completion.outcome),
                 )?;
                 let revision = capture.revision().ok_or(Rejection::Invalid)?;
                 let contract = capture.contract_digest().ok_or(Rejection::Invalid)?;
@@ -60,13 +72,18 @@ impl PostgresTasks {
             }
             if let Some((capture, _, contract)) = &prepared {
                 let invocation = invocation.as_ref().ok_or(Rejection::Stale)?;
-                if invocation.invocation.output_contract != *contract {
+                let pinned = read_contract(tx, id)?;
+                if if bundle.is_some() { pinned.as_ref() != Some(contract) }
+                    else { pinned.is_some() || invocation.invocation.output_contract != *contract } {
                     return Err(Rejection::Conflict.into());
                 }
                 lock_source(tx, &capture.source)?;
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
             coverage::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation,
                 completion, bundle, &self.deployment.namespace)?;
             if let Some((capture, _, _)) = &prepared
@@ -77,7 +94,7 @@ impl PostgresTasks {
             let [run, rev, task] = params(id);
             let inserted = tx.execute(
                 "INSERT INTO flow_native_v1.acceptance
-                   (commit_id, run, revision, task, attempt, succeeded, outcome, completed_empty, bundle, bundled)
+                   (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (commit_id) DO NOTHING",
                 &[
                     &completion.commit,
@@ -104,9 +121,9 @@ impl PostgresTasks {
             write_scope::finish(tx, completion)?;
             if let Some((capture, revision, _)) = prepared {
                 tx.execute(
-                    "INSERT INTO flow_native_v1.empty_capture
-                       (source, revision, commit_id, next_cursor, window_digest, schema_digest)
-                     VALUES ($1, $2, $3, $4, $5, $6)",
+                    "INSERT INTO flow_native_v1.source_capture
+                       (source, revision, commit_id, next_cursor, window_digest, schema_digest, batch_digest)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
                     &[
                         &capture.source,
                         &revision,
@@ -114,6 +131,7 @@ impl PostgresTasks {
                         &capture.next_cursor,
                         &capture.window,
                         &capture.schema,
+                        &batch_digest,
                     ],
                 )?;
             }
@@ -142,7 +160,7 @@ fn lock_source(tx: &mut Transaction<'_>, source: &str) -> Result<(), Error> {
 fn read_checkpoint(tx: &mut Transaction<'_>, source: &str) -> Result<Checkpoint, Error> {
     Ok(tx
         .query_opt(
-            "SELECT revision, next_cursor FROM flow_native_v1.empty_capture
+            "SELECT revision, next_cursor FROM flow_native_v1.source_capture
              WHERE source = $1 ORDER BY revision DESC LIMIT 1",
             &[&source],
         )?
@@ -175,20 +193,20 @@ fn replay_completion(
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
     };
-    let completed_empty: bool = row.try_get(10)?;
+    let captured: bool = row.try_get(10)?;
     let retained: Option<&[u8]> = row.try_get(11)?;
     if retained != bundle {
         return Err(Rejection::Conflict.into());
     }
     let accepted = receipt(row, namespace);
-    if &accepted.completion != requested || completed_empty != capture.is_some() {
+    if &accepted.completion != requested || captured != capture.is_some() {
         return Err(Rejection::Conflict.into());
     }
     if let Some(capture) = capture {
         let row = tx
             .query_opt(
                 "SELECT source, revision, next_cursor, window_digest, schema_digest
-                 FROM flow_native_v1.empty_capture WHERE commit_id = $1",
+                 FROM flow_native_v1.source_capture WHERE commit_id = $1",
                 &[&requested.commit],
             )?
             .ok_or(Error::Invariant)?;
@@ -203,8 +221,8 @@ pub(super) fn validate_capture_history(tx: &mut Transaction<'_>) -> Result<(), E
     tx.batch_execute(
         "DECLARE restored_captures NO SCROLL CURSOR FOR
            SELECT e.source, e.revision, e.next_cursor, e.window_digest, e.schema_digest,
-                  a.outcome, i.output_contract
-           FROM flow_native_v1.empty_capture e
+                  a.outcome, i.output_contract, e.batch_digest, i.capture_contract
+           FROM flow_native_v1.source_capture e
            JOIN flow_native_v1.acceptance a USING (commit_id)
            JOIN flow_native_v1.invocation i
              ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)",
@@ -216,8 +234,16 @@ pub(super) fn validate_capture_history(tx: &mut Transaction<'_>) -> Result<(), E
         }
         for row in rows {
             let capture = evidence(&row)?;
-            if capture.outcome_digest().as_deref() != Some(row.try_get(5)?)
-                || capture.contract_digest().as_deref() != Some(row.try_get(6)?)
+            let (outcome, pin) = match row.try_get::<_, Option<&str>>(7)? {
+                Some(batch) => (
+                    capture.batch_outcome_digest(batch),
+                    row.try_get::<_, Option<&str>>(8)?,
+                ),
+                None => (capture.outcome_digest(), Some(row.try_get::<_, &str>(6)?)),
+            };
+            if outcome.as_deref() != Some(row.try_get(5)?)
+                || pin.is_none()
+                || capture.contract_digest().as_deref() != pin
             {
                 return Err(Error::Invariant);
             }

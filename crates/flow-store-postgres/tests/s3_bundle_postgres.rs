@@ -131,6 +131,16 @@ fn client() -> Client {
         .unwrap()
 }
 
+fn capture_window() -> flow_model::native_task::EmptyCapture {
+    flow_model::native_task::EmptyCapture {
+        source: "s3-source".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: blob_digest(b"schema"),
+    }
+}
+
 fn verify_materialization_batch(
     admin: &mut Client,
     store: &mut PostgresTasks,
@@ -164,9 +174,24 @@ fn verify_materialization_batch(
         output_contract: contract.digest(),
         loss_policy: LossPolicy::Hold,
     };
+    let capture = capture_window();
     store
-        .submit_materialized_outputs(&invocation, &contract)
+        .submit_capture_batch(&invocation, &contract, &capture.source, 0)
         .unwrap();
+    let mut empty = invocation.clone();
+    empty.id.task = "empty-rival".into();
+    empty.output_contract = capture.contract_digest().unwrap();
+    store.submit(&empty).unwrap();
+    let empty = Completion {
+        fence: store
+            .claim(&empty.id, worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "empty-rival".into(),
+        status: flow_model::native_task::OutcomeStatus::Succeeded,
+        outcome: capture.outcome_digest().unwrap(),
+    };
     let permit = store
         .claim(&invocation.id, worker, 60_000)
         .unwrap()
@@ -216,7 +241,7 @@ fn verify_materialization_batch(
         fence: permit.fence.clone(),
         commit: "s3-batch".into(),
         status: b.status(),
-        outcome: b.outcome_digest(),
+        outcome: capture.batch_outcome_digest(&b.outcome_digest()).unwrap(),
     };
     let request = command(&complete);
     let deadline = || Instant::now() + Duration::from_secs(10);
@@ -225,30 +250,46 @@ fn verify_materialization_batch(
         latest_instead: true,
     };
     assert!(matches!(
-        store.complete_s3_materializations(&request, &complete, &latest, 10, deadline()),
+        store.complete_s3_capture_batch(&request, &complete, &capture, &latest, 10, deadline()),
         Err(Error::Artifact(ArtifactError("ARTIFACT_OBJECT_MISMATCH")))
     ));
     assert!(matches!(
-        store.complete_s3_materializations(&command(&partial), &partial, reader, 10, deadline()),
+        store.complete_s3_capture_batch(
+            &command(&partial),
+            &partial,
+            &capture,
+            reader,
+            10,
+            deadline()
+        ),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        store.complete_s3_materializations(&request, &complete, reader, 8, deadline()),
+        store.complete_s3_capture_batch(&request, &complete, &capture, reader, 8, deadline()),
         Err(Error::Artifact(ArtifactError("RESOURCE_LIMIT")))
     ));
     assert!(matches!(
         store.complete(&request),
         Err(Error::Rejected(Rejection::Conflict))
     ));
+    let ordinary = Completion {
+        outcome: complete.outcome_digest(),
+        ..request.clone()
+    };
+    assert!(matches!(
+        store.complete_s3_materializations(&ordinary, &complete, reader, 10, deadline()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
     admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_batch_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
         OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE task = NEW.task AND released)
+        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.source_capture WHERE commit_id = NEW.commit_id AND batch_digest IS NOT NULL)
         THEN RAISE EXCEPTION 'commit writes missing'; END IF;
         RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514'; END $$;
         CREATE CONSTRAINT TRIGGER fixture_batch_failure AFTER INSERT ON flow_native_v1.acceptance
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_batch_failure();").unwrap();
     let Err(Error::Database(error)) =
-        store.complete_s3_materializations(&request, &complete, reader, 10, deadline())
+        store.complete_s3_capture_batch(&request, &complete, &capture, reader, 10, deadline())
     else {
         panic!("expected deferred rollback");
     };
@@ -259,6 +300,7 @@ fn verify_materialization_batch(
     let mut fresh = PostgresTasks::attach(client(), store.deployment().clone()).unwrap();
     assert!(fresh.lookup(&request.commit).unwrap().is_none());
     assert!(fresh.materializations(&request.commit).unwrap().is_empty());
+    assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 0);
     assert!(fresh.pending_outcomes(10).unwrap().is_empty());
     assert!(
         !admin
@@ -275,9 +317,70 @@ fn verify_materialization_batch(
         DROP FUNCTION flow_native_v1.fixture_batch_failure();",
         )
         .unwrap();
-    let receipt = store
-        .complete_s3_materializations(&request, &complete, reader, 10, deadline())
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_pause_capture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        PERFORM pg_advisory_xact_lock(172031); RETURN NULL; END $$;
+        CREATE TRIGGER fixture_pause_capture AFTER INSERT ON flow_native_v1.source_capture
+        FOR EACH ROW WHEN (NEW.batch_digest IS NOT NULL) EXECUTE FUNCTION flow_native_v1.fixture_pause_capture();").unwrap();
+    let backend_pid = |client: &mut Client| {
+        client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get::<_, i32>(0)
+    };
+    let mut batch_db = client();
+    let mut empty_db = client();
+    let batch_pid = backend_pid(&mut batch_db);
+    let empty_pid = backend_pid(&mut empty_db);
+    let admin_pid = backend_pid(admin);
+    let mut batch_store = PostgresTasks::attach(batch_db, store.deployment().clone()).unwrap();
+    let mut empty_store = PostgresTasks::attach(empty_db, store.deployment().clone()).unwrap();
+    let mut observer = client();
+    let mut gate = admin.transaction().unwrap();
+    gate.query_one("SELECT pg_advisory_xact_lock(172031)", &[])
         .unwrap();
+    let receipt = std::thread::scope(|scope| {
+        let batch = scope.spawn(|| {
+            batch_store.complete_s3_capture_batch(
+                &request,
+                &complete,
+                &capture,
+                reader,
+                10,
+                deadline(),
+            )
+        });
+        let mut wait = |waiter, blocker| {
+            let until = Instant::now() + Duration::from_secs(4);
+            while !observer
+                .query_one(
+                    "SELECT $2 = ANY(pg_blocking_pids($1))",
+                    &[&waiter, &blocker],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                assert!(Instant::now() < until, "expected backend lock wait");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(batch_pid, admin_pid);
+        let rival = scope.spawn(|| empty_store.complete_empty_capture(&empty, &capture));
+        wait(empty_pid, batch_pid);
+        assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 0);
+        gate.commit().unwrap();
+        let receipt = batch.join().unwrap().unwrap();
+        assert!(matches!(
+            rival.join().unwrap(),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        receipt
+    });
+    admin.batch_execute("DROP TRIGGER fixture_pause_capture ON flow_native_v1.source_capture; DROP FUNCTION flow_native_v1.fixture_pause_capture()").unwrap();
+    assert!(fresh.lookup(&empty.commit).unwrap().is_none());
+    assert_eq!(
+        fresh.checkpoint(&capture.source).unwrap().cursor,
+        Some(capture.next_cursor.clone())
+    );
     let records = fresh.materializations(&request.commit).unwrap();
     assert_eq!(records.len(), outputs.len());
     assert_ne!(records[0].id, records[1].id);
@@ -293,9 +396,30 @@ fn verify_materialization_batch(
         [request.commit.as_str()]
     );
     assert!(fresh.acknowledge_outcome(&request.commit).unwrap());
+    let next = flow_model::native_task::EmptyCapture {
+        expected_revision: 1,
+        next_cursor: blob_digest(b"next cursor"),
+        ..capture.clone()
+    };
+    let mut next_invocation = invocation.clone();
+    next_invocation.id.task = "next-empty".into();
+    next_invocation.output_contract = next.contract_digest().unwrap();
+    store.submit(&next_invocation).unwrap();
+    let next_request = Completion {
+        fence: store
+            .claim(&next_invocation.id, worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "next-empty".into(),
+        status: flow_model::native_task::OutcomeStatus::Succeeded,
+        outcome: next.outcome_digest().unwrap(),
+    };
+    store.complete_empty_capture(&next_request, &next).unwrap();
+    assert!(fresh.acknowledge_outcome(&next_request.commit).unwrap());
     assert_eq!(
         fresh
-            .complete_s3_materializations(&request, &complete, reader, 0, Instant::now())
+            .complete_s3_capture_batch(&request, &complete, &capture, reader, 0, Instant::now())
             .unwrap(),
         receipt
     );
@@ -460,6 +584,13 @@ fn s3_materializations_survive_inactive_restore() {
     let mut admin = client();
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    let capture = capture_window();
+    admin.execute("UPDATE flow_native_v1.source_capture SET schema_digest = $1 WHERE commit_id = 's3-batch'", &[&blob_digest(b"altered schema")]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute("UPDATE flow_native_v1.source_capture SET schema_digest = $1 WHERE commit_id = 's3-batch'", &[&capture.schema]).unwrap();
     let passive = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let records = passive.materializations("s3-batch").unwrap();
     assert_eq!(records.len(), 2);
@@ -468,15 +599,17 @@ fn s3_materializations_survive_inactive_restore() {
     PostgresTasks::activate_restore(&mut admin, &copied, &activated).unwrap();
     let mut fresh = PostgresTasks::attach(client(), activated).unwrap();
     assert_eq!(fresh.materializations("s3-batch").unwrap(), records);
+    assert_eq!(fresh.checkpoint(&capture.source).unwrap().revision, 2);
     let unreachable = Minio {
         endpoint: String::new(),
         latest_instead: false,
     };
     assert_eq!(
         fresh
-            .complete_s3_materializations(
+            .complete_s3_capture_batch(
                 &receipt.completion,
                 &bundle,
+                &capture,
                 &unreachable,
                 0,
                 Instant::now()

@@ -69,7 +69,9 @@ impl PostgresTasks {
         validate(valid_key(commit))?;
         self.inspect(|tx| {
             tx.query_opt(
-                "SELECT bundle, outcome FROM flow_native_v1.acceptance WHERE commit_id = $1 AND bundled",
+                "SELECT a.bundle, coalesce(c.batch_digest, a.outcome)
+                 FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
+                 WHERE a.commit_id = $1 AND a.bundled",
                 &[&commit],
             )?
             .map(|row| decode(&row, &self.deployment.namespace))
@@ -102,9 +104,10 @@ fn decode_bytes(bytes: &[u8], digest: &str, namespace: &str) -> Result<ResultBun
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     tx.batch_execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
-         SELECT a.bundle, a.outcome, i.run, i.revision, i.task, i.output_contract,
-                i.required_outputs, a.succeeded
+         SELECT a.bundle, coalesce(c.batch_digest, a.outcome), i.run, i.revision, i.task, i.output_contract,
+                i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
+         LEFT JOIN flow_native_v1.source_capture c ON c.commit_id = a.commit_id
          WHERE i.required_outputs IS NOT NULL OR a.bundled",
     )?;
     loop {
@@ -117,6 +120,13 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             let bundle = bytes
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
                 .transpose()?;
+            if row.try_get::<_, bool>(8)?
+                && !bundle
+                    .as_ref()
+                    .is_some_and(|b| materialization::s3_outputs(b).is_some())
+            {
+                return Err(Error::Invariant);
+            }
             if let Some(raw) = row.try_get::<_, Option<&str>>(6)? {
                 let id = InvocationId {
                     run: row.try_get(2)?,

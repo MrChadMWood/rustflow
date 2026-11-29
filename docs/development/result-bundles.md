@@ -117,7 +117,7 @@ change. Restore validates metadata without copying or verifying object bytes.
 This slice has no cross-commit catalog index, optional coverage, checks,
 or destination consumption. Ordinary materialization does not advance a checkpoint.
 
-### Nonempty SQLite source capture
+### Nonempty source capture
 
 `submit_capture_batch` pins a source key and expected revision alongside the
 required materialization contract. The Linux `complete_local_capture_batch`
@@ -130,7 +130,11 @@ neither can advance a stale revision. For a capture-bound invocation, ordinary
 success without checkpoint evidence is rejected. Historical replay does not
 read objects or advance the revision again. Restore validates the combined pins
 and contiguous history. This command does not establish destination consumption,
-schema compatibility, or PostgreSQL parity for nonempty batches.
+or schema compatibility. PostgreSQL supports the same contract through
+`complete_s3_capture_batch`, verifying exact S3 versions outside SQL and
+arbitrating empty and nonempty captures on the same per-source lock. The
+PostgreSQL/MinIO fixture observes a contending empty capture, verifies rollback
+at commit, and checks metadata replay after fresh-incarnation restore.
 
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must

@@ -209,7 +209,7 @@ fn checkpoint_races_rollback_and_exact_replay() {
         let row = observer
             .query_one(
                 "SELECT source, revision, next_cursor, window_digest, schema_digest
-             FROM flow_native_v1.empty_capture WHERE commit_id = $1",
+             FROM flow_native_v1.source_capture WHERE commit_id = $1",
                 &[&winning.commit],
             )
             .unwrap();

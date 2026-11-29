@@ -39,6 +39,7 @@ impl PostgresTasks {
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
+            None,
         )
     }
 
