@@ -8,7 +8,66 @@ use flow_model::{
     protected_admission::WriteSet,
 };
 
+/// Point observation at the configured artifact store, not a retention decision.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputAvailability {
+    Verified,
+    Missing,
+    Unverified,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingInputAvailability {
+    pub selection: flow_model::native_selection::PendingCaptureSelection,
+    /// One observation per materialization, in selection order.
+    pub observations: Vec<(String, InputAvailability)>,
+}
+
 impl SqliteTaskStore {
+    /// Check only pending inputs. No SQL snapshot stays open during verification.
+    /// The budget covers declared bytes plus one EOF probe per input.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_pending_local_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<PendingInputAvailability> {
+        let selection = self.plan_pending_capture_inputs(request)?;
+        let inputs = || {
+            selection
+                .batches()
+                .iter()
+                .flat_map(|batch| &batch.batch.materializations)
+        };
+        let mut budget = byte_limit;
+        for input in inputs() {
+            budget = budget
+                .checked_sub(input.artifact.byte_count())
+                .and_then(|left| left.checked_sub(1))
+                .ok_or(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))?;
+        }
+        let mut observations = Vec::new();
+        for input in inputs() {
+            let availability = match artifacts.observe_exact(&input.artifact, deadline) {
+                Ok(true) => InputAvailability::Verified,
+                Ok(false) => InputAvailability::Missing,
+                Err(error @ flow_model::Error("ARTIFACT_DEADLINE")) => {
+                    return Err(CommandError::Artifact(error));
+                }
+                Err(_) => InputAvailability::Unverified,
+            };
+            observations.push((input.id.clone(), availability));
+        }
+        Ok(PendingInputAvailability {
+            selection,
+            observations,
+        })
+    }
+
     /// Read pending inputs from one bounded capture scan and consumption snapshot.
     pub fn plan_pending_capture_inputs(
         &self,

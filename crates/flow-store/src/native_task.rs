@@ -11,6 +11,8 @@ use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 mod bundle;
 mod checkpoint;
 mod consumption;
+#[cfg(target_os = "linux")]
+pub use consumption::{InputAvailability, PendingInputAvailability};
 mod coverage;
 mod materialization;
 pub use materialization::NativeMaterialization;

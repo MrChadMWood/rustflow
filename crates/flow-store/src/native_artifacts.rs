@@ -235,19 +235,52 @@ impl LocalArtifacts {
         byte_limit: u64,
         deadline: Instant,
     ) -> Result<(), Error> {
+        self.verify_object(reference, byte_limit, deadline, true, false)
+            .map(|_| ())
+    }
+
+    /// Observe exact bytes without buffering or syncing. Only an absent entry
+    /// in the configured namespace is `false`; other failures are errors.
+    pub(crate) fn observe_exact(
+        &self,
+        reference: &ArtifactRef,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.verify_object(reference, reference.byte_count(), deadline, false, true)
+    }
+
+    fn verify_object(
+        &self,
+        reference: &ArtifactRef,
+        byte_limit: u64,
+        deadline: Instant,
+        durable: bool,
+        observe_missing: bool,
+    ) -> Result<bool, Error> {
         let name = self.name(reference)?;
         self.check_namespace()?;
         live(deadline)?;
-        let mut file = self.object(&name)?;
+        let entry = match self.object_entry(&name) {
+            Err(Error("ARTIFACT_UNAVAILABLE")) if observe_missing => {
+                self.check_namespace()?;
+                live(deadline)?;
+                return Ok(false);
+            }
+            entry => entry?,
+        };
+        let mut file = self.open_object_entry(&entry)?;
         let before = object_metadata(&file)?;
         if before.len() != reference.byte_count() {
             return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
         }
         verify_content(reference, &mut file, byte_limit, deadline)?;
-        sync(&file)?;
-        sync(&self.objects)?;
-        sync(&self.root)?;
-        self.recheck(&name, &file, &before, deadline)
+        if durable {
+            sync(&file)?;
+            sync(&self.objects)?;
+            sync(&self.root)?;
+        }
+        self.recheck(&name, &file, &before, deadline)?;
+        Ok(true)
     }
 
     fn name(&self, reference: &ArtifactRef) -> Result<String, Error> {
@@ -264,7 +297,11 @@ impl LocalArtifacts {
         // Inspect an O_PATH descriptor before opening for I/O. A planted
         // special file must not be opened; reopen only the verified inode.
         let entry = self.object_entry(name)?;
-        let before = object_metadata(&entry)?;
+        self.open_object_entry(&entry)
+    }
+
+    fn open_object_entry(&self, entry: &File) -> Result<File, Error> {
+        let before = object_metadata(entry)?;
         let fd = entry.as_raw_fd().to_string();
         let file = fs::openat(
             &self.proc_fds,

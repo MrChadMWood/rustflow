@@ -219,6 +219,17 @@ Reconstruction never filters against current progress, so an exact replay
 still works after those inputs disappear from the pending view. A new command
 cannot confirm the same input twice. This is not protected admission.
 
+On Linux with SQLite, `inspect_pending_local_inputs` checks exact pending
+artifacts in the configured local store after closing the metadata snapshot.
+It reports `Verified`, `Missing` (the exact entry was absent), or `Unverified`
+(for example, content mismatch, a changed entry, or an unavailable namespace).
+It returns the original pending selection and continuation unchanged. The byte
+limit covers the entire page, including one EOF probe per input; a deadline or
+budget failure is not an availability gap. Already-confirmed inputs are not
+probed. This is a point observation, not an expiry record, a retention pin, or
+proof of what a later consumer will read. No progress is written, and no object
+is changed or deleted. S3 availability classification remains separate.
+
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a
 separate destination database for the no-op update and receipt, and verifies

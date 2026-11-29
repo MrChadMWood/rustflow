@@ -182,6 +182,48 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         exact_inputs: None,
     };
     let pending = peer.plan_pending_capture_inputs(&request).unwrap();
+    use crate::native_task::InputAvailability;
+    let artifact = &pending.batches()[0].batch.materializations[0].artifact;
+    let object = scratch
+        .path()
+        .join(WS)
+        .join(artifact.local_blob_name().unwrap());
+    let inspect = || {
+        peer.inspect_pending_local_inputs(&request, &cas, 12, deadline())
+            .unwrap()
+    };
+    assert_eq!(
+        inspect()
+            .observations
+            .iter()
+            .map(|o| o.1)
+            .collect::<Vec<_>>(),
+        [InputAvailability::Verified; 2]
+    );
+    assert!(matches!(
+        peer.inspect_pending_local_inputs(&request, &cas, 11, deadline()),
+        Err(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))
+    ));
+    std::fs::remove_file(&object).unwrap();
+    let missing = inspect();
+    assert_eq!(missing.selection, pending);
+    assert_eq!(
+        missing.observations.iter().map(|o| o.1).collect::<Vec<_>>(),
+        [InputAvailability::Missing; 2]
+    );
+    assert!(
+        peer.consumed_input(pending.scope(), &missing.observations[0].0)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::write(&object, b"wrong").unwrap();
+    std::fs::set_permissions(&object, Permissions::from_mode(0o400)).unwrap();
+    assert_eq!(inspect().observations[0].1, InputAvailability::Unverified);
+    std::fs::remove_file(&object).unwrap();
+    assert_eq!(
+        cas.install(&b"batch"[..], 5, deadline()).unwrap(),
+        *artifact
+    );
     let ids: Vec<_> = pending
         .batches()
         .iter()
@@ -322,6 +364,11 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let pending = peer.plan_pending_capture_inputs(&scanned).unwrap();
     assert!(pending.batches().is_empty());
     assert_eq!(pending.next_after(), Some(1));
+    let empty = peer
+        .inspect_pending_local_inputs(&scanned, &cas, 0, deadline())
+        .unwrap();
+    assert!(empty.observations.is_empty());
+    assert_eq!(empty.selection, pending);
     let continuation = flow_model::native_selection::CaptureSelectionRequest {
         after: pending.next_after().unwrap(),
         ..scanned
