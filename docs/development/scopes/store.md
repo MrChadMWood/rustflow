@@ -66,8 +66,8 @@ namespace, trigger key, and request key in that order, each encoded as one byte
 of length followed by the exact ASCII key. Incarnation, evaluation revision,
 payload, and insertion order are not inputs. Creation does not accept a plan or
 adopt existing tasks under the derived ID. Direct invocation submission cannot
-use the reserved trigger-run prefix; future plan admission must tie tasks to the
-accepted request and pin any required catalog evidence.
+use the reserved trigger-run prefix. Catalog planning ties tasks to the exact
+accepted request and pins the required catalog evidence before making work ready.
 
 `lookup_trigger_run(trigger, request_key)` recovers the exact binding whether or
 not it was acknowledged. `acknowledge_trigger_request(run)` is a separate,
@@ -76,9 +76,22 @@ pending flag. After a dispatcher stops between the two writes, the next pending
 scan still finds the request and creation replay returns the existing run. Later
 evaluations reusing the same intent do not requeue acknowledged delivery.
 
-These primitives do not run a sensor or dispatcher, plan or submit invocations,
-establish execution or external-effect success, publish catalog changes, or
-implement reset or retention. Catalog-dependent acceptance and dispatch still
-need their own protocol boundaries. The primitives do not activate the legacy
+These delivery primitives do not run a sensor or dispatcher, establish execution
+or external-effect success, or implement reset or retention. They do not activate the legacy
 workspace route. PostgreSQL locks only the individual intent for creation and
 acknowledgement; a separate statement reads the run after that lock is acquired.
+
+### Catalog-backed trigger planning
+
+An opt-in `TriggerRequest::for_catalog_task` pins one immutable `CatalogTaskCut`.
+Trusted catalog publishers use `publish_catalog_task_cut` to retain the exact
+task, definition, static input and output-contract pins. `plan_catalog_trigger_task`
+on SQLite verifies the accepted payload and run binding and inserts one ordinary
+root invocation from those pins, with conservative hold-on-loss. There is no
+selection of a newer cut if the required cut is missing, and acknowledgement
+does not clear the pending request before the matching invocation exists. Exact
+planning replay neither changes the invocation nor requeues it.
+
+Cut publication is a metadata-only operation. This bounded slice
+does not implement projection rebuilding, semantic output or resource
+admission, dynamic graphs, or catalog mutation in the evaluator transaction.

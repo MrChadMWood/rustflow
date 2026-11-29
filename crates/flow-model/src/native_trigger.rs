@@ -178,6 +178,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_request_pins_all_task_fields_and_reserves_wire_prefix() {
+        let cut = CatalogTaskCut {
+            task: "sync".into(),
+            definition: crate::identity::blob_digest(b"definition"),
+            inputs: crate::identity::blob_digest(b"input"),
+            output_contract: crate::identity::blob_digest(b"output"),
+        };
+        let original = TriggerRequest::for_catalog_task("request", &cut).unwrap();
+        let derived = cut.invocation("run").unwrap();
+        assert_eq!(
+            original.catalog_cut().unwrap(),
+            Some(derived.id.revision.as_str())
+        );
+        let mut other = cut.clone();
+        other.inputs = crate::identity::blob_digest(b"other");
+        assert_ne!(
+            original,
+            TriggerRequest::for_catalog_task("request", &other).unwrap()
+        );
+        let mut broken = original.clone();
+        broken.payload.push(0);
+        assert!(!broken.is_valid());
+        assert!(broken.catalog_cut().is_err());
+    }
+
+    #[test]
     fn rejects_duplicate_keys_and_unrepresentable_revisions_without_logging_payloads() {
         let request = TriggerRequest {
             key: "orders".into(),

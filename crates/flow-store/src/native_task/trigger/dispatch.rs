@@ -108,6 +108,9 @@ impl SqliteTaskStore {
             if id != run.id || payload != run.request.payload {
                 return Err(Rejection::Conflict.into());
             }
+            if let Some(pin) = run.request.catalog_cut()? {
+                super::catalog::require_planned(tx, run, pin)?;
+            }
             tx.execute(
                 "UPDATE trigger_request_intent SET pending = 0
                  WHERE (trigger_key, request_key) = (?1, ?2) AND pending = 1",
@@ -118,12 +121,16 @@ impl SqliteTaskStore {
     }
 }
 
-struct Binding {
-    payload: Vec<u8>,
-    run_id: Option<String>,
+pub(super) struct Binding {
+    pub(super) payload: Vec<u8>,
+    pub(super) run_id: Option<String>,
 }
 
-fn read_binding(conn: &Connection, trigger: &str, request: &str) -> Result<Option<Binding>> {
+pub(super) fn read_binding(
+    conn: &Connection,
+    trigger: &str,
+    request: &str,
+) -> Result<Option<Binding>> {
     Ok(conn
         .query_row(
             "SELECT i.payload, r.run_id FROM trigger_request_intent i

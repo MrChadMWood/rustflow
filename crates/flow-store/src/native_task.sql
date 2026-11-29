@@ -120,3 +120,10 @@ CREATE TABLE trigger_evaluation_request (
     FOREIGN KEY (trigger_key, evaluation_id) REFERENCES trigger_evaluation (trigger_key, evaluation_id),
     FOREIGN KEY (trigger_key, request_key) REFERENCES trigger_request_intent (trigger_key, request_key)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE catalog_task_cut (
+    digest TEXT PRIMARY KEY,
+    task TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    inputs TEXT NOT NULL,
+    output_contract TEXT NOT NULL
+) STRICT, WITHOUT ROWID;

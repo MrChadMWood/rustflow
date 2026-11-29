@@ -69,8 +69,8 @@ restore must be inactive, preserve history, and activate under a fresh incarnati
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 7 includes same-revision required-success predecessors, trigger acceptance,
-replay-safe request delivery, and [inline result bundles](result-bundles.md).
+format 8 includes same-revision required-success predecessors, trigger acceptance,
+replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
 receipt lookup are passive, even when the deployment is inactive.

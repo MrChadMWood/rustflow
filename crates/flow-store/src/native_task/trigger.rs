@@ -10,6 +10,7 @@ pub use flow_model::native_trigger::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+mod catalog;
 mod dispatch;
 pub use dispatch::TriggerRun;
 
