@@ -160,6 +160,9 @@ mod tests {
         fn ready(&self, _: Option<&InvocationId>, _: u32) -> Result<Vec<InvocationId>, AckError> {
             unreachable!()
         }
+        fn expired(&self, _: u32) -> Result<Vec<InvocationId>, AckError> {
+            unreachable!()
+        }
         fn renew(&mut self, _: &Fence, _: u32) -> Result<i64, AckError> {
             unreachable!()
         }

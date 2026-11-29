@@ -79,17 +79,6 @@ impl PostgresTasks {
         Ok(store)
     }
 
-    /// Discover a bounded oldest-first page of expired dispatch candidates.
-    /// Only `recover_expired` can change their state.
-    pub fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {
-        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
-        self.inspect(|tx| {
-            // A statement-stable database clock is usable as an index bound.
-            let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
-            invocation_ids(rows)
-        })
-    }
-
     fn inspect<T>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
@@ -396,6 +385,15 @@ impl TaskCommands for PostgresTasks {
                     &[&limit],
                 )?,
             };
+            invocation_ids(rows)
+        })
+    }
+
+    fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        self.inspect(|tx| {
+            // A statement-stable database clock is usable as an index bound.
+            let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
             invocation_ids(rows)
         })
     }

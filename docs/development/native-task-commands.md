@@ -11,6 +11,7 @@ and advances the invocation epoch. Commit IDs are unique in the namespace.
 | --- | --- |
 | Submit | Insert immutable definition/input/output-contract digests and loss policy with durable READY state; exact resubmission is a no-op, different content conflicts. |
 | Discover | Read READY from authoritative indexed state in bounded key order with an exclusive continuation key. Start a new sweep from the beginning; polling does not grant authority. |
+| Discover expired | Read a bounded oldest-first page of candidates from a dispatch deadline index. Apply `recover_expired` separately to recheck each candidate under its task's write arbitration. |
 | Claim | Check active deployment, registered worker in that incarnation and READY; allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
 | Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
 | Recover | An expired active claim ends the old attempt. Only explicitly retry-safe work returns to READY; otherwise preserve the attempt and set a nonexpiring hold. Recovery is not evidence the old process stopped. |
@@ -60,7 +61,6 @@ The file format is marked independently of the older candidate workspace.
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
 receipt lookup are passive, even when the deployment is inactive.
-`expired(limit)` independently rebuilds a bounded list of due dispatches after
-restart from a dedicated index; for each returned key use `recover_expired`
-to arbitrate against concurrent renewal/completion. The read does not itself
-reclaim work. The PostgreSQL adapter needs its own equivalent discovery test.
+SQLite and PostgreSQL both implement `expired(limit)` on the shared command
+interface, so a recovery caller need not retain prior task IDs or depend on
+backend-specific discovery APIs. PostgreSQL has its own server fixture.

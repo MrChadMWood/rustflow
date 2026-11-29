@@ -132,6 +132,9 @@ pub trait TaskCommands {
         after: Option<&InvocationId>,
         limit: u32,
     ) -> Result<Vec<InvocationId>, Self::Error>;
+    /// Oldest-first bounded page of potentially expired dispatches. Recovery
+    /// must revalidate the lease and state; discovery is not a claim.
+    fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Self::Error>;
     fn claim(
         &mut self,
         id: &InvocationId,

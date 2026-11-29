@@ -113,17 +113,6 @@ impl SqliteTaskStore {
         Ok(Self { conn, deployment })
     }
 
-    /// Discover an oldest-first page of potentially expired dispatches. Call
-    /// `recover_expired` for each candidate; this passive read grants no authority.
-    pub fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {
-        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
-        let mut stmt = self.conn.prepare(
-            "SELECT run, revision, task FROM attempt WHERE state = 'dispatch'
-             AND deadline <= ?1 ORDER BY deadline, run, revision, task LIMIT ?2",
-        )?;
-        validated_ids(stmt.query_map(params![now(&self.conn)?, limit], read_id)?)
-    }
-
     fn write<T>(
         &mut self,
         command: impl FnOnce(&Connection, &Deployment) -> Result<T>,
@@ -339,6 +328,15 @@ impl TaskCommands for SqliteTaskStore {
             AND (run, revision, task) > (?1, ?2, ?3) ORDER BY run, revision, task LIMIT ?4",
         )?;
         validated_ids(stmt.query_map(params![run, revision, task, limit], read_id)?)
+    }
+
+    fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT run, revision, task FROM attempt WHERE state = 'dispatch'
+             AND deadline <= ?1 ORDER BY deadline, run, revision, task LIMIT ?2",
+        )?;
+        validated_ids(stmt.query_map(params![now(&self.conn)?, limit], read_id)?)
     }
 
     fn claim(
