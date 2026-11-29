@@ -64,9 +64,26 @@ transaction-local `synchronous_commit=on` in the adapter. It tests process-crash
 recovery on the same storage, not host power loss, volume loss, replication or
 failover. There is no HA claim; failover must not forget acknowledged decisions.
 
-This is not an integrated worker/backend-profile journey or a full M1-02 exit.
-No DAG/predecessor snapshot or input selection, routing/policy validation,
-automations or trigger/event outbox, protected scope, artifact promotion, or
-external-effect reconciliation is implemented here. No restore or activation
-operation is provided: do not attach workers to a backup or clone. A supported
-restore must retain history, start inactive and activate under a fresh incarnation.
+The third test (`native_worker_postgres::join_running_workers`) uses a separate
+fresh database on the same server. Test subprocesses inherit one
+`RUSTFLOW_TEST_POSTGRES` connection profile, open separate sessions, and register
+independent incarnations despite sharing a logical worker name. They discover
+prebound work in PostgreSQL, then execute it through production `run_ordinary`.
+The joining process starts after the first body has entered and commits its own
+branch of the same run before the first returns. PostgreSQL reports both
+sessions idle outside transactions during the overlap. The fixture uses parent
+pipes only to pause and observe bodies; workers do not share files, use peer
+networking or acquire a run owner. `None` and `Some(false)` are accepted with the
+digests of their ordinary JSON values. A separate session looks up and replays
+the joining worker's envelope. The fixture also recovers a paused process's
+expired retry-safe task via a database sweep, accepts a replacement worker's
+result, and rejects the original process's late completion.
+
+This same-host subprocess journey does not ship a worker CLI, a production
+profile loader or cross-host/TLS deployment verification. It is not a full
+M1-02 exit: no DAG/predecessor snapshot or input selection, routing/policy
+validation, automations or trigger/event outbox, protected scope, artifact
+promotion, or external-effect reconciliation is implemented here. No restore
+or activation operation is provided: do not attach workers to a backup or
+clone. A supported restore must retain history, start inactive and activate
+under a fresh incarnation.

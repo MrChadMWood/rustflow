@@ -10,5 +10,10 @@ license.workspace = true
 flow-model = { path = "../flow-model" }
 postgres = "=0.19.14"
 
+[dev-dependencies]
+flow-runtime = { path = "../flow-runtime" }
+serde.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

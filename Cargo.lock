@@ -249,7 +249,10 @@ name = "flow-store-postgres"
 version = "0.0.0"
 dependencies = [
  "flow-model",
+ "flow-runtime",
  "postgres",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

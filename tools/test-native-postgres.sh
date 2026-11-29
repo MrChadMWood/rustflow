@@ -22,13 +22,16 @@ ready() {
 run_case() {
     local address
     address=$(docker port "$cid" 5432/tcp)
-    RUSTFLOW_TEST_POSTGRES="postgresql://postgres:fixture-only@$address/postgres" \
-        cargo test --locked -p flow-store-postgres --test real_postgres "$1" -- --ignored --exact
+    RUSTFLOW_TEST_POSTGRES="postgresql://postgres:fixture-only@$address/$1" \
+        cargo test --locked -p flow-store-postgres --test "$2" "$3" -- --ignored --exact
 }
 
 ready
-run_case races_recovery_and_replay_on_postgres
+run_case postgres real_postgres races_recovery_and_replay_on_postgres
 docker kill --signal=KILL "$cid" >/dev/null
 docker start "$cid" >/dev/null
 ready
-run_case acknowledged_decisions_after_restart
+run_case postgres real_postgres acknowledged_decisions_after_restart
+
+docker exec "$cid" createdb -U postgres native_workers
+run_case native_workers native_worker_postgres join_running_workers
