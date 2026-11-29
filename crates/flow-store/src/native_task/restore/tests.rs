@@ -31,10 +31,20 @@ fn inactive_copy_and_activation_preserve_metadata_and_fence_old_workers() {
     let running = task("running", LossPolicy::RetrySafe);
     let queued = task("queued", LossPolicy::Hold);
     let held = task("held", LossPolicy::Hold);
-    for work in [&accepted, &running, &queued, &held] {
+    let retry = task("retry", LossPolicy::RetrySafe);
+    for work in [&accepted, &running, &queued, &held, &retry] {
         writer.submit(work).unwrap();
     }
     let old = writer.register_worker("worker").unwrap();
+    let prior = writer.claim(&retry.id, &old, 60_000).unwrap().unwrap();
+    writer
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+            [&prior.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(writer.recover_expired(&retry.id).unwrap(), Recovery::Ready);
     let admit = writer.claim(&accepted.id, &old, 60_000).unwrap().unwrap();
     let result = Completion {
         fence: admit.fence,
@@ -89,6 +99,16 @@ fn inactive_copy_and_activation_preserve_metadata_and_fence_old_workers() {
     ));
     assert_eq!(live.recover_expired(&running.id).unwrap(), Recovery::Held);
     assert_eq!(live.recover_expired(&held.id).unwrap(), Recovery::Held);
+    assert_eq!(live.recover_expired(&retry.id).unwrap(), Recovery::Held);
+    let retained: String = live
+        .conn
+        .query_row(
+            "SELECT state FROM attempt WHERE id = ?1",
+            [&prior.fence.attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, "expired");
     assert_eq!(
         read_invocation(&live.conn, &running.id)
             .unwrap()
