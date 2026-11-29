@@ -9,6 +9,24 @@ use flow_model::{
 };
 
 impl PostgresTasks {
+    /// Inspect exact pending S3 versions after closing the metadata snapshot.
+    pub fn inspect_pending_s3_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+        reader: &impl flow_store::artifact_verification::S3VersionReader,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<flow_store::artifact_verification::PendingInputAvailability, Error> {
+        use flow_store::artifact_verification::{
+            inspect_pending_inputs, observe_configured_s3_version,
+        };
+        let selection = self.plan_pending_capture_inputs(request)?;
+        inspect_pending_inputs(selection, byte_limit, deadline, |reference| {
+            observe_configured_s3_version(reader, reference, reference.byte_count(), deadline)
+        })
+        .map_err(Error::Artifact)
+    }
+
     /// Read pending inputs from one bounded capture scan and consumption snapshot.
     pub fn plan_pending_capture_inputs(
         &self,

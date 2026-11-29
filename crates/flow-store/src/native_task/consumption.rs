@@ -8,22 +8,8 @@ use flow_model::{
     protected_admission::WriteSet,
 };
 
-/// Point observation at the configured artifact store, not a retention decision.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputAvailability {
-    Verified,
-    Missing,
-    Unverified,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, PartialEq, Eq)]
-pub struct PendingInputAvailability {
-    pub selection: flow_model::native_selection::PendingCaptureSelection,
-    /// One observation per materialization, in selection order.
-    pub observations: Vec<(String, InputAvailability)>,
-}
+pub use crate::artifact_verification::{InputAvailability, PendingInputAvailability};
 
 impl SqliteTaskStore {
     /// Check only pending inputs. No SQL snapshot stays open during verification.
@@ -37,35 +23,13 @@ impl SqliteTaskStore {
         deadline: std::time::Instant,
     ) -> Result<PendingInputAvailability> {
         let selection = self.plan_pending_capture_inputs(request)?;
-        let inputs = || {
-            selection
-                .batches()
-                .iter()
-                .flat_map(|batch| &batch.batch.materializations)
-        };
-        let mut budget = byte_limit;
-        for input in inputs() {
-            budget = budget
-                .checked_sub(input.artifact.byte_count())
-                .and_then(|left| left.checked_sub(1))
-                .ok_or(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))?;
-        }
-        let mut observations = Vec::new();
-        for input in inputs() {
-            let availability = match artifacts.observe_exact(&input.artifact, deadline) {
-                Ok(true) => InputAvailability::Verified,
-                Ok(false) => InputAvailability::Missing,
-                Err(error @ flow_model::Error("ARTIFACT_DEADLINE")) => {
-                    return Err(CommandError::Artifact(error));
-                }
-                Err(_) => InputAvailability::Unverified,
-            };
-            observations.push((input.id.clone(), availability));
-        }
-        Ok(PendingInputAvailability {
+        crate::artifact_verification::inspect_pending_inputs(
             selection,
-            observations,
-        })
+            byte_limit,
+            deadline,
+            |reference| artifacts.observe_exact(reference, deadline),
+        )
+        .map_err(CommandError::Artifact)
     }
 
     /// Read pending inputs from one bounded capture scan and consumption snapshot.

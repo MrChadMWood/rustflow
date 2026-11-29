@@ -13,7 +13,9 @@ use flow_model::{
     },
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::artifact_verification::{S3VersionRead, S3VersionReader};
+use flow_store::artifact_verification::{
+    InputAvailability, S3VersionRead, S3VersionReadError, S3VersionReader,
+};
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
@@ -21,9 +23,11 @@ const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "native-fixture";
 const CONTENT: &[u8] = b"exact prior version";
 
+#[derive(Clone)]
 struct Minio {
     endpoint: String,
     latest_instead: bool,
+    deny: bool,
 }
 
 impl Minio {
@@ -33,13 +37,12 @@ impl Minio {
         method: &str,
         path: &str,
         data: Option<&[u8]>,
-    ) -> Result<S3VersionRead<Cursor<Vec<u8>>>, ArtifactError> {
-        let error = ArtifactError("FIXTURE_S3_IO");
+    ) -> Result<S3VersionRead<Cursor<Vec<u8>>>, S3VersionReadError> {
+        let error = S3VersionReadError::Unverified;
         let mut curl = Command::new("curl");
         curl.args([
             "-q",
             "--silent",
-            "--fail",
             "--noproxy",
             "*",
             "--max-time",
@@ -51,7 +54,11 @@ impl Minio {
             "--aws-sigv4",
             "aws:amz:us-east-1:s3",
             "--user",
-            "fixture-user:fixture-password",
+            if self.deny {
+                "fixture-unknown:fixture-password"
+            } else {
+                "fixture-user:fixture-password"
+            },
             "--request",
             method,
         ]);
@@ -82,6 +89,24 @@ impl Minio {
             .position(|s| s == b"\r\n\r\n")
             .ok_or(error)?;
         let headers = std::str::from_utf8(&response.stdout[..split]).map_err(|_| error)?;
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_ascii_whitespace().nth(1))
+            .ok_or(error)?;
+        let body = &response.stdout[split + 4..];
+        if status == "404"
+            && method == "GET"
+            && path.contains("?versionId=")
+            && body
+                .windows(b"<Code>NoSuchVersion</Code>".len())
+                .any(|s| s == b"<Code>NoSuchVersion</Code>")
+        {
+            return Err(S3VersionReadError::MissingVersion);
+        }
+        if !matches!(status, "200" | "204") {
+            return Err(error);
+        }
         let version = headers
             .lines()
             .filter_map(|line| line.split_once(':'))
@@ -89,7 +114,7 @@ impl Minio {
             .map(|(_, value)| value.trim().to_owned());
         Ok(S3VersionRead {
             returned_version_id: version,
-            body: Cursor::new(response.stdout[split + 4..].to_vec()),
+            body: Cursor::new(body.to_vec()),
         })
     }
 }
@@ -108,7 +133,7 @@ impl S3VersionReader for Minio {
         version: &str,
         _: u64,
         _: Instant,
-    ) -> Result<S3VersionRead<Self::Body>, ArtifactError> {
+    ) -> Result<S3VersionRead<Self::Body>, S3VersionReadError> {
         // MinIO fixture uses UUIDs. This is not an AWS version-token URL encoder.
         assert!(version.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'));
         let query = if self.latest_instead {
@@ -453,6 +478,7 @@ fn verify_materialization_batch(
     let latest = Minio {
         endpoint: reader.endpoint.clone(),
         latest_instead: true,
+        deny: false,
     };
     assert!(matches!(
         store.complete_s3_capture_batch(&request, &complete, &capture, &latest, 10, deadline()),
@@ -703,6 +729,64 @@ fn verify_materialization_batch(
         plan
     );
     verify_consumption(admin, &mut fresh, worker, &request_for(&readers));
+    let pending = request_for(&readers);
+    let verified = fresh
+        .inspect_pending_s3_inputs(&pending, reader, 32, deadline())
+        .unwrap();
+    assert_eq!(verified.observations.len(), 3);
+    assert!(
+        verified
+            .observations
+            .iter()
+            .all(|(_, status)| *status == InputAvailability::Verified)
+    );
+    let denied = Minio {
+        deny: true,
+        ..reader.clone()
+    };
+    let offline = Minio {
+        endpoint: "http://127.0.0.1:0".into(),
+        ..reader.clone()
+    };
+    for unavailable in [&denied, &offline, &latest] {
+        let result = fresh
+            .inspect_pending_s3_inputs(&pending, unavailable, 32, deadline())
+            .unwrap();
+        assert_eq!(result.observations[0].1, InputAvailability::Unverified);
+    }
+    let lost = &verified.selection.batches()[0].batch.materializations[0];
+    let exact = lost.artifact.s3_object().unwrap();
+    // Delete only this version from the disposable fixture bucket. The newer
+    // version remains readable and contains identical bytes.
+    reader
+        .request(
+            "DELETE",
+            &format!("/{BUCKET}/{}?versionId={}", exact.key, exact.version_id),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        reader
+            .request("GET", &format!("/{BUCKET}/{}", exact.key), None)
+            .unwrap()
+            .body
+            .into_inner(),
+        b"beta"
+    );
+    let observed = fresh
+        .inspect_pending_s3_inputs(&pending, reader, 32, deadline())
+        .unwrap();
+    assert_eq!(observed.selection, verified.selection);
+    assert_eq!(
+        observed.observations[0],
+        (lost.id.clone(), InputAvailability::Missing)
+    );
+    assert!(
+        fresh
+            .consumed_input(observed.selection.scope(), &lost.id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         fresh
             .complete_s3_capture_batch(&request, &complete, &capture, reader, 0, Instant::now())
@@ -718,6 +802,7 @@ fn exact_s3_version_is_accepted_with_the_fenced_result() {
     let mut minio = Minio {
         endpoint: std::env::var("RUSTFLOW_TEST_MINIO").unwrap(),
         latest_instead: false,
+        deny: false,
     };
     assert!(
         minio
@@ -930,6 +1015,7 @@ fn s3_materializations_survive_inactive_restore() {
     let unreachable = Minio {
         endpoint: String::new(),
         latest_instead: false,
+        deny: false,
     };
     assert_eq!(
         fresh

@@ -1,5 +1,8 @@
 //! Exact-byte checks, intentionally separate from metadata acceptance and fetch authority.
-use flow_model::{Error, artifact_ref::ArtifactRef, identity::BlobHasher};
+use flow_model::{
+    Error, artifact_ref::ArtifactRef, identity::BlobHasher,
+    native_selection::PendingCaptureSelection,
+};
 use std::{io::Read, time::Instant};
 
 /// Verify a full stream from its start through EOF. A successful check means
@@ -65,6 +68,14 @@ pub struct S3VersionRead<R> {
     pub body: R,
 }
 
+/// Only authenticated evidence that the requested exact version is absent
+/// qualifies as missing. Denied, ambiguous, or failed reads are unverified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum S3VersionReadError {
+    MissingVersion,
+    Unverified,
+}
+
 /// Trusted read port bound to one deployment workspace, storage endpoint,
 /// partition and expected bucket owner. Implementations must enforce those
 /// bindings, select the exact version with no fallback, bound blocking I/O,
@@ -80,7 +91,7 @@ pub trait S3VersionReader {
         version: &str,
         byte_limit: u64,
         deadline: Instant,
-    ) -> Result<S3VersionRead<Self::Body>, Error>;
+    ) -> Result<S3VersionRead<Self::Body>, S3VersionReadError>;
 }
 
 /// Check a version produced by a completed durable upload. This verifies
@@ -91,6 +102,19 @@ pub fn verify_configured_s3_version(
     byte_limit: u64,
     deadline: Instant,
 ) -> Result<(), Error> {
+    match observe_configured_s3_version(reader, reference, byte_limit, deadline)? {
+        true => Ok(()),
+        false => Err(Error("ARTIFACT_UNAVAILABLE")),
+    }
+}
+
+/// Observe an exact version at the configured endpoint, without retention claims.
+pub fn observe_configured_s3_version(
+    reader: &impl S3VersionReader,
+    reference: &ArtifactRef,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<bool, Error> {
     let expected = reference
         .s3_object()
         .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
@@ -101,9 +125,13 @@ pub fn verify_configured_s3_version(
         return Err(Error("RESOURCE_LIMIT"));
     }
     check_deadline(deadline)?;
-    let response = reader
-        .get_version(&expected.key, expected.version_id, byte_limit, deadline)
-        .map_err(|_| Error("ARTIFACT_IO"))?;
+    let response = reader.get_version(&expected.key, expected.version_id, byte_limit, deadline);
+    check_deadline(deadline)?;
+    let response = match response {
+        Ok(read) => read,
+        Err(S3VersionReadError::MissingVersion) => return Ok(false),
+        Err(S3VersionReadError::Unverified) => return Err(Error("ARTIFACT_IO")),
+    };
     verify_s3_read(
         reference,
         S3ReadIdentity {
@@ -115,7 +143,61 @@ pub fn verify_configured_s3_version(
         response.body,
         byte_limit,
         deadline,
-    )
+    )?;
+    Ok(true)
+}
+
+/// A point observation, not an expiry or retention decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputAvailability {
+    Verified,
+    Missing,
+    Unverified,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingInputAvailability {
+    pub selection: PendingCaptureSelection,
+    pub observations: Vec<(String, InputAvailability)>,
+}
+
+/// Check only selected pending inputs, with one EOF probe per input in the budget.
+pub fn inspect_pending_inputs(
+    selection: PendingCaptureSelection,
+    byte_limit: u64,
+    deadline: Instant,
+    mut observe: impl FnMut(&ArtifactRef) -> Result<bool, Error>,
+) -> Result<PendingInputAvailability, Error> {
+    let inputs = || {
+        selection
+            .batches()
+            .iter()
+            .flat_map(|batch| &batch.batch.materializations)
+    };
+    let mut budget = byte_limit;
+    for input in inputs() {
+        budget = budget
+            .checked_sub(input.artifact.byte_count())
+            .and_then(|left| left.checked_sub(1))
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+    }
+    let mut observations = Vec::new();
+    for input in inputs() {
+        check_deadline(deadline)?;
+        let result = observe(&input.artifact);
+        check_deadline(deadline)?;
+        let availability = match result {
+            Ok(true) => InputAvailability::Verified,
+            Ok(false) => InputAvailability::Missing,
+            Err(error @ Error("ARTIFACT_DEADLINE")) => return Err(error),
+            Err(_) => InputAvailability::Unverified,
+        };
+        observations.push((input.id.clone(), availability));
+    }
+    Ok(PendingInputAvailability {
+        selection,
+        observations,
+    })
 }
 
 /// An S3 adapter must select the explicit version on the configured workspace's

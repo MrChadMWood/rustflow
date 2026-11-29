@@ -228,7 +228,16 @@ limit covers the entire page, including one EOF probe per input; a deadline or
 budget failure is not an availability gap. Already-confirmed inputs are not
 probed. This is a point observation, not an expiry record, a retention pin, or
 proof of what a later consumer will read. No progress is written, and no object
-is changed or deleted. S3 availability classification remains separate.
+is changed or deleted.
+
+With PostgreSQL, `inspect_pending_s3_inputs` uses the same bounded observation
+model. The trusted version reader may report `MissingVersion` only when the
+configured provider establishes that the requested exact version is absent.
+Permission failures, transport errors, and ambiguous responses are `Unverified`;
+the verifier also rejects a returned version mismatch even if the bytes match.
+There is no fallback to the latest version. The disposable MinIO fixture checks
+absence of a deleted exact version while an identical newer version remains
+readable. This does not add a production transport or a durable expiry record.
 
 PostgreSQL inserts application keys in a stable order and rolls back the whole
 confirmation if any key already exists. The PostgreSQL/MinIO fixture uses a
