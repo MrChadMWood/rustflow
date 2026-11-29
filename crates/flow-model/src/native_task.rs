@@ -1,0 +1,145 @@
+//! Shared identities and command envelope for native task coordination.
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_DISCOVERY_PAGE: u32 = 256;
+pub const MAX_LEASE_MS: u32 = 3_600_000;
+
+/// Control-plane key, never an environment value, credential or signed URL.
+pub fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+}
+
+pub fn valid_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deployment {
+    pub namespace: String,
+    pub incarnation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InvocationId {
+    pub run: String,
+    pub revision: String,
+    pub task: String,
+}
+
+impl InvocationId {
+    pub fn is_valid(&self) -> bool {
+        [&self.run, &self.revision, &self.task]
+            .into_iter()
+            .all(|key| valid_key(key))
+    }
+}
+
+/// No automatic repeat unless the caller has established that it is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LossPolicy {
+    Hold,
+    RetrySafe,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invocation {
+    pub id: InvocationId,
+    pub definition: String,
+    pub inputs: String,
+    pub output_contract: String,
+    pub loss_policy: LossPolicy,
+}
+
+impl Invocation {
+    pub fn is_valid(&self) -> bool {
+        self.id.is_valid()
+            && [&self.definition, &self.inputs, &self.output_contract]
+                .into_iter()
+                .all(|digest| valid_digest(digest))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fence {
+    pub deployment: Deployment,
+    pub invocation: InvocationId,
+    pub worker_incarnation: String,
+    pub attempt: String,
+    pub epoch: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Admission {
+    pub fence: Fence,
+    pub invocation: Invocation,
+    pub lease_until_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutcomeStatus {
+    Succeeded,
+    Failed,
+}
+
+/// A digest of exact prepared outcome bytes, not the result bytes themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completion {
+    pub fence: Fence,
+    pub commit: String,
+    pub status: OutcomeStatus,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub completion: Completion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    NotExpired,
+    Ready,
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    Invalid,
+    Conflict,
+    Stale,
+    Inactive,
+}
+
+/// Backends return domain rejections distinctly from transport or storage failures.
+pub trait TaskCommands {
+    type Error: From<Rejection>;
+
+    fn deployment(&self) -> &Deployment;
+    fn register_worker(&mut self, worker: &str) -> Result<String, Self::Error>;
+    fn submit(&mut self, invocation: &Invocation) -> Result<(), Self::Error>;
+    fn ready(
+        &self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> Result<Vec<InvocationId>, Self::Error>;
+    fn claim(
+        &mut self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>, Self::Error>;
+    fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Self::Error>;
+    fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery, Self::Error>;
+    fn complete(&mut self, completion: &Completion) -> Result<Receipt, Self::Error>;
+    fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Self::Error>;
+}

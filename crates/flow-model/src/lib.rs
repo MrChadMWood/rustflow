@@ -31,6 +31,7 @@ pub mod identity;
 pub mod invocation_budget;
 pub mod json;
 pub mod keyed_expansions;
+pub mod native_task;
 pub mod observation;
 pub mod partition;
 pub mod plan;
