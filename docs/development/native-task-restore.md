@@ -11,6 +11,8 @@ storage. It reads a SQLite snapshot, validates database and foreign-key
 integrity plus native epoch, attempt, receipt, and outbox relationships, and
 publishes the inactive copy without replacing any existing file. It does not
 copy artifact contents or establish that external input references are reachable.
+If publication succeeds but the final filesystem operation reports an error,
+inspect the destination before retrying; the API will never overwrite it.
 
 Inspect before calling `activate_restored`. The activation transaction records
 a fresh incarnation and retains historical registrations, attempts, epochs,
