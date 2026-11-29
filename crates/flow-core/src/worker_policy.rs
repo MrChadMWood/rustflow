@@ -3,9 +3,10 @@
 mod groups;
 pub use groups::{GroupError, GroupScope, GroupSelector, TaskGroup, TaskGroups, TaskSelection};
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct DefinitionRevision {
     pub task: String,
     pub revision: String,
@@ -21,7 +22,7 @@ pub struct TaskRequirements {
 
 /// Input supplied by the caller from accepted registration/profile state, not
 /// from the claim request. This type does not establish acceptance or liveness.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkerFacts {
     pub slot: String,
     pub pools: BTreeSet<String>,
@@ -35,7 +36,7 @@ pub struct WorkerFacts {
 
 /// One effective hard route. Within a dimension any listed value matches;
 /// across dimensions every configured constraint must match.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Route {
     pub slots: Option<BTreeSet<String>>,
     pub pools: Option<BTreeSet<String>>,

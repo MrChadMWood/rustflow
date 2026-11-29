@@ -1,27 +1,28 @@
 //! Named membership and task selection, independent of worker support.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum GroupScope {
     Direct,
     Recursive,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct GroupSelector {
     pub name: String,
     pub scope: GroupScope,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskGroup {
     /// Qualified executable task names; never output names or task revisions.
     pub tasks: BTreeSet<String>,
     pub children: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskSelection {
     pub tasks: BTreeSet<String>,
     pub groups: BTreeSet<GroupSelector>,

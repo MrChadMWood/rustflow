@@ -1,0 +1,337 @@
+use super::*;
+use flow_core::worker_policy::{
+    DefinitionRevision, GroupScope, GroupSelector, Ineligible, Route, TaskGroup, TaskSelection,
+    WorkerFacts,
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+};
+
+const LOAD: &str = "pipeline.load";
+const RACE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Contention {
+    blocked: Sender<()>,
+    committed: Receiver<()>,
+}
+
+thread_local! {
+    static CLAIM_CONTENTION: RefCell<Option<Contention>> = const { RefCell::new(None) };
+}
+
+fn wait_for_policy_commit(_: i32) -> bool {
+    CLAIM_CONTENTION.with(|state| {
+        state.borrow_mut().take().is_some_and(|race| {
+            race.blocked.send(()).is_ok() && race.committed.recv_timeout(RACE_TIMEOUT).is_ok()
+        })
+    })
+}
+
+fn labels<const N: usize>(values: [&str; N]) -> BTreeSet<String> {
+    values.map(str::to_owned).into()
+}
+
+fn bound(store: &mut SqliteTaskStore, instance: &str) -> Invocation {
+    let invocation = Invocation {
+        id: InvocationId {
+            run: "one-run".into(),
+            revision: "run-v1".into(),
+            task: instance.into(),
+        },
+        definition: blob_digest(b"pipeline.load executable v1"),
+        inputs: blob_digest(instance.as_bytes()),
+        output_contract: blob_digest(b"output contract"),
+        loss_policy: LossPolicy::Hold,
+    };
+    store.submit_placed(&invocation, &binding()).unwrap();
+    invocation
+}
+
+fn binding() -> TaskPlacement {
+    TaskPlacement {
+        task: LOAD.into(),
+        capabilities: labels(["executor:python"]),
+    }
+}
+
+fn snapshot(worker: &str, definition: &str) -> PolicySnapshot {
+    let group = GroupSelector {
+        name: "loading".into(),
+        scope: GroupScope::Direct,
+    };
+    PolicySnapshot {
+        tasks: labels([LOAD]),
+        groups: BTreeMap::from([(
+            group.name.clone(),
+            TaskGroup {
+                tasks: labels([LOAD]),
+                ..TaskGroup::default()
+            },
+        )]),
+        group_routes: vec![(
+            group.clone(),
+            Route {
+                pools: Some(labels(["loaders"])),
+                ..Route::default()
+            },
+        )],
+        workers: BTreeMap::from([(
+            worker.into(),
+            WorkerFacts {
+                slot: "loader".into(),
+                supported: BTreeSet::from([DefinitionRevision {
+                    task: LOAD.into(),
+                    revision: definition.into(),
+                }]),
+                capabilities: labels(["executor:python"]),
+                pools: labels(["loaders"]),
+                allow: Some(TaskSelection {
+                    groups: BTreeSet::from([group]),
+                    ..TaskSelection::default()
+                }),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    }
+}
+
+fn recorded_policy(store: &SqliteTaskStore, attempt: &str) -> Option<i64> {
+    store
+        .conn
+        .query_row(
+            "SELECT placement_revision FROM attempt WHERE id = ?1",
+            [attempt],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn assert_not_dispatched(store: &SqliteTaskStore, invocation: &InvocationId) {
+    let (state, epoch, attempts) = store.conn.query_row(
+        "SELECT state, epoch, (SELECT count(*) FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3))
+         FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![invocation.run, invocation.revision, invocation.task],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+    ).unwrap();
+    assert_eq!((state.as_str(), epoch, attempts), ("ready", 0, 0));
+}
+
+#[test]
+fn configured_claim_requires_the_bound_definition_and_accepted_incarnation() {
+    let scratch = Scratch::new("native-placement");
+    let path = scratch.path().join("tasks.db");
+    let mut admin = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let mut scheduler = SqliteTaskStore::open(&path).unwrap();
+    let worker = scheduler.register_worker("loader").unwrap();
+    let other_incarnation = scheduler.register_worker("loader").unwrap();
+    let unconfigured = submit(&mut admin, "unconfigured", LossPolicy::Hold);
+    let unbound = submit(&mut admin, LOAD, LossPolicy::Hold);
+    let unrestricted = scheduler
+        .claim(&unconfigured.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded_policy(&admin, &unrestricted.fence.attempt), None);
+
+    let a = bound(&mut admin, "mapped-0");
+    let b = bound(&mut admin, "mapped-1");
+    assert_eq!(a.definition, b.definition);
+    assert_ne!(a.inputs, b.inputs);
+    assert!(matches!(
+        admin.submit(&a),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        admin.submit_placed(
+            &a,
+            &TaskPlacement {
+                capabilities: BTreeSet::new(),
+                ..binding()
+            }
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    let mut policy = snapshot(&worker, &blob_digest(b"unsupported executable"));
+    policy
+        .workers
+        .get_mut(&worker)
+        .unwrap()
+        .capabilities
+        .clear();
+    policy.group_routes[0].1.pools = Some(labels(["other-pool"]));
+    let v1 = admin.activate_placement(None, &policy).unwrap();
+    assert!(matches!(
+        scheduler.claim(&a.id, &other_incarnation, 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert!(matches!(
+        scheduler.claim(&unbound.id, &worker, 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::UnboundInvocation
+        ))
+    ));
+    let denial = scheduler.claim(&a.id, &worker, 60_000).unwrap_err();
+    assert!(
+        matches!(denial, CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)) if reasons == [
+            Ineligible::UnsupportedRevision, Ineligible::PoolMismatch, Ineligible::MissingCapability("executor:python".into())
+        ])
+    );
+    assert_not_dispatched(&scheduler, &a.id);
+    assert_not_dispatched(&scheduler, &unbound.id);
+
+    let good = snapshot(&worker, &a.definition);
+    let v2 = admin.activate_placement(Some(v1), &good).unwrap();
+    assert!(matches!(
+        admin.activate_placement(Some(v1), &policy),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        admin.activate_placement(None, &PolicySnapshot::default()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut duplicate_slot = good.clone();
+    duplicate_slot
+        .workers
+        .insert(other_incarnation.clone(), good.workers[&worker].clone());
+    assert!(matches!(
+        admin.activate_placement(Some(v2), &duplicate_slot),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let mut spoofed_slot = good.clone();
+    spoofed_slot.workers.get_mut(&worker).unwrap().slot = "unregistered-slot".into();
+    assert!(matches!(
+        admin.activate_placement(Some(v2), &spoofed_slot),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let mut bad_group = good.clone();
+    bad_group.groups.clear();
+    assert!(matches!(
+        admin.activate_placement(Some(v2), &bad_group),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+
+    let admitted_a = scheduler.claim(&a.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(admitted_a.invocation, a);
+    assert_eq!(admitted_a.fence.epoch, 1);
+    assert_eq!(
+        recorded_policy(&scheduler, &admitted_a.fence.attempt),
+        Some(v2)
+    );
+    // An explicit atomic replacement removes the old incarnation for new claims.
+    let v3 = admin
+        .activate_placement(Some(v2), &snapshot(&other_incarnation, &a.definition))
+        .unwrap();
+    assert!(matches!(
+        scheduler.claim(&b.id, &worker, 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    let admitted_b = scheduler
+        .claim(&b.id, &other_incarnation, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted_b.invocation, b);
+    assert_eq!(
+        recorded_policy(&scheduler, &admitted_b.fence.attempt),
+        Some(v3)
+    );
+    let request = completion(admitted_a, "old-slot-completes");
+    assert_eq!(scheduler.complete(&request).unwrap().completion, request);
+    let c = bound(&mut admin, "mapped-2");
+    admin
+        .activate_placement(Some(v3), &PolicySnapshot::default())
+        .unwrap();
+    assert!(matches!(
+        scheduler.claim(&c.id, &other_incarnation, 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert_not_dispatched(&scheduler, &c.id);
+}
+
+#[test]
+fn policy_edit_races_real_claim_and_preserves_admitted_completion() {
+    let scratch = Scratch::new("native-placement-race");
+    let path = scratch.path().join("tasks.db");
+    let mut admin = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let mut claimer = SqliteTaskStore::open(&path).unwrap();
+    let worker = claimer.register_worker("loader").unwrap();
+    let prior = bound(&mut admin, "before-edit");
+    let racing = bound(&mut admin, "racing-edit");
+    let queued = bound(&mut admin, "after-edit");
+    let mut policy = snapshot(&worker, &prior.definition);
+    let v1 = admin.activate_placement(None, &policy).unwrap();
+    let prior_claim = claimer.claim(&prior.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(prior_claim.invocation, prior);
+
+    // Change only membership; worker facts, input pins, and definition stay the same.
+    policy.groups.get_mut("loading").unwrap().tasks.clear();
+    let (editing, edit_in_flight) = mpsc::channel();
+    let (blocked, claim_is_blocked) = mpsc::channel();
+    let (edit_committed, committed) = mpsc::channel();
+    // Pause the real activation at commit, holding the SQLite writer lock.
+    // The competing claim must actually encounter BUSY before the edit commits.
+    admin
+        .conn
+        .commit_hook(Some(move || {
+            editing.send(()).is_err() || claim_is_blocked.recv_timeout(RACE_TIMEOUT).is_err()
+        }))
+        .unwrap();
+    let (raced, v2) = thread::scope(|scope| {
+        let edit = scope.spawn(|| {
+            let result = admin.activate_placement(Some(v1), &policy);
+            let _ = edit_committed.send(());
+            result
+        });
+        edit_in_flight.recv_timeout(RACE_TIMEOUT).unwrap();
+        CLAIM_CONTENTION.with(|state| state.replace(Some(Contention { blocked, committed })));
+        claimer
+            .conn
+            .busy_handler(Some(wait_for_policy_commit))
+            .unwrap();
+        let raced = claimer.claim(&racing.id, &worker, 60_000);
+        (raced, edit.join().unwrap().unwrap())
+    });
+    admin.conn.commit_hook(None::<fn() -> bool>).unwrap();
+    claimer.conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    assert!(v2 > v1);
+    assert!(
+        matches!(raced, Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+        if reasons == [Ineligible::OutsideAllowList])
+    );
+    assert_not_dispatched(&admin, &racing.id);
+    assert!(matches!(claimer.claim(&queued.id, &worker, 60_000),
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons))) if reasons == [Ineligible::OutsideAllowList]));
+    assert_not_dispatched(&claimer, &queued.id);
+    let request = completion(prior_claim, "previously-admitted");
+    assert_eq!(claimer.complete(&request).unwrap().completion, request);
+    assert_eq!(recorded_policy(&claimer, &request.fence.attempt), Some(v1));
+
+    // The same invocation, requirements and worker qualify after membership is restored.
+    policy
+        .groups
+        .get_mut("loading")
+        .unwrap()
+        .tasks
+        .insert(LOAD.into());
+    let v3 = admin.activate_placement(Some(v2), &policy).unwrap();
+    let mut reopened = SqliteTaskStore::open(&path).unwrap();
+    let admission = reopened
+        .claim(&queued.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admission.invocation, queued);
+    assert_eq!(admission.fence.epoch, 1);
+    assert_eq!(
+        recorded_policy(&reopened, &admission.fence.attempt),
+        Some(v3)
+    );
+}

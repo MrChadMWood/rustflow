@@ -2,6 +2,8 @@ use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::identity::blob_digest;
 
+mod placement;
+
 fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) -> Invocation {
     let invocation = Invocation {
         id: InvocationId {

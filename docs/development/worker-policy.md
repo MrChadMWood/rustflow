@@ -1,8 +1,9 @@
 # Task-group and hard worker eligibility
 
-This is the pure Rust slice of R32-M1-04, implementing part of the adopted
-[worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md). It is not
-connected to a claim path or configurable from the CLI/SDK yet.
+This implements part of the adopted
+[worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
+Rust predicate and its use by the prebound SQLite claim command. It is not yet
+configurable from the CLI/SDK.
 
 ## Core API
 
@@ -51,34 +52,62 @@ which worker produced their inputs. Routing recovery work never authorizes
 repeating the protected business operation. Non-execution control commands and
 task readiness/recovery remain separate from these predicates.
 
-## Proposed transaction boundary (not implemented)
+## Prebound SQLite commands
 
-For both SQLite and PostgreSQL, the native claim command should resolve the
-invocation's pinned definition and requirements from trusted state and check the
-claiming incarnation against the active accepted logical-slot registration. Use
-its accepted support/capability/profile revision and the current accepted
-route/group revisions to evaluate the same hard predicate before any dispatch,
-attempt, or protected admission is consumed. Policy activation must validate the
-groups/routes and selectors of affected accepted profiles before publishing.
+`SqliteTaskStore::submit_placed` adds a trusted, immutable `TaskPlacement` to a
+prebound invocation. The planner supplies the qualified executable task name and
+capability requirements for the exact `Invocation.definition` digest. The store
+does not resolve that digest to installed code or independently derive facts.
+`InvocationId.task` is an opaque execution-instance key: two mapped instances
+with different inputs can use the same definition and route. `InvocationId.revision`
+is part of the run/invocation key, not the executable digest or the placement
+revision. The API does not infer placement from an instance suffix or allow a
+resubmission to change or add its binding. Existing unbound invocations cannot
+claim under configured placement.
 
-Build or cache the immutable compiled view keyed by its accepted policy revision
-(covering the task catalog, routes and membership), and key any worker selector
-cache by both policy and registration/profile revisions. Preparation or a local
-candidate scan may happen before the transaction; the transaction must lock or
-validate those authoritative revisions and the active incarnation in a way that
-linearizes against policy activation and slot replacement. A snapshot read alone
-is not sufficient if a conflicting update could commit before admission. A stale
-view must refresh or reject, never authorize a claim. On success, record the
-registration/capability, route and group revisions used as admission evidence in
-the same commit as the ordinary native lifecycle checks and per-task claim.
+`SqliteTaskStore::activate_placement` accepts a complete `PolicySnapshot` from a
+trusted deployment controller. One monotonic revision covers the task-name
+catalog, groups, routes and accepted worker facts. Activation compares the
+expected head before publishing; `None` is valid only before the first update.
+The store validates routes, groups and worker selectors. Worker entries use the
+fresh registration incarnation, must match that registration's logical slot
+in the active deployment, and may not contain two incumbents for one slot.
+Registration alone does not approve facts. Replacing a slot in the snapshot
+explicitly stops new admissions for the omitted incarnation, without revoking
+its currently valid task claims. There is no worker-liveness or drain orchestration
+in this API; approved capabilities are declarations, not sandboxing or security
+isolation. Database access and trusted submitter/controller authority remain
+deployment responsibilities.
 
-An activation before admission affects queued eligibility without rewriting the
-business definition or inputs. Activation after admission does not invalidate a
-still-current completion grant; explicit revocation uses native recovery. Slot
-replacement must stop old admissions and follow drain/recovery, not revoke
-admitted tasks by changing their placement. None of these updates create new
-repeat permission or clear holds. A later integrated slice needs races for
-edits/claims and slot replacement, and needs to demonstrate that refusal consumes
-no protected admission and that still-valid completions survive routine edits.
+Before the first activation only, the native store is in **unrestricted prebound
+coordination mode**: registered workers may claim ready tasks without a placement
+check. Once configured there is no fallback, including for an empty snapshot,
+omitted incarnation, unbound invocation, or incompatible capabilities. `ready`
+still discovers candidates without regard to placement. Claim and activation
+both use `BEGIN IMMEDIATE`. Claim checks the authoritative snapshot inside the
+transaction, before inserting a dispatch or advancing the epoch. The attempt
+records the immutable snapshot revision (or NULL before activation) along with
+its worker incarnation. A claim that wins the race records the old revision;
+an activation that wins makes claims check the new one. Completion and renewal
+use the existing individual task fence, not the latest snapshot. Policy edits
+do not reset attempts or holds.
 
-Focused behavioral tests: `cargo test -p flow-core --test worker_policy --locked`.
+This intentionally small SQLite slice recompiles the current snapshot on claim
+and stores accepted revisions without garbage collection. Limits: 256 KiB per
+snapshot, 256 catalog tasks and supported definition revisions per worker, 64
+groups, 32 approved incarnations, 32 required or advertised capability labels,
+and 32 values per pool, queue or route dimension. Labels use the native control
+key grammar (ASCII letters, digits, `_`, `-`, `.`, `:`, at most 128 bytes).
+There is no automatic registration from installed definitions, configured
+coverage vs. liveness diagnosis, CLI/SDK configuration, or cross-backend policy
+activation in this slice. PostgreSQL will need its own lock/revision protocol
+with the same transactional order. The prebound commands still do not implement
+cross-run protected admission; denial is verified against native dispatch and
+epoch state only.
+
+Focused behavioral tests:
+
+```sh
+cargo test -p flow-core --test worker_policy --locked
+cargo test -p flow-store --lib native_task::tests::placement --locked
+```

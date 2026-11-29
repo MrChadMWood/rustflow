@@ -11,6 +11,12 @@ CREATE TABLE worker (
     logical_id TEXT NOT NULL
 ) STRICT;
 
+-- Immutable accepted snapshots. No rows means explicitly unconfigured.
+CREATE TABLE placement_policy (
+    revision INTEGER PRIMARY KEY CHECK (revision > 0),
+    snapshot BLOB NOT NULL CHECK (length(snapshot) BETWEEN 1 AND 262144)
+) STRICT;
+
 CREATE TABLE invocation (
     run TEXT NOT NULL,
     revision TEXT NOT NULL,
@@ -18,6 +24,7 @@ CREATE TABLE invocation (
     definition TEXT NOT NULL,
     inputs TEXT NOT NULL,
     output_contract TEXT NOT NULL,
+    placement BLOB CHECK (length(placement) BETWEEN 1 AND 8192),
     retry_safe INTEGER NOT NULL CHECK (retry_safe IN (0, 1)),
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted')),
@@ -35,6 +42,7 @@ CREATE TABLE attempt (
     deployment TEXT NOT NULL,
     worker TEXT NOT NULL REFERENCES worker (incarnation),
     deadline INTEGER NOT NULL,
+    placement_revision INTEGER REFERENCES placement_policy (revision),
     state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted')),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)

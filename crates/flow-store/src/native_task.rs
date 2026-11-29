@@ -8,12 +8,16 @@ use flow_model::native_task::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
+mod placement;
+pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
+
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 1;
+const FORMAT_VERSION: i32 = 2;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
     Rejected(Rejection),
+    PlacementDenied(PlacementDenial),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Format,
@@ -30,6 +34,7 @@ impl fmt::Display for CommandError {
         // SQL/data and paths aren't part of the error surfaced by this boundary.
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
+            Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
             Self::Io(_) => f.write_str("native task database filesystem operation failed"),
             Self::Format => f.write_str("unsupported native task database format or journal mode"),
@@ -202,15 +207,22 @@ fn validated_ids(
     .collect()
 }
 
-fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<(Invocation, i64, String)>> {
+struct StoredInvocation {
+    invocation: Invocation,
+    epoch: i64,
+    state: String,
+    placement: Option<Vec<u8>>,
+}
+
+fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state FROM invocation
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement FROM invocation
          WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
-                Ok((
-                    Invocation {
+                Ok(StoredInvocation {
+                    invocation: Invocation {
                         id: id.clone(),
                         definition: r.get(0)?,
                         inputs: r.get(1)?,
@@ -221,15 +233,16 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<(Invocati
                             LossPolicy::Hold
                         },
                     },
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
+                    epoch: r.get(4)?,
+                    state: r.get(5)?,
+                    placement: r.get(6)?,
+                })
             },
         )
         .optional()?;
     if row
         .as_ref()
-        .is_some_and(|(invocation, _, _)| !invocation.is_valid())
+        .is_some_and(|stored| !stored.invocation.is_valid())
     {
         return Err(CommandError::Format);
     }
@@ -302,17 +315,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        require(invocation.is_valid())?;
-        self.write(|tx, _| {
-            let id = &invocation.id;
-            if let Some((stored, _, _)) = read_invocation(tx, id)? {
-                return if &stored == invocation { Ok(()) } else { Err(Rejection::Conflict.into()) };
-            }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![id.run, id.revision, id.task, invocation.definition,
-                 invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe])?;
-            Ok(())
-        })
+        self.submit_bound(invocation, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<Vec<InvocationId>> {
@@ -351,15 +354,15 @@ impl TaskCommands for SqliteTaskStore {
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
         self.write(|tx, deployment| {
-            let registered: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM worker WHERE incarnation = ?1 AND deployment = ?2)",
-                params![worker_incarnation, deployment.incarnation], |r| r.get(0))?;
-            if !registered { return Err(Rejection::Stale.into()); }
-            let Some((invocation, epoch, state)) = read_invocation(tx, id)? else { return Ok(None) };
+            let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
+            let Some(StoredInvocation { invocation, epoch, state, placement }) = read_invocation(tx, id)? else { return Ok(None) };
             if state != "ready" { return Ok(None); }
+            let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let lease_until_ms = now(tx)? + i64::from(lease_ms);
-            let attempt = tx.query_row("INSERT INTO attempt VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'dispatch') RETURNING id",
-                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms], |r| r.get(0))?;
+            let attempt = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)
+                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch') RETURNING id",
+                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
             tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task, epoch])?;
             Ok(Some(Admission { invocation, lease_until_ms, fence: Fence {
@@ -385,7 +388,7 @@ impl TaskCommands for SqliteTaskStore {
     fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery> {
         require(id.is_valid())?;
         self.write(|tx, _| {
-            let Some((invocation, epoch, state)) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
+            let Some(StoredInvocation { invocation, epoch, state, .. }) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
             if state == "held" { return Ok(Recovery::Held); }
             if state != "claimed" { return Ok(Recovery::NotExpired); }
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
