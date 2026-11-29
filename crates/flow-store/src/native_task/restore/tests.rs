@@ -153,3 +153,32 @@ fn inconsistent_history_is_not_published() {
     ));
     assert!(!target.exists());
 }
+
+#[test]
+fn missing_acceptance_references_are_not_published() {
+    let scratch = Scratch::new("native-restore-references");
+    let (source, target) = (scratch.path().join("source"), scratch.path().join("target"));
+    let mut writer = SqliteTaskStore::initialize(&source, "namespace").unwrap();
+    let work = task("accepted", LossPolicy::Hold);
+    writer.submit(&work).unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let permit = writer.claim(&work.id, &worker, 60_000).unwrap().unwrap();
+    writer
+        .complete(&Completion {
+            fence: permit.fence,
+            commit: "accepted".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"result"),
+        })
+        .unwrap();
+    writer.deactivate().unwrap();
+    writer
+        .conn
+        .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM attempt;")
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&source, &target),
+        Err(CommandError::Format)
+    ));
+    assert!(!target.exists());
+}
