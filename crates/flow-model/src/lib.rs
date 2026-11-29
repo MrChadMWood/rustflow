@@ -39,6 +39,7 @@ pub mod plan;
 pub mod plan_request;
 pub mod process_limits;
 pub mod profile;
+pub mod protected_admission;
 pub mod provider_operation;
 pub mod publication;
 pub mod publication_policy;
