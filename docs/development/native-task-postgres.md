@@ -88,6 +88,12 @@ Run creation records identity only; direct task submission under its reserved
 ID is refused until a catalog-aware planning path exists. No catalog mutation,
 retention policy, or sensor/dispatcher process is provided here.
 
+`trigger_delivery_postgres` verifies that racing dispatchers converge on one
+run, a process exit after creation but before acknowledgement leaves the request
+pending, and a fresh dispatcher recovers that same run. A late lower-key
+request remains visible after a higher-key request is acknowledged. The test
+also checks exact-payload rejection and that delivery creates no task rows.
+
 ## Real-server verification
 
 From the checkout root with Docker and `postgres:16.4` already provisioned

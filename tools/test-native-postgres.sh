@@ -50,3 +50,6 @@ run_case native_predecessors predecessors_postgres required_success_uses_only_co
 
 docker exec "$cid" createdb -U postgres native_backend_loss
 run_case native_backend_loss backend_loss_postgres lost_worker_session_cannot_publish_or_dispatch_again
+
+docker exec "$cid" createdb -U postgres native_trigger_delivery
+run_case native_trigger_delivery trigger_delivery_postgres trigger_delivery_races_and_recovers_after_dispatcher_exit
