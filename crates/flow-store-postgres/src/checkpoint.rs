@@ -1,5 +1,6 @@
 use super::*;
 use flow_model::native_task::{Checkpoint, EmptyCapture};
+use flow_model::result_bundle::ResultBundle;
 
 impl PostgresTasks {
     /// Read the latest accepted revision in the same snapshot as deployment identity.
@@ -21,7 +22,7 @@ impl PostgresTasks {
         &self,
         completion: &Completion,
         capture: Option<&EmptyCapture>,
-        bundle: Option<&[u8]>,
+        bundle: Option<&ResultBundle>,
     ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
@@ -41,8 +42,9 @@ impl PostgresTasks {
             .transpose()?;
 
         self.command(|tx| {
+            let bytes = bundle.map(ResultBundle::canonical_bytes);
             let replay = |tx: &mut Transaction<'_>| {
-                replay_completion(tx, &self.deployment.namespace, completion, capture, bundle)
+                replay_completion(tx, &self.deployment.namespace, completion, capture, bytes)
             };
             if let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
@@ -65,6 +67,8 @@ impl PostgresTasks {
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            coverage::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation,
+                completion, bundle, &self.deployment.namespace)?;
             if let Some((capture, _, _)) = &prepared
                 && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision
             {
@@ -84,8 +88,8 @@ impl PostgresTasks {
                     &(completion.status == OutcomeStatus::Succeeded),
                     &completion.outcome,
                     &prepared.is_some(),
-                    &bundle,
-                    &bundle.is_some(),
+                    &bytes,
+                    &bytes.is_some(),
                 ],
             )?;
             if inserted == 0 {

@@ -12,6 +12,7 @@ use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 mod bundle;
 mod catalog_task;
 mod checkpoint;
+mod coverage;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -186,10 +187,10 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
-                   AND conname = 'acceptance_bundle_v2' AND contype = 'c')
-               AND 2 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                   AND conname = 'acceptance_bundle_v3' AND contype = 'c')
+               AND 3 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'empty_output_contract') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
@@ -422,7 +423,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[], None)
+        self.submit_bound(invocation, None, &[], None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {
@@ -497,6 +498,7 @@ impl TaskCommands for PostgresTasks {
                 placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
             }
             let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
+            coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
             let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);

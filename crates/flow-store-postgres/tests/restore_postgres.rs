@@ -6,7 +6,10 @@ use flow_model::native_task::{
     LossPolicy, OutcomeStatus, Recovery, Rejection, TaskCommands,
 };
 use flow_model::protected_admission::{StableKey, WriteScope, WriteSet};
-use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+use flow_model::result_bundle::{
+    Coverage, EmptyOutputContract, EmptyOutputSlot, OutputEvidence, ProposedOutcome, ResultBundle,
+    ReturnValue,
+};
 use flow_store_postgres::{
     CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation, TriggerRequest,
 };
@@ -85,6 +88,106 @@ fn capture(revision: i64) -> EmptyCapture {
     }
 }
 
+fn coverage_slots() -> Vec<EmptyOutputSlot> {
+    [('a', "orders"), ('b', "customers")]
+        .into_iter()
+        .map(|(key, asset)| {
+            let hash = key.to_string().repeat(64);
+            EmptyOutputSlot {
+                asset: asset.into(),
+                coordinate: format!("asset_coordinate:sha256:{hash}"),
+                binding: format!("asset_binding:sha256:{hash}"),
+            }
+        })
+        .collect()
+}
+
+fn empty_bundle(slots: &[EmptyOutputSlot]) -> ResultBundle {
+    ResultBundle::new(
+        &copied().namespace,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: slots
+                .iter()
+                .map(|s| OutputEvidence {
+                    coordinate: s.coordinate.clone(),
+                    binding: s.binding.clone(),
+                    coverage: Coverage::CompletedEmpty,
+                })
+                .collect(),
+        },
+    )
+    .unwrap()
+}
+
+fn verify_and_seed_coverage(admin: &mut Client, store: &mut PostgresTasks, worker: &str) {
+    let slots = coverage_slots();
+    let contract = EmptyOutputContract::new(slots.clone()).unwrap();
+    let mut inv = task("required-coverage", LossPolicy::Hold);
+    inv.output_contract = contract.digest();
+    store.submit_empty_outputs(&inv, &contract).unwrap();
+    store.submit_empty_outputs(&inv, &contract).unwrap();
+    assert!(matches!(
+        store.submit_scoped(&inv, &contract.writes(&copied().namespace).unwrap()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let permit = store.claim(&inv.id, worker, 60_000).unwrap().unwrap();
+    let mut attempt = completion(&permit, "coverage");
+    let mut wrong = slots.clone();
+    wrong[1].binding = slots[0].binding.clone();
+    for invalid in [empty_bundle(&slots[..1]), empty_bundle(&wrong)] {
+        attempt.outcome = invalid.outcome_digest();
+        assert!(matches!(
+            store.complete_empty_outputs(&attempt, &invalid),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    let exact = empty_bundle(&slots);
+    attempt.outcome = exact.outcome_digest();
+    assert!(matches!(
+        store.complete(&attempt),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_coverage_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE task = NEW.task AND released)
+          OR NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
+          THEN RAISE EXCEPTION 'acceptance writes not staged'; END IF;
+        RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_coverage_fault AFTER INSERT ON flow_native_v1.acceptance
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_coverage_fault();").unwrap();
+    let Err(Error::Database(error)) = store.complete_empty_outputs(&attempt, &exact) else {
+        panic!("expected deferred failure");
+    };
+    assert_eq!(
+        error.code(),
+        Some(&postgres::error::SqlState::CHECK_VIOLATION)
+    );
+    let fresh = PostgresTasks::attach(client(), copied()).unwrap();
+    assert!(fresh.lookup("coverage").unwrap().is_none());
+    assert!(fresh.lookup_bundle("coverage").unwrap().is_none());
+    assert!(fresh.pending_outcomes(32).unwrap().is_empty());
+    assert!(!admin.query_one("SELECT released FROM flow_native_v1.write_reservation WHERE task = 'required-coverage'", &[]).unwrap().get::<_,bool>(0));
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_coverage_fault ON flow_native_v1.acceptance;
+        DROP FUNCTION flow_native_v1.fixture_coverage_fault();",
+        )
+        .unwrap();
+    let receipt = store.complete_empty_outputs(&attempt, &exact).unwrap();
+    assert_eq!(
+        fresh.lookup_bundle("coverage").unwrap(),
+        Some(exact.clone())
+    );
+    assert_eq!(fresh.pending_outcomes(32).unwrap(), ["coverage"]);
+    assert!(store.acknowledge_outcome("coverage").unwrap());
+    assert_eq!(
+        store.complete_empty_outputs(&attempt, &exact).unwrap(),
+        receipt
+    );
+    assert!(fresh.pending_outcomes(32).unwrap().is_empty());
+}
+
 #[test]
 #[ignore = "run only via the disposable pg_dump/pg_restore fixture"]
 fn seed_restore_source() {
@@ -92,6 +195,7 @@ fn seed_restore_source() {
     PostgresTasks::initialize(&mut admin, &copied()).unwrap();
     let mut store = PostgresTasks::attach(client(), copied()).unwrap();
     let worker = store.register_worker("worker").unwrap();
+    verify_and_seed_coverage(&mut admin, &mut store, &worker);
     for (name, loss) in [
         ("running", LossPolicy::Hold),
         ("retry", LossPolicy::RetrySafe),
@@ -268,6 +372,12 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
     let passive = PostgresTasks::attach(read_only, copied.clone()).unwrap();
     let receipt = passive.lookup("receipt").unwrap().unwrap();
+    let coverage_receipt = passive.lookup("coverage").unwrap().unwrap();
+    let coverage = empty_bundle(&coverage_slots());
+    assert_eq!(
+        passive.lookup_bundle("coverage").unwrap(),
+        Some(coverage.clone())
+    );
     let bundle = inline(ReturnValue::Bool(false));
     assert_eq!(
         passive.lookup_bundle("receipt").unwrap(),
@@ -299,6 +409,15 @@ fn stage_verify_and_activate_dump() {
         Err(Error::Rejected(Rejection::Inactive))
     ));
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    let raw = EmptyOutputContract::new(coverage_slots())
+        .unwrap()
+        .canonical_json();
+    admin.execute("UPDATE flow_native_v1.invocation SET empty_output_contract = NULL WHERE task = 'required-coverage'", &[]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute("UPDATE flow_native_v1.invocation SET empty_output_contract = $1 WHERE task = 'required-coverage'", &[&raw]).unwrap();
     // A restored outstanding writer cannot silently lose its exclusion.
     admin
         .execute(
@@ -445,6 +564,12 @@ fn stage_verify_and_activate_dump() {
             .unwrap(),
         capture_receipt,
     );
+    assert_eq!(
+        store
+            .complete_empty_outputs(&coverage_receipt.completion, &coverage)
+            .unwrap(),
+        coverage_receipt
+    );
     assert!(store.pending_outcomes(32).unwrap().is_empty());
     assert!(store.pending_trigger_requests(32).unwrap().is_empty());
     let run = store
@@ -497,6 +622,7 @@ fn stage_verify_and_activate_dump() {
             ("capture-2", 1, "complete"),
             ("done", 1, "complete"),
             ("held", 1, "held"),
+            ("required-coverage", 1, "complete"),
             ("retry", 1, "expired"),
             ("retry", 2, "expired"),
             ("running", 1, "held")

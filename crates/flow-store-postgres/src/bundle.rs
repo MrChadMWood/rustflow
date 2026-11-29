@@ -34,7 +34,7 @@ impl PostgresTasks {
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
-        self.complete_inner(completion, None, Some(bundle.canonical_bytes()))
+        self.complete_inner(completion, None, Some(bundle))
     }
 
     /// Bind one ordinary shared artifact return. The runtime must supply a
@@ -61,7 +61,7 @@ impl PostgresTasks {
             verify_configured_s3_version(reader, reference, byte_limit, deadline)
                 .map_err(Error::Artifact)?;
         }
-        self.complete_inner(completion, None, Some(bundle.canonical_bytes()))
+        self.complete_inner(completion, None, Some(bundle))
     }
 
     /// Read and verify canonical metadata, including on an inactive copy.
@@ -81,8 +81,14 @@ impl PostgresTasks {
 fn decode(row: &Row, namespace: &str) -> Result<ResultBundle, Error> {
     let bytes: &[u8] = row.try_get(0)?;
     let digest: &str = row.try_get(1)?;
+    decode_bytes(bytes, digest, namespace)
+}
+
+fn decode_bytes(bytes: &[u8], digest: &str, namespace: &str) -> Result<ResultBundle, Error> {
     let bundle = ResultBundle::parse(bytes).map_err(|_| Error::Invariant)?;
-    if !(bundle.is_inline_ordinary() || s3_return(&bundle).is_some())
+    if !(bundle.is_inline_ordinary()
+        || s3_return(&bundle).is_some()
+        || bundle.empty_outputs().is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -95,7 +101,10 @@ fn decode(row: &Row, namespace: &str) -> Result<ResultBundle, Error> {
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     tx.batch_execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
-         SELECT bundle, outcome FROM flow_native_v1.acceptance WHERE bundled",
+         SELECT a.bundle, a.outcome, i.run, i.revision, i.task, i.output_contract,
+                i.empty_output_contract, a.succeeded
+         FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
+         WHERE i.empty_output_contract IS NOT NULL OR a.bundled",
     )?;
     loop {
         let rows = tx.query("FETCH FORWARD 64 FROM restored_bundles", &[])?;
@@ -103,7 +112,31 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             break;
         }
         for row in rows {
-            decode(&row, namespace)?;
+            let bytes: Option<&[u8]> = row.try_get(0)?;
+            let bundle = bytes
+                .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
+                .transpose()?;
+            if let Some(raw) = row.try_get::<_, Option<&str>>(6)? {
+                let id = InvocationId {
+                    run: row.try_get(2)?,
+                    revision: row.try_get(3)?,
+                    task: row.try_get(4)?,
+                };
+                let contract = coverage::check_pin(tx, &id, row.try_get(5)?, namespace, raw)?;
+                let succeeded: Option<bool> = row.try_get(7)?;
+                if (succeeded == Some(true)
+                    && !bundle.as_ref().is_some_and(|b| contract.matches(b)))
+                    || (succeeded != Some(true) && bundle.is_some())
+                {
+                    return Err(Error::Invariant);
+                }
+            } else if bundle
+                .as_ref()
+                .and_then(ResultBundle::empty_outputs)
+                .is_some()
+            {
+                return Err(Error::Invariant);
+            }
         }
     }
     tx.batch_execute("CLOSE restored_bundles")?;

@@ -75,7 +75,7 @@ interpreted here. Do not use this API for semantic publication, resource
 admission or external-effect guarantees. S3 acceptance, required coverage,
 retention and collection coordination remain separate work.
 
-## SQLite required empty output coverage
+## Required empty output coverage
 
 A trusted planner can bind up to 64 required coordinates with
 `EmptyOutputContract`, mapping each exact coordinate and binding to its canonical
@@ -90,7 +90,10 @@ Fenced success commits the canonical coverage, receipt, outbox and reservation
 release together. Terminal failure may be recorded without coverage and leaves
 the reservation held. Restore validates the contract, scopes and accepted
 coverage. This does not create a materialization, advance a source checkpoint,
-implement optional coverage, or provide PostgreSQL parity for semantic outputs.
+or implement optional coverage. Both SQLite and PostgreSQL support this
+metadata-only command. The PostgreSQL fixture forces a commit failure after
+the coverage, outbox and reservation release are staged and verifies replay
+through dump, restore and fresh activation.
 
 ## PostgreSQL inline acceptance
 

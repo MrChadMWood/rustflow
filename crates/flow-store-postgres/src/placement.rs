@@ -41,7 +41,7 @@ impl PostgresTasks {
         placement: &TaskPlacement,
     ) -> Result<(), Error> {
         let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes), &[], None)
+        self.submit_bound(invocation, Some(&bytes), &[], None, None)
     }
 
     pub(super) fn submit_bound(
@@ -50,6 +50,7 @@ impl PostgresTasks {
         placement: Option<&[u8]>,
         predecessors: &[String],
         writes: Option<&flow_model::protected_admission::WriteSet>,
+        output_contract: Option<&str>,
     ) -> Result<(), Error> {
         validate(
             invocation.is_valid()
@@ -71,15 +72,16 @@ impl PostgresTasks {
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, empty_output_contract)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
                 if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors
-                    || !write_scope::matches_declaration(tx, &invocation.id, writes)? {
+                    || !write_scope::matches_declaration(tx, &invocation.id, writes)?
+                    || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract {
                     return Err(Rejection::Conflict.into());
                 }
             } else if !predecessors.is_empty() {
