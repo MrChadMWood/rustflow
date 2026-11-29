@@ -162,6 +162,37 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
         first.batches[0].materializations[0].id
     );
     assert_eq!(last.next_after, None);
+    let readers = [
+        (original.schema.clone(), blob_digest(b"old reader")),
+        (capture.schema.clone(), blob_digest(b"new reader")),
+    ]
+    .into();
+    let policy = blob_digest(b"policy");
+    let request = flow_model::native_selection::CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "target-v1",
+        generation: std::num::NonZeroU64::MIN,
+        policy: &policy,
+        source: "orders",
+        cut: 3,
+        after: 0,
+        limit: 2,
+        readers: &readers,
+    };
+    let plan = peer.plan_capture_inputs(&request).unwrap();
+    assert_eq!(plan.batches()[0].batch, first.batches[0]);
+    assert_eq!(plan.batches()[1].batch, last.batches[0]);
+    assert_ne!(plan.batches()[0].reader, plan.batches()[1].reader);
+    assert_eq!(peer.plan_capture_inputs(&request).unwrap(), plan);
+    let changed = flow_model::native_selection::CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..request
+    };
+    assert_ne!(
+        peer.plan_capture_inputs(&changed).unwrap().digest(),
+        plan.digest()
+    );
     assert_eq!(
         peer.complete_local_capture_batch(
             &materialized,
@@ -178,6 +209,7 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let copy = SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).unwrap();
     assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
     assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
+    assert_eq!(copy.plan_capture_inputs(&request).unwrap(), plan);
     assert_eq!(
         copy.materializations("batch").unwrap(),
         peer.materializations("batch").unwrap()

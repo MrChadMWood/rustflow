@@ -465,6 +465,37 @@ fn verify_materialization_batch(
     assert_eq!(last.batches[0].capture, late);
     assert_eq!(last.batches[0].commit, later.commit);
     assert_eq!(last.next_after, None);
+    let initial_readers =
+        std::collections::BTreeMap::from([(capture.schema.clone(), blob_digest(b"old reader"))]);
+    let policy = blob_digest(b"policy");
+    let request_for = |readers| flow_model::native_selection::CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "target-v1",
+        generation: std::num::NonZeroU64::MIN,
+        policy: &policy,
+        source: &capture.source,
+        cut: 3,
+        after: 0,
+        limit: 2,
+        readers,
+    };
+    assert!(matches!(
+        fresh.plan_capture_inputs(&request_for(&initial_readers)),
+        Err(Error::Selection(flow_model::Error(
+            "MISSING_CAPTURE_READER"
+        )))
+    ));
+    let mut readers = initial_readers.clone();
+    readers.insert(late.schema.clone(), blob_digest(b"new reader"));
+    let plan = fresh.plan_capture_inputs(&request_for(&readers)).unwrap();
+    assert_eq!(plan.batches()[0].batch, original.batches[0]);
+    assert_eq!(plan.batches()[1].batch, last.batches[0]);
+    assert_ne!(plan.batches()[0].reader, plan.batches()[1].reader);
+    assert_eq!(
+        fresh.plan_capture_inputs(&request_for(&readers)).unwrap(),
+        plan
+    );
     assert_eq!(
         fresh
             .complete_s3_capture_batch(&request, &complete, &capture, reader, 0, Instant::now())

@@ -5,6 +5,22 @@ use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint
 use flow_model::result_bundle::NativeMaterialization;
 
 impl SqliteTaskStore {
+    /// Plan a bounded page of accepted inputs without authorizing dispatch.
+    pub fn plan_capture_inputs(
+        &self,
+        request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+    ) -> Result<flow_model::native_selection::CaptureSelection> {
+        require(request.is_valid())?;
+        let page =
+            self.capture_batches(request.source, request.cut, request.after, request.limit)?;
+        flow_model::native_selection::CaptureSelection::from_page(
+            &self.deployment.namespace,
+            request,
+            page,
+        )
+        .map_err(CommandError::Selection)
+    }
+
     pub fn checkpoint(&self, source: &str) -> Result<Checkpoint> {
         require(valid_key(source))?;
         read_checkpoint(&self.conn, source)

@@ -10,6 +10,22 @@ pub(super) fn read_contract(
 }
 
 impl PostgresTasks {
+    /// Plan a bounded page of accepted inputs without authorizing dispatch.
+    pub fn plan_capture_inputs(
+        &self,
+        request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+    ) -> Result<flow_model::native_selection::CaptureSelection, Error> {
+        validate(request.is_valid())?;
+        let page =
+            self.capture_batches(request.source, request.cut, request.after, request.limit)?;
+        flow_model::native_selection::CaptureSelection::from_page(
+            &self.deployment.namespace,
+            request,
+            page,
+        )
+        .map_err(Error::Selection)
+    }
+
     /// Page whole nonempty batches at a previously observed source revision.
     /// This is historical metadata, not a claim or consumption decision.
     pub fn capture_batches(

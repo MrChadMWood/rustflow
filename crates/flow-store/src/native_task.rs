@@ -36,6 +36,7 @@ pub enum CommandError {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Artifact(flow_model::Error),
+    Selection(flow_model::Error),
     Format,
 }
 
@@ -53,6 +54,7 @@ impl fmt::Display for CommandError {
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
             Self::Io(_) => f.write_str("native task database filesystem operation failed"),
+            Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
             }

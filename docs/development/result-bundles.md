@@ -151,6 +151,22 @@ This is a metadata read, not a claim, a storage reachability check, a consumer
 order decision, or confirmation of consumption. An outbox acknowledgement
 does not remove a batch from history.
 
+### Pin a consumer input plan
+
+`plan_capture_inputs` binds one accepted history page to a consumer, logical
+target and target incarnation, processing generation and exact policy digest.
+Supply a schema-to-reader-contract digest mapping. Every selected batch must
+have an explicit reader for its retained schema; a missing mapping refuses the
+whole page rather than skipping that batch. The selection digest binds the
+source cut and page position, exact materializations and artifact references,
+per-batch readers, and their order (source revision, then output coordinate).
+Use the returned continuation only with the same source and cut.
+
+This read-only plan can be recomputed against the same retained metadata and
+configuration. It is not a stored consumer cursor, a pending-only view,
+admission, or confirmation of destination application. Reader and policy
+digests pin declared configuration, not proof of compatibility or execution.
+
 PostgreSQL uses the same required contract and publication identities with
 `complete_s3_materializations`. A trusted deployment `S3VersionReader` must
 read the exact version of every object in the configured workspace bucket,

@@ -35,6 +35,7 @@ pub enum Error {
     Database(postgres::Error),
     UnsupportedFormat,
     Artifact(flow_model::Error),
+    Selection(flow_model::Error),
     /// A database invariant was violated; not a domain rejection.
     Invariant,
 }
@@ -58,6 +59,7 @@ impl fmt::Display for Error {
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
+            Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
             }
