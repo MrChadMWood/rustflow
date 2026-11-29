@@ -23,7 +23,8 @@ after writer/row lock acquisition. `now >= deadline` expires a claim. Time is a
 recovery condition, not a substitute for the identity predicate. Hosts need
 sensible clocks; the native fence does not make physical effects atomic.
 The caller executes tasks and prepares outcome bytes outside transactions. SQL
-stores bounded control identifiers and SHA-256 digests, not task payloads,
+stores bounded control identifiers and SHA-256 digests and, for the SQLite
+inline slice, canonical null/false bundles, not arbitrary task payloads,
 credentials or raw errors. Plain function return values are not truth tests.
 
 SQLite serializes short writes with `BEGIN IMMEDIATE`. PostgreSQL should use
@@ -68,7 +69,8 @@ restore must be inactive, preserve history, and activate under a fresh incarnati
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 5 includes same-revision required-success predecessors and trigger acceptance.
+format 6 includes same-revision required-success predecessors, trigger acceptance,
+and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
 receipt lookup are passive, even when the deployment is inactive.

@@ -2,6 +2,9 @@ use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::identity::blob_digest;
 
+mod bundle;
+mod placement;
+
 #[test]
 fn required_success_stays_pinned_across_reopen() {
     let scratch = Scratch::new("native-predecessors");
@@ -63,8 +66,6 @@ fn required_success_stays_pinned_across_reopen() {
         }]
     );
 }
-
-mod placement;
 
 fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) -> Invocation {
     let invocation = Invocation {

@@ -8,6 +8,7 @@ use flow_model::native_task::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
+mod bundle;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -19,7 +20,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 5;
+const FORMAT_VERSION: i32 = 6;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -414,25 +415,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt> {
-        require(
-            valid_fence(&completion.fence)
-                && valid_key(&completion.commit)
-                && valid_digest(&completion.outcome),
-        )?;
-        self.write(|tx, deployment| {
-            if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
-                return if &receipt.completion == completion { Ok(receipt) } else { Err(Rejection::Conflict.into()) };
-            }
-            let fence = &completion.fence;
-            active_deadline(tx, deployment, fence, now(tx)?)?;
-            let id = &fence.invocation;
-            tx.execute("INSERT INTO accepted VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![completion.commit,
-                id.run, id.revision, id.task, fence.epoch, completion.status == OutcomeStatus::Succeeded, completion.outcome])?;
-            tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
-            tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task])?;
-            Ok(Receipt { completion: completion.clone() })
-        })
+        self.complete_prepared(completion, None)
     }
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>> {

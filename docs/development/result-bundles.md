@@ -38,23 +38,29 @@ values, credentials, raw errors, paths, or signed URLs. No authentication
 material belongs in artifacts or identity fields either; shape checks are
 not secret screening. Proposals are not accepted by serializing or hashing them.
 
-## Atomic acceptance seam (not yet wired)
+## SQLite inline acceptance
 
 `status()` and `outcome_digest()` match the existing [native command
-boundary](native-task-commands.md). Before a future acceptance, bind the
-bundle to the admitted invocation and workspace, resolve every reference
-from `artifacts()` against pinned durable bytes, and protect those bytes from
-collection while acceptance is pending. Keep this artifact I/O outside SQL.
-Check exact subjects against retained native records; do not trust a producer
-assertion as independent evidence. In the short transaction, check status
-and digest against the same prepared bundle, use the full command identity
-for replay/conflict, and validate the current fence, reserved resource
-generations, output permissions, required-versus-subset policy and the
-applicable verification/retention evidence. Publish the terminal outcome,
-references, accepted facts and outgoing events together, or none of that
-accepted bundle. A failed or ambiguous metadata commit is not a successful
-materialization; resolve a lost response by receipt lookup.
+boundary](native-task-commands.md). `SqliteTaskStore::complete_bundle` accepts
+only successful ordinary returns of `False` or explicit `None`, with no output
+coverage, artifacts, or checks. Initialize the store using the stable workspace
+ID as its deployment namespace. Pass the prepared bundle and a `Completion`
+with the claimed fence, commit ID, and matching status and digest. Preparing
+and checking the bundle requires no artifact I/O or user code in SQL.
 
-This is a model and test increment only. It installs no S3 adapter, storage
-transaction, output policy, resource fence, or worker path, and does not
-demonstrate the R32-M1-03 exit.
+SQLite commits the canonical bytes, receipt, attempt and invocation transition,
+and outcome outbox entry together. `lookup_bundle(commit)` verifies the stored
+bytes against the workspace, canonical encoding and receipt status/digest;
+`lookup(commit)` still returns the fenced receipt, including for digest-only
+completion. After a lost response, compare the returned receipt and bundle with
+the request. Exact replay returns the receipt without re-enqueueing the event;
+changing the fence, content, or presence of a bundle is not replay.
+
+This is a store API for prebound ordinary tasks, not an automatic worker path,
+PostgreSQL parity, or an R32-M1-03 exit. No output contract is interpreted here:
+do not use it for tasks requiring semantic publication, resource admission or
+external-effect guarantees. A future broader boundary must resolve artifact
+references against pinned durable bytes outside SQL, protect them from collection,
+and validate retained check subjects, output permissions, required coverage,
+resource generations and retention evidence in the acceptance protocol. It must
+not infer physical exclusion or distributed atomicity from native acceptance.
