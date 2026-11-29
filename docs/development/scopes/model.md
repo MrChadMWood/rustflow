@@ -11,3 +11,6 @@ tasks, never as new execution units or worker asset scopes. Preserve empty, abse
 unknown, failed and successful meanings. Revise old wire shapes as needed for the
 initial release; update real producers/consumers/tests together. No old-reader
 compatibility or frozen-golden requirement overrides the adopted semantics.
+
+The [managed artifact reference format](../artifact-references.md) distinguishes
+byte identity from access, retention, and acceptance.

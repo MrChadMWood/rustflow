@@ -1,0 +1,222 @@
+use flow_model::{Error, artifact_ref::ArtifactRef, identity::blob_digest};
+use flow_store::artifact_verification::{S3ReadIdentity, verify_content, verify_s3_read};
+use std::{
+    io::{self, Read},
+    time::{Duration, Instant},
+};
+
+const WORKSPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+struct MustNotRead;
+
+impl Read for MustNotRead {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("read before validation")
+    }
+}
+
+#[test]
+fn exact_content_requires_full_length_digest_and_eof() {
+    let bytes = vec![0x4e; 70_000];
+    let reference =
+        ArtifactRef::local(WORKSPACE, &blob_digest(&bytes), bytes.len() as u64).unwrap();
+    assert_eq!(
+        verify_content(&reference, bytes.as_slice(), 70_000, deadline()),
+        Ok(())
+    );
+    assert_eq!(
+        verify_content(&reference, &bytes[..69_999], 70_000, deadline()),
+        Err(Error("ARTIFACT_LENGTH_MISMATCH"))
+    );
+    assert_eq!(
+        verify_content(&reference, MustNotRead, 69_999, deadline()),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(
+        verify_content(&reference, MustNotRead, 70_000, Instant::now()),
+        Err(Error("ARTIFACT_DEADLINE"))
+    );
+    let oversized = bytes.as_slice().chain(io::repeat(0xff));
+    assert_eq!(
+        verify_content(&reference, oversized, 70_000, deadline()),
+        Err(Error("ARTIFACT_LENGTH_MISMATCH"))
+    );
+    let mut modified = bytes;
+    modified[65_536] ^= 1;
+    assert_eq!(
+        verify_content(&reference, modified.as_slice(), 70_000, deadline()),
+        Err(Error("ARTIFACT_DIGEST_MISMATCH"))
+    );
+    let empty = ArtifactRef::local(WORKSPACE, &blob_digest(b""), 0).unwrap();
+    assert_eq!(verify_content(&empty, &b""[..], 0, deadline()), Ok(()));
+    assert_eq!(
+        verify_content(&empty, &b"x"[..], 0, deadline()),
+        Err(Error("ARTIFACT_LENGTH_MISMATCH"))
+    );
+}
+
+#[test]
+fn s3_requires_the_pinned_object_even_if_versions_contain_identical_bytes() {
+    let body = &b"data"[..];
+    let digest = blob_digest(body);
+    let reference = ArtifactRef::s3(WORKSPACE, &digest, 4, "managed-bucket", "version01").unwrap();
+    let object = reference.s3_object().unwrap();
+    let selection = |version| S3ReadIdentity {
+        bucket: object.bucket,
+        key: &object.key,
+        requested_version_id: Some("version01"),
+        returned_version_id: version,
+    };
+    assert_eq!(
+        verify_s3_read(
+            &reference,
+            selection(Some("version01")),
+            body,
+            4,
+            deadline()
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        verify_s3_read(
+            &reference,
+            selection(Some("version02")),
+            body,
+            4,
+            deadline()
+        ),
+        Err(Error("ARTIFACT_OBJECT_MISMATCH"))
+    );
+    assert_eq!(
+        verify_s3_read(&reference, selection(None), MustNotRead, 4, deadline()),
+        Err(Error("ARTIFACT_OBJECT_MISMATCH"))
+    );
+    let latest = S3ReadIdentity {
+        requested_version_id: None,
+        ..selection(Some("version01"))
+    };
+    assert_eq!(
+        verify_s3_read(&reference, latest, MustNotRead, 4, deadline()),
+        Err(Error("ARTIFACT_OBJECT_MISMATCH"))
+    );
+    assert_eq!(
+        verify_s3_read(
+            &reference,
+            selection(Some("version01")),
+            &b"evil"[..],
+            4,
+            deadline()
+        ),
+        Err(Error("ARTIFACT_DIGEST_MISMATCH"))
+    );
+    for (bucket, key) in [
+        ("other-bucket", object.key.as_str()),
+        (object.bucket, "staging/pending"),
+    ] {
+        let wrong = S3ReadIdentity {
+            bucket,
+            key,
+            ..selection(Some("version01"))
+        };
+        assert_eq!(
+            verify_s3_read(&reference, wrong, MustNotRead, 4, deadline()),
+            Err(Error("ARTIFACT_OBJECT_MISMATCH"))
+        );
+    }
+    let local = ArtifactRef::local(WORKSPACE, &digest, 4).unwrap();
+    assert_eq!(
+        verify_s3_read(
+            &local,
+            selection(Some("version01")),
+            MustNotRead,
+            4,
+            deadline()
+        ),
+        Err(Error("ARTIFACT_BACKEND_MISMATCH"))
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn local_reference_does_not_resolve_staging_or_cross_workspace() {
+    use flow_store::{Snapshot, initialize};
+    use std::{
+        fs::{self, DirBuilder, OpenOptions},
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
+    };
+
+    let id = format!(
+        "{:032x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("flow-artifact-{}-{id}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let path = root.join("workspace");
+    let profile = flow_model::profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux-dx008.json"),
+        true,
+    )
+    .unwrap();
+    let init = initialize(&path, &format!("command:r128:{id}"), &profile).unwrap();
+    let workspace = init["workspace_id"].as_str().unwrap();
+    let digest = blob_digest(b"good");
+    let reference = ArtifactRef::local(workspace, &digest, 4).unwrap();
+    let installed = path.join(reference.local_blob_name().unwrap());
+    let stage = path.join("artifact.stage.pending");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&stage)
+        .unwrap();
+    file.write_all(b"good").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let snapshot = Snapshot::open(&path, &profile).unwrap();
+    let before = snapshot.summary().unwrap();
+    assert_eq!(
+        snapshot.verify_local_artifact(&reference),
+        Err(Error("ARTIFACT_UNAVAILABLE"))
+    );
+
+    symlink(&stage, &installed).unwrap();
+    assert!(snapshot.verify_local_artifact(&reference).is_err());
+    fs::remove_file(&installed).unwrap();
+
+    // Seed a physically installed orphan without any result transaction. This
+    // fixture is not an exercise of the production installer or crash durability.
+    fs::rename(&stage, &installed).unwrap();
+    assert_eq!(snapshot.verify_local_artifact(&reference), Ok(()));
+    let other = ArtifactRef::local(WORKSPACE, &digest, 4).unwrap();
+    assert_eq!(
+        snapshot.verify_local_artifact(&other),
+        Err(Error("ARTIFACT_WORKSPACE_MISMATCH"))
+    );
+    let short = ArtifactRef::local(workspace, &digest, 3).unwrap();
+    assert_eq!(
+        snapshot.verify_local_artifact(&short),
+        Err(Error("ARTIFACT_LENGTH_MISMATCH"))
+    );
+    fs::write(&installed, b"evil").unwrap();
+    assert_eq!(
+        snapshot.verify_local_artifact(&reference),
+        Err(Error("ARTIFACT_DIGEST_MISMATCH"))
+    );
+    drop(snapshot);
+    assert_eq!(
+        Snapshot::open(&path, &profile).unwrap().summary().unwrap(),
+        before
+    );
+    fs::remove_dir_all(root).unwrap();
+}

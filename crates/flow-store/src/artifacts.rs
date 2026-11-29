@@ -1,6 +1,7 @@
 //! One launch-bound staging slot and durable unreferenced blobs. Result/output
 //! facts and reusable references are intentionally not issued by this boundary.
 use super::*;
+use flow_model::artifact_ref::ArtifactRef;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -907,10 +908,53 @@ pub(super) fn pending_files(root: &Root, digest: &str) -> Result<Value, Error> {
 }
 
 impl Snapshot<'_> {
-    pub fn inspect_unreferenced_blob(&self, digest: &str) -> Result<Value, Error> {
+    /// Observe exact bytes now, not a grant or proof of a committed reference.
+    /// Resolves only within this snapshot's managed workspace root.
+    pub fn verify_local_artifact(&self, reference: &ArtifactRef) -> Result<(), Error> {
+        let name = reference
+            .local_blob_name()
+            .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
         self._guard.verify(&self._root)?;
-        retention_state::check_available(&self.connection, self.profile, digest)?;
-        let name = object_name(digest)?;
+        let workspace_id: String = self
+            .connection
+            .query_row(
+                "SELECT workspace_id FROM workspace_header WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if reference.workspace_id() != workspace_id {
+            return Err(Error("ARTIFACT_WORKSPACE_MISMATCH"));
+        }
+        let deadline = self.artifact_read_deadline()?;
+        let cap = self.profile.limit("staging_bytes")? as u64;
+        if reference.byte_count() > cap {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        retention_state::check_available(&self.connection, self.profile, reference.blob_digest())?;
+        let mut file = self
+            ._root
+            .open_file(&name, false, false)?
+            .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+        let before = metadata(&file)?;
+        if before.len() != reference.byte_count() {
+            return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
+        }
+        crate::artifact_verification::verify_content(reference, &mut file, cap, deadline)?;
+        let current = self
+            ._root
+            .open_file(&name, false, false)?
+            .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+        if !unchanged(&before, &metadata(&file)?) || !unchanged(&before, &metadata(&current)?) {
+            return Err(Error("ARTIFACT_CHANGED_DURING_VERIFY"));
+        }
+        if Instant::now() >= deadline {
+            return Err(Error("ARTIFACT_DEADLINE"));
+        }
+        self._guard.verify(&self._root)
+    }
+
+    fn artifact_read_deadline(&self) -> Result<Instant, Error> {
         let deadline = self
             .opened_at
             .checked_add(std::time::Duration::from_millis(
@@ -921,6 +965,14 @@ impl Snapshot<'_> {
         if Instant::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
+        Ok(deadline)
+    }
+
+    pub fn inspect_unreferenced_blob(&self, digest: &str) -> Result<Value, Error> {
+        self._guard.verify(&self._root)?;
+        retention_state::check_available(&self.connection, self.profile, digest)?;
+        let name = object_name(digest)?;
+        let deadline = self.artifact_read_deadline()?;
         let mut file = self
             ._root
             .open_file(&name, false, false)?

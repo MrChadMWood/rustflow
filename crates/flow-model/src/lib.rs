@@ -3,6 +3,7 @@
 
 pub mod approval;
 pub mod archive;
+pub mod artifact_ref;
 pub mod binding;
 pub mod blueprint;
 pub mod calendar;

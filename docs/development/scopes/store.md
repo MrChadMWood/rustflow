@@ -14,3 +14,6 @@ regrouping, restore and worker changes. Keep efficient current indexes and exact
 export-batch membership. Do not treat SQL, S3 and an external warehouse as one
 transaction. Existing candidate format/owner restrictions are implementation debt,
 not invariants to preserve.
+
+See [managed artifact references](../artifact-references.md) for the exact-byte
+verification and staging/acceptance boundary.

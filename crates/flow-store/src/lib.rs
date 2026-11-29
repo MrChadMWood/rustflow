@@ -1,6 +1,7 @@
 //! Native task coordination and candidate workspace storage. No worker execution.
 #![forbid(unsafe_code)]
 
+pub mod artifact_verification;
 mod ddl;
 pub mod expansion_spool;
 pub mod native_task;
