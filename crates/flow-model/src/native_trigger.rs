@@ -7,6 +7,81 @@ pub const MAX_TRIGGER_CURSOR_BYTES: usize = 4096;
 pub const MAX_TRIGGER_REQUEST_BYTES: usize = 4096;
 pub const MAX_TRIGGER_REQUESTS: usize = 64;
 
+/// A bounded catalog cut for one ordinary task, with no resources or custom
+/// capabilities. Only the catalog authority may publish it to a backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogTaskCut {
+    pub task: String,
+    pub definition: String,
+    pub inputs: String,
+    pub output_contract: String,
+}
+
+const CATALOG_REQUEST_PREFIX: &[u8] = b"rustflow/catalog-task/v1\0";
+
+impl CatalogTaskCut {
+    pub fn digest(&self) -> Option<String> {
+        use crate::native_task::valid_digest;
+        if !valid_key(&self.task)
+            || ![&self.definition, &self.inputs, &self.output_contract]
+                .into_iter()
+                .all(|pin| valid_digest(pin))
+        {
+            return None;
+        }
+        Some(crate::identity::blob_digest(
+            format!(
+                "rustflow/catalog-task-cut/v1\0{}\0{}\0{}\0{}",
+                self.task, self.definition, self.inputs, self.output_contract
+            )
+            .as_bytes(),
+        ))
+    }
+
+    pub fn invocation(&self, run: &str) -> Option<crate::native_task::Invocation> {
+        use crate::native_task::{Invocation, InvocationId, LossPolicy};
+        let revision = self.digest()?;
+        Some(Invocation {
+            id: InvocationId {
+                run: run.into(),
+                revision,
+                task: self.task.clone(),
+            },
+            definition: self.definition.clone(),
+            inputs: self.inputs.clone(),
+            output_contract: self.output_contract.clone(),
+            loss_policy: LossPolicy::Hold,
+        })
+    }
+}
+
+impl TriggerRequest {
+    /// Typed intent for exactly one immutable cut; no fallback to "latest".
+    pub fn for_catalog_task(key: &str, cut: &CatalogTaskCut) -> Option<Self> {
+        if !valid_key(key) {
+            return None;
+        }
+        let mut payload = CATALOG_REQUEST_PREFIX.to_vec();
+        payload.extend_from_slice(cut.digest()?.as_bytes());
+        Some(Self {
+            key: key.into(),
+            payload,
+        })
+    }
+
+    /// `Err` denotes a malformed reserved envelope; `Ok(None)` is opaque legacy intent.
+    pub fn catalog_cut(&self) -> Result<Option<&str>, crate::native_task::Rejection> {
+        let Some(bytes) = self.payload.strip_prefix(CATALOG_REQUEST_PREFIX) else {
+            return Ok(None);
+        };
+        let digest = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|pin| crate::native_task::valid_digest(pin))
+            .ok_or(crate::native_task::Rejection::Invalid)?;
+        Ok(Some(digest))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct TriggerCursor {
     pub revision: i64,
@@ -40,7 +115,9 @@ pub struct TriggerRun {
 
 impl TriggerRequest {
     pub fn is_valid(&self) -> bool {
-        valid_key(&self.key) && (1..=MAX_TRIGGER_REQUEST_BYTES).contains(&self.payload.len())
+        valid_key(&self.key)
+            && (1..=MAX_TRIGGER_REQUEST_BYTES).contains(&self.payload.len())
+            && self.catalog_cut().is_ok()
     }
 }
 
