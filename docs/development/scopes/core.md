@@ -11,3 +11,6 @@ does not create a missing data input. Ordering is independent of concurrency and
 worker placement. Support sparse/late inputs and explicit upstream/downstream
 closure without adding a second Python scheduler. Scope holds and dependencies
 so unrelated safe work remains runnable.
+
+See [worker placement predicates](../worker-policy.md) for the pure task-group
+and hard-eligibility API and its proposed claim integration boundary.

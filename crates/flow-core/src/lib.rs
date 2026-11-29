@@ -15,3 +15,4 @@ pub mod output_schema_check;
 pub mod partition;
 pub mod reuse;
 pub mod task_config;
+pub mod worker_policy;
