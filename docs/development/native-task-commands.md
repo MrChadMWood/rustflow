@@ -60,3 +60,7 @@ The file format is marked independently of the older candidate workspace.
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
 receipt lookup are passive, even when the deployment is inactive.
+`expired(limit)` independently rebuilds a bounded list of due dispatches after
+restart from a dedicated index; for each returned key use `recover_expired`
+to arbitrate against concurrent renewal/completion. The read does not itself
+reclaim work. The PostgreSQL adapter needs its own equivalent discovery test.

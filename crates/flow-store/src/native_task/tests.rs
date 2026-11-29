@@ -134,17 +134,28 @@ fn expired_retry_fenced_and_held_work_does_not_block_others() {
         store.complete(&stale),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
-    assert_eq!(store.recover_expired(&retry.id).unwrap(), Recovery::Ready);
-    assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
     drop(store);
 
     let mut second = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(second.expired(1).unwrap(), [held.id.clone()]);
+    assert_eq!(second.recover_expired(&held.id).unwrap(), Recovery::Held);
+    assert_eq!(second.expired(1).unwrap(), [retry.id.clone()]);
+    assert_eq!(second.recover_expired(&retry.id).unwrap(), Recovery::Ready);
+    assert!(second.expired(1).unwrap().is_empty());
     let worker = second.register_worker("replacement").unwrap();
     assert_eq!(second.recover_expired(&held.id).unwrap(), Recovery::Held);
     assert!(second.claim(&held.id, &worker, 60_000).unwrap().is_none());
     let replacement = second.claim(&retry.id, &worker, 60_000).unwrap().unwrap();
     assert_eq!(replacement.fence.epoch, old.fence.epoch + 1);
     assert_ne!(replacement.fence.attempt, old.fence.attempt);
+    assert!(matches!(
+        second.renew(&stale.fence, 60_000),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        second.complete(&stale),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
     let other = second.claim(&other.id, &worker, 60_000).unwrap().unwrap();
     second.complete(&completion(other, "other")).unwrap();
     let accepted = completion(replacement, "replacement");
@@ -157,4 +168,100 @@ fn expired_retry_fenced_and_held_work_does_not_block_others() {
         second.lookup("replacement").unwrap().unwrap().completion,
         accepted
     );
+}
+
+#[test]
+fn corrupt_pins_cannot_authorize_dispatch() {
+    let scratch = Scratch::new("native-pins");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let invocation = submit(&mut store, "a", LossPolicy::Hold);
+    let worker = store.register_worker("worker").unwrap();
+    store
+        .conn
+        .execute("UPDATE invocation SET inputs = 'not-a-digest'", [])
+        .unwrap();
+    assert!(matches!(
+        store.claim(&invocation.id, &worker, 60_000),
+        Err(CommandError::Format)
+    ));
+    let attempts: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM attempt", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attempts, 0);
+    store
+        .conn
+        .execute("UPDATE invocation SET inputs = ?1", [&invocation.inputs])
+        .unwrap();
+    assert_eq!(
+        store
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence
+            .epoch,
+        1
+    );
+}
+
+#[test]
+fn independently_opened_handles_recheck_deployment_before_writes() {
+    let scratch = Scratch::new("native-deployment");
+    let path = scratch.path().join("tasks.db");
+    let mut original = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let invocation = submit(&mut original, "a", LossPolicy::Hold);
+    let worker = original.register_worker("worker").unwrap();
+    let request = completion(
+        original
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap(),
+        "commit-a",
+    );
+    original.complete(&request).unwrap();
+    let mut other = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(
+        other
+            .conn
+            .pragma_query_value(None, "synchronous", |r| r.get::<_, i32>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        other
+            .conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+    original
+        .conn
+        .execute("UPDATE deployment SET active = 0", [])
+        .unwrap();
+    assert!(matches!(
+        other.register_worker("next"),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        other.lookup(&request.commit).unwrap().unwrap().completion,
+        request
+    );
+    original
+        .conn
+        .execute(
+            "UPDATE deployment SET active = 1, incarnation = 'different'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        other.submit(&invocation),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let mut fresh = SqliteTaskStore::open(&path).unwrap();
+    assert_ne!(fresh.deployment(), other.deployment());
+    assert!(matches!(
+        fresh.claim(&invocation.id, &worker, 60_000),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
 }

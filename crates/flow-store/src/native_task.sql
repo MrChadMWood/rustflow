@@ -40,6 +40,8 @@ CREATE TABLE attempt (
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX attempt_expired ON attempt (deadline, run, revision, task) WHERE state = 'dispatch';
+
 CREATE TABLE accepted (
     commit_id TEXT PRIMARY KEY,
     run TEXT NOT NULL,
