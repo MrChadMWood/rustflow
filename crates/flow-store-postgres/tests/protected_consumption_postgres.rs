@@ -600,6 +600,103 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     };
     let mut peer = PostgresTasks::attach(client(), source.clone()).unwrap();
     let barrier = std::sync::Barrier::new(2);
+    #[cfg(target_os = "linux")]
+    {
+        use flow_runtime::operator_recovery::unix_eligibility::{
+            EligibilityError, EligibilityResult, EligibilitySelection, PeerEligibilityGrant,
+            record_selected,
+        };
+        use std::os::unix::net::UnixStream;
+
+        let (server, _client) = UnixStream::pair().unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        let selection = EligibilitySelection {
+            deployment: source.clone(),
+            original: inv.id.clone(),
+            attempt: decision.attempt.clone(),
+            hold_generation: decision.hold_generation,
+            replacement: replacement.id.clone(),
+        };
+        let mut grant = PeerEligibilityGrant {
+            uid: uid ^ 1,
+            decision: decision.clone(),
+            seal: retained.clone(),
+        };
+        let current_hold = store.inspect_hold(&inv.id).unwrap().unwrap();
+        assert_eq!(
+            record_selected(&server, &grant, &mut store, &selection),
+            Err(EligibilityError::Denied)
+        );
+        assert!(
+            store
+                .lookup_non_start_eligibility(&inv.id)
+                .unwrap()
+                .is_none()
+        );
+
+        grant.uid = uid;
+        let wrong_replacement = EligibilitySelection {
+            replacement: invocation("not-selected", plan.digest(), intent.contract_digest()).id,
+            deployment: selection.deployment.clone(),
+            original: selection.original.clone(),
+            attempt: selection.attempt.clone(),
+            hold_generation: selection.hold_generation,
+        };
+        assert_eq!(
+            record_selected(&server, &grant, &mut store, &wrong_replacement),
+            Err(EligibilityError::Denied)
+        );
+        assert!(
+            store
+                .lookup_non_start_eligibility(&inv.id)
+                .unwrap()
+                .is_none()
+        );
+
+        // Keep the seal identity and generation intact, but change its audit evidence.
+        grant.seal.reason = StableKey::new("different-seal-reason").unwrap();
+        assert_eq!(
+            record_selected(&server, &grant, &mut store, &selection),
+            Err(EligibilityError::StaleSelection)
+        );
+        assert!(
+            store
+                .lookup_non_start_eligibility(&inv.id)
+                .unwrap()
+                .is_none()
+        );
+        grant.seal = retained.clone();
+
+        // Concurrent authorized requests on separate peer and PostgreSQL connections
+        // must produce one new record and one retained reply.
+        let (peer_server, _peer_client) = UnixStream::pair().unwrap();
+        let (ours, theirs) = std::thread::scope(|scope| {
+            let (barrier, grant, selection) = (&barrier, &grant, &selection);
+            let rival = scope.spawn(move || {
+                barrier.wait();
+                record_selected(&peer_server, grant, &mut peer, selection).unwrap()
+            });
+            barrier.wait();
+            let ours = record_selected(&server, grant, &mut store, selection).unwrap();
+            (ours, rival.join().unwrap())
+        });
+        assert!(matches!(
+            (ours, theirs),
+            (EligibilityResult::Recorded, EligibilityResult::Retained)
+                | (EligibilityResult::Retained, EligibilityResult::Recorded)
+        ));
+        assert_eq!(
+            record_selected(&server, &grant, &mut store, &selection),
+            Ok(EligibilityResult::Retained)
+        );
+        assert_eq!(store.inspect_hold(&inv.id).unwrap(), Some(current_hold));
+        assert!(store.inspect_hold(&replacement.id).unwrap().is_none());
+        assert_eq!(
+            store.lookup_dispatch_gate_seal(&inv.id).unwrap().as_ref(),
+            Some(&retained)
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
     std::thread::scope(|scope| {
         let (barrier, decision) = (&barrier, &decision);
         let rival = scope.spawn(move || {
