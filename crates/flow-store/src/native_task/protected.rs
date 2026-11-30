@@ -1,6 +1,17 @@
 //! Explicit native admission; no external dispatch or recovery resolution.
 use super::*;
 use flow_model::protected_admission::{MAX_APPLICATIONS, ProtectedAdmission};
+use flow_model::{
+    native_consumption::ProtectedConsumptionIntent, native_dispatch_gate::DispatchGate,
+};
+
+pub(super) fn gated_route(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT gated_dispatch FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
 
 fn keys(raw: &str, namespace: &str) -> Result<impl Iterator<Item = (&'static str, String)>> {
     let (bound_namespace, operation, applications): (String, String, Vec<String>) =
@@ -57,7 +68,27 @@ impl SqliteTaskStore {
         lease_ms: u32,
         admission: &ProtectedAdmission,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker, lease_ms, Some(admission), None)
+        self.claim_inner(id, worker, lease_ms, Some(admission), None, false)
+    }
+
+    /// Reserve exact gated consumption. The returned fence is not dispatch authority.
+    pub fn reserve_gated_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(admission),
+            Some(&intent.canonical_json()),
+            true,
+        )
+        .map(|value| value.map(|admission| admission.fence))
     }
 
     pub(super) fn claim_inner(
@@ -67,6 +98,7 @@ impl SqliteTaskStore {
         lease_ms: u32,
         protected: Option<&ProtectedAdmission>,
         expected_consumption: Option<&str>,
+        gated: bool,
     ) -> Result<Option<Admission>> {
         require(
             id.is_valid()
@@ -77,6 +109,7 @@ impl SqliteTaskStore {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
             if state != "ready" { return Ok(None); }
+            if gated_route(tx, id)? != gated { return Ok(None); }
             if let Some(expected) = expected_consumption {
                 let Some(stored) = consumption::read_intent(tx, id)? else { return Ok(None); };
                 if stored != expected { return Err(Rejection::Conflict.into()); }
@@ -107,9 +140,10 @@ impl SqliteTaskStore {
             }
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let lease_until_ms = now(tx)? + i64::from(lease_ms);
-            let attempt: String = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)
-                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch') RETURNING id",
-                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
+            let gate = gated.then_some(DispatchGate::Reserved.label());
+            let attempt: String = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
+                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
+                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision, gate], |r| r.get(0))?;
             if scoped { write_scope::reserve(tx, id, epoch)?; }
             for (kind, key) in retained {
                 tx.execute("INSERT INTO protected_key VALUES (?1,?2,?3)", params![kind,key,attempt])?;
@@ -153,6 +187,16 @@ pub(super) fn validate_attempt_keys(
 
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    let invalid_gate: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempt a JOIN invocation i USING (run,revision,task)
+         WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
+            OR (a.dispatch_gate IS NOT NULL AND a.state = 'accepted'))",
+        [],
+        |row| row.get(0),
+    )?;
+    if invalid_gate {
+        return Err(CommandError::Format);
+    }
     let invalid: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM protected_key k JOIN attempt a ON a.id = k.attempt
         JOIN invocation i USING (run,revision,task) WHERE i.protected_binding IS NULL)",

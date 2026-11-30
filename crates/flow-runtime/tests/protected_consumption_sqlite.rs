@@ -45,6 +45,98 @@ const BATCH: &[u8] = b"accepted orders";
 const BYTES: u64 = BATCH.len() as u64;
 const LEASE: u32 = 60_000;
 
+#[test]
+fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
+    use flow_model::native_consumption::ProtectedConsumptionCommands;
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation("gated", plan.digest().into(), intent.contract_digest());
+    let admission = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    assert!(
+        store
+            .submit_protected_consumption(&load, &request, OPERATION, &fixture.writes)
+            .is_err()
+    );
+    assert!(
+        store
+            .claim(&load.id, &fixture.worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_protected(&load.id, &fixture.worker, LEASE, &admission)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_consumption(&load.id, &fixture.worker, LEASE, &admission, &intent)
+            .unwrap()
+            .is_none()
+    );
+    let start = std::sync::Barrier::new(2);
+    let winners = std::thread::scope(|scope| {
+        let mut peer = fixture.reopen();
+        let (start, id, worker, declaration, expected) =
+            (&start, &load.id, &fixture.worker, &admission, &intent);
+        let other = scope.spawn(move || {
+            start.wait();
+            peer.reserve_gated_consumption(id, worker, LEASE, declaration, expected)
+                .unwrap()
+        });
+        start.wait();
+        let result = store
+            .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &admission, &intent)
+            .unwrap();
+        [other.join().unwrap(), result]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    let [fence]: [_; 1] = winners.try_into().unwrap();
+    let failure = Completion {
+        fence,
+        commit: "no-permit".into(),
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"not dispatched"),
+    };
+    assert!(store.complete(&failure).is_err());
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    assert_eq!(hold.writes, fixture.writes);
+    assert_eq!(hold.summary.attempt, failure.fence.attempt);
+    let mut destination = Destination::new(&fixture, false);
+    assert_eq!(
+        lookup_held(&store, &mut destination, &load.id).unwrap(),
+        HeldLookup::NoHeldConsumption
+    );
+    assert!(destination.calls.is_empty());
+    let release = flow_model::native_hold::StoppedAndAssessed {
+        deployment: store.deployment().clone(),
+        hold: hold.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("unverified").unwrap(),
+        evidence: blob_digest(b"not a gate seal"),
+    };
+    assert!(
+        store
+            .release_stopped_and_assessed(&release, |_| panic!(
+                "gated hold reached generic verifier"
+            ))
+            .is_err()
+    );
+    store.deactivate().unwrap();
+    let copy = fixture.root.join("gated-inactive.sqlite");
+    let restored =
+        SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
+    assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
+}
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }

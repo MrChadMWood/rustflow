@@ -2,12 +2,14 @@
 use super::*;
 use flow_model::{
     native_consumption::ProtectedConsumptionIntent,
+    native_dispatch_gate::DispatchGate,
     protected_admission::{MAX_APPLICATIONS, ProtectedAdmission},
 };
 
 pub(super) struct ProtectedClaim<'a> {
     pub(super) admission: &'a ProtectedAdmission,
     pub(super) intent: Option<&'a ProtectedConsumptionIntent>,
+    pub(super) gated: bool,
 }
 
 fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
@@ -105,8 +107,31 @@ impl PostgresTasks {
             Some(ProtectedClaim {
                 admission,
                 intent: None,
+                gated: false,
             }),
         )
+    }
+
+    /// Reserve exact gated consumption. The returned fence is not dispatch authority.
+    pub fn reserve_gated_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>, Error> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(ProtectedClaim {
+                admission,
+                intent: Some(intent),
+                gated: true,
+            }),
+        )
+        .map(|value| value.map(|admission| admission.fence))
     }
 
     pub(super) fn claim_inner(
@@ -130,9 +155,12 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
+            if invocation.gated_dispatch != protected.as_ref().is_some_and(|claim| claim.gated) {
+                return Ok(None);
+            }
             let (retained, consumption_intent) = match (invocation.protected, protected) {
                 (false, None) => (None, None),
-                (true, Some(ProtectedClaim { admission, intent })) => {
+                (true, Some(ProtectedClaim { admission, intent, .. })) => {
                     // This row is locked through commit. Validate its canonical
                     // pin and compare the full intent, not just its repeat keys.
                     let (raw, persisted) = consumption::read_protected_pins(
@@ -174,9 +202,10 @@ impl PostgresTasks {
                 return Ok(None);
             }
             let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
-            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy])?.get(0);
+            let gate = invocation.gated_dispatch.then_some(DispatchGate::Reserved.label());
+            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision, dispatch_gate)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy, &gate])?.get(0);
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
             }
@@ -229,6 +258,13 @@ pub(super) fn validate_attempt_keys(
 }
 
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
+    let invalid_gate: bool = tx.query_one(
+        "SELECT EXISTS(SELECT 1 FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
+         WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
+            OR (a.dispatch_gate IS NOT NULL AND a.state = 'complete'))", &[])?.try_get(0)?;
+    if invalid_gate {
+        return Err(Error::Invariant);
+    }
     let unexpected: bool = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM flow_native_v1.protected_key k

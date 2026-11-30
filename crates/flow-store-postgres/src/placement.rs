@@ -10,6 +10,7 @@ pub(super) enum CompletionPin<'a> {
         consumption: &'a str,
         binding: &'a str,
         intent: &'a str,
+        gated_dispatch: bool,
     },
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
@@ -80,30 +81,42 @@ impl PostgresTasks {
                     && invocation.loss_policy == LossPolicy::Hold,
             )?;
         }
-        let (capture_contract, consumption_contract, protected_binding, protected_consumption) =
-            match pin {
-                Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None),
-                Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None),
-                Some(CompletionPin::Protected(pin)) => (None, None, Some(pin), None),
-                Some(CompletionPin::ProtectedConsumption {
-                    consumption,
-                    binding,
-                    intent,
-                }) => (None, Some(consumption), Some(binding), Some(intent)),
-                None => (None, None, None, None),
-            };
+        let (
+            capture_contract,
+            consumption_contract,
+            protected_binding,
+            protected_consumption,
+            gated_dispatch,
+        ) = match pin {
+            Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None, false),
+            Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None, false),
+            Some(CompletionPin::Protected(pin)) => (None, None, Some(pin), None, false),
+            Some(CompletionPin::ProtectedConsumption {
+                consumption,
+                binding,
+                intent,
+                gated_dispatch,
+            }) => (
+                None,
+                Some(consumption),
+                Some(binding),
+                Some(intent),
+                gated_dispatch,
+            ),
+            None => (None, None, None, None, false),
+        };
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
-                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors
+                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors || prior.gated_dispatch != gated_dispatch
                     || !write_scope::matches_declaration(tx, &invocation.id, writes)?
                     || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
                     || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract

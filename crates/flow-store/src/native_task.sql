@@ -41,6 +41,7 @@ CREATE TABLE invocation (
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
     protected_consumption TEXT CHECK ((protected_consumption IS NOT NULL) = (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
         AND (protected_consumption IS NULL OR (length(protected_consumption) BETWEEN 1 AND 24576 AND json_valid(protected_consumption)))),
+    gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -57,6 +58,7 @@ CREATE TABLE attempt (
     worker TEXT NOT NULL REFERENCES worker (incarnation),
     deadline INTEGER NOT NULL,
     placement_revision INTEGER REFERENCES placement_policy (revision),
+    dispatch_gate TEXT CHECK (dispatch_gate = 'reserved'),
     state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted')),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)

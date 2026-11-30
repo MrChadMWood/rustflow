@@ -67,9 +67,10 @@ decision, nor evidence that persistence, dispatch deduplication or restore works
 
 The shared `native_dispatch_gate` transition model is for routes that reserve
 an explicit gate atomically with admission and require a separate acknowledged
-gate authorization before any dispatch. The currently wired protected paths do
-not yet use it: their acknowledged claim itself can authorize dispatch, so an
-unresolved claim cannot be classified as non-start from native state today.
+gate authorization before any dispatch. Both native stores can pin and reserve
+an explicitly gated consumption route, but cannot yet authorize or seal it.
+The existing ungated protected paths still authorize dispatch by acknowledged
+claim, so their unresolved claims cannot be classified as non-start.
 
 `Reserved` is not dispatch authority. A live exact attempt can advance the
 gate to `Authorized`, or an authorized operator can seal an exact held attempt

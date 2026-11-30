@@ -206,9 +206,12 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
                    AND conname = 'acceptance_bundle_v5' AND contype = 'c')
-               AND 7 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.attempt')
+                   AND attname = 'dispatch_gate' AND NOT attisdropped)
+               AND 8 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch') AND NOT attisdropped)
                AND 2 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname IN ('invocation_state_v2', 'invocation_protected_consumption') AND contype = 'c')",
@@ -270,6 +273,7 @@ struct LockedInvocation {
     placement: Option<Vec<u8>>,
     predecessors: Vec<String>,
     protected: bool,
+    gated_dispatch: bool,
 }
 
 fn lock_invocation(
@@ -278,7 +282,7 @@ fn lock_invocation(
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
         "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
-                protected_binding IS NOT NULL
+                protected_binding IS NOT NULL, gated_dispatch
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
         &params(id),
     )?;
@@ -299,6 +303,7 @@ fn lock_invocation(
         placement: row.get(6),
         predecessors: row.get(7),
         protected: row.get(8),
+        gated_dispatch: row.get(9),
     }))
 }
 

@@ -225,6 +225,106 @@ fn change_intent_target(admin: &mut Client, from: &str, to: &str) {
 
 #[test]
 #[ignore = "requires a dedicated real PostgreSQL database"]
+fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
+    let mut admin = client();
+    let source = deployment("source-incarnation");
+    PostgresTasks::initialize(&mut admin, &source).unwrap();
+    let mut store = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let schema = blob_digest(b"schema");
+    seed_inputs(&mut store, &worker, &schema);
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let policy = blob_digest(b"policy");
+    let ids = [store.materializations("capture-accepted").unwrap()[0]
+        .id
+        .clone()];
+    let request = request(&policy, &readers, Some(&ids));
+    let plan = store.plan_protected_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let inv = invocation("gated", plan.digest(), intent.contract_digest());
+    let writes = writes("warehouse");
+    let declaration = store
+        .submit_gated_consumption(&inv, &request, OPERATION, &writes)
+        .unwrap();
+    assert!(
+        store
+            .submit_protected_consumption(&inv, &request, OPERATION, &writes)
+            .is_err()
+    );
+    assert!(store.claim(&inv.id, &worker, 60_000).unwrap().is_none());
+    assert!(
+        store
+            .claim_protected(&inv.id, &worker, 60_000, &declaration)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_consumption(&inv.id, &worker, 60_000, &declaration, &intent)
+            .unwrap()
+            .is_none()
+    );
+    let mut peer = PostgresTasks::attach(client(), source).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let winners = std::thread::scope(|scope| {
+        let (start, id, worker, declaration, intent) =
+            (&start, &inv.id, &worker, &declaration, &intent);
+        let other = scope.spawn(move || {
+            start.wait();
+            peer.reserve_gated_consumption(id, worker, 60_000, declaration, intent)
+                .unwrap()
+        });
+        start.wait();
+        let winner = store
+            .reserve_gated_consumption(id, worker, 60_000, declaration, intent)
+            .unwrap();
+        [winner, other.join().unwrap()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    let [fence]: [_; 1] = winners.try_into().unwrap();
+    let gate: String = admin
+        .query_one(
+            "SELECT dispatch_gate FROM flow_native_v1.attempt WHERE id = $1",
+            &[&fence.attempt],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(gate, "reserved");
+    assert!(
+        store
+            .complete(&Completion {
+                fence: fence.clone(),
+                commit: "no-permit".into(),
+                status: OutcomeStatus::Failed,
+                outcome: blob_digest(b"not dispatched")
+            })
+            .is_err()
+    );
+    store.cancel(&inv.id).unwrap();
+    let hold = store.inspect_hold(&inv.id).unwrap().unwrap();
+    assert_eq!(hold.summary.attempt, fence.attempt);
+    assert_eq!(hold.writes, writes);
+    assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+    let release = StoppedAndAssessed {
+        deployment: store.deployment().clone(),
+        hold,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("unverified").unwrap(),
+        evidence: blob_digest(b"not a gate seal"),
+    };
+    assert!(
+        store
+            .release_stopped_and_assessed(&release, |_| panic!(
+                "gated hold reached generic verifier"
+            ))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires a dedicated real PostgreSQL database"]
 fn exact_protected_consumption_accepts_only_verified_success() {
     let mut admin = client();
     let source = deployment("source-incarnation");

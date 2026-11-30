@@ -18,6 +18,20 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Gated protected consumption reservation
+
+`submit_gated_consumption` pins the route at native submission in SQLite and
+PostgreSQL. An otherwise identical ungated submission conflicts. Only
+`reserve_gated_consumption` can claim this route; it checks the exact persisted
+intent and full write set and commits `Reserved` with the attempt, repeat keys
+and write reservation. Its returned fence is not permission to dispatch.
+
+This increment does not yet implement gate authorization or a non-start seal.
+Existing completion, inbox reconciliation and assessed release cannot resolve
+these reservations. The normal cancellation or lease recovery path can retain
+the hold for inspection, but cannot return it to eligibility. Do not enable this
+route in production dispatch until the authorization and resolution paths land.
+
 ### Reconciled consumption history
 
 The read-only SQLite operator CLI accepts an explicit native database file:

@@ -136,10 +136,12 @@ fn match_release(
     request: &StoppedAndAssessed,
 ) -> Result<Option<HoldReleaseReceipt>, Error> {
     let id = &request.hold.summary.invocation;
-    if lock_invocation(tx, id)?.is_none()
-        || details(tx, &request.deployment.namespace, id, true)?.as_ref() != Some(&request.hold)
-    {
+    let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+    if details(tx, &request.deployment.namespace, id, true)?.as_ref() != Some(&request.hold) {
         return Err(Rejection::Stale.into());
+    }
+    if invocation.gated_dispatch {
+        return Err(Rejection::Conflict.into());
     }
     let hold_generation = request.hold.summary.generation;
     let row = tx.query_one(

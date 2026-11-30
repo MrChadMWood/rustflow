@@ -214,6 +214,9 @@ fn match_release(
     {
         return Err(Rejection::Stale.into());
     }
+    if super::protected::gated_route(conn, &wanted.summary.invocation)? {
+        return Err(Rejection::Conflict.into());
+    }
     let hold_generation = wanted.summary.generation;
     let audit: Option<(i64, String, bool, bool)> = conn
         .query_row(

@@ -158,6 +158,9 @@ impl PostgresTasks {
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+            if invocation.as_ref().ok_or(Error::Invariant)?.gated_dispatch {
+                return Err(Rejection::Conflict.into());
+            }
             let protected_consumption = consumption::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation, completion, confirmation)?;
             if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
                 return Err(Rejection::Conflict.into());

@@ -164,6 +164,9 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            if super::protected::gated_route(tx, &fence.invocation)? {
+                return Err(Rejection::Conflict.into());
+            }
             super::consumption::validate_completion(tx, completion, confirmation)?;
             super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);

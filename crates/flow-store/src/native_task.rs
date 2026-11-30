@@ -35,7 +35,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 23;
+const FORMAT_VERSION: i32 = 24;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -418,7 +418,7 @@ impl TaskCommands for SqliteTaskStore {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker_incarnation, lease_ms, None, None)
+        self.claim_inner(id, worker_incarnation, lease_ms, None, None, false)
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {

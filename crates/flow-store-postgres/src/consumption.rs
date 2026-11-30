@@ -106,6 +106,28 @@ impl PostgresTasks {
         operation: &str,
         writes: &WriteSet,
     ) -> Result<ProtectedAdmission, Error> {
+        self.submit_protected_consumption_route(invocation, request, operation, writes, false)
+    }
+
+    /// Pin a route that requires separate dispatch authorization.
+    pub fn submit_gated_consumption(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+    ) -> Result<ProtectedAdmission, Error> {
+        self.submit_protected_consumption_route(invocation, request, operation, writes, true)
+    }
+
+    fn submit_protected_consumption_route(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+        gated_dispatch: bool,
+    ) -> Result<ProtectedAdmission, Error> {
         let selection = self.plan_protected_inputs(request)?;
         let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
             .map_err(Error::Selection)?;
@@ -125,6 +147,7 @@ impl PostgresTasks {
                 consumption: &pin,
                 binding: &admission.binding_pin(),
                 intent: &intent.canonical_json(),
+                gated_dispatch,
             }),
         )?;
         Ok(admission)
@@ -199,6 +222,7 @@ pub(super) fn held_attempt(
          LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
          WHERE (i.run, i.revision, i.task) = ($1, $2, $3)
            AND i.state IN ('held', 'cancel_held')
+           AND NOT i.gated_dispatch
            AND (i.protected_consumption IS NOT NULL OR
                 (i.consumption_contract IS NOT NULL AND i.protected_binding IS NOT NULL))
            AND r.released IS NOT TRUE AND x.hold_generation IS NULL AND a.commit_id IS NULL",
@@ -262,6 +286,7 @@ impl ProtectedConsumptionCommands for PostgresTasks {
             Some(protected::ProtectedClaim {
                 admission,
                 intent: Some(intent),
+                gated: false,
             }),
         )
     }

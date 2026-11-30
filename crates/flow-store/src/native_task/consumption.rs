@@ -38,7 +38,9 @@ pub(super) fn read_held(
     let Some(hold) = super::hold::read_details(conn, id, namespace, false)? else {
         return Ok(None);
     };
-    if matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. }) {
+    if matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. })
+        || protected::gated_route(conn, id)?
+    {
         return Ok(None);
     }
     Ok(
@@ -92,6 +94,7 @@ impl ProtectedConsumptionCommands for SqliteTaskStore {
             lease_ms,
             Some(admission),
             Some(&intent.canonical_json()),
+            false,
         )
     }
 
@@ -228,6 +231,28 @@ impl SqliteTaskStore {
         operation: &str,
         writes: &WriteSet,
     ) -> Result<ProtectedAdmission> {
+        self.submit_protected_consumption_route(invocation, request, operation, writes, false)
+    }
+
+    /// Pin a route that requires separate dispatch authorization.
+    pub fn submit_gated_consumption(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+    ) -> Result<ProtectedAdmission> {
+        self.submit_protected_consumption_route(invocation, request, operation, writes, true)
+    }
+
+    fn submit_protected_consumption_route(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+        gated_dispatch: bool,
+    ) -> Result<ProtectedAdmission> {
         require(request.exact_inputs.is_some())?;
         let selection = self.plan_capture_inputs(request)?;
         let contract = contract_digest(&selection, operation).map_err(CommandError::Selection)?;
@@ -247,6 +272,7 @@ impl SqliteTaskStore {
                 binding: &admission.binding_pin(),
                 contract: &contract,
                 intent: &intent,
+                gated_dispatch,
             }),
         )?;
         Ok(admission)
