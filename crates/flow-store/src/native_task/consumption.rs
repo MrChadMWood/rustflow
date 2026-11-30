@@ -11,6 +11,19 @@ use flow_model::{
     protected_admission::{ProtectedAdmission, WriteSet},
 };
 
+const MAX_COMBINED_PLAN_BYTES: usize = 256 * 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CombinedPlanPins {
+    recipe: String,
+    intent: String,
+    outputs: String,
+    invocation: InvocationId,
+    definition: String,
+    predecessors: Vec<String>,
+}
+
 impl ProtectedConsumptionHistory for SqliteTaskStore {
     type Error = CommandError;
 
@@ -263,6 +276,55 @@ impl SqliteTaskStore {
             .map_err(CommandError::Selection)
     }
 
+    /// Stage an exact combined plan. It is deliberately not a claimable route.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_planned_combined_consumption(
+        &mut self,
+        id: InvocationId,
+        definition: String,
+        predecessors: &[String],
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        outputs: &flow_model::result_bundle::MaterializedOutputContract,
+        writes: &WriteSet,
+    ) -> Result<()> {
+        let recipe = ExactCaptureRequest::from_request(request).map_err(CommandError::Selection)?;
+        let contract = self.plan_combined_consumption(request, operation, outputs, writes)?;
+        let invocation = Invocation {
+            id,
+            definition,
+            inputs: contract.intent().selection_digest().into(),
+            output_contract: contract.digest(),
+            loss_policy: LossPolicy::Hold,
+        };
+        let predecessors =
+            canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
+        let raw = serde_json::to_string(&CombinedPlanPins {
+            recipe: recipe.canonical_json(),
+            intent: contract.intent().canonical_json(),
+            outputs: outputs.canonical_json(),
+            invocation: invocation.id.clone(),
+            definition: invocation.definition.clone(),
+            predecessors: predecessors.clone(),
+        })
+        .map_err(|_| Rejection::Invalid)?;
+        require(raw.len() <= MAX_COMBINED_PLAN_BYTES)?;
+        self.submit_bound(
+            &invocation,
+            None,
+            &predecessors,
+            Some(writes),
+            None,
+            Some(placement::CompletionPin::Combined {
+                binding: &contract
+                    .intent()
+                    .binding_pin()
+                    .map_err(CommandError::Selection)?,
+                plan: &raw,
+            }),
+        )
+    }
+
     /// Pin a route that requires separate dispatch authorization.
     pub fn submit_gated_consumption(
         &mut self,
@@ -449,6 +511,82 @@ pub(super) fn read_gated_recipe(conn: &Connection, id: &InvocationId) -> Result<
         .flatten())
 }
 
+pub(super) fn read_combined_plan(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT combined_plan FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_combined_plans(conn: &Connection, namespace: &str) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT run,revision,task,combined_plan FROM invocation WHERE combined_plan IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = read_id(row)?;
+        let raw: String = row.get(3)?;
+        if raw.len() > MAX_COMBINED_PLAN_BYTES {
+            return Err(CommandError::Format);
+        }
+        let pins: CombinedPlanPins =
+            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        if serde_json::to_string(&pins).ok().as_deref() != Some(&raw) {
+            return Err(CommandError::Format);
+        }
+        let CombinedPlanPins {
+            recipe,
+            intent,
+            outputs,
+            invocation: pinned_id,
+            definition,
+            predecessors,
+        } = pins;
+        let format = |_| CommandError::Format;
+        let recipe = ExactCaptureRequest::parse_retained(&recipe).map_err(format)?;
+        let intent =
+            ProtectedConsumptionIntent::parse_retained(&intent, namespace).map_err(format)?;
+        let outputs = flow_model::result_bundle::MaterializedOutputContract::parse(&outputs)
+            .map_err(format)?;
+        let writes = outputs.writes(namespace).map_err(format)?;
+        let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
+            .map_err(|error| match error {
+                CommandError::Rejected(_) | CommandError::Selection(_) => CommandError::Format,
+                other => other,
+            })?;
+        let combined = CombinedConsumptionContract::for_selection(
+            &selection,
+            intent.operation(),
+            &outputs,
+            &writes,
+        )
+        .map_err(format)?;
+        let stored = read_invocation(conn, &id)?.ok_or(CommandError::Format)?;
+        if !id.is_valid()
+            || pinned_id != id
+            || definition != stored.invocation.definition
+            || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
+            || serde_json::to_string(&predecessors).ok().as_deref() != Some(&stored.predecessors)
+            || combined.intent() != &intent
+            || stored.invocation.inputs != intent.selection_digest()
+            || stored.invocation.output_contract != combined.digest()
+            || protected::read_binding(conn, &id)?.as_deref()
+                != Some(&intent.binding_pin().map_err(format)?)
+            || !write_scope::matches_declaration(conn, &id, Some(&writes))?
+        {
+            return Err(CommandError::Format);
+        }
+        let count: i64 = conn.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2 AND task IN (SELECT value FROM json_each(?3))",
+            params![id.run, id.revision, stored.predecessors], |row| row.get(0))?;
+        if count != predecessors.len() as i64 {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
+}
+
 fn checked_gated_recipe(
     conn: &Connection,
     namespace: &str,
@@ -608,6 +746,8 @@ pub(super) fn record(
 
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    validate_combined_plans(conn, namespace)?;
     let invalid: bool = conn.query_row("SELECT EXISTS (
         SELECT 1 FROM invocation WHERE consumption_contract IS NOT NULL AND consumption_contract != output_contract
         UNION ALL SELECT 1 FROM accepted a JOIN invocation i USING (run,revision,task)

@@ -123,6 +123,14 @@ output bundle. This is a read-only binding: it does not verify the destination
 or artifact bytes, submit an invocation, reserve, dispatch, or accept an
 outcome. The existing consumption-only route is unchanged.
 
+Trusted `submit_planned_combined_consumption` can stage these pins atomically
+with the exact capture recipe, required-success predecessors, and full scope
+declaration. Exact replay preserves the same staged invocation. No readiness
+scan or native claim can execute it, and it has no hold to reconcile or replace.
+Inactive restore validates the staged pins against retained capture metadata
+without calling the destination or reading artifacts. Combined dispatch and
+atomic acceptance remain separate work.
+
 SQLite planned submissions also retain a bounded, canonical exact capture
 recipe in the invocation transaction. Restore validates that the recipe
 reconstructs the retained selection and protected intent from accepted

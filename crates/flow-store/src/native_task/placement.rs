@@ -9,6 +9,10 @@ pub(super) enum CompletionPin<'a> {
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
+    Combined {
+        binding: &'a str,
+        plan: &'a str,
+    },
     ProtectedConsumption {
         binding: &'a str,
         contract: &'a str,
@@ -85,6 +89,10 @@ impl SqliteTaskStore {
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
         let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
+        let combined_plan = match &pin {
+            Some(CompletionPin::Combined { plan, .. }) => Some(*plan),
+            _ => None,
+        };
         let (
             capture_contract,
             consumption_contract,
@@ -95,7 +103,7 @@ impl SqliteTaskStore {
         ) = match pin {
             Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None, false, None),
             Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None, false, None),
-            Some(CompletionPin::Protected(binding)) => {
+            Some(CompletionPin::Protected(binding) | CompletionPin::Combined { binding, .. }) => {
                 (None, None, Some(binding), None, false, None)
             }
             Some(CompletionPin::ProtectedConsumption {
@@ -130,6 +138,7 @@ impl SqliteTaskStore {
                     && protected::read_binding(tx, id)?.as_deref() == protected_binding
                     && consumption::read_intent(tx, id)?.as_deref() == consumption_intent
                     && consumption::read_gated_recipe(tx, id)?.as_deref() == gated_recipe
+                    && consumption::read_combined_plan(tx, id)?.as_deref() == combined_plan
                     && once::route(tx, id)? == once_only
                     && protected::gated_route(tx, id)? == gated_dispatch {
                     Ok(())
@@ -142,10 +151,10 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)", params![id.run, id.revision, id.task, invocation.definition,
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan])?;
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }

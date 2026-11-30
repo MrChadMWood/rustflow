@@ -135,6 +135,9 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
+            if consumption::read_combined_plan(tx, id)?.is_some() {
+                return Ok(None);
+            }
             let gated = matches!(route, ClaimRoute::Gated | ClaimRoute::GatedOnce);
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {

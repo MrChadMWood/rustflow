@@ -47,6 +47,11 @@ CREATE TABLE invocation (
     once_only INTEGER NOT NULL DEFAULT 0 CHECK (once_only IN (0, 1) AND (once_only = 0 OR
         (scope_count > 0 AND retry_safe = 0 AND protected_binding IS NULL AND consumption_contract IS NULL
          AND required_outputs IS NULL))),
+    combined_plan TEXT CHECK (combined_plan IS NULL OR (
+        length(CAST(combined_plan AS BLOB)) BETWEEN 1 AND 262144 AND json_valid(combined_plan)
+        AND protected_binding IS NOT NULL AND consumption_contract IS NULL AND required_outputs IS NULL
+        AND gated_dispatch = 0 AND once_only = 0 AND epoch = 0 AND state IN ('ready', 'cancelled')
+    )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
