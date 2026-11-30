@@ -14,6 +14,58 @@ use flow_model::{
 };
 
 impl PostgresTasks {
+    /// Spend one exact decision. A returned fence is reserved, not authorized.
+    pub fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Error> {
+        let hold = &decision.original.summary;
+        let original = &hold.invocation;
+        let id = &decision.replacement;
+        validate(
+            original.is_valid()
+                && id.is_valid()
+                && id != original
+                && valid_key(worker)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.command(|tx| {
+            if self.deployment != decision.authority { return Err(Rejection::Stale.into()); }
+            let namespace = &self.deployment.namespace;
+            let policy = placement::lock_head(tx, false)?;
+            let slot = placement::registered_slot(tx, &self.deployment, worker)?;
+            non_start::lock_pair(tx, original, id)?;
+            let Some(retained) = read_audit(tx, namespace, original)? else { return Ok(None); };
+            if &retained != decision { return Err(Rejection::Conflict.into()); }
+            if use_link(tx, hold.generation)?.is_some()
+                || held_resolution::abandoned(tx, namespace, original, hold.generation)?
+                || hold::details(tx, namespace, original, false)?.as_ref() != Some(&decision.original)
+            { return Ok(None); }
+            let candidate = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+            if candidate.epoch != 0 || candidate.state != "ready"
+                || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
+            { return Ok(None); }
+            if let Some(revision) = policy {
+                placement::check_claim(tx, revision, &candidate, worker, &slot)?;
+            }
+            if !write_scope::lock_anchors(tx, id)? { return Err(Error::Invariant); }
+            // Re-read guard ownership and overlap after waiting on anchors.
+            check_binding(tx, decision, true)?;
+            if write_scope::reservations_block(tx, id, Some(hold.generation))? { return Ok(None); }
+            if tx.execute("UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1 AND NOT released", &[&hold.generation])? != 1 {
+                return Err(Error::Invariant);
+            }
+            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?;
+            let generation = generation.ok_or(Error::Invariant)?;
+            if tx.execute("INSERT INTO flow_native_v1.once_recovery_use VALUES ($1,$2,$3)", &[&hold.generation,&attempt,&generation])? != 1 {
+                return Err(Error::Invariant);
+            }
+            Ok(Some(Fence { deployment: self.deployment.clone(), invocation: id.clone(), worker_incarnation: worker.into(), attempt, epoch: 1 }))
+        })
+    }
+
     /// Record one exact operator decision. False acknowledges retained history only.
     pub fn record_once_recovery(&mut self, request: &OnceRecoveryRequest) -> Result<bool, Error> {
         let id = &request.original.summary.invocation;
@@ -92,7 +144,6 @@ fn check_binding(
     if !original.once_only
         || !replacement.once_only
         || !replacement.gated_dispatch
-        || replacement.epoch != 0
         || !write_scope::matches_declaration(
             tx,
             &request.replacement,
@@ -162,14 +213,48 @@ fn check_binding(
             original_dispatch: dispatch,
             owned_guards: &guards,
             other_guard_overlap,
-            replacement_ready_unclaimed: replacement.state == "ready"
-                || (!fresh && replacement.state == "cancelled"),
-            original_is_replacement: false, // No use transition exists yet.
+            replacement_ready_unclaimed: !fresh
+                || (replacement.state == "ready" && replacement.epoch == 0),
+            original_is_replacement: tx
+                .query_opt(
+                    "SELECT 1 FROM flow_native_v1.once_recovery_use WHERE replacement_attempt = $1",
+                    &[&hold.attempt],
+                )?
+                .is_some(),
             abandoned: fresh && held_resolution::abandoned(tx, namespace, id, hold.generation)?,
         },
     )
     .map_err(|_| Rejection::Conflict)?;
     binding_digest(request, &original.invocation, &authority)
+}
+
+fn use_link(tx: &mut Transaction<'_>, generation: i64) -> Result<Option<(String, i64)>, Error> {
+    tx.query_opt("SELECT replacement_attempt,replacement_generation FROM flow_native_v1.once_recovery_use WHERE hold_generation = $1", &[&generation])?
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?))).transpose()
+}
+
+fn validate_use(tx: &mut Transaction<'_>, request: &OnceRecoveryRequest) -> Result<(), Error> {
+    let id = &request.replacement;
+    let prior = request.original.summary.generation;
+    let valid: bool = if let Some((attempt, generation)) = use_link(tx, prior)? {
+        tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.attempt a
+            JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+            JOIN flow_native_v1.write_reservation r USING (run,revision,task,epoch)
+            JOIN flow_native_v1.write_reservation prior ON prior.generation = $1
+            JOIN flow_native_v1.invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
+            WHERE prior.released AND r.generation = $2 AND r.generation > prior.generation
+              AND a.id = $3 AND (a.run,a.revision,a.task) = ($4,$5,$6) AND a.epoch = 1 AND i.epoch = 1
+              AND w.deployment = $7 AND a.dispatch_gate IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM flow_native_v1.once_guard WHERE attempt = a.id))",
+            &[&prior,&generation,&attempt,&id.run,&id.revision,&id.task,&request.authority.incarnation])?.try_get(0)?
+    } else {
+        read_invocation(tx, id, false)?
+            .is_some_and(|i| i.epoch == 0 && matches!(i.state.as_str(), "ready" | "cancelled"))
+    };
+    if !valid {
+        return Err(Error::Invariant);
+    }
+    Ok(())
 }
 
 fn binding_digest(
@@ -239,7 +324,8 @@ fn read_audit(
     id: &InvocationId,
 ) -> Result<Option<OnceRecoveryRequest>, Error> {
     let Some(row) = tx.query_opt("SELECT o.hold_generation,o.authority,o.actor,o.reason,o.action,o.hold_reason,
-        o.run,o.revision,o.task,o.binding, (NOT r.released OR EXISTS(SELECT 1 FROM flow_native_v1.write_exclusion_release x WHERE x.hold_generation = r.generation))
+        o.run,o.revision,o.task,o.binding, (NOT r.released OR EXISTS(SELECT 1 FROM flow_native_v1.write_exclusion_release x WHERE x.hold_generation = r.generation)
+          OR EXISTS(SELECT 1 FROM flow_native_v1.once_recovery_use u WHERE u.hold_generation = r.generation))
         FROM flow_native_v1.once_recovery o JOIN flow_native_v1.write_reservation r ON r.generation = o.hold_generation
         WHERE (r.run,r.revision,r.task) = ($1,$2,$3)", &params(id))? else { return Ok(None); };
     let mut original = hold::details(tx, namespace, id, true)?.ok_or(Error::Invariant)?;
@@ -286,6 +372,7 @@ fn read_audit(
     if binding != row.try_get::<_, &str>(9)? {
         return Err(Error::Invariant);
     }
+    validate_use(tx, &request)?;
     Ok(Some(request))
 }
 

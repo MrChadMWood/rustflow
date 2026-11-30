@@ -86,9 +86,19 @@ pub(super) fn check_claim(
     id: &InvocationId,
     transfer: Option<i64>,
 ) -> Result<Option<bool>, Error> {
+    if !lock_anchors(tx, id)? {
+        return Ok(Some(false));
+    }
+    if once::blocks_claim(tx, id)? {
+        return Ok(None);
+    }
+    Ok((!reservations_block(tx, id, transfer)?).then_some(true))
+}
+
+pub(super) fn lock_anchors(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
     let rows = declaration(tx, id)?;
     if rows.is_empty() {
-        return Ok(Some(false));
+        return Ok(false);
     }
     let mut previous = None;
     for row in &rows {
@@ -106,20 +116,22 @@ pub(super) fn check_claim(
             &[&key.0, &key.1],
         )?;
     }
-    // Use a new READ COMMITTED statement after all ordered lock waits, so an
-    // admission that committed while we waited participates in the check.
-    // Only explicit replacement paths supply the exact locked hold to transfer.
-    // That exception does not waive any retained once guard.
-    if once::blocks_claim(tx, id)? {
-        return Ok(None);
-    }
-    let blocked: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
+    Ok(true)
+}
+
+/// Use a fresh READ COMMITTED statement after locking anchors. Skipping a
+/// reservation never skips guard validation, which each caller does separately.
+pub(super) fn reservations_block(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    transfer: Option<i64>,
+) -> Result<bool, Error> {
+    Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
         JOIN flow_native_v1.write_reservation r ON (r.run,r.revision,r.task) = (p.run,p.revision,p.task) AND NOT r.released
         WHERE (d.run,d.revision,d.task) = ($1,$2,$3) AND r.generation IS DISTINCT FROM $4)",
-        &[&id.run,&id.revision,&id.task,&transfer])?.try_get(0)?;
-    Ok((!blocked).then_some(true))
+        &[&id.run,&id.revision,&id.task,&transfer])?.try_get(0)?)
 }
 
 pub(super) fn reserve(
@@ -166,12 +178,13 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
         LEFT JOIN flow_native_v1.deliberate_repeat d0 ON d0.hold_generation = r.generation
         LEFT JOIN flow_native_v1.deliberate_repeat_use du ON du.attempt = d0.attempt
+        LEFT JOIN flow_native_v1.once_recovery_use ou ON ou.hold_generation = r.generation
         WHERE i.scope_count != (SELECT count(*) FROM flow_native_v1.declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt, du.attempt) > 1
-               OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL)))
+               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt, du.attempt, ou.hold_generation) > 1
+               OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
         JOIN flow_native_v1.declared_write d USING (run,revision,task)
         LEFT JOIN flow_native_v1.write_anchor k USING (kind,name)

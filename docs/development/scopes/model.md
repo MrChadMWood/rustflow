@@ -56,7 +56,7 @@ Use of a matching audit would be one-shot and transfer only exclusion. The
 original attempt owns the guards permanently, and the replacement would need
 a fresh acknowledged gate grant before dispatch. SQLite and PostgreSQL implement
 [audit recording and lookup](store.md#write-once-enforcement-boundary).
-SQLite also implements one-shot reservation. The operator CLI does not expose
+Both stores also implement one-shot reservation. The operator CLI does not expose
 these once-specific actions.
 
 ### Keep-held and abandon decisions

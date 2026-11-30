@@ -129,7 +129,9 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
               AND d.kind = 'asset' AND d.name = g.asset AND d.slice = g.slice)
         UNION ALL SELECT 1 FROM flow_native_v1.once_guard whole JOIN flow_native_v1.once_guard slice USING (asset)
             WHERE whole.slice = '' AND slice.slice != ''
-        UNION ALL SELECT 1 FROM flow_native_v1.invocation i WHERE i.once_only AND (i.epoch > 1 OR (i.epoch = 1 AND EXISTS (
+        UNION ALL SELECT 1 FROM flow_native_v1.invocation i WHERE i.once_only AND (i.epoch > 1 OR (i.epoch = 1 AND NOT EXISTS (
+            SELECT 1 FROM flow_native_v1.once_recovery_use u JOIN flow_native_v1.attempt a ON a.id = u.replacement_attempt
+            WHERE (a.run,a.revision,a.task,a.epoch) = (i.run,i.revision,i.task,1)) AND EXISTS (
             SELECT 1 FROM flow_native_v1.declared_write d WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
               AND d.kind = 'asset' AND NOT EXISTS (
                 SELECT 1 FROM flow_native_v1.once_guard g JOIN flow_native_v1.attempt a ON a.id = g.attempt

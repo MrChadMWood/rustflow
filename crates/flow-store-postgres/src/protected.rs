@@ -348,10 +348,11 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
          LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
         LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
         LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
+        LEFT JOIN flow_native_v1.once_recovery_use ou ON ou.hold_generation = s.hold_generation
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
             OR (i.gated_dispatch AND a.state = 'complete' AND a.dispatch_gate IS DISTINCT FROM 'authorized')
             OR (a.dispatch_gate IS NOT DISTINCT FROM 'sealed_without_authorization') <> (s.attempt IS NOT NULL)
-            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.original_attempt IS NOT NULL)
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.original_attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)
                 OR i.state NOT IN ('held', 'cancel_held')
                 OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))", &[])?.try_get(0)?;

@@ -203,6 +203,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND to_regclass('flow_native_v1.once_guard') IS NOT NULL
                AND to_regclass('flow_native_v1.once_recovery') IS NOT NULL
+               AND to_regclass('flow_native_v1.once_recovery_use') IS NOT NULL
                AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_use') IS NOT NULL

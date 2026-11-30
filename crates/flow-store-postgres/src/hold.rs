@@ -140,7 +140,14 @@ fn match_release(
     if details(tx, &request.deployment.namespace, id, true)?.as_ref() != Some(&request.hold) {
         return Err(Rejection::Stale.into());
     }
-    if invocation.gated_dispatch {
+    if invocation.gated_dispatch
+        || tx
+            .query_opt(
+                "SELECT 1 FROM flow_native_v1.once_recovery_use WHERE hold_generation = $1",
+                &[&request.hold.summary.generation],
+            )?
+            .is_some()
+    {
         return Err(Rejection::Conflict.into());
     }
     let hold_generation = request.hold.summary.generation;
@@ -191,8 +198,9 @@ pub(super) fn exclusion_released(
          LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
          LEFT JOIN flow_native_v1.deliberate_repeat d0 ON d0.hold_generation = r.generation
          LEFT JOIN flow_native_v1.deliberate_repeat_use du ON du.attempt = d0.attempt
+         LEFT JOIN flow_native_v1.once_recovery_use ou ON ou.hold_generation = r.generation
          WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND r.released
-           AND (x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL))",
+           AND (x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL))",
             &params(id),
         )?
         .try_get(0)?)

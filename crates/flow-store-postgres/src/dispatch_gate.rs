@@ -42,11 +42,12 @@ pub(super) fn read_seal(
     id: &InvocationId,
 ) -> Result<Option<DispatchGateSealRecord>, Error> {
     let row = tx.query_opt("SELECT a.id, a.dispatch_gate, s.hold_generation, s.authority, s.actor, s.reason, s.original_hold_reason, i.gated_dispatch,
-                  (a.state = 'held' AND r.released = (u.original_attempt IS NOT NULL)) IS TRUE
+                  (a.state = 'held' AND r.released = (u.original_attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)) IS TRUE
               FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
               LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
               LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
               LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
+              LEFT JOIN flow_native_v1.once_recovery_use ou ON ou.hold_generation = s.hold_generation
               WHERE (a.run,a.revision,a.task) = ($1,$2,$3) AND (a.dispatch_gate = 'sealed_without_authorization' OR s.attempt IS NOT NULL) LIMIT 2", &params(id))?;
     let Some(row) = row else {
         return Ok(None);

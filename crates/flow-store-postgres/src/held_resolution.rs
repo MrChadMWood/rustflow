@@ -156,7 +156,8 @@ fn read_audits(
     let rows = tx.query("SELECT h.action,h.audit_generation,h.authority,h.actor,h.reason,h.hold_reason,h.failure_commit,h.digest,
         r.generation,r.epoch,a.id,
         EXISTS(SELECT 1 FROM flow_native_v1.non_start_use u WHERE u.original_attempt = a.id)
-          OR EXISTS(SELECT 1 FROM flow_native_v1.deliberate_repeat_use u WHERE u.attempt = a.id),
+          OR EXISTS(SELECT 1 FROM flow_native_v1.deliberate_repeat_use u WHERE u.attempt = a.id)
+          OR EXISTS(SELECT 1 FROM flow_native_v1.once_recovery_use u WHERE u.hold_generation = r.generation),
         NOT EXISTS(SELECT 1 FROM flow_native_v1.write_reservation w WHERE w.generation = h.audit_generation)
           AND NOT EXISTS(SELECT 1 FROM flow_native_v1.write_exclusion_release x WHERE x.release_generation = h.audit_generation)
           AND NOT EXISTS(SELECT 1 FROM flow_native_v1.consumption_reconciliation q WHERE q.resolution_generation = h.audit_generation)

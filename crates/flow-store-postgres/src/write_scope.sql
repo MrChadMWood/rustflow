@@ -44,6 +44,12 @@ CREATE TABLE flow_native_v1.once_recovery (
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation (run, revision, task)
 );
 
+CREATE TABLE flow_native_v1.once_recovery_use (
+    hold_generation bigint PRIMARY KEY REFERENCES flow_native_v1.once_recovery,
+    replacement_attempt text COLLATE "C" NOT NULL UNIQUE REFERENCES flow_native_v1.attempt,
+    replacement_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation
+);
+
 CREATE TABLE flow_native_v1.dispatch_gate_seal (
     attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.attempt,
     hold_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,

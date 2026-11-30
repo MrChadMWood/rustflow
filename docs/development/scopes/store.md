@@ -55,15 +55,16 @@ spends the decision, or grants dispatch. PostgreSQL locks the original and
 replacement invocations in stable order for recording; history uses a
 nonlocking read-only snapshot.
 
-SQLite's separate trusted `reserve_once_recovery` spends an exact audit at
+In both stores, the separate trusted `reserve_once_recovery` spends an exact audit at
 most once. In one transaction it checks live authority and hold, abandonment,
 worker readiness, full original guard ownership and other exclusions. It
 transfers only the original write exclusion and creates a reserved gate for
 the named replacement. The original still owns every once guard. Neither
 replay nor a lost acknowledgment provides a new fence, and a returned fence
 still needs freshly acknowledged authorization. Restore validates the use link
-and retains the decision and original seal as history. Chaining a replacement,
-PostgreSQL decision use, and public operator endpoints are not supported.
+and retains the decision and original seal as history. Chaining a replacement
+and public operator endpoints are not supported. PostgreSQL rechecks guard
+ownership and exclusion after acquiring ordered write anchors.
 
 ### Protected required materializations
 
