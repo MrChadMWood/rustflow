@@ -377,7 +377,7 @@ fn binding_digest(request: &StoppedAndAssessed, release_generation: i64) -> Stri
     flow_model::identity::blob_digest(binding.as_bytes())
 }
 
-fn read_writes(
+pub(super) fn read_writes(
     conn: &Connection,
     id: &InvocationId,
     namespace: &str,

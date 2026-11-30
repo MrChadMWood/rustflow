@@ -1,0 +1,559 @@
+use super::*;
+use crate::{native_artifacts::LocalArtifacts, test_scratch::Scratch};
+use flow_model::{
+    identity::blob_digest,
+    native_consumption::{
+        DestinationEvidence, ProtectedConsumptionCommands, ProtectedConsumptionHistory,
+        ProtectedConsumptionIntent,
+    },
+    native_hold::StoppedAndAssessed,
+    native_selection::CaptureSelectionRequest,
+    native_task::EmptyCapture,
+    protected_admission::{WriteScope, WriteSet},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+
+const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+
+fn key(value: &str) -> StableKey {
+    StableKey::new(value).unwrap()
+}
+
+fn invocation(task: &str, pin: String) -> Invocation {
+    Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"input"),
+        output_contract: pin,
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+struct Fixture {
+    scratch: Scratch,
+    store: SqliteTaskStore,
+    admission: Admission,
+    confirmation: ConsumptionConfirmation,
+    artifact: std::path::PathBuf,
+    ids: Vec<String>,
+    policy: String,
+    schema: String,
+}
+
+fn fixture() -> Fixture {
+    let scratch = Scratch::new("reconcile-consume");
+    let cas = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("source"), WS).unwrap();
+    let deadline = || std::time::Instant::now() + Duration::from_secs(10);
+    let reference = cas.install(&b"input"[..], 5, deadline()).unwrap();
+    let artifact = scratch
+        .path()
+        .join(WS)
+        .join(reference.local_blob_name().unwrap());
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
+        binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
+        asset: "orders".into(),
+    };
+    let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(reference),
+            }],
+        },
+    )
+    .unwrap();
+    let schema = blob_digest(b"schema");
+    let capture = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: schema.clone(),
+    };
+    let batch = invocation("capture", contract.digest());
+    store
+        .submit_capture_batch(&batch, &contract, &capture.source, 0)
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let permit = store.claim(&batch.id, &worker, 60_000).unwrap().unwrap();
+    store
+        .complete_local_capture_batch(
+            &Completion {
+                commit: "captured".into(),
+                fence: permit.fence,
+                status: OutcomeStatus::Succeeded,
+                outcome: capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap(),
+            },
+            &bundle,
+            &capture,
+            &cas,
+            5,
+            deadline(),
+        )
+        .unwrap();
+    let ids: Vec<_> = store
+        .materializations("captured")
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    let policy = blob_digest(b"policy");
+    let readers = [(schema.clone(), blob_digest(b"reader"))].into();
+    let request = selection_request(&ids, &policy, &readers);
+    let plan = store.plan_protected_inputs(&request).unwrap();
+    let confirmation = ConsumptionConfirmation::for_selection(
+        &plan,
+        &DestinationEvidence {
+            scope: plan.scope(),
+            operation: "load",
+            selection_digest: plan.digest(),
+            receipt_digest: &blob_digest(b"durable destination no-op"),
+            applied: &ids,
+            changed_rows: 0,
+        },
+    )
+    .unwrap();
+    let mut load = invocation("load", confirmation.contract_digest());
+    load.inputs = plan.digest().into();
+    let writes = WriteSet::new(
+        key(WS),
+        &[
+            WriteScope::Resource(key("warehouse")),
+            WriteScope::Asset {
+                asset: key("target"),
+                partition: Some(key("east")),
+            },
+        ],
+    )
+    .unwrap();
+    let protected = store
+        .submit_protected_consumption(&load, &request, "load", &writes)
+        .unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
+    let admission = store
+        .claim_consumption(&load.id, &worker, 60_000, &protected, &intent)
+        .unwrap()
+        .unwrap();
+    Fixture {
+        scratch,
+        store,
+        admission,
+        confirmation,
+        artifact,
+        ids,
+        policy,
+        schema,
+    }
+}
+
+fn selection_request<'a>(
+    ids: &'a [String],
+    policy: &'a str,
+    readers: &'a std::collections::BTreeMap<String, String>,
+) -> CaptureSelectionRequest<'a> {
+    CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "target-v1",
+        generation: std::num::NonZeroU64::MIN,
+        policy,
+        source: "orders",
+        cut: 1,
+        after: 0,
+        limit: 1,
+        readers,
+        exact_inputs: Some(ids),
+    }
+}
+
+impl Fixture {
+    fn request(&self, store: &SqliteTaskStore) -> ReconcileConsumption {
+        ReconcileConsumption {
+            authority: store.deployment().clone(),
+            held: store
+                .inspect_held_consumption(&self.admission.invocation.id)
+                .unwrap()
+                .unwrap(),
+            actor: key("operator"),
+            reason: key("destination-confirmed"),
+            commit: key("reconciled"),
+            confirmation: self.confirmation.clone(),
+        }
+    }
+}
+
+fn assess(request: &ReconcileConsumption) -> StoppedAndAssessed {
+    StoppedAndAssessed {
+        deployment: request.authority.clone(),
+        hold: request.held.hold.clone(),
+        actor: request.actor.clone(),
+        reason: key("assessed-stop"),
+        evidence: blob_digest(b"assessment"),
+    }
+}
+
+#[test]
+fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
+    let mut f = fixture();
+    let id = &f.admission.invocation.id;
+    let inactive = f.scratch.path().join("inactive");
+    f.store.deactivate().unwrap();
+    let mut old =
+        SqliteTaskStore::restore_inactive(&f.scratch.path().join("source"), &inactive).unwrap();
+    let deployment = old.activate_restored().unwrap();
+    let mut live = SqliteTaskStore::open(&inactive).unwrap();
+    live.cancel(id).unwrap();
+    let request = f.request(&live);
+    assert_eq!(
+        request.held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(request.authority, deployment);
+    assert_ne!(request.authority, f.admission.fence.deployment);
+    std::fs::remove_file(&f.artifact).unwrap();
+
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let selection = selection_request(&f.ids, &f.policy, &readers);
+    let pending = live.plan_protected_inputs(&selection).unwrap();
+    let evidence = DestinationEvidence {
+        scope: pending.scope(),
+        operation: "load",
+        selection_digest: pending.digest(),
+        receipt_digest: &blob_digest(b"durable destination no-op"),
+        applied: &f.ids,
+        changed_rows: 0,
+    };
+    let proposed = Completion {
+        fence: f.admission.fence.clone(),
+        commit: "reconciled".into(),
+        outcome: f.confirmation.outcome_digest(),
+        status: OutcomeStatus::Succeeded,
+    };
+    assert!(matches!(
+        live.confirm_consumption(&proposed, &selection, &evidence, |_| Ok(())),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+
+    let mut peer = SqliteTaskStore::open(&inactive).unwrap();
+    let worker = peer.register_worker("later-worker").unwrap();
+    let scoped = invocation("other-writer", blob_digest(b"scoped"));
+    let writes = &request.held.hold.writes;
+    peer.submit_scoped(&scoped, writes).unwrap();
+    assert!(peer.claim(&scoped.id, &worker, 60_000).unwrap().is_none());
+    let before: i64 = peer
+        .conn
+        .query_row("SELECT highwater FROM write_generation", [], |r| r.get(0))
+        .unwrap();
+    let mut wrong = request.clone();
+    wrong.held.hold.writes = WriteSet::new(key(WS), &writes.scopes()[..1]).unwrap();
+    assert!(matches!(
+        live.reconcile_consumption(&wrong, |_| panic!("stale scope set")),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        live.reconcile_consumption(&request, |_| false),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    live.conn.execute_batch("CREATE TEMP TRIGGER fail_audit AFTER INSERT ON consumption_reconciliation BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(matches!(
+        live.reconcile_consumption(&request, |_| true),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(
+        peer.inspect_held_consumption(id).unwrap(),
+        Some(request.held.clone())
+    );
+    assert!(peer.lookup("reconciled").unwrap().is_none());
+    assert_eq!(peer.pending_outcomes(10).unwrap(), ["captured"]);
+    assert_eq!(
+        peer.consumed_input(f.confirmation.scope(), &f.ids[0])
+            .unwrap(),
+        None
+    );
+    live.conn.execute_batch("DROP TRIGGER fail_audit").unwrap();
+
+    let accepted = live
+        .reconcile_consumption(&request, |_| {
+            // This peer write succeeds only if no native write transaction spans verification.
+            assert!(peer.acknowledge_outcome("captured").unwrap());
+            true
+        })
+        .unwrap();
+    assert_eq!(accepted.resolution_generation, before + 1);
+    assert_eq!(accepted.receipt.completion, proposed);
+    assert_eq!(
+        peer.lookup("reconciled").unwrap(),
+        Some(accepted.receipt.clone())
+    );
+    assert_eq!(peer.pending_outcomes(10).unwrap(), ["reconciled"]);
+    assert_eq!(
+        peer.consumed_input(f.confirmation.scope(), &f.ids[0])
+            .unwrap()
+            .as_deref(),
+        Some("reconciled")
+    );
+    assert!(peer.inspect_hold(id).unwrap().is_none());
+    assert!(peer.lookup_hold_release(id).unwrap().is_none());
+    assert!(matches!(
+        peer.release_stopped_and_assessed(&assess(&request), |_| panic!("already reconciled")),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        peer.reconcile_consumption(&request, |_| panic!("exact replay"))
+            .unwrap(),
+        accepted
+    );
+    let mut changed = request.clone();
+    changed.actor = key("another-actor");
+    assert!(matches!(
+        peer.reconcile_consumption(&changed, |_| panic!("conflicting replay")),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        peer.confirm_consumption(&proposed, &selection, &evidence, |_| panic!(
+            "worker replay"
+        )),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(peer.claim(&scoped.id, &worker, 60_000).unwrap().is_some());
+    let replaced = CaptureSelectionRequest {
+        target_incarnation: "replacement",
+        ..selection
+    };
+    let plan = peer.plan_protected_inputs(&replaced).unwrap();
+    let repeat = ProtectedConsumptionIntent::for_selection(&plan, "another-operation").unwrap();
+    let mut repeat_task = invocation("repeat", repeat.contract_digest());
+    repeat_task.inputs = plan.digest().into();
+    let other_writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("unrelated"))]).unwrap();
+    let repeat_admission = peer
+        .submit_protected_consumption(&repeat_task, &replaced, "another-operation", &other_writes)
+        .unwrap();
+    assert!(
+        peer.claim_consumption(&repeat_task.id, &worker, 60_000, &repeat_admission, &repeat)
+            .unwrap()
+            .is_none()
+    );
+
+    live.deactivate().unwrap();
+    assert!(matches!(
+        peer.reconcile_consumption(&request, |_| panic!("inactive replay")),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let second = f.scratch.path().join("next-restore");
+    let mut restored = SqliteTaskStore::restore_inactive(&inactive, &second).unwrap();
+    restored.activate_restored().unwrap();
+    let mut next = SqliteTaskStore::open(&second).unwrap();
+    assert_eq!(next.lookup("reconciled").unwrap(), Some(accepted.receipt));
+    assert!(matches!(
+        next.reconcile_consumption(&request, |_| panic!("stale authority")),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let mut reassigned = request;
+    reassigned.authority = next.deployment().clone();
+    assert!(matches!(
+        next.reconcile_consumption(&reassigned, |_| panic!("not exact replay")),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    // Recompute the integrity digest with the old operator incarnation to
+    // exercise the authority generation window rather than just digest mismatch.
+    reassigned.authority = f.admission.fence.deployment.clone();
+    next.conn
+        .execute(
+            "UPDATE consumption_reconciliation SET authority = ?1, audit_digest = ?2",
+            params![
+                reassigned.authority.incarnation,
+                reassigned.audit_digest(accepted.resolution_generation)
+            ],
+        )
+        .unwrap();
+    next.deactivate().unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&second, &f.scratch.path().join("wrong-floor")),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn assessed_release_wins_while_verification_is_outside_sql() {
+    let mut f = fixture();
+    let id = &f.admission.invocation.id;
+    f.store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+            [&f.admission.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(f.store.recover_expired(id).unwrap(), Recovery::Held);
+    let request = f.request(&f.store);
+    let path = f.scratch.path().join("source");
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let assessment = assess(&request);
+    assert!(matches!(
+        f.store.reconcile_consumption(&request, |_| {
+            peer.release_stopped_and_assessed(&assessment, |_| true)
+                .unwrap();
+            true
+        }),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        f.store
+            .reconcile_consumption(&request, |_| panic!("released hold")),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(peer.lookup("reconciled").unwrap().is_none());
+    assert!(peer.lookup_hold_release(id).unwrap().is_some());
+}
+
+#[test]
+fn concurrent_exact_replay_and_restore_rejects_corrupt_audit() {
+    let mut f = fixture();
+    f.store.cancel(&f.admission.invocation.id).unwrap();
+    let request = f.request(&f.store);
+    let source = f.scratch.path().join("source");
+    let mut peer = SqliteTaskStore::open(&source).unwrap();
+    let mut concurrent = None;
+    let result = f
+        .store
+        .reconcile_consumption(&request, |same| {
+            concurrent = Some(peer.reconcile_consumption(same, |_| true).unwrap());
+            false
+        })
+        .unwrap();
+    assert_eq!(concurrent, Some(result.clone()));
+    f.store.deactivate().unwrap();
+
+    let rejects = |name| {
+        let dest = f.scratch.path().join(name);
+        assert!(
+            matches!(
+                SqliteTaskStore::restore_inactive(&source, &dest),
+                Err(CommandError::Format)
+            ),
+            "{name}"
+        );
+        assert!(!dest.exists());
+    };
+    f.store
+        .conn
+        .execute(
+            "UPDATE consumption_reconciliation SET audit_digest = ?1",
+            [blob_digest(b"wrong")],
+        )
+        .unwrap();
+    rejects("wrong-digest");
+    f.store
+        .conn
+        .execute(
+            "UPDATE consumption_reconciliation SET audit_digest = ?1",
+            [request.audit_digest(result.resolution_generation)],
+        )
+        .unwrap();
+
+    f.store
+        .conn
+        .execute(
+            "UPDATE consumption_reconciliation SET commit_id = 'captured'",
+            [],
+        )
+        .unwrap();
+    rejects("wrong-accepted-ref");
+    f.store
+        .conn
+        .execute(
+            "UPDATE consumption_reconciliation SET commit_id = 'reconciled'",
+            [],
+        )
+        .unwrap();
+
+    f.store
+        .conn
+        .execute("UPDATE write_generation SET highwater = highwater - 1", [])
+        .unwrap();
+    rejects("missing-generation");
+    f.store
+        .conn
+        .execute("UPDATE write_generation SET highwater = highwater + 2", [])
+        .unwrap();
+    f.store
+        .conn
+        .execute(
+            "INSERT INTO hold_release VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                request.held.hold.summary.generation,
+                result.resolution_generation + 1,
+                request.authority.incarnation,
+                request.actor.as_str(),
+                request.reason.as_str(),
+                blob_digest(b"assessment"),
+                blob_digest(b"unused"),
+            ],
+        )
+        .unwrap();
+    rejects("double-resolution");
+}
+
+#[test]
+fn accepted_failure_cannot_be_reconciled() {
+    let mut f = fixture();
+    let id = &f.admission.invocation.id;
+    f.store
+        .complete(&Completion {
+            commit: "failed".into(),
+            fence: f.admission.fence.clone(),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(b"failure"),
+        })
+        .unwrap();
+    let hold = f.store.inspect_hold(id).unwrap().unwrap();
+    assert!(f.store.inspect_held_consumption(id).unwrap().is_none());
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let selection = f
+        .store
+        .plan_protected_inputs(&selection_request(&f.ids, &f.policy, &readers))
+        .unwrap();
+    let mut request = ReconcileConsumption {
+        authority: f.store.deployment().clone(),
+        held: HeldConsumption {
+            hold,
+            intent: ProtectedConsumptionIntent::for_selection(&selection, "load").unwrap(),
+        },
+        actor: key("operator"),
+        reason: key("destination-confirmed"),
+        commit: key("reconciled"),
+        confirmation: f.confirmation,
+    };
+    assert!(matches!(
+        f.store
+            .reconcile_consumption(&request, |_| panic!("accepted failure")),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    request.held.hold.summary.reason = HoldReason::PriorDispatchUnresolved;
+    assert!(matches!(
+        f.store
+            .reconcile_consumption(&request, |_| panic!("not a held attempt")),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        f.store.lookup("failed").unwrap().unwrap().completion.status,
+        OutcomeStatus::Failed
+    );
+}

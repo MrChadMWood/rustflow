@@ -141,14 +141,18 @@ pub(super) fn finish(conn: &Connection, completion: &Completion) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    // Generations are contiguous: both allocation paths commit the counter and
+    // Generations are contiguous: each allocation path commits the counter and
     // exactly one immutable history row together. Activation only marks the cut.
     let valid_generations: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM write_generation g WHERE g.singleton = 1
-            AND g.highwater = (SELECT count(*) FROM write_reservation) + (SELECT count(*) FROM hold_release)
+             AND g.highwater = (SELECT count(*) FROM write_reservation) + (SELECT count(*) FROM hold_release)
+                             + (SELECT count(*) FROM consumption_reconciliation)
             AND g.highwater >= coalesce((SELECT max(generation) FROM write_reservation), 0)
             AND g.highwater >= coalesce((SELECT max(release_generation) FROM hold_release), 0)
-            AND NOT EXISTS (SELECT 1 FROM hold_release h JOIN write_reservation r ON r.generation = h.release_generation))",
+             AND g.highwater >= coalesce((SELECT max(resolution_generation) FROM consumption_reconciliation), 0)
+             AND NOT EXISTS (SELECT 1 FROM hold_release h JOIN write_reservation r ON r.generation = h.release_generation)
+             AND NOT EXISTS (SELECT 1 FROM consumption_reconciliation q JOIN write_reservation r ON r.generation = q.resolution_generation)
+             AND NOT EXISTS (SELECT 1 FROM consumption_reconciliation q JOIN hold_release h ON h.release_generation = q.resolution_generation))",
         [], |row| row.get(0),
     )?;
     if !valid_generations {

@@ -181,6 +181,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     super::protected::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace)?;
     super::consumption::validate_history(conn, &namespace)?;
+    super::reconciliation::validate_history(conn, &namespace)?;
     super::retention_gap::validate_history(conn, &namespace)?;
     let mut bundles = conn.prepare(
         "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest), c.batch_digest IS NOT NULL

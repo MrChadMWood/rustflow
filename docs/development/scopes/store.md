@@ -35,6 +35,30 @@ exclusion together. The release generation orders native decisions; it does not
 fence destination writes. The attempt, accepted outcome and protected keys stay
 unchanged. The command never enqueues work or grants repeat authorization.
 
+### SQLite protected consumption reconciliation
+
+`ProtectedConsumptionReconciliation` accepts the original destination result
+for an unreleased held or cancel-held protected attempt. The trusted operator
+adapter authenticates the actor and verifies durable confirmation of the exact
+pinned intent, without dispatching or requiring the original artifact bytes.
+SQLite closes the read snapshot before calling the verifier, then rechecks
+active authority, the complete hold and pinned intent under an immediate write
+transaction. A prior accepted failure cannot be replaced.
+
+The success receipt, consumed inputs, outbox event, exclusion release and
+operator audit commit together. The receipt names the original attempt's
+deployment and worker, not the operator's current authority. The audit retains
+that authority, actor, reason code, prior hold state, exact referenced hold and
+confirmation, and a fresh generation in the shared write allocator. This
+generation orders native decisions; it is not a destination fence. The
+original attempt identity and protected repeat keys are retained.
+
+Only an exact operator command under the same active authority replays the
+decision without verification. Worker completion cannot replay this audit;
+ordinary receipt lookup can still read the historical result. Inactive restore
+validates the audit, references, generation allocation and authority window;
+an assessed release and reconciliation cannot both resolve the same hold.
+
 ### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its

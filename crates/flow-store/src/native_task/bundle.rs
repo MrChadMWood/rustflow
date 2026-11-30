@@ -144,11 +144,14 @@ impl SqliteTaskStore {
                 if &receipt.completion != completion {
                     return Err(Rejection::Conflict.into());
                 }
-                let (stored, captured, prior): (Option<Vec<u8>>, bool, Option<String>) = tx.query_row(
-                    "SELECT bundle, captured, consumption FROM accepted WHERE commit_id = ?1",
+                let (stored, captured, prior, reconciled): (Option<Vec<u8>>, bool, Option<String>, bool) = tx.query_row(
+                    "SELECT bundle, captured, consumption, reconciled FROM accepted WHERE commit_id = ?1",
                     [&completion.commit],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )?;
+                if reconciled {
+                    return Err(Rejection::Conflict.into());
+                }
                 let retained = super::checkpoint::lookup_capture(tx, &completion.commit)?;
                 if captured != retained.is_some() {
                     return Err(CommandError::Format);

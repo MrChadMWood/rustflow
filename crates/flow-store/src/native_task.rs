@@ -21,6 +21,7 @@ mod outbox;
 mod placement;
 mod predecessors;
 mod protected;
+mod reconciliation;
 mod retention_gap;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
@@ -34,7 +35,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 22;
+const FORMAT_VERSION: i32 = 23;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

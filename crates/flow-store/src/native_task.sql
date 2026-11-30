@@ -130,8 +130,22 @@ CREATE TABLE accepted (
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
     consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND bundle IS NULL AND length(consumption) BETWEEN 1 AND 196608)),
+    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
+) STRICT;
+
+-- Historical attempt and writes are reached through the reservation. The
+-- operator authority is independent of the attempt's deployment.
+CREATE TABLE consumption_reconciliation (
+    hold_generation INTEGER PRIMARY KEY REFERENCES write_reservation (generation),
+    resolution_generation INTEGER NOT NULL UNIQUE CHECK (resolution_generation > hold_generation),
+    commit_id TEXT NOT NULL UNIQUE REFERENCES accepted (commit_id),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128),
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128),
+    prior_state TEXT NOT NULL CHECK (prior_state IN ('held', 'cancel_held')),
+    audit_digest TEXT NOT NULL CHECK (length(audit_digest) = 71)
 ) STRICT;
 
 CREATE TABLE consumed_input (
