@@ -47,6 +47,15 @@ the exact hold and native progress before committing both evidence halves,
 the audit, and full scope release together. Exact replay does not repeat
 external verification. There is no public mutation endpoint or repeat route.
 
+The trusted Linux `operator_recovery::unix_combined::reconcile_selected`
+adapter checks the accepted stream's kernel UID and exact hold selector
+against a deployment-owned grant before native arbitration, even on replay.
+The grant supplies the actor, reason, commit, complete scopes, and evidence;
+none comes from the selector. A separate deployment-provisioned read-only
+verifier must establish original output provenance and destination finality
+for a fresh decision. This adapter does not provision a listener. After an
+unconfirmed response, inspect passive history without retrying automatically.
+
 `lookup_combined_reconciliation` reads the retained decision by exact original
 invocation, including on an inactive SQLite copy. It verifies the audit,
 full accepted bundle and confirmation, and the exact consumed-input links in
