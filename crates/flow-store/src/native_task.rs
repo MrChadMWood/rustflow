@@ -19,6 +19,7 @@ pub use materialization::NativeMaterialization;
 mod outbox;
 mod placement;
 mod predecessors;
+mod protected;
 mod retention_gap;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
@@ -32,7 +33,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 18;
+const FORMAT_VERSION: i32 = 19;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -398,33 +399,7 @@ impl TaskCommands for SqliteTaskStore {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>> {
-        require(
-            id.is_valid()
-                && valid_key(worker_incarnation)
-                && (1..=MAX_LEASE_MS).contains(&lease_ms),
-        )?;
-        self.write(|tx, deployment| {
-            let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
-            let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
-            if state != "ready" { return Ok(None); }
-            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
-            let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
-            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
-            coverage::validate_pin(tx, &invocation, &deployment.namespace)?;
-            let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
-            let lease_until_ms = now(tx)? + i64::from(lease_ms);
-            let attempt = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)
-                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch') RETURNING id",
-                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
-            if scoped {
-                write_scope::reserve(tx, id, epoch)?;
-            }
-            tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, epoch])?;
-            Ok(Some(Admission { invocation, lease_until_ms, predecessors, fence: Fence {
-                deployment: deployment.clone(), invocation: id.clone(), worker_incarnation: worker_incarnation.to_owned(), attempt, epoch,
-            }}))
-        })
+        self.claim_inner(id, worker_incarnation, lease_ms, None)
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {

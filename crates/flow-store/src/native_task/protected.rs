@@ -1,0 +1,170 @@
+//! Explicit native admission; no external dispatch or recovery resolution.
+use super::*;
+use flow_model::protected_admission::{MAX_APPLICATIONS, ProtectedAdmission};
+
+fn binding(admission: &ProtectedAdmission) -> Result<String> {
+    let mut applications: Vec<_> = admission
+        .applications()
+        .iter()
+        .map(|a| a.digest())
+        .collect();
+    applications.sort_unstable();
+    serde_json::to_string(&(
+        admission.operation().namespace.as_str(),
+        admission.operation().operation.as_str(),
+        applications,
+    ))
+    .map_err(|_| CommandError::Format)
+}
+
+fn keys(raw: &str, namespace: &str) -> Result<impl Iterator<Item = (&'static str, String)>> {
+    let (bound_namespace, operation, applications): (String, String, Vec<String>) =
+        serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+    if bound_namespace != namespace
+        || !valid_key(&operation)
+        || applications.len() > MAX_APPLICATIONS
+        || !applications.iter().all(|key| valid_digest(key))
+        || applications.windows(2).any(|p| p[0] >= p[1])
+        || serde_json::to_string(&(&bound_namespace, &operation, &applications))
+            .map_err(|_| CommandError::Format)?
+            != raw
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(std::iter::once(("operation", operation))
+        .chain(applications.into_iter().map(|key| ("application", key))))
+}
+
+pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT protected_binding FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
+}
+
+impl SqliteTaskStore {
+    /// The trusted planner supplies canonical operation and application keys,
+    /// validates accepted input references, and declares the complete write set.
+    pub fn submit_protected(
+        &mut self,
+        invocation: &Invocation,
+        admission: &ProtectedAdmission,
+    ) -> Result<()> {
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(admission.writes()),
+            None,
+            Some(placement::CompletionPin::Protected(&binding(admission)?)),
+        )
+    }
+
+    /// Reserve native admission explicitly. This library does not dispatch or
+    /// retry an external operation. Ordinary workers cannot claim this work.
+    pub fn claim_protected(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+    ) -> Result<Option<Admission>> {
+        self.claim_inner(id, worker, lease_ms, Some(admission))
+    }
+
+    pub(super) fn claim_inner(
+        &mut self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        lease_ms: u32,
+        protected: Option<&ProtectedAdmission>,
+    ) -> Result<Option<Admission>> {
+        require(
+            id.is_valid()
+                && valid_key(worker_incarnation)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.write(|tx, deployment| {
+            let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
+            let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
+            if state != "ready" { return Ok(None); }
+            let stored = read_binding(tx, id)?;
+            let retained = match (stored, protected) {
+                (None, None) => Vec::new(),
+                (Some(raw), Some(admission)) => {
+                    if admission.writes().namespace().as_str() != deployment.namespace || raw != binding(admission)?
+                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    keys(&raw, &deployment.namespace)?.collect::<Vec<_>>()
+                }
+                _ => return Ok(None),
+            };
+            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
+            let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
+            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
+            coverage::validate_pin(tx, &invocation, &deployment.namespace)?;
+            for (kind, key) in &retained {
+                if tx.query_row("SELECT EXISTS (SELECT 1 FROM protected_key WHERE kind = ?1 AND key = ?2)", params![kind,key], |r| r.get::<_, bool>(0))? {
+                    return Ok(None);
+                }
+            }
+            let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
+            let lease_until_ms = now(tx)? + i64::from(lease_ms);
+            let attempt: String = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state)
+                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch') RETURNING id",
+                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision], |r| r.get(0))?;
+            if scoped { write_scope::reserve(tx, id, epoch)?; }
+            for (kind, key) in retained {
+                tx.execute("INSERT INTO protected_key VALUES (?1,?2,?3)", params![kind,key,attempt])?;
+            }
+            tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task, epoch])?;
+            Ok(Some(Admission { invocation, lease_until_ms, predecessors, fence: Fence {
+                deployment: deployment.clone(), invocation: id.clone(), worker_incarnation: worker_incarnation.to_owned(), attempt, epoch,
+            }}))
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    let invalid: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM protected_key k JOIN attempt a ON a.id = k.attempt
+        JOIN invocation i USING (run,revision,task) WHERE i.protected_binding IS NULL)",
+        [],
+        |r| r.get(0),
+    )?;
+    if invalid {
+        return Err(CommandError::Format);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.protected_binding,a.id FROM invocation i
+        LEFT JOIN attempt a USING (run,revision,task) WHERE i.protected_binding IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        let expected: Vec<_> = keys(&raw, namespace)?.collect();
+        if let Some(attempt) = row.get::<_, Option<String>>(1)? {
+            let mut read = conn.prepare("SELECT kind,key FROM protected_key WHERE attempt = ?1 ORDER BY kind DESC,key LIMIT 258")?;
+            let actual = read
+                .query_map([attempt], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !actual
+                .iter()
+                .map(|(kind, key)| (kind.as_str(), key))
+                .eq(expected.iter().map(|(kind, key)| (*kind, key)))
+            {
+                return Err(CommandError::Format);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

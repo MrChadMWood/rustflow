@@ -78,6 +78,26 @@ pub struct ApplicationBinding {
     pub input: ExactInputVersion,
 }
 
+impl ApplicationBinding {
+    /// Stable storage identity independent of operation, run and attempt.
+    pub fn digest(&self) -> String {
+        let kind = match self.input.kind() {
+            InputVersionKind::AcceptedBatch => "batch",
+            InputVersionKind::Materialization => "materialization",
+        };
+        crate::identity::blob_digest(
+            format!(
+                "rustflow/protected-application/v1\0{}\0{}\0{}\0{kind}\0{}",
+                self.namespace.as_str(),
+                self.consumer.as_str(),
+                self.processing_generation,
+                self.input.id().as_str()
+            )
+            .as_bytes(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WriteScope {
     Asset {

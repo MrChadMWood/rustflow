@@ -174,6 +174,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    super::protected::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace)?;
     super::consumption::validate_history(conn, &namespace)?;
     super::retention_gap::validate_history(conn, &namespace)?;

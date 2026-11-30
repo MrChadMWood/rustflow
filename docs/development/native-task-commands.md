@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 18 includes retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 19 includes protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -143,3 +143,19 @@ fence token, or proof that any process stopped. Unscoped work does not assert
 or check a write set and must not be used to write these targets. Semantic
 publication, operation/application deduplication, and
 inspection and operator resolution of holds are separate work.
+
+### Explicit protected admission (SQLite)
+
+`submit_protected` pins a trusted planner's operation, exact consumer/input
+application bindings and complete write set with hold-on-loss. The caller is
+responsible for resolving canonical identities, authenticating accepted input
+references and authorizing any processing-generation change. The store does not
+infer those decisions from run IDs, artifact bytes or a planning result.
+
+Only `claim_protected`, with the matching declaration, can claim this work.
+Ordinary ready discovery and claim do not offer it to workers. The native
+transaction commits the attempt, write reservation, and all operation and
+application keys together. A conflict on even one key refuses the entire claim.
+Success may release the write reservation, but cannot erase those keys. Loss,
+failure, cancellation and restore do not grant repeat permission. This API does
+not dispatch external work, authenticate a destination receipt, or resolve holds.
