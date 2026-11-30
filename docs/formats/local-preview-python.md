@@ -44,8 +44,9 @@ and blocks dependent work.
 
 `run`, `resume`, and `inspect` report JSON on stdout with `version: 1` and a
 `tasks` object keyed by function name. A task has `status` (`succeeded`, `failed`,
-`blocked`, `pending`, `held`, or `retry_waiting`), a `value` on success (including
-JSON `null`), and worker identity where available. Only `retry_waiting` has
+`blocked`, `pending`, `held`, `retry_waiting`, or `cancelled`), a `value` on
+success (including JSON `null`), and worker identity where available. A
+`cancelled` entry contains only its status. Only `retry_waiting` has
 `eligible_at_ms`, a positive signed 64-bit Unix timestamp in milliseconds, and
 it has no `value`. `run` and `resume` exit `0` for all-success, `1` for a
 reported incomplete run (including a future retry), and `2` for usage or
@@ -144,10 +145,44 @@ flow resume retry.py --db retry.sqlite --workers 2
 Resume requires the same database and **exactly the original source bytes**,
 including comments and line endings. Changed source is refused. Resume does
 not rerun accepted tasks; it uses their exact stored values for dependent work.
-It does not reset failed, exhausted, or held attempts. Before eligibility, a
+It does not reset failed, exhausted, held, or cancelled work. Before eligibility, a
 resume does not dispatch the waiting task. The SDK equivalent is
 `resume("retry.py", "retry.sqlite", workers=2)` from `flow_sdk.local`,
 with the same arguments and report handling as `run`.
+
+## Cancel a named task
+
+Select an existing preview run and one exact task name (an ASCII identifier
+of at most 64 characters). Cancellation needs neither the Python source nor
+a worker and does not initialize a new store.
+
+```sh
+flow cancel count_bytes --db retry.sqlite
+flow inspect --db retry.sqlite
+```
+
+The SDK equivalent is `cancel("count_bytes", "retry.sqlite")` from
+`flow_sdk.local`. A successful command acknowledges the native decision as
+JSON, which the SDK returns as a dictionary, for example:
+
+```json
+{"version":1,"task":"count_bytes","disposition":"cancelled_before_dispatch"}
+```
+
+- `cancelled_before_dispatch`: the task no longer dispatches and reports
+  `cancelled`. This includes cancelling a scheduled retry, so it does not mean
+  no earlier attempt ran.
+- `held`: the attempt is held because it may have started. If cancellation
+  wins against completion, a late return cannot become the accepted result.
+- `already_accepted`: completion won; the accepted result is unchanged.
+
+Tasks that depend on a cancelled or held task cannot proceed; independent
+work can continue. Cancellation does not physically stop a task body or its
+subprocesses, undo effects, release a hold, or authorize repeat.
+There is no run-wide cancel in this preview. If the command fails or its
+acknowledgement is unusable, inspect the stored report rather than assuming
+the request did not commit. The SDK raises `LocalCommandError` in that case
+and does not automatically retry.
 
 ## Local PostgreSQL 16
 
@@ -170,18 +205,19 @@ flow run example.py --postgres --workers 2
 flow inspect --postgres
 ```
 
-`--postgres` takes no value. On `run`, `resume`, and `inspect`, choose exactly
-one of `--db PATH` and `--postgres`. Do not pass the DSN as a command argument,
-put it in source, or print it in logs; connection failures are reported without
-the DSN. If your DSN contains a credential, provide it through a trusted
-environment setup, not by typing it into shell history.
+`--postgres` takes no value. On `run`, `resume`, `inspect`, and `cancel`, choose
+exactly one of `--db PATH` and `--postgres`. Do not pass the DSN as a command
+argument, put it in source, or print it in logs; connection failures are
+reported without the DSN. If your DSN contains a credential, provide it through
+a trusted environment setup, not by typing it into shell history.
 
 In the SDK, use `run("example.py", workers=2, postgres=True)`,
-`resume("example.py", workers=2, postgres=True)`, and `inspect(postgres=True)`
-without `db`. Setting the environment variable does not
-select PostgreSQL. Planning, task values, report format, and exit semantics are
-the same as for SQLite. Two workers use separate database sessions; inspection
-needs the database server, but not the source or an active RustFlow process.
+`resume("example.py", workers=2, postgres=True)`, `inspect(postgres=True)`,
+and `cancel("flag", postgres=True)` without `db`. Setting the environment
+variable does not select PostgreSQL. Planning, task values, report format, and
+exit semantics are the same as for SQLite. Two workers use separate database
+sessions; inspection needs the database server, but not the source or an
+active RustFlow process.
 
 ## Static source rules
 

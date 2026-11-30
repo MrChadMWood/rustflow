@@ -16,6 +16,7 @@ __all__ = [
     "LocalCommandError",
     "LocalRunIncomplete",
     "RetryTask",
+    "cancel",
     "inspect",
     "plan",
     "resume",
@@ -29,13 +30,14 @@ _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _STATUSES = frozenset(
-    {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting"}
+    {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting", "cancelled"}
 )
+_CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 
 
 class LocalCommandError(RuntimeError):
-    """A native command could not provide a usable report."""
+    """A native command could not provide a usable result."""
 
 
 class LocalRunIncomplete(LocalCommandError):
@@ -458,6 +460,12 @@ def _inspect_request(db, *, postgres=False):
     return ["inspect", *_backend_args(db, postgres)], None
 
 
+def _cancel_request(task, db, *, postgres=False):
+    if not _identifier(task):
+        raise ValueError("task must be an ASCII identifier up to 64 characters")
+    return ["cancel", task, *_backend_args(db, postgres)], None
+
+
 def _native(request, *, capture):
     args, frame = request
     try:
@@ -498,6 +506,8 @@ def _report(result, *, running):
                 raise ValueError
             status = info.get("status")
             if type(status) is not str or status not in _STATUSES:
+                raise ValueError
+            if status == "cancelled" and info.keys() != {"status"}:
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
@@ -541,6 +551,35 @@ def inspect(db=None, *, postgres=False):
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True), running=False
     )
+
+
+def cancel(task, db=None, *, postgres=False):
+    """Request cancellation of one exact task in an existing local preview run.
+
+    Return the native acknowledgement without stopping a running task body,
+    releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
+    stored report; a missing acknowledgement does not establish non-commit.
+    """
+    result = _native(_cancel_request(task, db, postgres=postgres), capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            "no usable cancellation acknowledgement"
+        )
+    try:
+        reply = _decode(result.stdout)
+        if (
+            not _version_one(reply)
+            or reply.keys() != {"version", "task", "disposition"}
+            or reply["task"] != task
+            or reply["disposition"] not in _CANCEL_DISPOSITIONS
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid cancellation acknowledgement"
+        ) from None
+    return reply
 
 
 def resume(source, db=None, *, workers=1, postgres=False):
