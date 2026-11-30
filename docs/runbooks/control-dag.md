@@ -1,0 +1,131 @@
+# Preview and run a static DAG with control dependencies
+
+Use the composed Linux CPython preview wheel with control-edge support. This
+walkthrough uses a fresh SQLite file. For a dedicated local PostgreSQL database
+over a Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
+and replace `--db run.sqlite` with `--postgres` on `run`, `resume`, and `inspect`.
+`plan` needs neither backend.
+
+## Define the diamond
+
+Create `dag.py` in a fresh working directory:
+
+```python
+from pathlib import Path
+
+from flow_sdk.local import RetryTask, task
+
+
+@task
+def seed():
+    return 41
+
+
+@task(after=["seed"], retry={"delay_ms": 250})
+def control_task():
+    if not Path("ready").exists():
+        raise RetryTask()
+    return False
+
+
+@task(inputs={"value": "seed"})
+def data_task(value):
+    return value + 1
+
+
+@task(after=["control_task"], inputs={"param": "data_task"})
+def finish(param):
+    return param
+
+
+@task
+def independent():
+    return None
+```
+
+`finish` needs successful completion of **both** branches. The `after` list
+names required-success predecessors whose results are not passed as arguments.
+`inputs` also requires success, and it injects the named upstream results as
+keyword arguments. `finish` receives just `param=42`; the control task's `False`
+is an ordinary successful return value, not a predicate. You may list a task in
+both `after` and `inputs`; only `inputs` supplies an argument. `independent` has
+no dependency on the diamond.
+
+## Inspect the source before running it
+
+```sh
+flow plan dag.py
+```
+
+The equivalent SDK call is `flow_sdk.local.plan("dag.py")`. Both return the
+same version-1 plan (the CLI prints JSON; the SDK returns a Python dictionary):
+
+```json
+{
+  "version": 1,
+  "tasks": [
+    {"name": "control_task", "inputs": {}, "after": ["seed"], "retry": {"delay_ms": 250}},
+    {"name": "data_task", "inputs": {"value": "seed"}},
+    {"name": "finish", "inputs": {"param": "data_task"}, "after": ["control_task"]},
+    {"name": "independent", "inputs": {}},
+    {"name": "seed", "inputs": {}}
+  ]
+}
+```
+
+Task names and each `after` list are sorted lexically; the list is not a
+schedule. `after` and `retry` are omitted when absent. The plan contains no
+source text or source path. Planning validates the supported static declarations
+without importing the module, dispatching tasks, starting the native engine, or
+opening a store. Unknown predecessors and cycles (including cycles formed by
+mixing `inputs` and `after`) are refused before effects. A valid plan does not
+guarantee a successful run: tasks still execute trusted Python at runtime.
+
+## Run and resume the original DAG
+
+With no `ready` file and a fresh store:
+
+```sh
+flow run dag.py --db run.sqlite --workers 2
+flow inspect --db run.sqlite
+```
+
+The run exits `1`: `control_task` has a classified failure and is `retry_waiting`
+with `eligible_at_ms`; `finish` is still `pending`. The data branch and
+independent task can succeed while the control task waits. Once the reported
+eligibility time arrives, create `ready` and resume:
+
+```sh
+touch ready
+flow resume dag.py --db run.sqlite --workers 2
+flow inspect --db run.sqlite
+```
+
+Resume requires the original source bytes and the same store. Removing or
+changing a control edge is refused, even if the edited source is a valid plan.
+With the original source, `control_task` succeeds, then `finish` succeeds with
+`42`; previously accepted tasks do not rerun. If instead `ready` is still
+absent at the eligible retry, the one retry is exhausted: the control task
+reports `failed` and `finish` reports `blocked` without executing. Raise
+`RetryTask` only if repeating the task is safe; see [ordinary retry](ordinary-retry.md).
+
+This preview supports static all-success dependencies, not tolerant joins,
+dynamic expansion, task-group selection, or arbitrary reprocessing.
+
+## Verify the installed wheel
+
+Run these from the matching checkout with a wheel built outside it:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl --postgres
+```
+
+Set `TMPDIR` to an existing short path outside the checkout. Each invocation
+installs the wheel offline in a fresh virtual environment. PostgreSQL uses the
+existing disposable socket-only PG16 fixture with a cached `postgres:16.4`
+Docker image, not an existing user database. The journey checks CLI/SDK plan
+parity with import and native-execution probes, effect-free preflight refusal,
+mixed and overlapping edges, and unchanged retained state after changed-source
+refusal. It tests both outcomes of the original resume and verifies that a
+failed control branch blocks the join and its downstream task after reopen.
