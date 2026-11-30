@@ -16,3 +16,6 @@ rustix = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

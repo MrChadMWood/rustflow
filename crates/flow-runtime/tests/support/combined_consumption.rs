@@ -961,6 +961,30 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     ));
     assert_unaccepted();
 
+    // Abort the final audit insert after acceptance, progress, and release
+    // have been staged. A separate reader must see none of those changes.
+    let control = rusqlite::Connection::open(fixture.root.join("coord.sqlite")).unwrap();
+    control
+        .execute_batch(
+            "CREATE TRIGGER fail_combined_resolution BEFORE INSERT ON consumption_reconciliation
+        WHEN NEW.finality_digest IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.reconcile_combined_consumption(
+            &request,
+            verify,
+            &fixture.artifacts,
+            OUTPUT_BYTES,
+            deadline()
+        ),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_unaccepted();
+    control
+        .execute_batch("DROP TRIGGER fail_combined_resolution")
+        .unwrap();
+
     let accepted = store
         .reconcile_combined_consumption(
             &request,
