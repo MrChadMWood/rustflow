@@ -33,6 +33,8 @@ pub(super) struct Allowance {
     remaining: AtomicUsize,
     stopped: AtomicU8,
     deadline: Instant,
+    #[cfg(test)]
+    advance_clock_to_deadline: AtomicBool,
     observation_resources: Mutex<Option<ObservationResources>>,
     native_owned_bytes: AtomicUsize,
     native_owned_unknown: AtomicBool,
@@ -65,6 +67,8 @@ impl Allowance {
             remaining: AtomicUsize::new(work),
             stopped: AtomicU8::new(0),
             deadline,
+            #[cfg(test)]
+            advance_clock_to_deadline: AtomicBool::new(false),
             observation_resources: Mutex::new(None),
             native_owned_bytes: AtomicUsize::new(0),
             native_owned_unknown: AtomicBool::new(false),
@@ -119,7 +123,14 @@ impl Allowance {
         if let Some(error) = self.failure() {
             return Err(error);
         }
-        if Instant::now() >= self.deadline {
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = if self.advance_clock_to_deadline.load(Ordering::Relaxed) {
+            now.max(self.deadline)
+        } else {
+            now
+        };
+        if now >= self.deadline {
             self.stop(Failure::Deadline);
             return Err(Error("ARTIFACT_DEADLINE"));
         }
@@ -614,13 +625,12 @@ pub(super) fn expire_native_phase_for_test(connection: &Connection) {
     });
     if expire {
         let state = active(connection).expect("phase expiry control owns an operation");
-        std::thread::sleep(
-            state
-                .allowance
-                .deadline
-                .saturating_duration_since(Instant::now())
-                + Duration::from_millis(1),
-        );
+        // Change only this allowance's clock sample. The normal post-phase
+        // deadline check must still discover and latch the error.
+        state
+            .allowance
+            .advance_clock_to_deadline
+            .store(true, Ordering::Relaxed);
     }
 }
 

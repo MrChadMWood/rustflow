@@ -43,6 +43,21 @@ Current developer tests are regression tools, not an independent architecture.
 `--compatibility` and `--historical` are deliberate historical diagnostics only;
 the initial release does not require old reader artifacts or a migration campaign.
 
+Choose the narrowest harness that owns the changed behavior:
+
+| Changed boundary | Start with | What it does not establish |
+| --- | --- | --- |
+| Ordinary native coordination | `cargo test --locked -p flow-store --lib native_task::` | PostgreSQL or installed behavior |
+| Ordinary preview CLI and worker | `cargo test --locked -p flow-cli --bin flow-local --test local_preview_native` | Installation from a wheel |
+| Python planning or command validation | `python3 -B tools/project.py test-tools --module test_local_preview_python.py` or the owning module | Native commit, fencing or recovery |
+| PostgreSQL transaction or isolation | An exact real-server test in the owning crate; see the local PostgreSQL preview fixture documentation | Other backends or shared-host deployment |
+| Installed product behavior | The exact-wheel command in the relevant preview runbook | Unselected fixture campaigns or unsupported platforms |
+
+Select the Cargo package and target before adding a test-name filter. Filtering
+an all-target workspace build still compiles unrelated test binaries. Keep
+historical, fixture-dependent and default tests distinguishable; an ignored
+subprocess entry point may be exercised by its owning parent test, not directly.
+
 ## Integration checks
 
 ```sh
@@ -56,6 +71,12 @@ logical tests do not establish PostgreSQL behavior. For M2, demonstrate ordinary
 installation/task success and durable retries. For later work, bind real tests to
 the acceptance catalogs rather than declaring a source-string or mock-only check
 to cover the whole journey. Missing/skipped cases remain unverified.
+
+For injected read-phase expiry controls, move the test operation's clock sample
+to its deadline and let the ordinary check detect and latch expiry. Keep real
+elapsed-time tests where the behavior under test is clock advancement or a
+handoff across a real delay. Do not substitute virtual time for process-kill or
+commit/rollback boundaries, where the actual durable cut is the evidence.
 
 ## Fixture-dependent native controls
 

@@ -91,12 +91,12 @@ fn oracle(rule: ControlRule, parents: &[ParentState]) -> Result<ControlDecision,
 }
 
 #[test]
-fn all_rules_match_independent_terminal_substitution_oracle() {
-    compare_with_oracle(&ControlRule::BASELINE, 2400);
-}
-
-#[test]
 fn versioned_common_rules_match_independent_terminal_substitution_oracle() {
+    assert!(
+        ControlRule::BASELINE
+            .iter()
+            .all(|rule| ControlRule::ALL.contains(rule))
+    );
     compare_with_oracle(&ControlRule::ALL, 4800);
 }
 

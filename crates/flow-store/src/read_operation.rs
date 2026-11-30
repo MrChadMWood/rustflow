@@ -3125,6 +3125,31 @@ mod tests {
     }
 
     #[test]
+    fn injected_phase_expiry_changes_only_the_owned_clock_and_does_not_latch() {
+        let c = Connection::open_in_memory().unwrap();
+        let other = Connection::open_in_memory().unwrap();
+        let mut p = profile(0);
+        p.payload["limits"]["reader_lifetime_ms"] = "10000".into();
+        let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
+        let peer = Operation::begin(&other, &p, Instant::now()).unwrap();
+        expire_after_native_phase(&c, 1);
+        assert_eq!(native_phase(&other, || Ok(7)), Ok(7));
+        expire_native_phase_for_test(&c);
+        assert_eq!(native_phase_expiry_for_test(), None);
+        assert_eq!(operation_failure(&c), None);
+        assert_eq!(step(&c, 0), Err(Error("ARTIFACT_DEADLINE")));
+        assert_eq!(operation_failure(&c), Some(Error("ARTIFACT_DEADLINE")));
+        assert_eq!(
+            operation.finish(&c, Ok(())),
+            Err(Error("ARTIFACT_DEADLINE"))
+        );
+        peer.finish(&other, Ok(())).unwrap();
+        let fresh = Operation::begin(&c, &p, Instant::now()).unwrap();
+        assert_eq!(native_phase(&c, || Ok(7)), Ok(7));
+        fresh.finish(&c, Ok(())).unwrap();
+    }
+
+    #[test]
     fn native_phase_rechecks_failure_before_return_and_blocks_the_next_phase() {
         let c = Connection::open_in_memory().unwrap();
         let p = profile(0);
