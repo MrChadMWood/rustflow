@@ -65,7 +65,9 @@ impl SqliteTaskStore {
             if let Some(prior) = read_decision(tx, &authority.namespace, &request.original)? {
                 return if &prior.request == request { Ok(false) } else { Err(Rejection::Conflict.into()) };
             }
-            if is_replacement(tx, request.attempt.as_str())? {
+            if is_replacement(tx, request.attempt.as_str())?
+                || repeat::is_selected_replacement(tx, &request.replacement)?
+            {
                 return Err(Rejection::Conflict.into());
             }
             let (replacement, _) = check_pins(tx, request)?;
@@ -305,7 +307,7 @@ fn read_decision(
     }))
 }
 
-fn is_replacement(conn: &Connection, attempt: &str) -> Result<bool> {
+pub(super) fn is_replacement(conn: &Connection, attempt: &str) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM non_start_use WHERE replacement_attempt = ?1)",
         [attempt],

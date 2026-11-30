@@ -136,6 +136,24 @@ CREATE TABLE non_start_use (
     replacement_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation)
 ) STRICT, WITHOUT ROWID;
 
+-- Audit only: no use, transfer, grant, or new generation is allocated here.
+CREATE TABLE deliberate_repeat (
+    attempt TEXT PRIMARY KEY REFERENCES attempt (id),
+    hold_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    hold_reason TEXT NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    failure_commit TEXT CHECK ((hold_reason = 'failed') = (failure_commit IS NOT NULL)),
+    risk TEXT NOT NULL CHECK (risk = 'possible_overlap_and_duplicate_effects'),
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    binding_digest TEXT NOT NULL CHECK (length(binding_digest) = 71),
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
 -- The reservation references the exact attempt and its immutable declaration.
 -- The binding digest ties the receipt to the audit fields and exact hold,
 -- including the declaration and preserved historical hold reason.
