@@ -11,8 +11,8 @@ use flow_model::{
     native_hold::HoldReason,
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
-        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, Recovery,
-        TaskCommands,
+        Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, Recovery, TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -20,9 +20,12 @@ use flow_model::{
         ResultBundle,
     },
 };
-use flow_runtime::protected_consumption::{
-    DestinationLookup, DestinationReconciliation, Dispatch, DispatchError, DispatchResult,
-    HeldLookup, ProtectedDestination, dispatch, lookup_held, reconcile_held,
+use flow_runtime::{
+    native_worker::{GatedTaskPlan, run_ordinary},
+    protected_consumption::{
+        DestinationLookup, DestinationReconciliation, Dispatch, DispatchError, DispatchResult,
+        HeldLookup, ProtectedDestination, dispatch, lookup_held, reconcile_held,
+    },
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -306,6 +309,224 @@ fn held_resolution_wire_is_bounded_and_mode_specific() {
 
 #[path = "support/gated_fault.rs"]
 mod gated_fault;
+
+#[test]
+fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let predecessor = invocation(
+        "prepare-load",
+        blob_digest(b"inputs"),
+        blob_digest(b"return"),
+    );
+    store.submit(&predecessor).unwrap();
+    let predecessor = store
+        .claim(&predecessor.id, &fixture.worker, LEASE)
+        .unwrap()
+        .unwrap();
+    let load = InvocationId {
+        task: "planned-load".into(),
+        ..predecessor.invocation.id.clone()
+    };
+    let plan = GatedTaskPlan::submit(
+        &mut store,
+        load.clone(),
+        blob_digest(b"load definition"),
+        &[predecessor.invocation.id.task],
+        &request,
+        OPERATION,
+        &fixture.writes,
+    )
+    .unwrap();
+    let mut destination = Destination::new(&fixture, false);
+    let verify = |selection: &CaptureSelection| fixture.pinned_input_available(selection);
+    assert_eq!(
+        plan.run(&mut store, &mut destination, &fixture.worker, LEASE, verify)
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert!(destination.calls.is_empty());
+    assert_eq!(store.list_holds(None, 10).unwrap().scanned, 0);
+
+    store
+        .complete(&Completion {
+            fence: predecessor.fence,
+            commit: "prepare-load-commit".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"prepared"),
+        })
+        .unwrap();
+    // Successful predecessors do not turn a protected invocation into ordinary work.
+    assert!(
+        run_ordinary(
+            &mut store,
+            &load,
+            &fixture.worker,
+            LEASE,
+            |_| panic!("ordinary worker dispatched a protected task"),
+            |_: &()| -> Result<Vec<u8>, Error> { panic!("unexpected outcome preparation") },
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        plan.run(&mut store, &mut destination, &fixture.worker, LEASE, verify)
+            .unwrap(),
+        DispatchResult::Uncertain
+    );
+    assert_eq!(destination.effects(), [(OPERATION.into(), None)]);
+    assert_eq!(
+        destination.calls,
+        [("apply", OPERATION.into()), ("lookup", OPERATION.into())]
+    );
+    drop(store);
+
+    let mut store = fixture.reopen();
+    assert_eq!(store.cancel(&load).unwrap(), Cancellation::HeldForRecovery);
+    assert_eq!(store.recover_expired(&load).unwrap(), Recovery::Held);
+    let mut store = fixture.reopen();
+    let HeldLookup::Unresolved(held) = lookup_held(&store, &mut destination, &load).unwrap() else {
+        panic!("cancelled protected operation must retain its unresolved intent");
+    };
+    assert_eq!(held.hold.summary.invocation, load);
+    assert_eq!(
+        held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(held.hold.writes, fixture.writes);
+    assert_eq!(held.intent.operation(), OPERATION);
+    assert_eq!(held.intent.inputs(), fixture.exact.as_slice());
+    assert_eq!(
+        store
+            .consumed_input(held.intent.scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+
+    // Neither a new run and definition nor disjoint write scopes permit a
+    // retry of the already-admitted operation and exact consumer/input keys.
+    let disjoint = writes("unrelated");
+    assert!(!disjoint.overlaps(&fixture.writes));
+    let fresh = GatedTaskPlan::submit(
+        &mut store,
+        InvocationId {
+            run: "later-run".into(),
+            ..load.clone()
+        },
+        blob_digest(b"edited load definition"),
+        &[],
+        &request,
+        OPERATION,
+        &disjoint,
+    )
+    .unwrap();
+    let calls = destination.calls.clone();
+    assert_eq!(
+        fresh
+            .run(&mut store, &mut destination, &fixture.worker, LEASE, verify)
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert_eq!(destination.calls, calls);
+    assert_eq!(destination.effects(), [(OPERATION.into(), None)]);
+
+    let overlap = invocation("overlap", blob_digest(b"inputs"), blob_digest(b"return"));
+    store.submit_scoped(&overlap, &fixture.writes).unwrap();
+    assert!(
+        store
+            .claim(&overlap.id, &fixture.worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+
+    let reader = invocation(
+        "reader",
+        held.intent.selection_digest().into(),
+        blob_digest(b"return"),
+    );
+    store.submit_scoped(&reader, &disjoint).unwrap();
+    let accepted = run_ordinary(
+        &mut store,
+        &reader.id,
+        &fixture.worker,
+        LEASE,
+        |admission| {
+            let selection = fixture.reopen().plan_capture_inputs(&request).unwrap();
+            assert_eq!(selection.digest(), admission.invocation.inputs);
+            assert!(
+                verify(&selection),
+                "exact accepted artifact must remain readable while held"
+            );
+            false // An ordinary return, not a failure signal.
+        },
+        |value| Ok::<_, Error>(value.to_string().into_bytes()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!accepted.value);
+    assert_eq!(accepted.receipt.completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(store.inspect_hold(&load).unwrap(), Some(held.hold));
+}
+
+#[test]
+fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
+    use flow_runtime::destination_inbox::InboxWriter;
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let id = InvocationId {
+        run: "run".into(),
+        revision: "rev".into(),
+        task: "planned-delivery".into(),
+    };
+    let plan = GatedTaskPlan::submit(
+        &mut store,
+        id.clone(),
+        blob_digest(b"delivery definition"),
+        &[],
+        &request,
+        OPERATION,
+        &fixture.writes,
+    )
+    .unwrap();
+    let selection = store.plan_capture_inputs(&request).unwrap();
+    let scope = selection.scope().digest();
+    let path = fixture.root.join("planned-destination.sqlite");
+    let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+    let mut destination = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+    let DispatchResult::Accepted(receipt) = plan
+        .run(
+            &mut store,
+            &mut destination,
+            &fixture.worker,
+            LEASE,
+            |pinned| {
+                assert_eq!(pinned, &selection);
+                fixture.pinned_input_available(pinned)
+            },
+        )
+        .unwrap()
+    else {
+        panic!("confirmed delivery must be accepted");
+    };
+    assert_eq!(receipt.completion.fence.invocation, id);
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    let store = fixture.reopen();
+    assert!(store.inspect_hold(&id).unwrap().is_none());
+    let commit = &receipt.completion.commit;
+    assert_eq!(
+        store.lookup(commit).unwrap().as_ref(),
+        Some(receipt.as_ref())
+    );
+    assert_eq!(
+        store
+            .consumed_input(selection.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_ref(),
+        Some(commit)
+    );
+}
 
 #[test]
 fn gated_inbox_dispatch_requires_acknowledged_authorization() {
@@ -1715,20 +1936,22 @@ impl Fixture {
                 operation: OPERATION,
                 writes: &self.writes,
             },
-            |selection| {
-                let [batch] = selection.batches() else {
-                    panic!("expected one selected batch");
-                };
-                let [input] = batch.batch.materializations.as_slice() else {
-                    panic!("expected one selected input");
-                };
-                assert_eq!(input.id, self.exact[0]);
-                assert_eq!(input.artifact, self.artifact);
-                self.artifacts
-                    .read_verified(&input.artifact, BYTES, deadline())
-                    .is_ok_and(|bytes| bytes == BATCH)
-            },
+            |selection| self.pinned_input_available(selection),
         )
+    }
+
+    fn pinned_input_available(&self, selection: &CaptureSelection) -> bool {
+        let [batch] = selection.batches() else {
+            panic!("expected one selected batch");
+        };
+        let [input] = batch.batch.materializations.as_slice() else {
+            panic!("expected one selected input");
+        };
+        assert_eq!(input.id, self.exact[0]);
+        assert_eq!(input.artifact, self.artifact);
+        self.artifacts
+            .read_verified(&input.artifact, BYTES, deadline())
+            .is_ok_and(|bytes| bytes == BATCH)
     }
 
     fn reopen(&self) -> SqliteTaskStore {
