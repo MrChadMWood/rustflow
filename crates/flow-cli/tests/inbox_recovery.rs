@@ -1241,7 +1241,9 @@ fn eligibility_journey(
     };
     let write_config =
         |value: &Value| fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
-    let invalid_config = |service, value| assert_invalid_config(config, socket, service, value);
+    let invalid_config = |service: &str, value: &Value| {
+        assert_invalid_config(config, socket, service, value);
+    };
 
     let mut document = seal_config.clone();
     let seal = document.as_object_mut().unwrap().remove("seal").unwrap();
