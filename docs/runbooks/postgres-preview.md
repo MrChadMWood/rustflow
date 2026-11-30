@@ -1,0 +1,102 @@
+# Run the local Python DAG preview on PostgreSQL
+
+This Linux preview runs the same static ordinary Python DAG as the
+[SQLite preview](local-preview.md), with two local worker sessions connected to
+native PostgreSQL over one Unix socket. Use a composed wheel that matches your
+Linux platform and ordinary CPython interpreter. This is not the full
+[r3.2 release](../architecture/initial-release.md).
+
+## Install, run, and inspect
+
+Provision a **new, empty, dedicated database for each run** on a trusted local
+PostgreSQL server. The database must already exist; RustFlow creates its own
+run schema, not the database. Do not use a database with unrelated data or an
+existing RustFlow run. Use a dedicated role with access to the database and
+permission to create and use its run schema. Prefer local peer authentication
+where configured.
+
+`RUSTFLOW_POSTGRES_DSN` is trusted operator configuration. Use keyword settings
+with one explicit absolute Unix-socket **directory**, a database name, and a
+role. Do not pass it as a command-line argument or put it in the DAG, shell
+history, or logs. Do not enable shell tracing when setting a credential.
+Connection URLs, TCP endpoints (including loopback), and remote hosts are not
+supported. The setting is not inherited by Python task workers; nevertheless,
+run only trusted Python and imports. The worker is not a sandbox.
+
+Set `wheel` and `repo` to absolute paths to the wheel and its matching source
+checkout. The checkout supplies the example, not any runtime imports. Replace
+the socket path, role, and database with the ones you provisioned:
+
+```sh
+wheel=/absolute/path/to/preview.whl
+repo=/absolute/path/to/rustflow
+work=$(mktemp -d)
+cd "$work"
+unset PYTHONPATH PYTHONHOME
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip --isolated install --no-index "$wheel"
+cp "$repo/examples/local_preview/scalars.py" ./scalars.py
+
+export RUSTFLOW_POSTGRES_DSN='host=/run/postgresql dbname=flow_preview user=flow_preview'
+flow run scalars.py --postgres --workers 2
+mv scalars.py saved-scalars.py
+flow inspect --postgres
+unset RUSTFLOW_POSTGRES_DSN
+```
+
+The example accepts `false`, `null`, and then `42`: the dependent Python task
+receives the exact `False` and `None` values. Supported scalars are booleans,
+null, and signed 64-bit integers. Report shape and task semantics match the
+SQLite preview. `flow run` exits `0` on success, `1` on task failure, and `2`
+on refusal. A task exception fails the task without accepting a value; its
+required dependents are blocked, but independent tasks can still succeed.
+Effects already made by a failing task are not rolled back.
+
+After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
+reads retained state without the DAG source, starting any workers, or rerunning
+tasks. It returns `0` on a successful read even if a task failed. A second
+`flow run` against the same database is refused; inspect it instead. To start
+another run, provision another empty dedicated database.
+
+## Verify a composed wheel
+
+From a clean checkout containing the full PostgreSQL preview change, build the
+exact wheel and run both installed journeys. This example uses an existing
+local Docker daemon (`/var/run/docker.sock`) and cached official `postgres:16.4`
+image, compatible CPython, and cached locked Cargo inputs:
+
+```sh
+set -eu
+export TMPDIR=/tmp  # outside the checkout, with a short path for Unix sockets
+out=$(mktemp -d "$TMPDIR/rustflow-pg-wheel.XXXXXXXX")
+wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
+python3 -B tests/installed/local_preview.py "$wheel"
+python3 -B tests/installed/postgres_preview.py "$wheel"
+```
+
+The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
+It starts a disposable PostgreSQL 16 cluster using only an in-memory data
+directory and a Unix socket inside a private temp directory, precreates its
+own databases, and removes the container afterward. The container has no
+network and cannot expose a PostgreSQL TCP port. The negative test uses a
+test-owned loopback socket only to detect unintended connection attempts. No
+existing PostgreSQL instance is needed or used. `--image` can select a
+compatible cached official PostgreSQL 16 image instead; the runner never pulls.
+
+The overlap test holds both independent task bodies at a rendezvous, observes
+simultaneous PostgreSQL sessions, and checks distinct worker identities and
+exact dependent values including the signed integer limits. The failure case
+checks blocked and independent work, rerun refusal, and no repeated effects.
+Source-free inspection is exercised with read-only transactions the server
+default and with before/after logical dumps. The runner also checks that an
+invalid TCP setting creates no run, and checks credentials and task-output
+sentinels for leaks. Its private server uses local `trust` authentication, so
+the credential check covers data handling, not password authentication.
+
+## Limits
+
+This preview does not support cross-host workers, TCP or TLS, retry, resume or
+continuation, task group profiles, or protected operations. It does not qualify
+production provisioning, arbitrary task effects, other PostgreSQL majors or
+other operating systems. It covers only a slice of R32-M2-02.
