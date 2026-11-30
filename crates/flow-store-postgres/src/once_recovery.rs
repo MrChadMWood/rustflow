@@ -123,6 +123,19 @@ impl flow_model::once_recovery::OnceReplacementCommands for PostgresTasks {
     }
 }
 
+impl flow_model::once_recovery::OnceRecoveryRecording for PostgresTasks {
+    fn inspect_hold_for_once_recovery(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<flow_model::native_hold::HoldDetails>, Error> {
+        self.inspect_hold(id)
+    }
+
+    fn record_once_recovery(&mut self, decision: &OnceRecoveryRequest) -> Result<bool, Error> {
+        PostgresTasks::record_once_recovery(self, decision)
+    }
+}
+
 fn key(value: &str) -> Result<StableKey, Error> {
     StableKey::new(value).map_err(|_| Error::Invariant)
 }

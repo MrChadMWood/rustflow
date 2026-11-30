@@ -144,6 +144,16 @@ impl flow_model::once_recovery::OnceReplacementCommands for SqliteTaskStore {
     }
 }
 
+impl flow_model::once_recovery::OnceRecoveryRecording for SqliteTaskStore {
+    fn inspect_hold_for_once_recovery(&self, id: &InvocationId) -> Result<Option<HoldDetails>> {
+        self.inspect_hold(id)
+    }
+
+    fn record_once_recovery(&mut self, decision: &OnceRecoveryRequest) -> Result<bool> {
+        SqliteTaskStore::record_once_recovery(self, decision)
+    }
+}
+
 fn key(value: &str) -> Result<StableKey> {
     StableKey::new(value).map_err(|_| CommandError::Format)
 }

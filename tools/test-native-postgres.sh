@@ -110,6 +110,9 @@ run_case native_once_recovery_restored once_recovery_postgres restore_retains_on
 docker exec "$cid" createdb -U postgres native_once_runtime
 run_case native_once_runtime once_recovery_postgres once_replacement_runtime_requires_fresh_acknowledgments
 
+docker exec "$cid" createdb -U postgres native_once_operator
+run_case native_once_operator once_recovery_postgres peer_once_operator_records_only_exact_audit
+
 docker exec "$cid" createdb -U postgres native_stable_partition_once
 run_case native_stable_partition_once stable_partition_once_postgres stable_partition_once_guard_survives_membership_successor
 

@@ -235,6 +235,86 @@ fn assert_bad_replacements(store: &mut PostgresTasks, request: &OnceRecoveryRequ
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn peer_once_operator_records_only_exact_audit() {
+    use flow_runtime::operator_recovery::unix_once::{
+        OnceRecoveryError, OnceRecoveryResult, OnceRecoverySelection, PeerOnceRecoveryGrant,
+        record_selected,
+    };
+    use std::os::unix::net::UnixStream;
+
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &source()).unwrap();
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    let worker = store.register_worker("writer").unwrap();
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    for (name, route) in [
+        ("peer-sealed", Route::Sealed),
+        ("peer-ungated", Route::Ungated),
+    ] {
+        let decision = prepare(&mut store, &worker, name, route);
+        let hold = &decision.original.summary;
+        let mut selection = OnceRecoverySelection {
+            deployment: decision.authority.clone(),
+            invocation: hold.invocation.clone(),
+            attempt: key(&hold.attempt),
+            hold_generation: hold.generation,
+            replacement: decision.replacement.clone(),
+        };
+        let mut grant = PeerOnceRecoveryGrant {
+            uid: uid ^ 1,
+            decision: decision.clone(),
+        };
+        assert_eq!(
+            record_selected(&stream, &grant, &mut store, &selection),
+            Err(OnceRecoveryError::Denied)
+        );
+        grant.uid = uid;
+        selection.hold_generation += 1;
+        assert_eq!(
+            record_selected(&stream, &grant, &mut store, &selection),
+            Err(OnceRecoveryError::Denied)
+        );
+        selection.hold_generation -= 1;
+        assert!(
+            store
+                .lookup_once_recovery(&hold.invocation)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            record_selected(&stream, &grant, &mut store, &selection),
+            Ok(OnceRecoveryResult::Recorded)
+        );
+        assert_eq!(
+            record_selected(&stream, &grant, &mut store, &selection),
+            Ok(OnceRecoveryResult::Retained)
+        );
+        let observer = PostgresTasks::attach(client(), source()).unwrap();
+        assert_eq!(
+            observer
+                .lookup_once_recovery(&hold.invocation)
+                .unwrap()
+                .as_ref(),
+            Some(&decision)
+        );
+        assert_eq!(
+            observer.inspect_hold(&hold.invocation).unwrap().as_ref(),
+            Some(&decision.original)
+        );
+        assert_unchanged_guards(&mut admin, &decision);
+        assert!(
+            store
+                .reserve_gated_once(&decision.replacement, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
 fn assert_unchanged_guards(admin: &mut Client, request: &OnceRecoveryRequest) {
     let rows = admin
         .query(

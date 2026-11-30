@@ -18,6 +18,8 @@ pub mod unix_inbox;
 #[cfg(target_os = "linux")]
 pub mod unix_inbox_stop;
 #[cfg(target_os = "linux")]
+pub mod unix_once;
+#[cfg(target_os = "linux")]
 pub mod unix_peer;
 #[cfg(target_os = "linux")]
 pub mod unix_repeat;

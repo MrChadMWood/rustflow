@@ -105,6 +105,15 @@ can return the existing receipt without querying the destination again.
 
 ### Operator service boundary
 
+On Linux, `operator_recovery::unix_once::record_selected` binds one exact
+write-once audit to the kernel UID of the accepted Unix connection and a
+separate deployment-owned grant. The selector names the original attempt,
+hold generation and replacement; the grant supplies the action, actor,
+reason, complete scopes and seal or repeat-risk acceptance. A live hold
+comparison is followed by the native transactional audit check. An
+unconfirmed recording is not proof of non-commit; consult passive history.
+The adapter cannot reserve or dispatch work and does not create a listener.
+
 `operator_recovery::reconcile_selected` is the transport-facing orchestration
 seam, not a deployed authentication service or a CLI mutation. An operator
 selects the expected deployment, invocation, attempt and hold generation, with

@@ -17,6 +17,17 @@ use crate::{
 
 const INVALID: Error = Error("INVALID_ONCE_RECOVERY");
 
+/// Trusted audit-only port. Recording must recheck the full decision under
+/// native arbitration; inspection is not a substitute for that check.
+pub trait OnceRecoveryRecording: crate::native_task::TaskCommands {
+    fn inspect_hold_for_once_recovery(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<HoldDetails>, Self::Error>;
+    fn record_once_recovery(&mut self, decision: &OnceRecoveryRequest)
+    -> Result<bool, Self::Error>;
+}
+
 /// Trusted command port. Return a reservation only after a fresh committed
 /// use, and `true` only for a freshly committed authorization. An ambiguous
 /// response must not be recovered into dispatch authority by replay.
