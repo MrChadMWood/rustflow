@@ -164,10 +164,20 @@ fn gated_authorization_and_cancellation_serialize_on_sqlite() {
 #[test]
 fn repeat_operator_grant_records_only_the_exact_held_replacement() {
     use flow_model::native_repeat::{DeliberateRepeatRequest, RepeatRisk};
+    use flow_runtime::operator_recovery::unix_eligibility::EligibilitySelection;
+    use flow_runtime::operator_recovery::unix_inbox::{
+        serve_repeat_once, submit_eligibility, submit_repeat,
+    };
     use flow_runtime::operator_recovery::unix_repeat::{
         PeerRepeatGrant, RepeatError, RepeatResult, RepeatSelection, record_selected,
     };
-    use std::os::unix::net::UnixStream;
+    use std::{
+        io::Read,
+        os::unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    };
 
     let (fixture, mut store) = Fixture::new();
     let request = fixture.request();
@@ -241,10 +251,61 @@ fn repeat_operator_grant_records_only_the_exact_held_replacement() {
     );
     assert!(store.lookup_deliberate_repeat(&load.id).unwrap().is_none());
     grant.decision = decision.clone();
-    assert_eq!(
-        record_selected(&server, &grant, &mut store, &selection),
-        Ok(RepeatResult::Recorded)
-    );
+
+    let socket = fixture.root.join("repeat.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let repeat = || RepeatSelection {
+        deployment: selection.deployment.clone(),
+        original: selection.original.clone(),
+        attempt: selection.attempt.clone(),
+        hold_generation: selection.hold_generation,
+        replacement: selection.replacement.clone(),
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for index in 0..4 {
+                let (stream, _) = listener.accept().unwrap();
+                serve_repeat_once(stream, &grant, &mut store).unwrap();
+                assert_eq!(
+                    store.lookup_deliberate_repeat(&load.id).unwrap().as_ref(),
+                    (index >= 2).then_some(&decision)
+                );
+            }
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            std::io::copy(&mut stream.take(2049), &mut std::io::sink()).unwrap();
+            // Lose the reply after receiving the selector.
+        });
+        let mut wrong = repeat();
+        wrong.replacement.run = "other".into();
+        assert_eq!(
+            submit_repeat(&socket, uid, wrong),
+            Err(flow_model::Error("DELIBERATE_REPEAT_DENIED"))
+        );
+        assert_eq!(
+            submit_eligibility(
+                &socket,
+                uid,
+                EligibilitySelection {
+                    deployment: selection.deployment.clone(),
+                    original: selection.original.clone(),
+                    attempt: selection.attempt.clone(),
+                    hold_generation: selection.hold_generation,
+                    replacement: selection.replacement.clone(),
+                }
+            ),
+            Err(flow_model::Error("INVALID_ARGUMENTS"))
+        );
+        assert_eq!(submit_repeat(&socket, uid, repeat()), Ok(()));
+        assert_eq!(submit_repeat(&socket, uid, repeat()), Ok(()));
+        assert_eq!(
+            submit_repeat(&socket, uid, repeat()),
+            Err(flow_model::Error("DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"))
+        );
+    });
     assert_eq!(
         record_selected(&server, &grant, &mut store, &selection),
         Ok(RepeatResult::Retained)
@@ -513,8 +574,10 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     );
     {
         use flow_runtime::operator_recovery::unix_inbox::{
-            InboxHoldSelector, serve_eligibility_once, submit_eligibility, submit_seal,
+            InboxHoldSelector, serve_eligibility_once, submit_eligibility, submit_repeat,
+            submit_seal,
         };
+        use flow_runtime::operator_recovery::unix_repeat::RepeatSelection;
         use std::{io::Read, os::unix::fs::PermissionsExt};
 
         let socket = fixture.root.join("eligibility.sock");
@@ -535,7 +598,7 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         };
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let (stream, _) = listener.accept().unwrap();
                     serve_eligibility_once(stream, &eligibility_grant, &mut store).unwrap();
                 }
@@ -548,6 +611,21 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
             });
             assert_eq!(
                 submit_seal(&socket, uid, hold_only),
+                Err(flow_model::Error("INVALID_ARGUMENTS"))
+            );
+            let eligibility = selection();
+            assert_eq!(
+                submit_repeat(
+                    &socket,
+                    uid,
+                    RepeatSelection {
+                        deployment: eligibility.deployment,
+                        original: eligibility.original,
+                        attempt: eligibility.attempt,
+                        hold_generation: eligibility.hold_generation,
+                        replacement: eligibility.replacement,
+                    }
+                ),
                 Err(flow_model::Error("INVALID_ARGUMENTS"))
             );
             assert_eq!(submit_eligibility(&socket, uid, selection()), Ok(()));

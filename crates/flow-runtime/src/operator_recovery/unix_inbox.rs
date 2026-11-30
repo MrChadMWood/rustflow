@@ -23,12 +23,12 @@ const MAX_REQUEST: usize = 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 mod client;
-mod eligibility;
+mod replacement;
 pub use client::{
-    InboxHoldSelector, endpoint_mode, submit, submit_eligibility, submit_seal, submit_stop,
-    trusted_parents,
+    InboxHoldSelector, endpoint_mode, submit, submit_eligibility, submit_repeat, submit_seal,
+    submit_stop, trusted_parents,
 };
-pub use eligibility::serve_eligibility_once;
+pub use replacement::{serve_eligibility_once, serve_repeat_once};
 
 const RECONCILE: u8 = 1;
 const STOP: u8 = 2;

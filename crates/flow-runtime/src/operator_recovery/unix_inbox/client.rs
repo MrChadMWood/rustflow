@@ -1,9 +1,14 @@
 use super::{
     DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, SEAL, SEALED, STOP, Selection,
-    eligibility::{ELIGIBLE, EligibilityFrame, MAX_ELIGIBILITY_REQUEST},
-    remaining, write_until,
+    remaining,
+    replacement::{
+        ELIGIBILITY, ELIGIBLE, MAX_REPLACEMENT_REQUEST, REPEAT, REPEAT_RECORDED, ReplacementFrame,
+    },
+    write_until,
 };
-use crate::operator_recovery::unix_eligibility::EligibilitySelection;
+use crate::operator_recovery::{
+    unix_eligibility::EligibilitySelection, unix_repeat::RepeatSelection,
+};
 use flow_model::{
     Error,
     native_task::{Deployment, InvocationId},
@@ -86,15 +91,52 @@ pub fn submit_eligibility(
     selection: EligibilitySelection,
 ) -> Result<(), Error> {
     let unknown = Error("ELIGIBILITY_UNKNOWN_CHECK_HISTORY");
-    let frame = EligibilityFrame::new(selection).ok_or(INVALID)?;
-    let bytes = serde_json::to_vec(&frame).map_err(|_| INVALID)?;
-    match request_frame(path, uid, &bytes, MAX_ELIGIBILITY_REQUEST, unknown)? {
+    let hold = InboxHoldSelector {
+        deployment: selection.deployment,
+        invocation: selection.original,
+        attempt: selection.attempt,
+        generation: selection.hold_generation,
+    };
+    match request_replacement(path, uid, ELIGIBILITY, hold, selection.replacement, unknown)? {
         ELIGIBLE => Ok(()),
         1 => Err(Error("ELIGIBILITY_DENIED")),
         2 => Err(INVALID),
         3 => Err(Error("STALE_RECOVERY_SELECTION")),
         _ => Err(unknown),
     }
+}
+
+/// Submit one deliberate-repeat audit selector. A new or retained audit both
+/// return success. On ambiguity, inspect passive repeat history; never retry
+/// automatically. No request field can supply risk acceptance or other policy.
+pub fn submit_repeat(path: &Path, uid: u32, selection: RepeatSelection) -> Result<(), Error> {
+    let unknown = Error("DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY");
+    let hold = InboxHoldSelector {
+        deployment: selection.deployment,
+        invocation: selection.original,
+        attempt: selection.attempt,
+        generation: selection.hold_generation,
+    };
+    match request_replacement(path, uid, REPEAT, hold, selection.replacement, unknown)? {
+        REPEAT_RECORDED => Ok(()),
+        1 => Err(Error("DELIBERATE_REPEAT_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        _ => Err(unknown),
+    }
+}
+
+fn request_replacement(
+    path: &Path,
+    uid: u32,
+    version: u8,
+    hold: InboxHoldSelector,
+    replacement: InvocationId,
+    unknown: Error,
+) -> Result<u8, Error> {
+    let frame = ReplacementFrame::new(version, hold, replacement).ok_or(INVALID)?;
+    let bytes = serde_json::to_vec(&frame).map_err(|_| INVALID)?;
+    request_frame(path, uid, &bytes, MAX_REPLACEMENT_REQUEST, unknown)
 }
 
 fn request(
