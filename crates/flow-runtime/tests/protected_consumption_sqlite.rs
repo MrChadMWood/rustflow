@@ -483,8 +483,9 @@ fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
 }
 
 #[test]
-fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
-    use flow_runtime::destination_inbox::InboxWriter;
+fn planned_gated_task_is_discovered_after_sqlite_reopen_and_delivers_once() {
+    use flow_model::{native_consumption::ConsumptionScope, native_task::ReadyPage};
+    use flow_runtime::{destination_inbox::InboxWriter, native_worker::discover_gated_tasks};
     use flow_store::destination_inbox::Inbox;
 
     let (fixture, mut store) = Fixture::new();
@@ -505,7 +506,15 @@ fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
     )
     .unwrap();
     let selection = store.plan_capture_inputs(&request).unwrap();
-    let scope = selection.scope().digest();
+    let scope = ConsumptionScope::new(
+        WS,
+        request.consumer,
+        request.target,
+        request.target_incarnation,
+        request.generation,
+    )
+    .unwrap()
+    .digest();
     let intent = ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap();
     let ordinary = invocation(
         "ordinary-no-recipe",
@@ -514,19 +523,64 @@ fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
     );
     store.submit_scoped(&ordinary, &fixture.writes).unwrap();
     let legacy = invocation(
-        "gated-no-recipe",
+        "a-gated-no-recipe",
         selection.digest().into(),
         intent.contract_digest(),
     );
     store
         .submit_gated_consumption(&legacy, &request, OPERATION, &fixture.writes)
         .unwrap();
+    let blocked_writes = writes("other-warehouse");
+    assert!(!blocked_writes.overlaps(&fixture.writes));
+    let blocked_request = CaptureSelectionRequest {
+        consumer: "other-loader",
+        target: "other-warehouse",
+        target_incarnation: "other-warehouse-v1",
+        ..request
+    };
+    let blocked = ["blocked-load-a", "blocked-load-b"].map(|task| InvocationId {
+        task: task.into(),
+        ..id.clone()
+    });
+    for blocked_id in &blocked {
+        GatedTaskPlan::submit(
+            &mut store,
+            blocked_id.clone(),
+            blob_digest(b"blocked delivery definition"),
+            std::slice::from_ref(&ordinary.id.task),
+            &blocked_request,
+            &blocked_id.task,
+            &blocked_writes,
+        )
+        .unwrap();
+    }
     drop(store);
 
-    // The new worker has trusted destination bindings and an invocation ID,
-    // but no in-process plan and supplies no capture request to recovery.
+    // The new worker has trusted destination bindings but no plan or invocation ID.
     let mut store = fixture.reopen();
     let worker = store.register_worker("reopened-worker").unwrap();
+    let ordinary_page = store.ready(None, 2).unwrap();
+    assert_eq!(ordinary_page.ready, [ordinary.id.clone()]);
+    assert_eq!(ordinary_page.scanned, 1);
+    assert_eq!(ordinary_page.next, None);
+    // Both candidates exhaust the scan budget without a successful predecessor.
+    // The earlier gated invocation without a recipe must not consume the budget.
+    let first = discover_gated_tasks(&store, None, 2).unwrap();
+    assert_eq!(
+        first,
+        ReadyPage {
+            ready: vec![],
+            scanned: 2,
+            next: Some(blocked[1].clone()),
+        }
+    );
+    let second = discover_gated_tasks(&store, first.next.as_ref(), 2).unwrap();
+    assert_eq!(second.ready, [id.clone()]);
+    assert_eq!(second.scanned, 1);
+    assert_eq!(second.next, None);
+    let [candidate] = second.ready.as_slice() else {
+        panic!("expected one recoverable candidate");
+    };
     let wrong_scope = blob_digest(b"different destination scope");
     let mut scopes = fixture.writes.scopes().to_vec();
     scopes.push(WriteScope::Resource(
@@ -538,7 +592,7 @@ fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
         (OPERATION, wrong_scope.as_str(), &fixture.writes),
         (OPERATION, scope.as_str(), &wrong_writes),
     ] {
-        assert!(GatedTaskPlan::recover(&store, &id, operation, scope, writes).is_err());
+        assert!(GatedTaskPlan::recover(&store, candidate, operation, scope, writes).is_err());
     }
     for without_recipe in [&ordinary.id, &legacy.id] {
         assert!(
@@ -547,7 +601,7 @@ fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
                 .is_none()
         );
     }
-    let recovered = GatedTaskPlan::recover(&store, &id, OPERATION, &scope, &fixture.writes)
+    let recovered = GatedTaskPlan::recover(&store, candidate, OPERATION, &scope, &fixture.writes)
         .unwrap()
         .expect("planned invocation must retain its recipe across reopen");
     let path = fixture.root.join("planned-destination.sqlite");
@@ -567,6 +621,26 @@ fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
     assert_eq!(inbox.effect_count().unwrap(), 1);
     drop(store);
     let mut store = fixture.reopen();
+    let waiting = discover_gated_tasks(&store, None, 3).unwrap();
+    assert!(waiting.ready.is_empty());
+    assert_eq!(waiting.scanned, 2);
+    assert_eq!(waiting.next, None);
+    assert_eq!(store.ready(None, 2).unwrap(), ordinary_page);
+    let finished = run_ordinary(
+        &mut store,
+        &ordinary_page.ready[0],
+        &worker,
+        LEASE,
+        |_| false,
+        |value| Ok::<_, Error>(value.to_string().into_bytes()),
+    )
+    .unwrap()
+    .expect("gated polling and dispatch must leave ordinary work claimable");
+    assert_eq!(finished.receipt.completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(
+        discover_gated_tasks(&store, None, 3).unwrap().ready,
+        blocked
+    );
     assert!(store.inspect_hold(&id).unwrap().is_none());
     let commit = &receipt.completion.commit;
     assert_eq!(
