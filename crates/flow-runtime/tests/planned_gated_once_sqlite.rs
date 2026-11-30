@@ -12,8 +12,14 @@ use flow_model::{
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
-use flow_runtime::native_worker::{
-    GatedOnceCommands, GatedOncePlan, RunError, run_gated_once, run_once_replacement, run_ordinary,
+use flow_runtime::{
+    gated_once_worker::{
+        GatedOnceBinding, GatedOnceBody, RegisteredOnceError, run_registered_once,
+    },
+    native_worker::{
+        GatedOnceCommands, GatedOncePlan, GatedOncePlanning, RunError, run_once_replacement,
+        run_ordinary,
+    },
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::{convert::Infallible, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
@@ -91,6 +97,7 @@ fn invocation(run: &str, task: &str) -> Invocation {
 
 struct Fixture {
     scratch: Scratch,
+    deployment: Deployment,
     worker: String,
     task: Invocation,
     predecessor: Invocation,
@@ -113,6 +120,7 @@ impl Fixture {
             .unwrap();
         Self {
             scratch,
+            deployment: store.deployment().clone(),
             worker,
             task,
             predecessor,
@@ -123,6 +131,17 @@ impl Fixture {
 
     fn open(&self) -> SqliteTaskStore {
         SqliteTaskStore::open(&self.scratch.db()).unwrap()
+    }
+
+    fn binding(&self) -> GatedOnceBinding<'_> {
+        GatedOnceBinding {
+            deployment: &self.deployment,
+            invocation: &self.task,
+            predecessors: &self.predecessors,
+            writes: &self.writes,
+            worker_incarnation: &self.worker,
+            lease_ms: LEASE_MS,
+        }
     }
 
     fn recover(&self, store: &SqliteTaskStore) -> GatedOncePlan {
@@ -147,33 +166,58 @@ impl Fixture {
     }
 }
 
-fn no_body(_: &Fence) -> bool {
-    panic!("unexpected task body")
+const INPUT_BYTES: &[u8] = b"inputs";
+
+#[derive(Default)]
+struct RegisteredBody<'a> {
+    expected: Option<&'a Invocation>,
+    loads: usize,
+    unavailable: bool,
+    load_error: Option<&'static str>,
+    peer: Option<SqliteTaskStore>,
+    fence: Option<Fence>,
+}
+
+impl GatedOnceBody for RegisteredBody<'_> {
+    type Inputs = &'static [u8];
+    type Value = bool;
+    type Error = &'static str;
+
+    fn load_inputs(
+        &mut self,
+        invocation: &Invocation,
+    ) -> Result<Option<Self::Inputs>, Self::Error> {
+        assert_eq!(self.expected, Some(invocation), "unexpected input load");
+        assert_eq!(invocation.inputs, blob_digest(INPUT_BYTES));
+        self.loads += 1;
+        match self.load_error {
+            Some(error) => Err(error),
+            None => Ok((!self.unavailable).then_some(INPUT_BYTES)),
+        }
+    }
+
+    fn run(&mut self, fence: &Fence, inputs: Self::Inputs) -> Self::Value {
+        let peer = self.peer.as_mut().expect("unexpected registered body run");
+        assert!(self.fence.is_none(), "registered body ran more than once");
+        assert_eq!(inputs, INPUT_BYTES);
+        assert_eq!(fence.invocation, self.expected.unwrap().id);
+        assert_eq!(fence.deployment, *peer.deployment());
+        assert_eq!(fence.epoch, 1);
+        // A separate connection must already see the grant as spent.
+        assert!(!peer.authorize_gated_dispatch(fence).unwrap());
+        self.fence = Some(fence.clone());
+        false
+    }
+
+    fn prepare(&mut self, value: &Self::Value) -> Result<Vec<u8>, Self::Error> {
+        assert!(self.fence.is_some(), "unexpected registered preparation");
+        assert!(!value);
+        Ok(b"false".to_vec())
+    }
 }
 
 fn no_preparation(_: &bool) -> Result<Vec<u8>, Infallible> {
     panic!("unexpected outcome preparation")
-}
-
-fn assert_no_dispatch(
-    store: &mut SqliteTaskStore,
-    plan: &GatedOncePlan,
-    worker: &str,
-    inputs_available: impl FnOnce(&Invocation) -> bool,
-) {
-    assert!(
-        run_gated_once(
-            store,
-            plan,
-            worker,
-            LEASE_MS,
-            inputs_available,
-            no_body,
-            no_preparation,
-        )
-        .unwrap()
-        .is_none()
-    );
 }
 
 #[test]
@@ -210,52 +254,162 @@ fn reopen_recovers_only_the_exact_trusted_plan() {
 }
 
 #[test]
+fn registered_worker_rejects_other_selectors_stale_deployment_and_stale_plan_pins() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let other = invocation("other-run", "writer");
+    let other_writes = writes(&[asset("later")]);
+    store
+        .submit_planned_gated_once(&other, &[], &other_writes)
+        .unwrap();
+    let mut body = RegisteredBody::default();
+
+    // The ready ordinary predecessor still belongs to the ordinary route.
+    let ordinary = GatedOnceBinding {
+        invocation: &f.predecessor,
+        predecessors: &[],
+        ..f.binding()
+    };
+    assert!(
+        run_registered_once(&mut store, &ordinary, &f.predecessor.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
+    f.finish_predecessor(&mut store);
+
+    // Both planned tasks are now ready; the selector must match every ID field.
+    for selector in [
+        other.id.clone(),
+        InvocationId {
+            revision: "other-revision".into(),
+            ..f.task.id.clone()
+        },
+        f.predecessor.id.clone(),
+    ] {
+        assert!(
+            run_registered_once(&mut store, &f.binding(), &selector, &mut body)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let stale_deployment = Deployment {
+        incarnation: "stale-incarnation".into(),
+        ..f.deployment.clone()
+    };
+    let stale = GatedOnceBinding {
+        deployment: &stale_deployment,
+        ..f.binding()
+    };
+    assert!(matches!(
+        run_registered_once(&mut store, &stale, &f.task.id, &mut body),
+        Err(RegisteredOnceError::DeploymentMismatch)
+    ));
+
+    let stale_inputs = Invocation {
+        inputs: blob_digest(b"different inputs"),
+        ..f.task.clone()
+    };
+    let stale_definition = Invocation {
+        definition: blob_digest(b"different definition"),
+        ..f.task.clone()
+    };
+    let stale_output = Invocation {
+        output_contract: blob_digest(b"different output contract"),
+        ..f.task.clone()
+    };
+    let partial_writes = writes(&[asset("today"), resource()]);
+    for stale in [
+        GatedOnceBinding {
+            invocation: &stale_inputs,
+            ..f.binding()
+        },
+        GatedOnceBinding {
+            invocation: &stale_definition,
+            ..f.binding()
+        },
+        GatedOnceBinding {
+            invocation: &stale_output,
+            ..f.binding()
+        },
+        GatedOnceBinding {
+            predecessors: &[],
+            ..f.binding()
+        },
+        GatedOnceBinding {
+            writes: &partial_writes,
+            ..f.binding()
+        },
+    ] {
+        assert!(matches!(
+            run_registered_once(&mut store, &stale, &f.task.id, &mut body),
+            Err(RegisteredOnceError::Plan(CommandError::Rejected(
+                Rejection::Conflict
+            )))
+        ));
+    }
+
+    for task in [&f.task, &other] {
+        assert!(
+            store
+                .reserve_gated_once(&task.id, &f.worker, LEASE_MS)
+                .unwrap()
+                .is_some(),
+            "refusals must not have spent a reservation"
+        );
+    }
+}
+
+#[test]
 fn waits_for_predecessor_and_inputs_then_accepts_false_and_retains_guards() {
     let f = Fixture::new();
     let mut store = f.open();
-    let plan = f.recover(&store);
-    assert_no_dispatch(&mut store, &plan, &f.worker, |_| true);
+    let mut body = RegisteredBody {
+        expected: Some(&f.task),
+        ..RegisteredBody::default()
+    };
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
     f.finish_predecessor(&mut store);
 
-    let mut checked = false;
-    assert_no_dispatch(&mut store, &plan, &f.worker, |pinned| {
-        assert_eq!(pinned, &f.task);
-        checked = true;
-        false
-    });
-    assert!(checked);
-
-    let mut peer = f.open();
-    let mut body_fence = None;
-    let accepted = run_gated_once(
-        &mut store,
-        &plan,
-        &f.worker,
-        LEASE_MS,
-        |pinned| {
-            assert_eq!(pinned, &f.task);
-            true
-        },
-        |fence| {
-            assert_eq!(fence.invocation, f.task.id);
-            assert_eq!(fence.deployment, *peer.deployment());
-            assert_eq!(fence.worker_incarnation, f.worker);
-            assert_eq!(fence.epoch, 1);
-            // A separate connection must already see the grant as spent.
-            assert!(!peer.authorize_gated_dispatch(fence).unwrap());
-            body_fence = Some(fence.clone());
-            false
-        },
-        |value| {
-            assert!(!value);
-            Ok::<_, Infallible>(b"false".to_vec())
-        },
-    )
-    .unwrap()
-    .expect("missing inputs must not have spent the first attempt");
+    assert!(
+        run_ordinary(
+            &mut store,
+            &f.task.id,
+            &f.worker,
+            LEASE_MS,
+            |_| panic!("the ordinary route must not dispatch the gated plan"),
+            no_preparation,
+        )
+        .unwrap()
+        .is_none()
+    );
+    body.loads = 0;
+    body.unavailable = true;
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
+    body.load_error = Some("pinned input read failed");
+    assert!(matches!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body),
+        Err(RegisteredOnceError::Inputs("pinned input read failed"))
+    ));
+    body.unavailable = false;
+    body.load_error = None;
+    body.peer = Some(f.open());
+    let accepted = run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+        .unwrap()
+        .expect("unavailable or failed input loads must not have spent the first attempt");
+    assert_eq!(body.loads, 3);
     assert!(!accepted.value);
     let completion = &accepted.receipt.completion;
-    assert_eq!(Some(&completion.fence), body_fence.as_ref());
+    assert_eq!(Some(&completion.fence), body.fence.as_ref());
+    assert_eq!(completion.fence.worker_incarnation, f.worker);
     assert_eq!(completion.status, OutcomeStatus::Succeeded);
     assert_eq!(completion.outcome, blob_digest(b"false"));
     drop(store);
@@ -265,7 +419,11 @@ fn waits_for_predecessor_and_inputs_then_accepts_false_and_retains_guards() {
         Some(accepted.receipt)
     );
     assert_eq!(store.inspect_hold(&f.task.id).unwrap(), None);
-    assert_no_dispatch(&mut store, &plan, &f.worker, |_| true);
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
 
     // Completion releases live exclusion, but each asset guard survives.
     for partition in ["today", "tomorrow"] {
@@ -284,10 +442,20 @@ fn waits_for_predecessor_and_inputs_then_accepts_false_and_retains_guards() {
     store
         .submit_planned_gated_once(&repeat, &[], &f.writes)
         .unwrap();
-    let repeat_plan = GatedOncePlan::recover(&store, &repeat, &[], &f.writes)
-        .unwrap()
-        .unwrap();
-    assert_no_dispatch(&mut store, &repeat_plan, &f.worker, |_| true);
+    let repeat_binding = GatedOnceBinding {
+        invocation: &repeat,
+        predecessors: &[],
+        ..f.binding()
+    };
+    let mut repeat_body = RegisteredBody {
+        expected: Some(&repeat),
+        ..RegisteredBody::default()
+    };
+    assert!(
+        run_registered_once(&mut store, &repeat_binding, &repeat.id, &mut repeat_body)
+            .unwrap()
+            .is_none()
+    );
     let safe = invocation("safe-run", "ordinary-disjoint");
     store
         .submit_scoped(&safe, &writes(&[asset("later"), resource()]))
@@ -351,6 +519,27 @@ impl GatedOnceCommands for DiscardReply<'_> {
     }
 }
 
+impl GatedOncePlanning for DiscardReply<'_> {
+    fn submit_planned_gated_once(
+        &mut self,
+        _: &Invocation,
+        _: &[String],
+        _: &WriteSet,
+    ) -> Result<(), Self::Error> {
+        panic!("the registered worker must not submit a plan")
+    }
+
+    fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool, Self::Error> {
+        self.store
+            .recover_planned_gated_once(invocation, predecessors, writes)
+    }
+}
+
 impl TaskCommands for DiscardReply<'_> {
     type Error = CommandError;
 
@@ -398,27 +587,26 @@ fn check_lost_reply(lost: LostReply) {
     let f = Fixture::new();
     let mut store = f.open();
     f.finish_predecessor(&mut store);
-    let plan = f.recover(&store);
+    let mut body = RegisteredBody {
+        expected: Some(&f.task),
+        ..RegisteredBody::default()
+    };
     let mut fault = DiscardReply {
         store: &mut store,
         lost,
         fence: None,
         authorized: false,
     };
-    let result = run_gated_once(
-        &mut fault,
-        &plan,
-        &f.worker,
-        LEASE_MS,
-        |_| true,
-        no_body,
-        no_preparation,
-    );
+    let result = run_registered_once(&mut fault, &f.binding(), &f.task.id, &mut body);
     let error = match (lost, result) {
-        (LostReply::Reservation, Err(RunError::Claim(CommandError::Io(error))))
-        | (LostReply::Authorization, Err(RunError::Authorization(CommandError::Io(error)))) => {
-            error
-        }
+        (
+            LostReply::Reservation,
+            Err(RegisteredOnceError::Run(RunError::Claim(CommandError::Io(error)))),
+        )
+        | (
+            LostReply::Authorization,
+            Err(RegisteredOnceError::Run(RunError::Authorization(CommandError::Io(error)))),
+        ) => error,
         (_, other) => panic!("expected the discarded reply at its command boundary, got {other:?}"),
     };
     assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
@@ -426,8 +614,11 @@ fn check_lost_reply(lost: LostReply) {
     drop(store);
 
     let mut store = f.open();
-    let recovered = f.recover(&store);
-    assert_no_dispatch(&mut store, &recovered, &f.worker, |_| true);
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         store.cancel(&f.task.id).unwrap(),
         Cancellation::HeldForRecovery
@@ -491,9 +682,6 @@ fn a_named_replacement_requires_its_separate_recovery_runner() {
     store
         .submit_planned_gated_once(&replacement, &[], &f.writes)
         .unwrap();
-    let plan = GatedOncePlan::recover(&store, &replacement, &[], &f.writes)
-        .unwrap()
-        .unwrap();
     let decision = OnceRecoveryRequest {
         authority: store.deployment().clone(),
         original: store.inspect_hold(&f.task.id).unwrap().unwrap(),
@@ -508,7 +696,20 @@ fn a_named_replacement_requires_its_separate_recovery_runner() {
     drop(store);
 
     let mut store = f.open();
-    assert_no_dispatch(&mut store, &plan, &f.worker, |_| true);
+    let binding = GatedOnceBinding {
+        invocation: &replacement,
+        predecessors: &[],
+        ..f.binding()
+    };
+    let mut body = RegisteredBody {
+        expected: Some(&replacement),
+        ..RegisteredBody::default()
+    };
+    assert!(
+        run_registered_once(&mut store, &binding, &replacement.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         store.inspect_hold(&f.task.id).unwrap(),
         Some(decision.original.clone())
