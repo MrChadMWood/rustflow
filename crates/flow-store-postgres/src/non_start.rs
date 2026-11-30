@@ -8,6 +8,21 @@ use flow_model::{
     protected_admission::{StableKey, WriteSet},
 };
 
+impl flow_model::native_non_start::NonStartReplacementCommands for PostgresTasks {
+    fn reserve_non_start_replacement_exact(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>, Error> {
+        PostgresTasks::reserve_non_start_replacement_exact(
+            self, request, worker, lease_ms, intent, writes,
+        )
+    }
+}
+
 impl PostgresTasks {
     /// Trusted operator command. Exact replay returns false, not a grant.
     pub fn record_non_start_eligibility(

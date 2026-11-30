@@ -51,8 +51,12 @@ command rechecks the exact decision under native locks, then atomically consumes
 it and transfers exclusion to the named replacement's `Reserved` attempt. The
 original keys still block unrelated and regrouped claims. A replay cannot
 reserve again, and a transferred reservation does not appear as an assessed
-release. The replacement needs fresh dispatch authorization. Ordinary runtime
-dispatch does not select this claim path, and no CLI/SDK mutation exposes it.
+release. The trusted `dispatch_non_start_replacement` route prepares the exact
+inputs and passes the resulting intent and full write set to the native claim.
+A mismatch does not consume the decision. A lost claim or authorization response
+never triggers a destination call. The replacement still needs a fresh,
+acknowledged dispatch grant. Ordinary dispatch does not select this claim path,
+and no CLI/SDK mutation exposes it.
 
 ### Reconciled consumption history
 
