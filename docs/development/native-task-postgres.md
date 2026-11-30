@@ -97,9 +97,13 @@ verifies its expected revision and approved registrations, and publishes the new
 immutable snapshot and head in one commit. A waiting claim reads the current head
 under a shared lock, then reads that immutable snapshot in a new statement. This
 matters in `READ COMMITTED` because the new snapshot may have committed during the
-lock wait. A successful attempt records the accepted revision. Earlier prototype
-schemas without the placement head are refused on attach; initialize a fresh
-dedicated database.
+lock wait. A successful attempt records the accepted revision. The head also
+marks an installed configured local preview, which generic activation refuses
+under the same lock. Configured resume verifies the exact retained graph and
+pins before registering a fresh worker cohort or publishing a new head; it does
+not change admitted fences. Generic non-preview placement can still approve
+existing registrations. Earlier prototype schemas without the current head
+format are refused on attach; initialize a fresh dedicated database.
 
 `expired(limit)` uses a partial index over active dispatches to find the oldest
 expired deadlines first, breaking ties by the binary invocation key. It needs

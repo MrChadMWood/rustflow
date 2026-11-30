@@ -84,7 +84,11 @@ impl PostgresTasks {
     pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
         // Linked and configured previews are not qualified for reactivation
         // under a new deployment incarnation.
-        if read_link(tx)?.is_some() || (has_marker(tx)? && placement::read_head(tx)?.is_some()) {
+        let head = placement::read_head_state(tx)?;
+        if head.installed_preview
+            || read_link(tx)?.is_some()
+            || (has_marker(tx)? && head.revision.is_some())
+        {
             return Err(Error::UnsupportedFormat);
         }
         Ok(())

@@ -30,19 +30,15 @@ impl PostgresTasks {
         validate(expected_revision.is_none_or(|revision| revision > 0))?;
         let bytes = snapshot.encode_for_activation()?;
         self.command(|tx| {
-            let head = lock_head(tx, true)?;
+            let head = lock_head_state(tx, true)?;
             // Preview publication must go through the closed-graph transaction.
-            if local_preview::has_marker(tx)? {
+            if head.installed_preview
+                || local_preview::has_marker(tx)?
+                || head.revision != expected_revision
+            {
                 return Err(Rejection::Conflict.into());
             }
-            publish_locked(
-                tx,
-                &self.deployment,
-                head,
-                expected_revision,
-                snapshot,
-                &bytes,
-            )
+            publish_locked(tx, &self.deployment, head.revision, snapshot, &bytes, false)
         })
     }
 
@@ -103,18 +99,15 @@ impl PostgresTasks {
     }
 }
 
-/// The caller has locked the head exclusively and encoded the complete snapshot.
+/// The caller holds the exclusive head lock and has checked the route and CAS.
 pub(super) fn publish_locked(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     head: Option<i64>,
-    expected: Option<i64>,
     snapshot: &PolicySnapshot,
     bytes: &[u8],
+    installed_preview: bool,
 ) -> Result<i64, Error> {
-    if head != expected {
-        return Err(Rejection::Conflict.into());
-    }
     for (incarnation, worker) in &snapshot.workers {
         validate(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
     }
@@ -124,8 +117,8 @@ pub(super) fn publish_locked(
         &[&revision, &bytes],
     )?;
     tx.execute(
-        "UPDATE flow_native_v1.placement_head SET revision = $1 WHERE singleton",
-        &[&revision],
+        "UPDATE flow_native_v1.placement_head SET revision = $1, installed_preview = $2 WHERE singleton",
+        &[&revision, &installed_preview],
     )?;
     Ok(revision)
 }
@@ -222,25 +215,54 @@ pub(super) fn submit_bound_in(
     Ok(written != 0)
 }
 
+pub(super) struct Head {
+    pub(super) revision: Option<i64>,
+    pub(super) installed_preview: bool,
+}
+
+impl Head {
+    pub(super) fn preview_revision(&self) -> Result<Option<i64>, Error> {
+        if self.installed_preview != self.revision.is_some() {
+            return Err(Error::Invariant);
+        }
+        Ok(self.revision)
+    }
+}
+
+fn query_head(tx: &mut Transaction<'_>, lock: &str) -> Result<Head, Error> {
+    let row = tx.query_opt(
+        &format!("SELECT revision, installed_preview FROM flow_native_v1.placement_head WHERE singleton{lock}"),
+        &[],
+    )?.ok_or(Error::Invariant)?;
+    Ok(Head {
+        revision: row.try_get(0)?,
+        installed_preview: row.try_get(1)?,
+    })
+}
+
+pub(super) fn read_head_state(tx: &mut Transaction<'_>) -> Result<Head, Error> {
+    query_head(tx, "")
+}
+
 pub(super) fn read_head(tx: &mut Transaction<'_>) -> Result<Option<i64>, Error> {
-    Ok(tx
-        .query_opt(
-            "SELECT revision FROM flow_native_v1.placement_head WHERE singleton",
-            &[],
-        )?
-        .ok_or(Error::Invariant)?
-        .try_get(0)?)
+    Ok(read_head_state(tx)?.revision)
 }
 
 pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Option<i64>, Error> {
-    let sql = if activation {
-        "SELECT revision FROM flow_native_v1.placement_head WHERE singleton FOR UPDATE"
-    } else {
-        "SELECT revision FROM flow_native_v1.placement_head WHERE singleton FOR SHARE"
-    };
+    Ok(lock_head_state(tx, activation)?.revision)
+}
+
+pub(super) fn lock_head_state(tx: &mut Transaction<'_>, activation: bool) -> Result<Head, Error> {
     // In READ COMMITTED the locking read returns the latest row after a wait.
     // Do not join the snapshot here: it may have committed while this statement waited.
-    Ok(tx.query_opt(sql, &[])?.ok_or(Error::Invariant)?.get(0))
+    query_head(
+        tx,
+        if activation {
+            " FOR UPDATE"
+        } else {
+            " FOR SHARE"
+        },
+    )
 }
 
 pub(super) fn registered_slot(

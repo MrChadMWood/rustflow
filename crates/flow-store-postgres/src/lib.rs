@@ -246,7 +246,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
     let current: bool = tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
-               AND to_regclass('flow_native_v1.placement_head') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = to_regclass('flow_native_v1.placement_head')
+                    AND attname = 'installed_preview' AND NOT attisdropped)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL

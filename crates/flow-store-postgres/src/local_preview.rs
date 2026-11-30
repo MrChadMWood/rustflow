@@ -276,7 +276,7 @@ fn read_tasks(
     deployment: &Deployment,
     required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
-    let head = placement::read_head(tx)?;
+    let head = placement::read_head_state(tx)?.preview_revision()?;
     if head.is_some() && rerun_target::read_link(tx)?.is_some() {
         return Err(Error::Invariant);
     }

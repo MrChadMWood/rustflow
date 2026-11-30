@@ -123,7 +123,7 @@ fn configured_placement_rollback_cas_and_claim_race() {
          BEGIN
            IF NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE task = 'root' AND placement IS NOT NULL)
               OR NOT EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE logical_id = 'local')
-              OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE revision = 1) THEN
+              OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE revision = 1 AND installed_preview) THEN
              RAISE EXCEPTION 'fixture placement transaction was not staged';
            END IF;
            RAISE EXCEPTION 'fixture late placement failure' USING ERRCODE = '23514';
@@ -185,6 +185,44 @@ fn configured_placement_rollback_cas_and_claim_race() {
     );
     assert_eq!(call(claimer.local_preview_placement_revision()), Some(v2));
 
+    // A valid generic CAS cannot reapprove the old process, even through a
+    // native attachment to the same deployment rather than a preview handle.
+    let mut native_client = connect(url);
+    let native_pid = pid(&mut native_client);
+    let mut native = call(PostgresTasks::attach(
+        native_client,
+        editor.deployment().clone(),
+    ));
+    let mut retain_old = policy.clone();
+    retain_old.workers = BTreeMap::from([(old.clone(), policy.workers["local"].clone())]);
+    let mut hold = locker.transaction().unwrap();
+    hold.query_one(
+        "SELECT 1 FROM flow_native_v1.placement_head WHERE singleton FOR UPDATE",
+        &[],
+    )
+    .unwrap();
+    thread::scope(|scope| {
+        let generic = scope.spawn(|| native.activate_placement(Some(v2), &retain_old));
+        wait_blocked(&mut admin, native_pid, locker_pid);
+        hold.commit().unwrap();
+        assert!(matches!(
+            generic.join().unwrap(),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    });
+
+    // Counts alone cannot tell whether verification ran before the writes or
+    // merely rolled them back. Make either write fail before exact-pin refusal.
+    admin.batch_execute(
+        "CREATE FUNCTION flow_native_v1.fixture_no_placement_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+            RAISE EXCEPTION 'placement write before exact pin verification';
+         END $$;
+         CREATE TRIGGER fixture_no_worker_insert BEFORE INSERT ON flow_native_v1.worker
+             FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.fixture_no_placement_writes();
+         CREATE TRIGGER fixture_no_head_update BEFORE UPDATE ON flow_native_v1.placement_head
+             FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.fixture_no_placement_writes()",
+    ).unwrap();
     let mut changed_binding = bindings.clone();
     changed_binding
         .get_mut("root")
@@ -203,8 +241,18 @@ fn configured_placement_rollback_cas_and_claim_race() {
         assert_eq!(counts(&mut admin), (3, 2, 2, 2));
         assert_eq!(call(claimer.local_preview_placement_revision()), Some(v2));
     }
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_no_worker_insert ON flow_native_v1.worker;
+         DROP TRIGGER fixture_no_head_update ON flow_native_v1.placement_head",
+        )
+        .unwrap();
     assert!(matches!(
         editor.verify_local_preview_plan(&plan),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        editor.verify_preview_retry(&retry, &[], plan[1].retry),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(

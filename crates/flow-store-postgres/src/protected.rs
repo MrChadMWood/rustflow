@@ -161,7 +161,7 @@ impl PostgresTasks {
             ClaimRoute::Once { gated } => (None, true, gated),
         };
         self.command(|tx| {
-            let policy = placement::lock_head(tx, false)?;
+            let policy = placement::lock_head_state(tx, false)?;
             let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
             let Some(invocation) = lock_invocation(tx, id)?
                 .filter(|inv| matches!(inv.state.as_str(), "ready" | "retry_waiting"))
@@ -217,7 +217,7 @@ impl PostgresTasks {
             else {
                 return Ok(None);
             };
-            if let Some(revision) = policy {
+            if let Some(revision) = policy.revision {
                 placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
             }
             let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
@@ -229,7 +229,7 @@ impl PostgresTasks {
             {
                 return Ok(None);
             }
-            if !ordinary_retry::claimable(tx, &invocation, &self.deployment, policy, scoped)? {
+            if !ordinary_retry::claimable(tx, &invocation, &self.deployment, &policy, scoped)? {
                 return Ok(None);
             }
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
@@ -244,7 +244,7 @@ impl PostgresTasks {
                 epoch,
                 worker_incarnation,
                 lease_ms,
-                policy,
+                policy.revision,
                 scoped,
             )?;
             if once_only {

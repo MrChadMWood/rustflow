@@ -53,7 +53,7 @@ impl PostgresTasks {
             }
             local_preview::require_preview(tx, &self.deployment)?;
             // Match claim's placement-before-invocation lock order.
-            let head = placement::lock_head(tx, false)?;
+            let head = placement::lock_head_state(tx, false)?.preview_revision()?;
             let id = &fence.invocation;
             let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
             if !invocation.ordinary
@@ -177,7 +177,7 @@ pub(super) fn claimable(
     tx: &mut Transaction<'_>,
     invocation: &LockedInvocation,
     deployment: &Deployment,
-    placement: Option<i64>,
+    placement: &placement::Head,
     scoped: bool,
 ) -> Result<bool, Error> {
     if invocation.retry.is_none() {
@@ -185,7 +185,7 @@ pub(super) fn claimable(
     }
     local_preview::require_preview(tx, deployment)?;
     if scoped
-        || invocation.placement.is_some() != placement.is_some()
+        || invocation.placement.is_some() != placement.preview_revision()?.is_some()
         || !invocation.ordinary
         || !preview_invocation(&invocation.invocation)
     {

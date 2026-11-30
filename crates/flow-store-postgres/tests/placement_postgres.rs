@@ -290,6 +290,17 @@ fn accepted_placement_and_policy_edit_races() {
     assert_ready_without_attempt(&mut observer, &racing);
     let restored = editor.activate_placement(Some(v5), &good).unwrap();
     let granted = claimer.claim(&racing.id, &worker, 60_000).unwrap().unwrap();
+    // Native placement can still republish an existing worker registration.
+    assert_eq!(granted.fence.worker_incarnation, worker);
+    assert!(
+        !observer
+            .query_one(
+                "SELECT installed_preview FROM flow_native_v1.placement_head WHERE singleton",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     assert_eq!(granted.invocation, racing);
     assert_eq!(granted.fence.epoch, 1);
     assert_eq!(

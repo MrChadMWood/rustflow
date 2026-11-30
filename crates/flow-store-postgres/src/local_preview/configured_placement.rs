@@ -42,34 +42,23 @@ impl PostgresTasks {
 
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
-            let head = placement::lock_head(tx, true)?;
-            if head != expected || rerun_target::read_link(tx)?.is_some() {
+            let head = placement::lock_head_state(tx, true)?;
+            if head.revision != expected
+                || head.installed_preview != expected.is_some()
+                || rerun_target::read_link(tx)?.is_some()
+            {
                 return Err(Rejection::Conflict.into());
             }
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             }
 
-            // Preserve native deployment -> placement -> worker -> invocation
-            // order. A publication here is invisible until graph checks and
-            // any inserts commit, and rolls back with every fresh worker row.
-            let mut accepted = snapshot.clone();
-            accepted.workers.clear();
-            let mut incarnations = BTreeMap::new();
-            for (slot, facts) in &snapshot.workers {
-                let incarnation = register_worker_in(tx, &self.deployment, slot)?;
-                accepted.workers.insert(incarnation.clone(), facts.clone());
-                incarnations.insert(slot.clone(), incarnation);
-            }
-            let bytes = accepted.encode_for_activation()?;
-            let revision =
-                placement::publish_locked(tx, &self.deployment, head, expected, &accepted, &bytes)?;
             // Exclude concurrent inserts through generic submit paths while
-            // checking the closed graph.
+            // checking the closed graph. Verify all retained pins before any
+            // worker registration or head change. The reads take no row locks.
             lock_plan_table(tx)?;
             if expected.is_none() {
                 require_empty_invocations(tx)?;
-                insert_plan(tx, tasks, &bindings)?;
             } else {
                 if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
                     return Err(Rejection::Conflict.into());
@@ -88,12 +77,33 @@ impl PostgresTasks {
                     })?;
                 }
             }
+
+            let mut accepted = snapshot.clone();
+            accepted.workers.clear();
+            let mut incarnations = BTreeMap::new();
+            for (slot, facts) in &snapshot.workers {
+                let incarnation = register_worker_in(tx, &self.deployment, slot)?;
+                accepted.workers.insert(incarnation.clone(), facts.clone());
+                incarnations.insert(slot.clone(), incarnation);
+            }
+            let bytes = accepted.encode_for_activation()?;
+            let revision = placement::publish_locked(
+                tx,
+                &self.deployment,
+                head.revision,
+                &accepted,
+                &bytes,
+                true,
+            )?;
+            if expected.is_none() {
+                insert_plan(tx, tasks, &bindings)?;
+            }
             Ok((revision, incarnations))
         })
     }
 
     /// Read the current configured revision, or `None` for a legacy preview.
     pub fn local_preview_placement_revision(&self) -> Result<Option<i64>, Error> {
-        self.inspect_preview(placement::read_head)
+        self.inspect_preview(|tx| placement::read_head_state(tx)?.preview_revision())
     }
 }

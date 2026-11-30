@@ -29,7 +29,8 @@ CREATE TABLE flow_native_v1.placement_policy (
 -- serialize on the same lock as subsequent policy changes.
 CREATE TABLE flow_native_v1.placement_head (
     singleton boolean PRIMARY KEY CHECK (singleton),
-    revision bigint REFERENCES flow_native_v1.placement_policy (revision)
+    revision bigint REFERENCES flow_native_v1.placement_policy (revision),
+    installed_preview boolean NOT NULL DEFAULT false CHECK (NOT installed_preview OR revision IS NOT NULL)
 );
 INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
 
