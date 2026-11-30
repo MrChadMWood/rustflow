@@ -34,7 +34,10 @@ def _add_artifact_root(parser):
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
-        description="Plan, run, resume, rerun, or inspect a local Python DAG, or cancel one task.",
+        description=(
+            "Plan, run, resume, rerun, or inspect a local Python DAG, "
+            "cancel one task, or restore a missing artifact."
+        ),
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -135,10 +138,32 @@ def main(argv=None):
     )
     cancel.add_argument("task", metavar="TASK", help="exact task name")
     _add_backend(cancel, db_help="existing SQLite database")
+    restore = commands.add_parser(
+        "artifact-restore",
+        help="restore missing bytes for one accepted artifact (SQLite only)",
+        allow_abbrev=False,
+    )
+    restore.add_argument("task", metavar="TASK", help="exact task name")
+    restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
+    restore.add_argument(
+        "--db", metavar="DB", required=True, help="existing SQLite database"
+    )
+    restore.add_argument(
+        "--artifact-root",
+        metavar="ROOT",
+        required=True,
+        help="original private artifact store",
+    )
     options = parser.parse_args(argv)
     try:
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
+            return 0
+        if options.command == "artifact-restore":
+            report = local.restore_artifact(
+                options.task, options.file, options.db, artifact_root=options.artifact_root
+            )
+            print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command in ("run", "resume"):
             request = local._run_request(
@@ -187,6 +212,8 @@ def main(argv=None):
     except OSError:
         if options.command == "cancel":
             message = "cannot resolve database path"
+        elif options.command == "artifact-restore":
+            message = "cannot resolve artifact restoration paths"
         else:
             message = "cannot read local source"
             if options.command != "plan":

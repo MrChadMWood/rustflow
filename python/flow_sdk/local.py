@@ -23,6 +23,7 @@ __all__ = [
     "rerun",
     "resume",
     "resume_linked",
+    "restore_artifact",
     "run",
     "task",
 ]
@@ -572,6 +573,22 @@ def _cancel_request(task, db, *, postgres=False):
     return ["cancel", task, *_backend_args(db, postgres)], None
 
 
+def _restore_artifact_request(task, file, db, *, artifact_root):
+    if not _identifier(task):
+        raise ValueError("task must be an ASCII identifier up to 64 characters")
+    file = _absolute_path(file, "FILE requires a nonempty path")
+    root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
+    return [
+        "artifact-restore",
+        task,
+        file,
+        "--db",
+        _db_path(db),
+        "--artifact-root",
+        root,
+    ], None
+
+
 def _native(request, *, capture):
     args, frame = request
     try:
@@ -808,6 +825,40 @@ def cancel(task, db=None, *, postgres=False):
             "local engine returned an invalid cancellation acknowledgement"
         ) from None
     return reply
+
+
+def restore_artifact(task, file, db, *, artifact_root):
+    """Restore missing local bytes for one task's accepted SQLite artifact.
+
+    Pass an exact copy as file and the original private artifact_root. The
+    native engine opens the file and verifies digest and length. It does not
+    overwrite a corrupt object, change the accepted result, or run tasks.
+
+    Return a version-1 report with the exact task name and its retained local
+    artifact reference. LocalCommandError means no usable report was received,
+    not that nothing changed. The SDK never automatically retries.
+    """
+    request = _restore_artifact_request(task, file, db, artifact_root=artifact_root)
+    result = _native(request, capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            "no usable artifact restoration report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {"version", "task", "artifact"}
+            or report["task"] != task
+        ):
+            raise ValueError
+        _check_artifact(report["artifact"])
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid artifact restoration report"
+        ) from None
+    return report
 
 
 def resume(source, db=None, *, workers=1, postgres=False, artifact_root=None):
