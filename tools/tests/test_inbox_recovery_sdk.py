@@ -6,6 +6,10 @@ from unittest.mock import patch
 
 from flow_sdk import (
     DispatchSealUnknown,
+    EligibilityUnknown,
+    NonStartEligibilitySelector,
+    non_start_eligibility_history,
+    record_non_start_eligibility,
     dispatch_seal_history,
     seal_non_start,
     InboxDeliveryWon,
@@ -33,6 +37,64 @@ def reply(*, data=None, code=None, rc=0):
 
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
+    eligibility = NonStartEligibilitySelector(selector, "next-run", "next-rev", "next-load")
+
+    def test_eligibility_sends_only_exact_selector(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            data={"eligibility_recorded": True}
+        )) as native:
+            record_non_start_eligibility(
+                "/private/socket", 123, self.eligibility, native_executable="/trusted/flow"
+            )
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0], [
+            "/trusted/flow", "recovery", "record-eligibility", "/private/socket", "123",
+            "space", "live", "run", "rev", "load", "attempt", "1",
+            "next-run", "next-rev", "next-load", "--json",
+        ])
+
+    def test_invalid_eligibility_never_invokes_native_client(self):
+        for invalid in (
+            self.selector,
+            NonStartEligibilitySelector(self.selector, "run", "rev", "load"),
+            dataclasses.replace(self.eligibility, replacement_task="has space"),
+            dataclasses.replace(self.eligibility, hold=dataclasses.replace(self.selector, generation=True)),
+        ):
+            with self.subTest(invalid=invalid), patch("flow_sdk.client.subprocess.run") as native:
+                with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                    record_non_start_eligibility("/private/socket", 123, invalid)
+                native.assert_not_called()
+
+    def test_eligibility_ambiguity_never_resubmits_or_reads_history(self):
+        for response in (
+            subprocess.TimeoutExpired([], 30),
+            subprocess.CompletedProcess([], -9, b""),
+            reply(code="ELIGIBILITY_UNKNOWN_CHECK_HISTORY", rc=1),
+            reply(data={"eligibility_recorded": 1}),
+        ):
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", side_effect=[response]
+            ) as native:
+                with self.assertRaisesRegex(EligibilityUnknown, "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"):
+                    record_non_start_eligibility("/private/socket", 123, self.eligibility)
+                native.assert_called_once()
+
+    def test_eligibility_denial_and_passive_history_are_distinct(self):
+        for code in ("ELIGIBILITY_DENIED", "STALE_RECOVERY_SELECTION"):
+            with self.subTest(code=code), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+            ) as native:
+                with self.assertRaisesRegex(NativeCommandError, code) as refused:
+                    record_non_start_eligibility("/private/socket", 123, self.eligibility)
+                self.assertNotIsInstance(refused.exception, EligibilityUnknown)
+                native.assert_called_once()
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": {"run": "run", "revision": "rev", "task": "load"},
+            "found": False, "record": None,
+        })) as native:
+            self.assertIsNone(non_start_eligibility_history("/native/db", "run", "rev", "load"))
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0][1:4], ["recovery", "eligibility", "/native/db"])
 
     def test_seal_ambiguity_does_not_resubmit(self):
         for response in (

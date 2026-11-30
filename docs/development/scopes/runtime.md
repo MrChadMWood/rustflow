@@ -278,4 +278,5 @@ inspect `flow recovery eligibility` and compare the authority, original
 attempt, hold generation, and named replacement. An absent record is not
 authorization to retry. This endpoint does not transfer exclusion, dispatch
 a replacement, or authorize repeat after possible execution. PostgreSQL
-listener provisioning and Python SDK eligibility mutation are not exposed.
+listener provisioning is not exposed. See the
+[Python SDK equivalent](python.md#recording-non-start-replacement-eligibility).

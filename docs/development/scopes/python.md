@@ -63,6 +63,33 @@ through an authorized SQLite read path and compare the retained authority and
 original hold. Neither an absent audit nor an ambiguous response justifies an
 automatic retry. A committed seal leaves exclusion and repeat eligibility unchanged.
 
-`non_start_eligibility_history(native_db, run, revision, task)` reads a separate
-recorded replacement decision by the original invocation. It does not report
-whether a replacement may now claim, and does not grant dispatch authority.
+### Recording non-start replacement eligibility
+
+On Linux with SQLite, use the separately provisioned
+[eligibility endpoint](runtime.md#non-start-replacement-decision-authorization).
+The SDK sends only the selector. The service supplies and checks the full grant.
+
+```python
+from flow_sdk import (
+    EligibilityUnknown, NonStartEligibilitySelector,
+    non_start_eligibility_history, record_non_start_eligibility,
+)
+
+# original_hold is an InboxHoldSelector for the exact sealed attempt.
+selector = NonStartEligibilitySelector(
+    original_hold, replacement_run, replacement_revision, replacement_task,
+)
+try:
+    record_non_start_eligibility(socket_path, server_uid, selector)
+except EligibilityUnknown:
+    record = non_start_eligibility_history(
+        native_db, original_hold.run, original_hold.revision, original_hold.task,
+    )
+    # Compare authority, attempt, hold generation, and the named replacement.
+    # A missing record is not authorization to retry.
+```
+
+Success acknowledges either a newly recorded decision or an exact retained
+decision. It does not transfer exclusion or grant dispatch authority. History
+requires a separate authorized read path and does not report claimability.
+The SDK never retries recording or reads history automatically.

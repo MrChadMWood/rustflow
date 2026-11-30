@@ -46,6 +46,13 @@ class DispatchSealUnknown(NativeCommandError):
         super().__init__({"error": {"code": "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"}})
 
 
+class EligibilityUnknown(NativeCommandError):
+    """The decision may have committed. Check passive history without retrying."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"}})
+
+
 class InboxReleaseUnknown(NativeCommandError):
     """The stop or release may have committed. Check read-only release history."""
 
@@ -71,6 +78,16 @@ class InboxHoldSelector:
     generation: int
 
 
+@dataclass(frozen=True)
+class NonStartEligibilitySelector:
+    """Select one sealed original hold and one exact replacement, not a grant."""
+
+    hold: InboxHoldSelector
+    replacement_run: str
+    replacement_revision: str
+    replacement_task: str
+
+
 def _recovery_key(value: str) -> str:
     if (
         type(value) is not str
@@ -91,6 +108,8 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
+        if action == "record-eligibility":
+            return EligibilityUnknown()
         if action == "seal-non-start":
             return DispatchSealUnknown()
         if action == "stop-and-release-inbox":
@@ -134,7 +153,12 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
-        if action in ("reconcile-inbox", "stop-and-release-inbox", "seal-non-start"):
+        if action in (
+            "reconcile-inbox",
+            "stop-and-release-inbox",
+            "seal-non-start",
+            "record-eligibility",
+        ):
             known.update({
                 "RECOVERY_ENDPOINT_UNAVAILABLE",
                 "STALE_RECOVERY_SELECTION",
@@ -146,8 +170,10 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
                 if code == "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY":
                     raise InboxDeliveryWon()
                 known.add("INBOX_STOP_DENIED")
-            else:
+            elif action == "seal-non-start":
                 known.add("DISPATCH_SEAL_DENIED")
+            else:
+                known.add("ELIGIBILITY_DENIED")
         else:
             known.update({"READ_FAILED", "CORRUPT_STORE"})
         if code in known:
@@ -270,6 +296,35 @@ def dispatch_seal_history(
 ) -> dict[str, Any] | None:
     """Read the retained dispatch seal through an authorized SQLite read path."""
     return _inbox_history("seal", native_db, run, revision, task, native_executable)
+
+
+def record_non_start_eligibility(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: NonStartEligibilitySelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Record an exact replacement decision through the Linux SQLite service.
+
+    Success includes exact retention. Neither result transfers exclusion nor
+    authorizes dispatch. On EligibilityUnknown consult passive history.
+    """
+    if type(selector) is not NonStartEligibilitySelector:
+        raise ValueError("INVALID_ARGUMENTS")
+    args = _inbox_selector_args(socket, server_uid, selector.hold)
+    replacement = (
+        _recovery_key(selector.replacement_run),
+        _recovery_key(selector.replacement_revision),
+        _recovery_key(selector.replacement_task),
+    )
+    if replacement == (selector.hold.run, selector.hold.revision, selector.hold.task):
+        raise ValueError("INVALID_ARGUMENTS")
+    data = _recovery_response(
+        _recovery_path(native_executable), "record-eligibility", [*args, *replacement]
+    )
+    if not _confirmed(data, "eligibility_recorded"):
+        raise EligibilityUnknown()
 
 
 def non_start_eligibility_history(
