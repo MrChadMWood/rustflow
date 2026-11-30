@@ -276,7 +276,10 @@ fn ordinary_scalar_bundles_feed_exact_predecessor_results() {
         assert_eq!(event, &request.commit);
         assert_eq!(&resumed.lookup(event).unwrap().unwrap().completion, request);
     }
-    assert_eq!(resumed.ready(None, 16).unwrap().ready, [child.id.clone()]);
+    assert_eq!(
+        resumed.ready(None, 16).unwrap().ready,
+        std::slice::from_ref(&child.id)
+    );
     let admission = resumed
         .claim(&child.id, &worker_b, 60_000)
         .unwrap()
