@@ -76,8 +76,8 @@ pub fn observe_combined_hold(
     })
 }
 
-/// Reservation and authorization must acknowledge fresh commits. Completion
-/// verifies both evidence halves outside SQL before native acceptance.
+/// Reservation, authorization, and provenance must acknowledge fresh commits.
+/// Completion verifies both evidence halves outside SQL before native acceptance.
 pub trait CombinedConsumptionCommands: TaskCommands<Error = CommandError> {
     fn plan_capture_inputs(
         &self,
@@ -92,6 +92,13 @@ pub trait CombinedConsumptionCommands: TaskCommands<Error = CommandError> {
         contract: &CombinedConsumptionContract,
     ) -> Result<Option<Fence>, CommandError>;
     fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, CommandError>;
+    /// Bind the complete original bundle to the live authorized fence. Only a
+    /// newly recorded bundle returns `true`; an exact replay returns `false`.
+    fn record_combined_output_provenance(
+        &mut self,
+        fence: &Fence,
+        bundle: &ResultBundle,
+    ) -> Result<bool, CommandError>;
     #[allow(clippy::too_many_arguments)]
     fn complete_local_combined_consumption(
         &mut self,
@@ -128,6 +135,14 @@ impl CombinedConsumptionCommands for SqliteTaskStore {
         SqliteTaskStore::authorize_gated_dispatch(self, fence)
     }
 
+    fn record_combined_output_provenance(
+        &mut self,
+        fence: &Fence,
+        bundle: &ResultBundle,
+    ) -> Result<bool, CommandError> {
+        SqliteTaskStore::record_combined_output_provenance(self, fence, bundle)
+    }
+
     fn complete_local_combined_consumption(
         &mut self,
         completion: &Completion,
@@ -161,8 +176,10 @@ pub struct CombinedDispatch<'a, 'selection> {
 
 /// Run one exact staged plan. Input availability must be read-only; output
 /// preparation may stage immutable artifacts but must not perform destination
-/// writes. Ambiguous apply or failed preparation leaves native exclusion in
-/// place. No fallback destination lookup, reapply, or partial acceptance.
+/// writes. Record the prepared bundle under the original fence before native
+/// acceptance. Ambiguous apply, failed preparation, or unconfirmed provenance
+/// leaves native exclusion in place. No fallback lookup, reapply, or partial
+/// acceptance.
 /// `NotAdmitted` means no destination call was made, not that no reservation
 /// or grant committed. The deadline does not interrupt an in-flight callback.
 pub fn dispatch_combined(
@@ -244,6 +261,14 @@ pub fn dispatch_combined(
     let Ok(outcome) = contract.outcome_digest(&confirmation, &bundle) else {
         return Ok(DispatchResult::Uncertain);
     };
+    if Instant::now() >= combined.deadline
+        || !store
+            .record_combined_output_provenance(&fence, &bundle)
+            .map_err(DispatchError::Provenance)?
+        || Instant::now() >= combined.deadline
+    {
+        return Ok(DispatchResult::Uncertain);
+    }
     let completion = Completion {
         commit: blob_digest(
             format!(

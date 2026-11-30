@@ -21,8 +21,12 @@ and a separate fresh gate acknowledgment allow one destination apply. Output
 preparation runs only after matching confirmation; it may stage immutable local
 artifacts, not perform another destination write. An ambiguous apply or invalid
 output bundle leaves exclusion in place, with no fallback lookup or reapply.
-Native acceptance verifies the confirmation and all required artifacts. If the
-acceptance reply is unconfirmed, the runner returns the commit ID. Inspect the
+Before acceptance the runner records the complete original bundle under the
+live authorized fence. It stops if the record is not freshly acknowledged;
+an unconfirmed reply does not prove the record is absent. It does not retry
+the write, query the evidence, or dispatch again. Native acceptance verifies
+the confirmation and all required artifacts. If the acceptance reply is
+unconfirmed, the runner returns the commit ID. Inspect the
 exact native receipt separately; the runner does not read it or resubmit.
 This is not a general worker or operator recovery route.
 
@@ -62,15 +66,12 @@ with the inbox's read-only terminal evidence and checks the bound finality
 digest. A separate trusted `OriginalOutputProvenance` reader must authenticate
 the original attempt's recorded canonical bundle digest for the exact hold and
 contract. The verifier refuses missing or substituted provenance even when the
-proposed artifacts exist. RustFlow does not provision that provenance source,
-infer attribution from the artifact store, or extend inbox finality to writes
-outside the dedicated inbox protocol. Trusted SQLite producers can explicitly
-record the complete canonical bundle through `record_combined_output_provenance`
-while the original authorized fence is live. `SqliteOutputProvenance` reads that
+proposed artifacts exist. `SqliteOutputProvenance` reads the trusted runner's
 record for the exact hold and contract after restart. Recording does not accept
 outputs or verify artifact durability; once recorded, a different bundle cannot
-be accepted for that attempt. The generic runtime does not record this evidence
-automatically, and the operator cannot create it after the hold begins.
+be accepted for that attempt. The operator cannot create provenance after the
+hold begins. RustFlow does not infer attribution from the artifact store or
+extend inbox finality to writes outside the dedicated inbox protocol.
 
 `lookup_combined_reconciliation` reads the retained decision by exact original
 invocation, including on an inactive SQLite copy. It verifies the audit,

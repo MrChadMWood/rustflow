@@ -118,6 +118,9 @@ pub enum DispatchError<E> {
     Claim(E),
     /// A grant may have committed, but no destination call was made.
     Authorization(E),
+    /// Combined output provenance was not acknowledged. The destination may
+    /// have acted and the record may have committed. Do not retry dispatch.
+    Provenance(E),
     /// Destination may have acted. Do not retry dispatch on this error.
     Acceptance {
         commit: String,
@@ -133,6 +136,7 @@ impl<E> fmt::Debug for DispatchError<E> {
             Self::InputsUnavailable => "DispatchError::InputsUnavailable",
             Self::Claim(_) => "DispatchError::Claim",
             Self::Authorization(_) => "DispatchError::Authorization",
+            Self::Provenance(_) => "DispatchError::Provenance",
             Self::Acceptance { .. } => "DispatchError::Acceptance",
         })
     }
@@ -142,7 +146,8 @@ impl<E> fmt::Debug for DispatchError<E> {
 pub enum DispatchResult {
     NotAdmitted,
     Accepted(Box<Receipt>),
-    /// No matching confirmation. The native write reservation is not released.
+    /// Evidence or a fresh acknowledgment is missing. The runner does not
+    /// release the native write reservation or retry dispatch.
     Uncertain,
 }
 
