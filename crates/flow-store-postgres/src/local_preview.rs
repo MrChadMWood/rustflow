@@ -55,11 +55,43 @@ impl PostgresTasks {
         })
     }
 
+    /// Cancel one exact name in an existing ordinary local preview. An admitted
+    /// attempt is fenced and held, not physically stopped or released.
+    pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation, Error> {
+        validate(valid_key(task))?;
+        self.command(|tx| {
+            require_preview(tx, &self.deployment)?;
+            // Use the native claim lock order: deployment, placement, invocation.
+            if placement::lock_head(tx, false)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            let rows = tx.query(
+                "SELECT run, revision, task FROM flow_native_v1.invocation
+                 WHERE run = $1 AND task = $2 LIMIT 2",
+                &[&RUN, &task],
+            )?;
+            let id = match rows.as_slice() {
+                [] => {
+                    read_tasks(tx, &self.deployment, None)?;
+                    return Ok(Cancellation::NotFound);
+                }
+                [row] => invocation_id(row),
+                _ => return Err(Error::Invariant),
+            };
+            validate(id.is_valid())?;
+            let locked = lock_invocation(tx, &id)?.ok_or(Error::Invariant)?;
+            // Read and validate the preview pins after acquiring the invocation
+            // lock: claim, retry recording and completion may have won first.
+            read_tasks(tx, &self.deployment, Some(&id))?;
+            cancel_locked(tx, &locked)
+        })
+    }
+
     /// Work is either natively ready or assigned to a currently live dispatch.
     /// Both answers must come from the same snapshot as the retained evidence.
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
         self.inspect_preview(|tx| {
-            let tasks = read_tasks(tx, &self.deployment)?;
+            let tasks = read_tasks(tx, &self.deployment, None)?;
             if tasks
                 .iter()
                 .any(|task| matches!(task.state, TaskState::InFlight))
@@ -82,7 +114,7 @@ impl PostgresTasks {
     /// making work runnable. Expired dispatches are displayed as held.
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>, Error> {
         self.inspect_preview(|tx| {
-            let tasks = read_tasks(tx, &self.deployment)?;
+            let tasks = read_tasks(tx, &self.deployment, None)?;
             if tasks.is_empty() {
                 return Err(Error::Invariant);
             }
@@ -157,6 +189,7 @@ fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
 fn read_tasks(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
+    required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     // A preview never enables placement policy, even for unplaced invocations.
     if !tx
@@ -181,6 +214,7 @@ fn read_tasks(
     }
     let mut revision = None;
     let mut tasks = Vec::with_capacity(rows.len());
+    let mut matched = required.is_none();
     for row in rows {
         let id = InvocationId {
             run: row.try_get(0)?,
@@ -225,6 +259,7 @@ fn read_tasks(
         }
         let state = match (epoch, invocation, attempt, commit) {
             (0, "ready", None, None) => TaskState::Queued,
+            (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
                 eligible_at_ms: eligible.ok_or(Error::Invariant)?,
             },
@@ -257,6 +292,7 @@ fn read_tasks(
             }
             _ => return Err(Error::Invariant),
         };
+        matched |= required == Some(&id);
         if epoch != 0 {
             let worker: &str = row.try_get("worker")?;
             let attempt: &str = row.try_get("attempt_id")?;
@@ -273,6 +309,9 @@ fn read_tasks(
             state,
         });
     }
+    if !matched {
+        return Err(Error::Invariant);
+    }
     validate_graph(&tasks)?;
     Ok(tasks)
 }
@@ -282,7 +321,7 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     for task in tasks {
         for predecessor in &task.predecessors {
             let state = states.get(predecessor).ok_or(Error::Invariant)?;
-            if !matches!(task.state, TaskState::Queued)
+            if !matches!(task.state, TaskState::Queued | TaskState::Cancelled)
                 && !matches!(state, TaskState::Succeeded { .. })
             {
                 return Err(Error::Invariant);

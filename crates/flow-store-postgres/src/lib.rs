@@ -642,33 +642,7 @@ impl TaskCommands for PostgresTasks {
             let Some(invocation) = lock_invocation(tx, id)? else {
                 return Ok(Cancellation::NotFound);
             };
-            if matches!(invocation.state.as_str(), "held" | "cancel_held")
-                && hold::exclusion_released(tx, id)?
-            {
-                return Ok(Cancellation::ExclusionReleased);
-            }
-            match invocation.state.as_str() {
-                "complete" => Ok(Cancellation::AlreadyAccepted),
-                "cancelled" => Ok(Cancellation::CancelledBeforeDispatch),
-                "cancel_held" => Ok(Cancellation::HeldForRecovery),
-                "ready" if invocation.epoch == 0 => {
-                    set_invocation_state(tx, id, "cancelled")?;
-                    Ok(Cancellation::CancelledBeforeDispatch)
-                }
-                "active" => {
-                    // Fence the current dispatch even if its lease has elapsed.
-                    // Keep its identity and never turn cancellation into repeat permission.
-                    let attempt = lock_attempt(tx, &invocation)?;
-                    end_attempt(tx, id, &attempt.id, "held", "cancel_held")?;
-                    Ok(Cancellation::HeldForRecovery)
-                }
-                "held" | "ready" | "retry_waiting" => {
-                    // The preceding transition ended this attempt; retain its history.
-                    set_invocation_state(tx, id, "cancel_held")?;
-                    Ok(Cancellation::HeldForRecovery)
-                }
-                _ => Err(Error::Invariant),
-            }
+            cancel_locked(tx, &invocation)
         })
     }
 
@@ -683,5 +657,39 @@ impl TaskCommands for PostgresTasks {
                 .query_opt(LOOKUP, &[&commit])?
                 .map(|row| receipt(row, &self.deployment.namespace)))
         })
+    }
+}
+
+fn cancel_locked(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+) -> Result<Cancellation, Error> {
+    let id = &invocation.invocation.id;
+    if matches!(invocation.state.as_str(), "held" | "cancel_held")
+        && hold::exclusion_released(tx, id)?
+    {
+        return Ok(Cancellation::ExclusionReleased);
+    }
+    match invocation.state.as_str() {
+        "complete" => Ok(Cancellation::AlreadyAccepted),
+        "cancelled" => Ok(Cancellation::CancelledBeforeDispatch),
+        "cancel_held" => Ok(Cancellation::HeldForRecovery),
+        "ready" if invocation.epoch == 0 => {
+            set_invocation_state(tx, id, "cancelled")?;
+            Ok(Cancellation::CancelledBeforeDispatch)
+        }
+        "active" => {
+            // Fence the current dispatch even if its lease has elapsed.
+            // Keep its identity and never turn cancellation into repeat permission.
+            let attempt = lock_attempt(tx, invocation)?;
+            end_attempt(tx, id, &attempt.id, "held", "cancel_held")?;
+            Ok(Cancellation::HeldForRecovery)
+        }
+        "held" | "ready" | "retry_waiting" => {
+            // The preceding transition ended this attempt; retain its history.
+            set_invocation_state(tx, id, "cancel_held")?;
+            Ok(Cancellation::HeldForRecovery)
+        }
+        _ => Err(Error::Invariant),
     }
 }

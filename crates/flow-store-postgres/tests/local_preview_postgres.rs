@@ -7,6 +7,7 @@ use flow_model::{
         OutcomeStatus, Recovery, Rejection, TaskCommands,
     },
     ordinary_retry::RetryPolicy,
+    protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
@@ -306,6 +307,13 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
     ));
     let mut native = call(PostgresTasks::attach(connect(url), other.clone()));
     assert_eq!(native.deployment(), &other);
+    let target = task("target");
+    call(native.submit(&target));
+    assert!(matches!(
+        native.cancel_local_preview_task("target"),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert_eq!(call(native.ready(None, 64)).ready, vec![target.id]);
     assert!(matches!(
         native.submit_preview_retry(&task("new"), &[], Some(RetryPolicy { delay_ms: 1 })),
         Err(Error::UnsupportedFormat)
@@ -318,6 +326,198 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
         .unwrap()
         .get(0);
     assert!(no_marker);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database on a Unix socket"]
+fn local_preview_named_cancellation_arbitrates_and_reopens() {
+    let url =
+        &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_CANCEL").expect("fresh cancel fixture");
+    let mut admin = connect(url);
+    assert!(
+        admin
+            .query_one("SELECT inet_server_addr() IS NULL", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    let mut worker_store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let mut operator = call(PostgresTasks::open_local_preview(connect(url)));
+    let worker = call(worker_store.register_worker("cancellation-worker"));
+    let queued = task("queued");
+    let also_queued = task("queued_other");
+    let blocked = task("blocked");
+    let child = task("child");
+    let active = task("active");
+    let racing = task("racing");
+    let accepted = task("accepted");
+    for item in [&queued, &also_queued, &active, &racing, &accepted] {
+        call(worker_store.submit(item));
+    }
+    for item in [&blocked, &child] {
+        call(worker_store.submit_after(item, None, std::slice::from_ref(&queued.id.task)));
+    }
+
+    for name in ["absent", "queue", "Queued"] {
+        assert_eq!(
+            call(operator.cancel_local_preview_task(name)),
+            Cancellation::NotFound
+        );
+    }
+    for name in ["queued", "queued", "blocked"] {
+        assert_eq!(
+            call(operator.cancel_local_preview_task(name)),
+            Cancellation::CancelledBeforeDispatch
+        );
+    }
+    for item in [&queued, &blocked, &child] {
+        assert!(call(worker_store.claim(&item.id, &worker, 60_000)).is_none());
+    }
+    let independent = call(worker_store.claim(&also_queued.id, &worker, 60_000)).unwrap();
+    succeed(&mut worker_store, independent, ReturnValue::Null);
+
+    let completion = |admitted: Admission| Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence,
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    let late = completion(call(worker_store.claim(&active.id, &worker, 60_000)).unwrap());
+    assert_eq!(
+        call(operator.cancel_local_preview_task("active")),
+        Cancellation::HeldForRecovery
+    );
+    assert!(matches!(
+        worker_store.complete(&late),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        worker_store.renew(&late.fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(worker_store.lookup(&late.commit)).is_none());
+    assert!(call(worker_store.claim(&active.id, &worker, 60_000)).is_none());
+    assert_eq!(
+        call(worker_store.recover_expired(&active.id)),
+        Recovery::Held
+    );
+
+    let already = completion(call(worker_store.claim(&accepted.id, &worker, 60_000)).unwrap());
+    let kept = call(worker_store.complete(&already));
+    assert_eq!(
+        call(operator.cancel_local_preview_task("accepted")),
+        Cancellation::AlreadyAccepted
+    );
+    assert_eq!(call(operator.lookup(&already.commit)), Some(kept));
+
+    let race_result = completion(call(worker_store.claim(&racing.id, &worker, 60_000)).unwrap());
+    let barrier = Barrier::new(2);
+    let (cancel, receipt) = thread::scope(|scope| {
+        let complete = scope.spawn(|| {
+            barrier.wait();
+            worker_store.complete(&race_result)
+        });
+        barrier.wait();
+        let cancel = call(operator.cancel_local_preview_task("racing"));
+        (cancel, complete.join().unwrap())
+    });
+    match (cancel, receipt) {
+        (Cancellation::AlreadyAccepted, Ok(receipt)) => {
+            assert_eq!(call(operator.lookup(&race_result.commit)), Some(receipt));
+        }
+        (Cancellation::HeldForRecovery, Err(Error::Rejected(Rejection::Stale))) => {
+            assert!(call(operator.lookup(&race_result.commit)).is_none());
+        }
+        _ => panic!("cancellation and completion must have one native winner"),
+    }
+
+    drop(operator);
+    drop(worker_store);
+    let mut read = connect(url);
+    read.batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    let reader = call(PostgresTasks::open_local_preview(read));
+    let tasks = call(reader.local_preview_snapshot());
+    assert!(matches!(state(&tasks, "queued"), TaskState::Cancelled));
+    assert!(matches!(state(&tasks, "blocked"), TaskState::Cancelled));
+    assert!(matches!(state(&tasks, "child"), TaskState::Queued));
+    assert!(matches!(
+        state(&tasks, "queued_other"),
+        TaskState::Succeeded { .. }
+    ));
+    assert!(matches!(state(&tasks, "active"), TaskState::Held));
+    assert!(matches!(
+        state(&tasks, "accepted"),
+        TaskState::Failed { .. }
+    ));
+    assert!(!call(reader.local_preview_has_work()));
+
+    let mut waiting = connect(url);
+    let pid: i32 = waiting
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut waiting = call(PostgresTasks::open_local_preview(waiting));
+    let mut lock = admin.transaction().unwrap();
+    lock.query_one(
+        "SELECT 1 FROM flow_native_v1.invocation WHERE task = 'child' FOR UPDATE",
+        &[],
+    )
+    .unwrap();
+    thread::scope(|scope| {
+        let cancel = scope.spawn(|| waiting.cancel_local_preview_task("child"));
+        let start = std::time::Instant::now();
+        while !lock
+            .query_one("SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid])
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(10));
+        }
+        lock.execute(
+            "UPDATE flow_native_v1.invocation SET definition = inputs WHERE task = 'child'",
+            &[],
+        )
+        .unwrap();
+        lock.commit().unwrap();
+        assert!(matches!(cancel.join().unwrap(), Err(Error::Invariant)));
+    });
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET definition = revision WHERE task = 'child'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        state(&call(reader.local_preview_snapshot()), "child"),
+        TaskState::Queued
+    ));
+
+    // A protected invocation cannot be cancelled through the ordinary preview,
+    // even with the exact name, deployment marker and otherwise valid pins.
+    let protected = task("protected");
+    let mut operator = call(PostgresTasks::open_local_preview(connect(url)));
+    let writes = WriteSet::new(
+        StableKey::new(NAMESPACE).unwrap(),
+        &[WriteScope::Asset {
+            asset: StableKey::new("protected-asset").unwrap(),
+            partition: None,
+        }],
+    )
+    .unwrap();
+    call(operator.submit_gated_once(&protected, &writes));
+    assert!(matches!(
+        operator.cancel_local_preview_task("protected"),
+        Err(Error::Invariant)
+    ));
+    let state: String = admin
+        .query_one(
+            "SELECT state FROM flow_native_v1.invocation WHERE task = 'protected'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "ready");
 }
 
 #[test]
@@ -581,12 +781,30 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         .unwrap()
         .fence;
     assert!(call(second.record_preview_retry(&cancel_fence)));
+    let retry_evidence = |admin: &mut Client| {
+        let row = admin.query_one(
+            "SELECT id, state, retry_recorded_ms, retry_eligible_ms FROM flow_native_v1.attempt WHERE task = 'cancelled'",
+            &[],
+        ).unwrap();
+        (
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, i64>(2),
+            row.get::<_, i64>(3),
+        )
+    };
+    let evidence = retry_evidence(&mut admin);
     assert_eq!(
-        call(second.cancel(&cancelled.id)),
+        call(second.cancel_local_preview_task("cancelled")),
         Cancellation::HeldForRecovery
     );
     assert!(call(second.record_preview_retry(&cancel_fence)));
+    assert_eq!(retry_evidence(&mut admin), evidence);
     assert!(call(second.claim(&cancelled.id, &two, 60_000)).is_none());
+    assert!(matches!(
+        state(&call(reader.local_preview_snapshot()), "cancelled"),
+        TaskState::Held
+    ));
     let restore_fence = call(second.claim(&restore.id, &two, 60_000)).unwrap().fence;
     assert!(call(second.record_preview_retry(&restore_fence)));
 
