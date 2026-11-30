@@ -43,7 +43,8 @@ def check_artifact(report, payload, expected, *, workspace=None):
         isinstance(actual_workspace, str)
         and re.fullmatch(r"workspace:r128:[0-9a-f]{32}", actual_workspace)
         and (workspace is None or actual_workspace == workspace)
-        and ref == {
+        and ref
+        == {
             "format": "artifact-ref-v1",
             "backend": "local",
             "workspace_id": actual_workspace,
@@ -106,7 +107,8 @@ def check_journey(root, flow, env, *, held=False):
 
     def unchanged_parent(label):
         require(
-            facts(parent) == parent_facts, f"{label} changed the parent receipts or identity"
+            facts(parent) == parent_facts,
+            f"{label} changed the parent receipts or identity",
         )
         require(
             db_snapshot(parent, ignore_empty_wal=True) == retained,
@@ -132,10 +134,10 @@ def check_journey(root, flow, env, *, held=False):
             *(arg for name in tasks for arg in ("--task", name)),
         ]
 
-    def refuse(label, tasks):
+    def refuse(label, tasks, *options):
         for mode in (["--dry-run"], ["--db", target]):
             require(
-                not invoke(label, [*select(tasks), *mode], code=2),
+                not invoke(label, [*select(tasks), *options, *mode], code=2),
                 f"{label} returned a report",
             )
             no_dispatch(label)
@@ -144,6 +146,11 @@ def check_journey(root, flow, env, *, held=False):
         refuse("selected held consumer cannot be repeated", SELECTED)
         return
     refuse("consumer alone cannot reuse missing bytes", ["consumer"])
+    refuse(
+        "upstream completion cannot repeat an accepted producer",
+        ["consumer"],
+        "--include-upstream",
+    )
 
     dry = json.loads(
         invoke("preview explicit recomputation", [*select(SELECTED), "--dry-run"])
@@ -167,7 +174,10 @@ def check_journey(root, flow, env, *, held=False):
         invoke("execute explicit recomputation", [*select(SELECTED), "--db", target])
     )
     tasks_report = executed.copy()
-    require(tasks_report.pop("rerun") == dry["rerun"], "execution changed the dry-run lineage")
+    require(
+        tasks_report.pop("rerun") == dry["rerun"],
+        "execution changed the dry-run lineage",
+    )
     new_ref, new_rel = check_artifact(
         tasks_report,
         NEW,
@@ -175,8 +185,14 @@ def check_journey(root, flow, env, *, held=False):
         workspace=old_ref["workspace_id"],
     )
     new_blob = cas / new_rel
-    require(new_ref != old_ref and new_blob.read_bytes() == NEW, "wrong recomputed CAS object")
-    require(set(cas.rglob("*")) == cas_entries | {new_blob}, "recomputation wrote other CAS entries")
+    require(
+        new_ref != old_ref and new_blob.read_bytes() == NEW,
+        "wrong recomputed CAS object",
+    )
+    require(
+        set(cas.rglob("*")) == cas_entries | {new_blob},
+        "recomputation wrote other CAS entries",
+    )
     effects.update(producer=2, consumer=2)
     check_effects(cwd, effects)
     target_id, target_run, target_revision, new_receipts = facts(target)
@@ -202,13 +218,18 @@ def check_journey(root, flow, env, *, held=False):
     producer_input.unlink()
     cas.rename(cwd / "unavailable-cas")
     for db, expected in ((parent, original), (target, executed)):
-        inspected = invoke("source-free and CAS-free inspect", [flow, "inspect", "--db", db])
+        inspected = invoke(
+            "source-free and CAS-free inspect", [flow, "inspect", "--db", db]
+        )
         require(
             json.loads(inspected) == expected,
             f"passive inspect changed accepted history for {db.name}",
         )
     require(not cas.exists(), "passive inspect recreated the CAS")
-    require(db_snapshot(target, ignore_empty_wal=True) == target_snapshot, "inspect wrote to the target")
+    require(
+        db_snapshot(target, ignore_empty_wal=True) == target_snapshot,
+        "inspect wrote to the target",
+    )
     unchanged_parent("passive inspect")
     check_effects(cwd, effects)
 
@@ -242,7 +263,10 @@ def main():
         subprocess.TimeoutExpired,
         ValueError,
     ) as error:
-        print(f"FAIL installed ordinary artifact recomputation (SQLite): {error}", file=sys.stderr)
+        print(
+            f"FAIL installed ordinary artifact recomputation (SQLite): {error}",
+            file=sys.stderr,
+        )
         return 1
 
     print(f"PASS installed ordinary artifact recomputation (SQLite): {wheel}")
