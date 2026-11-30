@@ -110,6 +110,53 @@ fn preview_artifact_is_only_a_bounded_local_return_without_evidence() {
 }
 
 #[test]
+fn preview_artifact_acceptance_enforces_contract_and_size_inside_the_fence() {
+    use crate::native_artifacts::LocalArtifacts;
+    use std::time::{Duration, Instant};
+
+    for (contract, size) in [
+        (output_contract(), 1),
+        (artifact_output_contract(), MAX_ARTIFACT_BYTES + 1),
+    ] {
+        let scratch = Scratch::new("preview-artifact-refusal");
+        let mut store =
+            SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
+        let cas = LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
+        let mut target = task("target");
+        target.output_contract = contract;
+        store.submit_preview_retry(&target, &[], None).unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let (mut request, _) = success(
+            store
+                .claim(&target.id, &worker, MAX_LEASE_MS)
+                .unwrap()
+                .unwrap()
+                .fence,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let bytes = vec![7; size as usize];
+        let reference = cas.install(bytes.as_slice(), size, deadline).unwrap();
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        request.outcome = bundle.outcome_digest();
+        assert!(matches!(
+            store.complete_local_bundle(&request, &bundle, &cas, size, deadline),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        assert!(store.lookup(&request.commit).unwrap().is_none());
+        assert!(store.pending_outcomes(MAX_TASKS).unwrap().is_empty());
+        assert!(matches!(state(&store, "target"), TaskState::InFlight));
+    }
+}
+
+#[test]
 fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
     let scratch = Scratch::new("preview-plan-rollback");
     let path = scratch.path().join("tasks.db");

@@ -147,14 +147,28 @@ before workers register. Accepted, cancelled and held work is not reset; only
 the pending frontier and eligible declared retries can run. Loss of a runner
 does not prove that an earlier task body physically stopped.
 
+For an [artifact-enabled source](local-preview.md#bounded-local-bytes-on-sqlite),
+pass the same trusted `--artifact-root` to dry-run, rerun and resume commands.
+The engine checks exact retained byte inputs before linked target creation or worker
+registration. An unavailable or corrupt retained object is a refusal, not a
+reason to rerun its producer or use a different object. Artifact references and
+receipt pins remain inspectable even when the bytes are unavailable: producer
+reports expose the reference, while linked `reused` entries expose the commit
+and outcome digest. Linked resume rechecks all inherited data inputs in the
+selection, including those of already finished consumers. Within the target,
+preflight checks accepted artifacts needed by queued or retry-waiting tasks,
+not unrelated terminal outputs. The local CAS has no automatic collection or
+cross-host availability guarantee.
+
 Keep one authoritative SQLite target at a stable path, including its WAL
 sidecars. Do not replace it or run a raw copy of an active target. Exact source
 checks do not authenticate files against someone who can rewrite the database,
 or pin the interpreter, working directory, or external state.
 
 This path does not support general code changes, forcing all upstream tasks to
-rerun, chaining from a linked rerun, artifacts, protected tasks, or cross-host
-execution. For continuing an original ordinary run, see [ordinary resume](ordinary-resume.md).
+rerun, chaining from a linked rerun, asset materializations, protected tasks,
+or cross-host execution. For continuing an original ordinary run, see
+[ordinary resume](ordinary-resume.md).
 
 ## Verify the exact wheel
 

@@ -5,11 +5,13 @@ use flow_model::{
         OutcomeStatus,
     },
     preview_submission::PreviewSubmission,
-    result_bundle::ResultBundle,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot,
-    TaskState, failed_outcome, output_contract,
+    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
+    TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
+    preview_artifact, preview_value_artifact,
 };
 use serde::Serialize;
 use std::{
@@ -29,7 +31,7 @@ mod store;
 #[path = "wire.rs"]
 mod wire;
 use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
-use wire::{AttemptReply, Plan, Request, Scalar, Task};
+use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 
 #[derive(Debug)]
 enum Error {
@@ -51,6 +53,7 @@ enum Error {
     CancelUnknown,
     Child,
     Output,
+    Artifact,
 }
 
 impl Error {
@@ -80,6 +83,7 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
+            Self::Artifact => "local artifacts require an exact SQLite plan and available verified bytes in a trusted root",
         }.into()
     }
 }
@@ -112,12 +116,14 @@ enum Args {
         include_downstream: bool,
         include_upstream: bool,
         repair_task: Option<String>,
+        artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
     },
     Execute {
         mode: Mode,
         backend: Backend,
+        artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
     },
@@ -155,7 +161,7 @@ impl Args {
             }
             _ => return Err(Error::Usage),
         };
-        let (mut backend, mut python, mut workers) = (None, None, None);
+        let (mut backend, mut python, mut workers, mut artifact_root) = (None, None, None, None);
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -163,6 +169,9 @@ impl Args {
                     .ok_or(Error::Usage)
             };
             match flag.to_str() {
+                Some("--artifact-root") if mode.is_some() && artifact_root.is_none() => {
+                    artifact_root = Some(absolute_path(value()?)?);
+                }
                 Some("--db") if backend.is_none() => {
                     let path = value()?;
                     if path == "--postgres" {
@@ -193,9 +202,13 @@ impl Args {
         }
         let backend = backend.ok_or(Error::Usage)?;
         if let Some(mode) = mode {
+            if artifact_root.is_some() && matches!(backend, Backend::Postgres) {
+                return Err(Error::Usage);
+            }
             Ok(Self::Execute {
                 mode,
                 backend,
+                artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
             })
@@ -213,9 +226,13 @@ impl Args {
         let mut names = BTreeSet::new();
         let mut selected = Vec::new();
         let mut repair_task = None;
+        let mut artifact_root = None;
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
+                Some("--artifact-root") if artifact_root.is_none() => {
+                    artifact_root = Some(absolute_path(value()?)?);
+                }
                 Some("--from-db") if from_db.is_none() => from_db = Some(PathBuf::from(value()?)),
                 Some("--db") if db.is_none() && !dry => db = Some(PathBuf::from(value()?)),
                 Some("--dry-run") if db.is_none() && !dry => dry = true,
@@ -266,9 +283,19 @@ impl Args {
             include_downstream,
             include_upstream,
             repair_task,
+            artifact_root,
             python: python.ok_or(Error::Usage)?,
             workers: workers.ok_or(Error::Usage)?,
         })
+    }
+}
+
+fn absolute_path(value: OsString) -> Result<PathBuf> {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(Error::Usage)
     }
 }
 
@@ -369,10 +396,12 @@ fn command() -> Result<u8> {
             include_downstream,
             include_upstream,
             repair_task,
+            artifact_root,
             python,
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
+            let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = match (repair_task.as_deref(), repaired.as_deref()) {
                 (Some(task), Some(source)) => Some((task, source)),
@@ -399,6 +428,7 @@ fn command() -> Result<u8> {
                     source_digest: blob_digest(repaired.as_bytes()),
                 });
             }
+            let graph = original.selected(&link, repair, cas.as_ref())?;
             let Some(db) = db else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -406,7 +436,6 @@ fn command() -> Result<u8> {
                 })?;
                 return Ok(0);
             };
-            let graph = original.selected(&link, repair)?;
             let mut target = initialize_sqlite(&db)?;
             target.submit_local_preview_rerun(&link)?;
             run_workers(
@@ -415,6 +444,7 @@ fn command() -> Result<u8> {
                 workers,
                 &graph,
                 Some(&link),
+                cas.as_ref(),
                 |deployment| store::open_sqlite_worker(&db, deployment),
             )
         }
@@ -437,12 +467,14 @@ fn command() -> Result<u8> {
         Args::Execute {
             mode: Mode::LinkedResume,
             backend: Backend::Sqlite(db),
+            artifact_root,
             python,
             workers,
-        } => resume_linked(&db, &python, workers),
+        } => resume_linked(&db, &python, workers, artifact_root.as_deref()),
         Args::Execute {
             mode,
             backend,
+            artifact_root,
             python,
             workers,
         } => {
@@ -452,19 +484,30 @@ fn command() -> Result<u8> {
             }
             let graph = Graph::new(&plan)?;
             match backend {
-                Backend::Sqlite(db) => run(
-                    match mode {
-                        Mode::Run => initialize_sqlite(&db)?,
-                        Mode::Resume => store::open_sqlite_read_only(&db)?,
-                        Mode::LinkedResume => return Err(Error::Usage),
-                    },
-                    mode,
-                    &python,
-                    workers,
-                    &graph,
-                    |deployment| store::open_sqlite_worker(&db, deployment),
-                ),
+                Backend::Sqlite(db) => {
+                    if matches!(mode, Mode::Run) {
+                        store::require_fresh_sqlite(&db)?;
+                    }
+                    let cas =
+                        artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
+                    run(
+                        match mode {
+                            Mode::Run => initialize_sqlite(&db)?,
+                            Mode::Resume => store::open_sqlite_read_only(&db)?,
+                            Mode::LinkedResume => return Err(Error::Usage),
+                        },
+                        mode,
+                        &python,
+                        workers,
+                        &graph,
+                        cas.as_ref(),
+                        |deployment| store::open_sqlite_worker(&db, deployment),
+                    )
+                }
                 Backend::Postgres => {
+                    if plan.artifacts || artifact_root.is_some() {
+                        return Err(Error::Artifact);
+                    }
                     let endpoint = SocketEndpoint::from_env()?;
                     run(
                         match mode {
@@ -476,6 +519,7 @@ fn command() -> Result<u8> {
                         &python,
                         workers,
                         &graph,
+                        None,
                         |deployment| endpoint.open_worker(deployment),
                     )
                 }
@@ -484,8 +528,27 @@ fn command() -> Result<u8> {
     }
 }
 
-fn resume_linked(db: &Path, python: &Path, workers: usize) -> Result<u8> {
+fn artifact_store(
+    plan: &Plan,
+    root: Option<&Path>,
+    create: bool,
+) -> Result<Option<LocalArtifacts>> {
+    match (plan.artifacts, root) {
+        (false, None) => Ok(None),
+        (true, Some(root)) => (if create {
+            LocalArtifacts::initialize(root, NAMESPACE)
+        } else {
+            LocalArtifacts::open(root, NAMESPACE)
+        })
+        .map(Some)
+        .map_err(|_| Error::Artifact),
+        _ => Err(Error::Artifact),
+    }
+}
+
+fn resume_linked(db: &Path, python: &Path, workers: usize, root: Option<&Path>) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
+    let cas = artifact_store(&plan, root, false)?;
     let repaired = plan.repair_source.take();
     let parent_revision = plan.digest()?;
     let original = Graph::new(&plan)?;
@@ -501,13 +564,15 @@ fn resume_linked(db: &Path, python: &Path, workers: usize) -> Result<u8> {
         }
         _ => return Err(Error::LinkedResumeMismatch),
     };
-    let graph = original.selected(&link, repair)?;
+    let graph = original.selected(&link, repair, cas.as_ref())?;
+    preflight_artifacts(&target.snapshot()?, &graph, cas.as_ref())?;
     run_workers(
         &target,
         python,
         workers,
         &graph,
         Some(&link),
+        cas.as_ref(),
         |deployment| store::open_sqlite_worker(db, deployment),
     )
 }
@@ -518,6 +583,7 @@ fn run<S: PreviewStore>(
     python: &Path,
     workers: usize,
     graph: &Graph<'_>,
+    cas: Option<&LocalArtifacts>,
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
 ) -> Result<u8>
 where
@@ -530,10 +596,13 @@ where
             store
                 .verify_local_preview_plan(&tasks)
                 .map_err(|_| Error::ResumeMismatch)?;
+            if cas.is_some() {
+                preflight_artifacts(&store.snapshot()?, graph, cas)?;
+            }
         }
         Mode::LinkedResume => return Err(Error::Usage),
     }
-    run_workers(&store, python, workers, graph, None, open_worker)
+    run_workers(&store, python, workers, graph, None, cas, open_worker)
 }
 
 fn run_workers<S: PreviewStore>(
@@ -542,6 +611,7 @@ fn run_workers<S: PreviewStore>(
     workers: usize,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
+    cas: Option<&LocalArtifacts>,
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
 ) -> Result<u8>
 where
@@ -554,7 +624,7 @@ where
         let open_worker = &open_worker;
         for worker in 1..=workers {
             match thread::Builder::new().spawn_scoped(scope, move || {
-                work(open_worker(deployment)?, python, graph, worker)
+                work(open_worker(deployment)?, python, graph, worker, cas)
             }) {
                 Ok(handle) => handles.push(handle),
                 Err(_) => error = Some(Error::Native),
@@ -581,10 +651,11 @@ struct Entry<'a> {
     source: &'a str,
     invocation: Invocation,
     predecessors: Vec<String>,
-    retained: BTreeMap<String, Scalar>,
+    retained: BTreeMap<String, WireValue>,
 }
 
 struct Graph<'a> {
+    artifacts: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
 }
@@ -592,7 +663,11 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(plan: &'a Plan) -> Result<Self> {
         let revision = plan.digest()?;
-        let contract = output_contract();
+        let contract = if plan.artifacts {
+            artifact_output_contract()
+        } else {
+            output_contract()
+        };
         let mut entries = Vec::new();
         let mut by_name = BTreeMap::new();
         for task in plan.topological()? {
@@ -620,7 +695,11 @@ impl<'a> Graph<'a> {
                 retained: BTreeMap::new(),
             });
         }
-        Ok(Self { entries, by_name })
+        Ok(Self {
+            artifacts: plan.artifacts,
+            entries,
+            by_name,
+        })
     }
 
     fn submissions(&self) -> Vec<PreviewSubmission<'_>> {
@@ -634,7 +713,16 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    fn selected(&self, link: &PreviewRerun, repair: Option<(&str, &'a str)>) -> Result<Self> {
+    fn selected(
+        &self,
+        link: &PreviewRerun,
+        repair: Option<(&str, &'a str)>,
+        cas: Option<&LocalArtifacts>,
+    ) -> Result<Self> {
+        if link.artifacts != self.artifacts {
+            return Err(Error::Artifact);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
         match (&link.repair, repair) {
             (None, None) => {}
             (Some(pin), Some((task, source)))
@@ -667,9 +755,20 @@ impl<'a> Graph<'a> {
                 let retained = selected
                     .retained
                     .iter()
+                    .filter(|(producer, _)| {
+                        task.inputs.values().any(|upstream| upstream == *producer)
+                    })
                     .map(|(producer, result)| {
-                        let value = serde_json::from_value::<Scalar>(result.value.clone())
-                            .map_err(|_| Error::Native)?;
+                        let value = if result.value.is_object() {
+                            let reference =
+                                preview_value_artifact(&result.value).ok_or(Error::Artifact)?;
+                            read_artifact(cas, &reference, deadline)?
+                        } else {
+                            WireValue::Scalar(
+                                serde_json::from_value::<Scalar>(result.value.clone())
+                                    .map_err(|_| Error::Native)?,
+                            )
+                        };
                         Ok((producer.clone(), value))
                     })
                     .collect::<Result<BTreeMap<_, _>>>()?;
@@ -685,8 +784,50 @@ impl<'a> Graph<'a> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self { entries, by_name })
+        Ok(Self {
+            artifacts: self.artifacts,
+            entries,
+            by_name,
+        })
     }
+}
+
+fn read_artifact(
+    cas: Option<&LocalArtifacts>,
+    reference: &flow_model::artifact_ref::ArtifactRef,
+    deadline: Instant,
+) -> Result<WireValue> {
+    cas.ok_or(Error::Artifact)?
+        .read_verified(reference, MAX_ARTIFACT_BYTES, deadline)
+        .map_err(|_| Error::Artifact)
+        .and_then(|bytes| WireValue::bytes(&bytes))
+}
+
+fn preflight_artifacts(
+    snapshot: &[TaskSnapshot],
+    graph: &Graph<'_>,
+    cas: Option<&LocalArtifacts>,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut required = BTreeSet::new();
+    for row in snapshot {
+        if matches!(
+            row.state,
+            TaskState::Queued | TaskState::RetryWaiting { .. }
+        ) {
+            let entry = graph.by_name.get(row.name.as_str()).ok_or(Error::Native)?;
+            required.extend(graph.entries[*entry].task.inputs.values());
+        }
+    }
+    for row in snapshot {
+        if required.contains(&row.name)
+            && let TaskState::Succeeded { bundle, .. } = &row.state
+            && let Some(reference) = preview_artifact(bundle)
+        {
+            read_artifact(cas, reference, deadline)?;
+        }
+    }
+    Ok(())
 }
 
 fn work<S: PreviewStore>(
@@ -694,6 +835,7 @@ fn work<S: PreviewStore>(
     python: &Path,
     graph: &Graph<'_>,
     worker: usize,
+    cas: Option<&LocalArtifacts>,
 ) -> Result<Option<Error>>
 where
     Error: From<S::Error>,
@@ -719,16 +861,18 @@ where
                 continue;
             };
             ran = true;
-            let result = match execute(&store, python, entry, &claim, started) {
-                Ok(AttemptReply::Succeeded(value)) => finish(&mut store, &claim, Some(value)),
-                Ok(AttemptReply::Failed) => finish(&mut store, &claim, None),
+            let result = match execute(&store, python, entry, &claim, started, cas) {
+                Ok(AttemptReply::Succeeded(value)) => {
+                    finish(&mut store, &claim, Some(value), cas, started)
+                }
+                Ok(AttemptReply::Failed) => finish(&mut store, &claim, None, cas, started),
                 Ok(AttemptReply::Retryable) => {
                     // Do not issue a second mutation on an unknown recording
                     // result: cancelling by invocation could target a newer attempt.
                     if store.record_preview_retry(&claim.fence)? {
                         Ok(())
                     } else {
-                        finish(&mut store, &claim, None)
+                        finish(&mut store, &claim, None, cas, started)
                     }
                 }
                 Err(error) => Err(error),
@@ -757,6 +901,7 @@ fn execute<S: PreviewStore>(
     entry: &Entry<'_>,
     claim: &Admission,
     started: Instant,
+    cas: Option<&LocalArtifacts>,
 ) -> Result<AttemptReply>
 where
     Error: From<S::Error>,
@@ -772,10 +917,10 @@ where
         return Err(Error::Native);
     }
     let data_producers: BTreeSet<_> = entry.task.inputs.values().collect();
-    let mut by_task: BTreeMap<&str, Scalar> = entry
+    let mut by_task: BTreeMap<&str, WireValue> = entry
         .retained
         .iter()
-        .map(|(name, value)| (name.as_str(), *value))
+        .map(|(name, value)| (name.as_str(), value.clone()))
         .collect();
     for evidence in &claim.predecessors {
         let receipt = store
@@ -803,13 +948,18 @@ where
         if bundle.outcome_digest() != evidence.outcome {
             return Err(Error::Native);
         }
-        by_task.insert(evidence.task.as_str(), Scalar::from_bundle(&bundle)?);
+        let value = if let Some(reference) = preview_artifact(&bundle) {
+            read_artifact(cas, reference, started + Duration::from_secs(30))?
+        } else {
+            WireValue::Scalar(Scalar::from_bundle(&bundle)?)
+        };
+        by_task.insert(evidence.task.as_str(), value);
     }
     let mut inputs = BTreeMap::new();
     for (parameter, upstream) in &entry.task.inputs {
         inputs.insert(
             parameter.as_str(),
-            *by_task.get(upstream.as_str()).ok_or(Error::Native)?,
+            by_task.get(upstream.as_str()).ok_or(Error::Native)?.clone(),
         );
     }
     let request = Request {
@@ -817,16 +967,40 @@ where
         source: entry.source,
         task: &entry.task.name,
         inputs,
+        artifacts: cas.is_some(),
     };
     child::run(python, &request, started, claim.lease_until_ms)
 }
 
-fn finish<S: PreviewStore>(store: &mut S, claim: &Admission, value: Option<Scalar>) -> Result<()>
+fn finish<S: PreviewStore>(
+    store: &mut S,
+    claim: &Admission,
+    value: Option<WireValue>,
+    cas: Option<&LocalArtifacts>,
+    started: Instant,
+) -> Result<()>
 where
     Error: From<S::Error>,
 {
-    let bundle = value
-        .map(|value| ResultBundle::new(NAMESPACE, value.proposal()))
+    let deadline = started + Duration::from_secs(30);
+    let proposal = match value {
+        None => None,
+        Some(WireValue::Scalar(value)) => Some(value.proposal()),
+        Some(value) => {
+            let cas = cas.ok_or(Error::Artifact)?;
+            let bytes = value.into_bytes().ok_or(Error::Artifact)?;
+            let reference = cas
+                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
+                .map_err(|_| Error::Artifact)?;
+            Some(ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference)),
+                outputs: vec![],
+                checks: vec![],
+            })
+        }
+    };
+    let bundle = proposal
+        .map(|proposal| ResultBundle::new(NAMESPACE, proposal))
         .transpose()
         .map_err(|_| Error::Native)?;
     let completion = Completion {
@@ -842,6 +1016,9 @@ where
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     let receipt = match bundle {
+        Some(bundle) if preview_artifact(&bundle).is_some() => {
+            store.complete_artifact(&completion, &bundle, cas.ok_or(Error::Artifact)?, deadline)?
+        }
         Some(bundle) => store.complete_bundle(&completion, &bundle)?,
         None => store.complete(&completion)?,
     };
@@ -934,13 +1111,28 @@ impl RerunReport {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
-    Succeeded { value: Scalar, worker: String },
-    Failed { worker: String },
+    Succeeded {
+        #[serde(flatten)]
+        returned: ReportReturn,
+        worker: String,
+    },
+    Failed {
+        worker: String,
+    },
     Blocked,
     Pending,
-    RetryWaiting { eligible_at_ms: i64 },
+    RetryWaiting {
+        eligible_at_ms: i64,
+    },
     Cancelled,
     Held,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ReportReturn {
+    Scalar { value: Scalar },
+    Bytes { artifact: serde_json::Value },
 }
 
 fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bool> {
@@ -964,7 +1156,14 @@ fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bo
             TaskState::Failed { worker } => Outcome::Failed { worker },
             TaskState::Succeeded { worker, bundle } => Outcome::Succeeded {
                 worker,
-                value: Scalar::from_bundle(&bundle)?,
+                returned: match preview_artifact(&bundle) {
+                    Some(reference) => ReportReturn::Bytes {
+                        artifact: reference.to_value(),
+                    },
+                    None => ReportReturn::Scalar {
+                        value: Scalar::from_bundle(&bundle)?,
+                    },
+                },
             },
         };
         tasks.insert(row.name, state);

@@ -190,6 +190,17 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            #[cfg(target_os = "linux")]
+            if deployment.namespace == super::local_preview::NAMESPACE
+                && fence.invocation.run == super::local_preview::RUN
+                && let Some(bundle) = bundle
+                && artifact_return(bundle).is_some()
+            {
+                let stored = super::read_invocation(tx, &fence.invocation)?
+                    .ok_or(Rejection::Stale)?;
+                require(stored.invocation.output_contract == super::local_preview::artifact_output_contract()
+                    && super::local_preview::preview_artifact(bundle).is_some())?;
+            }
             if !super::once_provenance::matches_if_recorded(tx, completion, bundle.is_none() && capture.is_none() && confirmation.is_none())? {
                 return Err(Rejection::Conflict.into());
             }

@@ -215,6 +215,17 @@ def check_journey(cwd, flow, python, env):
     require(
         db_snapshot(parent, ignore_empty_wal=True) == retained, "rerun changed parent"
     )
+    blob.rename(saved)
+    try:
+        report = invoke(
+            "resume without a pending byte consumer",
+            [flow, "resume", source, "--db", parent, "--artifact-root", cas],
+            code=1,
+        )
+        require(json.loads(report) == original, "missing terminal bytes changed resume")
+        check_effects(cwd, effects)
+    finally:
+        saved.replace(blob)
     saved_dbs = {db: db_snapshot(db, ignore_empty_wal=True) for db in reports}
     source.unlink()
     cas.rename(cwd / "unavailable-cas")

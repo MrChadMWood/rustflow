@@ -2,7 +2,9 @@
 
 use super::{
     Error, Result,
-    wire::{AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Plan, Request, parse_reply},
+    wire::{
+        AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Plan, Request, WireValue, parse_reply,
+    },
 };
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -73,12 +75,15 @@ pub fn run(
             .max(0),
     };
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
-    parse_reply(&exchange(
+    match parse_reply(&exchange(
         python,
         "flow_sdk._local_worker",
         &frame,
         deadline,
-    )?)
+    )?)? {
+        AttemptReply::Succeeded(WireValue::Bytes(_)) if !request.artifacts => Err(Error::Child),
+        reply => Ok(reply),
+    }
 }
 
 pub fn verify_repair(python: &Path, original: &Plan, repaired: &str, task: &str) -> Result<()> {
@@ -215,6 +220,7 @@ mod tests {
                 source: &source,
                 task: "test",
                 inputs: BTreeMap::new(),
+                artifacts: false,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,

@@ -4,9 +4,12 @@ use flow_model::{
     preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
 };
-use flow_store::native_task::{
-    CommandError, SqliteTaskStore,
-    local_preview::{NAMESPACE, PreviewRerun, TaskSnapshot},
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{
+        CommandError, SqliteTaskStore,
+        local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, PreviewRerun, TaskSnapshot},
+    },
 };
 use flow_store_postgres::PostgresTasks;
 use postgres::{
@@ -19,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Ordinary preview operations not already on the native task command port.
@@ -33,13 +36,23 @@ pub(super) trait PreviewStore: TaskCommands {
         completion: &Completion,
         bundle: &ResultBundle,
     ) -> Result<Receipt>;
+    fn complete_artifact(
+        &mut self,
+        _completion: &Completion,
+        _bundle: &ResultBundle,
+        _cas: &LocalArtifacts,
+        _deadline: Instant,
+    ) -> Result<Receipt> {
+        Err(Error::Artifact)
+    }
     fn has_work(&self) -> Result<bool>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty) => {
+    ($store:ty $(, $extra:item)*) => {
         impl PreviewStore for $store {
+            $($extra)*
             fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
                 <$store>::submit_local_preview_plan(self, tasks).map_err(Into::into)
             }
@@ -75,7 +88,19 @@ macro_rules! impl_preview_store {
     };
 }
 
-impl_preview_store!(SqliteTaskStore);
+impl_preview_store!(
+    SqliteTaskStore,
+    fn complete_artifact(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        self.complete_local_bundle(completion, bundle, cas, MAX_ARTIFACT_BYTES, deadline)
+            .map_err(|_| Error::Artifact)
+    }
+);
 impl_preview_store!(PostgresTasks);
 
 impl From<CommandError> for Error {
@@ -161,7 +186,7 @@ pub(super) fn rerun_target(source: &Path, db: &Path) -> Result<PathBuf> {
     Ok(db)
 }
 
-pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
+pub(super) fn require_fresh_sqlite(db: &Path) -> Result<()> {
     // Ordinary SQLite WAL files are authoritative coordination files, never
     // reuse orphaned auxiliaries. The parent directory must be trusted.
     for path in sqlite_files(db) {
@@ -170,6 +195,11 @@ pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
             _ => return Err(Error::DatabasePath),
         }
     }
+    Ok(())
+}
+
+pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
+    require_fresh_sqlite(db)?;
     Ok(SqliteTaskStore::initialize(db, NAMESPACE)?)
 }
 

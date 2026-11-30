@@ -74,6 +74,26 @@ fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
 
+### Bounded local bytes on SQLite
+
+Opt in with `--artifact-root PATH` (SDK `artifact_root=...`). Use a trusted,
+pre-provisioned absolute directory owned by the invoking user with mode `0700`
+on persistent local storage. `flow run` prepares a managed namespace inside
+that root. Keep it stable and do not change or collect its content behind
+RustFlow. Tasks can return Python `bytes` up to 2 KiB, including empty bytes.
+Consumers receive the exact verified bytes, not a filesystem path. Scalars
+keep their existing behavior.
+
+```sh
+flow run dag.py --db run.sqlite --artifact-root /absolute/private/cas
+flow inspect --db run.sqlite
+```
+
+For a bytes return, the task report has `artifact` instead of `value`. The
+reference contains no root path or payload. Inspection does not open the CAS
+or attest current availability. This option is SQLite-only. Without it, bytes
+are not an accepted result. Do not put secrets in returned values.
+
 ## Limits and verification
 
 This SQLite path supports [one opt-in ordinary retry](ordinary-retry.md) and
@@ -91,6 +111,7 @@ exact wheel under test:
 
 ```sh
 python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

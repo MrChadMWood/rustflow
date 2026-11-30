@@ -330,7 +330,7 @@ impl Scalar {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WireValue {
     Scalar(Scalar),
@@ -356,7 +356,7 @@ impl WireValue {
 }
 
 /// Inline transport only: no artifact reference, path, or URL is accepted here.
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct BytesValue {
     #[serde(rename = "bytes_hex", serialize_with = "serialize_hex")]
     bytes: Vec<u8>,
