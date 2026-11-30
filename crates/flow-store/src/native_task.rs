@@ -124,7 +124,17 @@ impl SqliteTaskStore {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = connect(path)?;
+        Self::load_existing(connect(path)?)
+    }
+
+    /// Open an existing native WAL database for inspection, including inactive restores.
+    /// Does not create, migrate, or change the journal mode of the database.
+    /// SQLite may still create or update WAL sidecar files for coordination.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        Self::load_existing(connect_with_access(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+    }
+
+    fn load_existing(conn: Connection) -> Result<Self> {
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
@@ -177,12 +187,14 @@ fn require_active(conn: &Connection, deployment: &Deployment) -> Result<()> {
 }
 
 fn connect(path: &Path) -> Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    let conn = connect_with_access(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")?;
+    Ok(conn)
+}
+
+fn connect_with_access(path: &Path, access: OpenFlags) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
 }
 

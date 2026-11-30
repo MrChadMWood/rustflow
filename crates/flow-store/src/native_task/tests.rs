@@ -7,6 +7,119 @@ mod cancellation;
 mod placement;
 
 #[test]
+fn read_only_open_reads_live_wal_and_refuses_task_writes() {
+    let scratch = Scratch::new("native-read-only");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    writer
+        .conn
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    let persisted = submit(&mut writer, "persisted", LossPolicy::Hold);
+
+    let mut reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(reader.conn.is_readonly(rusqlite::MAIN_DB).unwrap());
+    assert_eq!(reader.deployment(), writer.deployment());
+    assert_eq!(
+        reader.ready(None, 10).unwrap().ready,
+        std::slice::from_ref(&persisted.id)
+    );
+
+    let mut refused = persisted;
+    refused.id.task = "refused".into();
+    assert!(matches!(
+        reader.submit(&refused),
+        Err(CommandError::Sqlite(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly)
+    ));
+    assert_eq!(writer.ready(None, 10).unwrap().ready.len(), 1);
+    writer.submit(&refused).unwrap();
+    assert_eq!(reader.ready(None, 10).unwrap().ready[1], refused.id);
+}
+
+#[test]
+fn read_only_open_rejects_bad_markers_and_non_wal_without_changing_them() {
+    let scratch = Scratch::new("native-read-only-format");
+    for (name, app, version, mode) in [
+        ("foreign-application", 0, FORMAT_VERSION, "wal"),
+        ("old-version", APPLICATION_ID, FORMAT_VERSION - 1, "wal"),
+        ("rollback-journal", APPLICATION_ID, FORMAT_VERSION, "delete"),
+    ] {
+        let path = scratch.path().join(name);
+        let store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+        store
+            .conn
+            .pragma_update(None, "application_id", app)
+            .unwrap();
+        store
+            .conn
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_update_and_check(None, "journal_mode", mode, |r| r.get::<_, String>(0))
+                .unwrap(),
+            mode
+        );
+        drop(store);
+
+        assert!(
+            matches!(
+                SqliteTaskStore::open_read_only(&path),
+                Err(CommandError::Format)
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(SqliteTaskStore::open(&path), Err(CommandError::Format)),
+            "{name}"
+        );
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            app
+        );
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            version
+        );
+        assert_eq!(
+            conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                .unwrap(),
+            mode
+        );
+    }
+}
+
+#[test]
+fn read_only_open_rejects_missing_database_without_creating_it() {
+    let scratch = Scratch::new("native-read-only-missing");
+    let path = scratch.path().join("absent.db");
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&path),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_open_rejects_symlink_to_valid_native_database() {
+    let scratch = Scratch::new("native-read-only-symlink");
+    let path = scratch.path().join("tasks.db");
+    let link = scratch.path().join("link.db");
+    drop(SqliteTaskStore::initialize(&path, "deployment").unwrap());
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&link),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(SqliteTaskStore::open_read_only(&path).is_ok());
+}
+
+#[test]
 fn ready_sweep_bounds_blocked_pages_and_revisits_newly_unblocked_work() {
     let scratch = Scratch::new("ready-sweep");
     let path = scratch.path().join("tasks.db");

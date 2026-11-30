@@ -57,7 +57,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
     let scratch = Scratch::new("inspect-hold");
     let path = scratch.path().join("source");
     let mut store = SqliteTaskStore::initialize(&path, "workspace").unwrap();
-    let observer = SqliteTaskStore::open(&path).unwrap();
+    let observer = SqliteTaskStore::open_read_only(&path).unwrap();
     let worker = store.register_worker("worker").unwrap();
     let key = |s| StableKey::new(s).unwrap();
     let mut details = vec![];
@@ -151,7 +151,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
     store.deactivate().unwrap();
     let copy = scratch.path().join("restored");
     let mut staged = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
-    let restored = SqliteTaskStore::open(&copy).unwrap();
+    let restored = SqliteTaskStore::open_read_only(&copy).unwrap();
     for expected in details {
         assert_eq!(
             restored.inspect_hold(&expected.summary.invocation).unwrap(),
@@ -165,7 +165,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
     };
     assert!(restored.inspect_hold(&active).unwrap().is_none());
     staged.activate_restored().unwrap();
-    let activated = SqliteTaskStore::open(&copy).unwrap();
+    let activated = SqliteTaskStore::open_read_only(&copy).unwrap();
     assert_eq!(
         activated
             .inspect_hold(&active)
@@ -301,7 +301,7 @@ fn release_rolls_back_and_only_distinct_work_can_claim_the_scopes() {
         .unwrap();
     assert_eq!(receipt.hold_generation, request.hold.summary.generation);
     assert_eq!(receipt.release_generation, receipt.hold_generation + 1);
-    let reopened = SqliteTaskStore::open(&path).unwrap();
+    let reopened = SqliteTaskStore::open_read_only(&path).unwrap();
     assert_eq!(
         reopened
             .lookup_hold_release(&original.id)

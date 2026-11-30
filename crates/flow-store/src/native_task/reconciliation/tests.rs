@@ -379,8 +379,9 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
     ));
     let second = f.scratch.path().join("next-restore");
     let mut restored = SqliteTaskStore::restore_inactive(&inactive, &second).unwrap();
+    let observer = SqliteTaskStore::open_read_only(&second).unwrap();
     assert_eq!(
-        restored
+        observer
             .lookup_consumption_reconciliation(id)
             .unwrap()
             .as_ref(),
@@ -388,7 +389,7 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
     );
     restored.activate_restored().unwrap();
     assert!(matches!(
-        restored.lookup_consumption_reconciliation(id),
+        observer.lookup_consumption_reconciliation(id),
         Err(CommandError::Rejected(Rejection::Inactive))
     ));
     let mut next = SqliteTaskStore::open(&second).unwrap();
