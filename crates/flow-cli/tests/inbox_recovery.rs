@@ -122,6 +122,262 @@ fn assert_invalid_config(config: &Path, socket: &Path, service: &str, value: &Va
     assert!(!socket.exists());
 }
 
+#[test]
+fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
+    const SERVICE: &str = "serve-held-resolution-once";
+    const RECORD: &str = "record-held-resolution";
+    const UNKNOWN: &str = "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY";
+    const LEASE: u32 = 60_000;
+    let parent = Path::new("/tmp/opencode");
+    let parent = if parent.is_dir() {
+        parent.to_owned()
+    } else {
+        std::env::temp_dir()
+    }
+    .canonicalize()
+    .unwrap();
+    let scratch = parent.join(format!("rf-held-cli-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
+    let scratch = Scratch(scratch);
+    let db = scratch.0.join("native.sqlite");
+    let config = scratch.0.join("operator.json");
+    let socket = scratch.0.join("operator.sock");
+
+    let mut store = SqliteTaskStore::initialize(&db, "space").unwrap();
+    let authority = store.deployment().clone();
+    let key = |value| StableKey::new(value).unwrap();
+    let writes = WriteSet::new(
+        key("space"),
+        &[
+            WriteScope::Resource(key("ledger")),
+            WriteScope::Resource(key("warehouse")),
+        ],
+    )
+    .unwrap();
+    let invocation = |run: &str| Invocation {
+        id: InvocationId {
+            run: run.into(),
+            revision: "rev".into(),
+            task: "load".into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: blob_digest(b"output"),
+        loss_policy: LossPolicy::Hold,
+    };
+    let original = invocation("original");
+    let id = &original.id;
+    let worker = store.register_worker("worker").unwrap();
+    store.submit_scoped(&original, &writes).unwrap();
+    store.claim(id, &worker, LEASE).unwrap().unwrap();
+    store.cancel(id).unwrap();
+    let held = store.inspect_hold(id).unwrap().unwrap();
+    let summary = &held.summary;
+
+    let uid = rustix::process::geteuid().as_raw();
+    let uid_arg = uid.to_string();
+    let generation = summary.generation.to_string();
+    let subject = [id.run.as_str(), id.revision.as_str(), id.task.as_str()];
+    let exact = [
+        uid_arg.as_str(),
+        &authority.namespace,
+        &authority.incarnation,
+        subject[0],
+        subject[1],
+        subject[2],
+        &summary.attempt,
+        &generation,
+    ];
+    let client = |action: &str, endpoint: &Path, selector: &[&str]| {
+        let mut cmd = flow();
+        cmd.arg(action).arg(endpoint).args(selector).arg("--json");
+        cmd
+    };
+    let read = |action: &str| {
+        result(
+            flow()
+                .arg(action)
+                .arg(&db)
+                .args(subject)
+                .arg("--json")
+                .output()
+                .unwrap(),
+            true,
+        )["data"]
+            .clone()
+    };
+    let hold_view = read("hold")["record"].clone();
+    let hold_fields = json!({"attempt":summary.attempt,"hold_generation":summary.generation,
+        "epoch":summary.epoch,"hold_reason":"cancelled_after_admission"});
+    let mut keep = json!({"version":1,"socket":socket,"native_db":db,"peer_uid":uid,
+        "actor":"keep-operator","reason":"wait-for-evidence","namespace":authority.namespace,
+        "incarnation":authority.incarnation,"run":id.run,"revision":id.revision,"task":id.task,
+        "writes":[{"kind":"resource","name":"ledger"},{"kind":"resource","name":"warehouse"}],
+        "held_resolution":hold_fields});
+    keep["held_resolution"]["action"] = json!("keep_held");
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&config)
+        .unwrap();
+    let write_config =
+        |value: &Value| fs::write(&config, serde_json::to_vec(value).unwrap()).unwrap();
+    let exchange = |service: &str, action: &str, selector: &[&str], ok: bool| {
+        let mut server = start_action(&config, &socket, 0o600, service);
+        let response = result(client(action, &socket, selector).output().unwrap(), ok);
+        assert!(server.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        response
+    };
+
+    let mut seal = keep.clone();
+    seal.as_object_mut().unwrap().remove("held_resolution");
+    seal["seal"] = hold_fields.clone();
+    assert_invalid_config(&config, &socket, "serve-seal-once", &keep);
+    assert_invalid_config(&config, &socket, SERVICE, &seal);
+    let mut mixed = keep.clone();
+    mixed["seal"] = hold_fields;
+    assert_invalid_config(&config, &socket, SERVICE, &mixed);
+    let mut invalid_action = keep.clone();
+    invalid_action["held_resolution"]["action"] = json!("release");
+    assert_invalid_config(&config, &socket, SERVICE, &invalid_action);
+
+    write_config(&seal);
+    assert_eq!(
+        exchange("serve-seal-once", RECORD, &exact, false)["error"]["code"],
+        "INVALID_ARGUMENTS"
+    );
+
+    write_config(&keep);
+    assert_eq!(
+        exchange(SERVICE, "seal-non-start", &exact, false)["error"]["code"],
+        "INVALID_ARGUMENTS"
+    );
+
+    let mut wrong = exact;
+    let stale_generation = (summary.generation + 1).to_string();
+    wrong[7] = &stale_generation;
+    assert_eq!(
+        exchange(SERVICE, RECORD, &wrong, false)["error"]["code"],
+        "HELD_RESOLUTION_DENIED"
+    );
+
+    // The selector matches this grant, but the live hold has two scopes.
+    let mut partial = keep.clone();
+    partial["writes"].as_array_mut().unwrap().pop().unwrap();
+    write_config(&partial);
+    assert_eq!(
+        exchange(SERVICE, RECORD, &exact, false)["error"]["code"],
+        UNKNOWN
+    );
+    assert_eq!(
+        read("held-resolutions"),
+        json!({"invocation":id,"records":[]})
+    );
+    assert_eq!(read("seal")["found"], false);
+
+    let contender = invocation("replacement");
+    store.submit_scoped(&contender, &writes).unwrap();
+    write_config(&keep);
+    let confirmed = json!({"held_resolution_recorded":true});
+    assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
+    let kept = read("held-resolutions");
+    assert_eq!(kept["records"].as_array().unwrap().len(), 1);
+    let kept_at = kept["records"][0]["audit_generation"].as_str().unwrap();
+    assert!(kept_at.parse::<i64>().unwrap() > summary.generation);
+    let expected_keep = json!({"authority":authority,"hold":hold_view,"action":"keep_held",
+        "actor":"keep-operator","reason":"wait-for-evidence","audit_generation":kept_at});
+    assert_eq!(kept, json!({"invocation":id,"records":[expected_keep]}));
+    assert!(
+        store
+            .claim(&contender.id, &worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
+    assert_eq!(read("held-resolutions"), kept);
+
+    let mut abandon = keep;
+    abandon["actor"] = json!("abandon-operator");
+    abandon["reason"] = json!("cancel-future-work");
+    abandon["held_resolution"]["action"] = json!("abandon");
+    write_config(&abandon);
+    let mut server = start_action(&config, &socket, 0o600, SERVICE);
+    // Forward the actual CLI request unchanged to the real SQLite writer, but
+    // discard the reply on both sides. The operator must use passive history.
+    let proxy = scratch.0.join("lost.sock");
+    let listener = UnixListener::bind(&proxy).unwrap();
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut caller = Server(
+        client(RECORD, &proxy, &exact)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let downstream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    caller.0.try_wait().unwrap().is_none(),
+                    "client did not connect"
+                );
+                assert!(Instant::now() < deadline, "client did not connect");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("accept lost-reply client: {err}"),
+        }
+    };
+    downstream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut frame = Vec::new();
+    (&downstream).take(2049).read_to_end(&mut frame).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&frame).unwrap(),
+        json!({"version":6,"namespace":authority.namespace,"incarnation":authority.incarnation,
+            "run":id.run,"revision":id.revision,"task":id.task,"attempt":summary.attempt,
+            "hold_generation":summary.generation})
+    );
+    let mut upstream = UnixStream::connect(&socket).unwrap();
+    upstream.write_all(&frame).unwrap();
+    upstream.shutdown(Shutdown::Both).unwrap();
+    assert!(!server.0.wait().unwrap().success());
+    let response: Value = serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], UNKNOWN);
+    assert!(!socket.exists());
+    drop(downstream);
+    assert!(!caller.0.wait().unwrap().success());
+    let response: Value = serde_json::from_reader(caller.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], UNKNOWN);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let history = read("held-resolutions");
+    let abandoned_at = history["records"][1]["audit_generation"].as_str().unwrap();
+    assert!(abandoned_at.parse::<i64>().unwrap() > kept_at.parse::<i64>().unwrap());
+    assert_eq!(
+        history,
+        json!({"invocation":id,"records":[expected_keep,
+        {"authority":authority,"hold":hold_view,"action":"abandon","actor":"abandon-operator",
+         "reason":"cancel-future-work","audit_generation":abandoned_at}]})
+    );
+    assert_eq!(store.inspect_hold(id).unwrap(), Some(held));
+    assert_eq!(read("release")["found"], false);
+    assert!(
+        store
+            .claim(&contender.id, &worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[derive(Debug, Clone, Copy)]
 enum StopCase {
     Released,
