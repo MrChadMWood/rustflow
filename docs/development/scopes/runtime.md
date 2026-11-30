@@ -48,6 +48,14 @@ ambiguous reply never falls back to ordinary or replacement execution. This
 is an embedding entry point, not a generic CLI worker or a combined
 destination-and-output runner.
 
+`flow_model::once_completion` defines the structural binding for a future
+held write-once completion: the original invocation and fence, full hold,
+authorized gate, retained once guards, proposed success, and independent
+finality evidence identifier. Matching these fields is not evidence that the
+result exists or that the original effects are final. No native writer or
+CLI/SDK completion command uses this model yet; the inbox's finality guarantee
+does not apply to arbitrary write-once bodies.
+
 Trusted SQLite planners can use `combined_consumption::CombinedPlannerBinding`
 to submit or check an exact combined destination-and-local-output plan. The
 binding includes the deployment, invocation, definition, required-success
