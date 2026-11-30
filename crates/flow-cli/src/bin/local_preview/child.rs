@@ -1,0 +1,202 @@
+//! One EOF-delimited JSON frame in each direction, on private child pipes.
+
+use super::{
+    Error, Result,
+    wire::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Request, Scalar, parse_reply},
+};
+use rustix::{
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
+};
+use std::{
+    io::{self, Read, Write},
+    os::{fd::AsFd, unix::process::CommandExt},
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const LEASE_MS: u32 = 35_000;
+const LEASE_MARGIN_MS: u32 = 5_000;
+const TICK: Duration = Duration::from_millis(5);
+
+struct Deadline {
+    local: Instant,
+    unix_ms: i64,
+}
+
+impl Deadline {
+    fn live(&self) -> bool {
+        Instant::now() < self.local
+            && SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|elapsed| elapsed.as_millis() < self.unix_ms as u128)
+    }
+}
+
+struct Process(Child, Pid, bool);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.2 {
+            return;
+        }
+        // The group leader has not been reaped, so its PID cannot be recycled.
+        let _ = kill_process_group(self.1, Signal::KILL);
+        let _ = self.0.kill();
+        let until = Instant::now() + Duration::from_millis(100);
+        while let Ok(None) = self.0.try_wait() {
+            if Instant::now() >= until {
+                break; // even an uninterruptible child cannot delay runner exit
+            }
+            thread::sleep(TICK);
+        }
+    }
+}
+
+fn nonblock(fd: impl AsFd) -> Result<()> {
+    let flags = fcntl_getfl(&fd).map_err(|_| Error::Child)?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|_| Error::Child)
+}
+
+pub fn run(
+    python: &Path,
+    request: &Request<'_>,
+    claim_started: Instant,
+    lease_until_ms: i64,
+) -> Result<Option<Scalar>> {
+    let deadline = Deadline {
+        local: claim_started + Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS)),
+        unix_ms: lease_until_ms
+            .saturating_sub(i64::from(LEASE_MARGIN_MS))
+            .max(0),
+    };
+    let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
+    if frame.len() > MAX_REQUEST_BYTES || !deadline.live() {
+        return Err(Error::Child);
+    }
+    let child = Command::new(python)
+        .args(["-I", "-m", "flow_sdk._local_worker"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|_| Error::Child)?;
+    let pid = Pid::from_raw(child.id() as i32).expect("positive Linux PID");
+    let mut child = Process(child, pid, false);
+    let mut stdin = child.0.stdin.take();
+    let mut stdout = child.0.stdout.take();
+    nonblock(stdin.as_ref().ok_or(Error::Child)?)?;
+    nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
+    let mut todo = frame.as_slice();
+    let mut reply = Vec::new();
+    let mut chunk = [0; MAX_REPLY_BYTES + 1];
+    while deadline.live() {
+        let mut progressed = false;
+        if let Some(write) = stdin.as_mut() {
+            match write.write(todo) {
+                Ok(0) => return Err(Error::Child),
+                Ok(n) => {
+                    todo = &todo[n..];
+                    if todo.is_empty() {
+                        stdin = None; // EOF ends the request frame
+                    }
+                    progressed = true;
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return Err(Error::Child),
+            }
+        }
+        if let Some(read) = stdout.as_mut() {
+            match read.read(&mut chunk) {
+                Ok(0) => stdout = None,
+                Ok(n) if n <= MAX_REPLY_BYTES - reply.len() => {
+                    reply.extend_from_slice(&chunk[..n]);
+                    progressed = true;
+                }
+                Ok(_) => return Err(Error::Child),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return Err(Error::Child),
+            }
+        }
+        if stdin.is_none()
+            && stdout.is_none()
+            && waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .map_err(|_| Error::Child)?
+            .is_some()
+        {
+            // Do not leave a same-group descendant behind when the frame ends.
+            let _ = kill_process_group(pid, Signal::KILL);
+            let status = child.0.wait();
+            child.2 = true;
+            let status = status.map_err(|_| Error::Child)?;
+            return if status.success() && deadline.live() {
+                parse_reply(&reply)
+            } else {
+                Err(Error::Child)
+            };
+        }
+        if !progressed {
+            thread::sleep(TICK);
+        }
+    }
+    Err(Error::Child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, fs, os::unix::fs::OpenOptionsExt};
+
+    #[test]
+    fn child_that_never_reads_cannot_keep_exchange_open() {
+        let path =
+            std::env::temp_dir().join(format!("flow-local-child-test-{}", std::process::id()));
+        let mut script = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o700)
+            .open(&path)
+            .unwrap();
+        script
+            .write_all(b"#!/bin/sh\nexec /bin/sleep 30\n")
+            .unwrap();
+        drop(script);
+        let now = Instant::now();
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        // Large enough to fill the pipe; emulate a task with only 150 ms left.
+        let source = "x".repeat(64 * 1024);
+        let result = run(
+            &path,
+            &Request {
+                version: 1,
+                source: &source,
+                task: "test",
+                inputs: BTreeMap::new(),
+            },
+            now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
+            wall + 5_150,
+        );
+        fs::remove_file(path).unwrap();
+        assert!(matches!(result, Err(Error::Child)));
+        assert!(now.elapsed() >= Duration::from_millis(100));
+        assert!(now.elapsed() < Duration::from_secs(3));
+    }
+}

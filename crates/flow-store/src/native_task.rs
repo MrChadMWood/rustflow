@@ -17,6 +17,8 @@ pub use consumption::{InputAvailability, PendingInputAvailability};
 mod coverage;
 mod held_resolution;
 mod hold;
+#[cfg(target_os = "linux")]
+pub mod local_preview;
 mod materialization;
 pub use materialization::NativeMaterialization;
 mod combined_provenance;

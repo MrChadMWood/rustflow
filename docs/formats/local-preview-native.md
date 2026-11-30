@@ -1,0 +1,90 @@
+# Linux local preview: native runner protocol (v1)
+
+`flow-local` is the ordinary-only companion executable used by the local Python
+preview. It is not the legacy `flow` executable. Use the installed Python
+preview to validate Python declarations and invoke the companion; the native
+boundary validates the submitted graph, not Python source syntax.
+
+## Run
+
+```text
+flow-local run --db PATH --python ABSOLUTE_PATH --workers {1,2}
+```
+
+Send one UTF-8 JSON object on stdin, terminated by EOF:
+
+```json
+{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"join","inputs":{"value":"extract"}}]}
+```
+
+The input is limited to 512 KiB, including at most 64 KiB of decoded UTF-8 source.
+Use 1–64 uniquely named tasks and at most 64 input bindings per task. Names and
+parameters match `[A-Za-z_][A-Za-z0-9_]{0,63}`. An input maps a keyword parameter
+to a required upstream task; multiple parameters may point to the same task.
+Unknown or duplicate fields, missing predecessors, and cyclic graphs are
+refused before the database is created or Python launched.
+
+Each run requires a fresh database filename in a trusted local directory. There
+is no resume. The runner submits the validated graph in topological order and
+pins the exact code and normalized graph digest, keyword bindings digest, and
+inline scalar result contract on native invocations. Each worker claims through
+its own SQLite connection; a child starts only after an acknowledged native
+claim. Arguments come from immutable successful receipts and bundles identified
+in that claim, not from an in-memory results cache or a latest-value query.
+
+The trusted interpreter runs `-I -m flow_sdk._local_worker` with a cleared
+environment. Preserve the actual interpreter path (e.g. a virtual environment
+symlink); the worker module must be installed in that environment. The child
+gets one EOF-delimited object on its private stdin pipe (at most 512 KiB):
+
+```json
+{"version":1,"source":"...","task":"join","inputs":{"value":false}}
+```
+
+Its private stdout pipe returns one EOF-delimited object (at most 1 KiB) and the
+child must exit zero. Exact replies are `{"version":1,"status":"succeeded","value":null}`
+and `{"version":1,"status":"failed"}`; a successful value can be null, boolean,
+or a signed 64-bit integer, including `false`, `true`, and zero. Body stdout and
+stderr are suppressed by the worker, and native diagnostics do not print child
+output, source, arguments, paths, or exceptions. The JSON report intentionally
+contains accepted scalar results; do not return secrets as results.
+
+The exchange deadline is at most 30 seconds from claim start and at least five
+seconds before the 35-second native lease deadline. The runner bounds both pipe
+directions and attempts process-group cleanup when the exchange ends. A missing,
+oversized, malformed, timed-out, or otherwise unusable reply is not a confirmed
+task failure: the claim is held, not executed again. An interrupted runner may
+leave an unresolved dispatch which is treated as held after lease expiry; a hold
+is not proof that the process or external effects stopped. Native acceptance
+fences late results. A valid `failed` response yields an accepted failure; its
+dependents are blocked and unrelated work can still run.
+
+## Inspect and report
+
+```text
+flow-local inspect --db PATH
+```
+
+Inspection opens the native SQLite WAL database read-only and works with no
+workers, source, or interpreter. SQLite may use its normal WAL/SHM coordination
+files. Both commands report `{"version":1,"tasks":{...}}` on stdout. Each task
+has `status`: `succeeded`, `failed`, `blocked`, `pending`, or `held`.
+`value` is present only on success (including explicit `null`). `worker` is the
+native worker incarnation from an accepted execution receipt, not an assigned
+slot or a synthetic identity for unclaimed work. A claimed task still within its
+lease is `pending` until a receipt or hold is visible. `blocked` is a read
+projection of a queued task whose predecessor failed, is held, or is itself
+blocked; no fictitious attempt or failed receipt is written for it.
+
+Run exits 0 if all tasks succeeded, 1 for a completed report with non-success
+outcomes, and 2 for usage, validation, or runtime errors. A runtime-error exit
+can still emit a native snapshot if one is available. Inspect exits 0 on a
+readable report regardless of task outcomes, 2 if it cannot read or report.
+
+## Limits
+
+The Python body, interpreter, and local environment are trusted: this is not a
+sandbox, privilege boundary, resource isolation service, or physical-stop
+guarantee for arbitrary subprocesses. Protected operations, automatic retries,
+continuation, asset publication, workflow selection, remote workers, and
+non-Linux platforms are not supported by this entry point.
