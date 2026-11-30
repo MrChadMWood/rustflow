@@ -621,7 +621,7 @@ def _check_rerun(lineage):
         "reused",
     }
     if type(lineage) is not dict or not (
-        required_fields <= lineage.keys() <= required_fields | {"repair"}
+        required_fields <= lineage.keys() <= required_fields | {"repair", "recomputed"}
     ):
         raise ValueError
     parent = lineage["parent"]
@@ -664,6 +664,28 @@ def _check_rerun(lineage):
                 or not _digest(receipt["outcome"])
             ):
                 raise ValueError
+
+    if "recomputed" in lineage:
+        recomputed = lineage["recomputed"]
+        # Reused producers were required to be outside the selection above.
+        if (
+            type(recomputed) is not dict
+            or not 0 < len(recomputed) <= _TASK_LIMIT
+            or not recomputed.keys() <= selected
+        ):
+            raise ValueError
+        commits = set()
+        for receipt in recomputed.values():
+            if (
+                type(receipt) is not dict
+                or receipt.keys() != {"commit", "outcome", "artifact"}
+                or not _native_key(receipt["commit"])
+                or receipt["commit"] in commits
+                or not _digest(receipt["outcome"])
+            ):
+                raise ValueError
+            _check_artifact(receipt["artifact"])
+            commits.add(receipt["commit"])
 
 
 def _check_artifact(ref):
@@ -949,6 +971,11 @@ def rerun(
     consumer and producer. Execution leaves the parent unchanged and returns
     the task report with lineage; LocalRunIncomplete carries unfinished work.
     For an artifact-enabled parent, pass its private artifact_root for either mode.
+    When an explicitly selected artifact producer is scheduled to replace a
+    missing artifact, both reports include a recomputed map keyed by producer.
+    Each entry records the original commit, outcome digest, and ArtifactRef;
+    this is provenance, not a reused input or proof of new success. The map is
+    absent when no artifact producer is scheduled for recomputation.
 
     The SDK checks the 512 KiB frame, lineage shape, bounded task names and
     native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not

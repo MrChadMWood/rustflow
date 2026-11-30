@@ -551,6 +551,11 @@ class LocalArtifacts(unittest.TestCase):
                 "reused": {},
             },
         }
+        self.historical = {
+            "commit": "old-commit",
+            "outcome": "sha256:" + "e" * 64,
+            "artifact": {**self.ref, "blob_digest": "sha256:" + "f" * 64},
+        }
 
     def result(self, report):
         return subprocess.CompletedProcess([], 0, json.dumps(report).encode())
@@ -676,6 +681,103 @@ class LocalArtifacts(unittest.TestCase):
             for kwargs in ({"db": "db"}, {"postgres": True}):
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                     local.run(self.source, **kwargs)
+
+    def test_recomputed_lineage_is_reported_separately_from_new_artifact(self):
+        lineage = {
+            **self.linked["rerun"],
+            "recomputed": {"source": self.historical},
+        }
+        dry = {"version": 1, "rerun": lineage}
+        linked = {**self.linked, "rerun": lineage}
+        with patch("flow_sdk.local.subprocess.run", return_value=self.result(dry)):
+            self.assertEqual(
+                local.rerun(
+                    self.source,
+                    "parent",
+                    ["source"],
+                    dry_run=True,
+                    artifact_root=self.root,
+                ),
+                dry,
+            )
+        with (
+            patch("flow_sdk.local._read_source") as read_source,
+            patch(
+                "flow_sdk.local.subprocess.run", return_value=self.result(linked)
+            ) as native,
+        ):
+            actual = local.inspect("db")
+            self.assertEqual(actual, linked)
+            self.assertNotEqual(
+                actual["rerun"]["recomputed"]["source"]["artifact"],
+                actual["tasks"]["source"]["artifact"],
+            )
+            read_source.assert_not_called()
+            self.assertEqual(
+                native.call_args.args[0],
+                [local._NATIVE, "inspect", "--db", str(Path.cwd() / "db")],
+            )
+            self.assertIsNone(native.call_args.kwargs["input"])
+
+    def test_recomputed_lineage_rejects_invalid_reports(self):
+        lineage = {**self.linked["rerun"], "selected": ["source", "consumer"]}
+        historical = self.historical
+        invalid = [
+            {"recomputed": value}
+            for value in (
+                None,
+                [],
+                {},
+                {f"task{i}": historical for i in range(65)},
+                {"omitted": historical},
+                {"source": historical, "consumer": historical},
+                *(
+                    {"source": receipt}
+                    for receipt in (
+                        None,
+                        {"commit": historical["commit"], "outcome": historical["outcome"]},
+                        {**historical, "extra": None},
+                        {**historical, "commit": ""},
+                        {**historical, "outcome": "not-a-digest"},
+                        {**historical, "artifact": {**self.ref, "byte_count": "2049"}},
+                    )
+                ),
+            )
+        ] + [
+            {
+                "recomputed": {"source": historical},
+                "reused": {
+                    "consumer": {
+                        "source": {
+                            "commit": historical["commit"],
+                            "outcome": historical["outcome"],
+                        }
+                    }
+                },
+            }
+        ]
+        tasks = {
+            **self.report["tasks"],
+            "consumer": {"status": "succeeded", "value": None},
+        }
+        for change in invalid:
+            with (
+                self.subTest(change=change),
+                patch("flow_sdk.local.subprocess.run") as native,
+            ):
+                dry = {"version": 1, "rerun": {**lineage, **change}}
+                native.return_value = self.result(dry)
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local.rerun(
+                        self.source,
+                        "parent",
+                        ["source"],
+                        dry_run=True,
+                        artifact_root=self.root,
+                    )
+                native.return_value = self.result({**dry, "tasks": tasks})
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local.inspect("db")
 
     def test_artifact_report_requires_exact_bounded_local_ref_only_on_success(self):
         for count in ("0", "2048"):
