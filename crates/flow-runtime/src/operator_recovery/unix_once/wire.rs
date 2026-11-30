@@ -11,33 +11,21 @@ use super::{
     OnceRecoveryResult::{self, *},
     OnceRecoverySelection, PeerOnceRecoveryGrant, record_selected,
 };
-use crate::operator_recovery::unix_inbox::endpoint_mode;
+use crate::operator_recovery::unix_wire::{
+    ConnectError, IO_TIMEOUT, REPLY_TIMEOUT, connect_private, read_to_eof, write_frame,
+};
 use flow_model::{
     native_task::{Deployment, InvocationId, TRIGGER_RUN_PREFIX, valid_key},
     once_recovery::OnceRecoveryRecording,
     protected_admission::StableKey,
 };
-use rustix::net::{
-    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with, sockopt,
-};
+use rustix::net::sockopt;
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    io::{self, Read, Write},
-    net::Shutdown,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{io, os::unix::net::UnixStream, path::Path};
 
 const VERSION: u8 = 7;
 // Nine valid keys of up to 128 bytes each, plus the JSON envelope.
 const MAX_REQUEST: usize = 2048;
-const IO_TIMEOUT: Duration = Duration::from_secs(2);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 
 // No status byte overlaps any other operator recovery mode.
 const RECORDED: u8 = 12;
@@ -197,32 +185,10 @@ pub fn request(
         return Err(Denied);
     }
 
-    let mode = endpoint_mode(path, server_uid).map_err(|_| DecisionUnconfirmed)?;
-    let metadata = fs::symlink_metadata(path).map_err(|_| DecisionUnconfirmed)?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != server_uid
-        || metadata.mode() & 0o7777 != mode
-    {
-        return Err(DecisionUnconfirmed);
-    }
-    let address = SocketAddrUnix::new(path).map_err(|_| DecisionUnconfirmed)?;
-    // Do not block or retry when the listener backlog is full.
-    let fd = socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        None,
-    )
-    .map_err(|_| DecisionUnconfirmed)?;
-    connect(&fd, &address).map_err(|_| DecisionUnconfirmed)?;
-    let peer = sockopt::socket_peercred(&fd).map_err(|_| DecisionUnconfirmed)?;
-    if peer.uid.as_raw() != server_uid {
-        return Err(Denied);
-    }
-    let mut stream = UnixStream::from(fd);
-    stream
-        .set_nonblocking(false)
-        .map_err(|_| DecisionUnconfirmed)?;
+    let mut stream = connect_private(path, server_uid).map_err(|e| match e {
+        ConnectError::PeerMismatch => Denied,
+        ConnectError::Unconfirmed => DecisionUnconfirmed,
+    })?;
     write_frame(&mut stream, &bytes).map_err(|_| DecisionUnconfirmed)?;
 
     let mut reply = [0; 2];
@@ -234,49 +200,6 @@ pub fn request(
         Some([READ_REJECTED]) => Err(ReadRejected),
         _ => Err(DecisionUnconfirmed),
     }
-}
-
-fn remaining(deadline: Instant) -> io::Result<Duration> {
-    let duration = deadline.saturating_duration_since(Instant::now());
-    if duration.is_zero() {
-        Err(io::ErrorKind::TimedOut.into())
-    } else {
-        Ok(duration)
-    }
-}
-
-// Full buffer means oversize; leave one byte beyond the actual limit.
-fn read_to_eof<'a>(
-    stream: &mut UnixStream,
-    buffer: &'a mut [u8],
-    timeout: Duration,
-) -> io::Result<Option<&'a [u8]>> {
-    let deadline = Instant::now() + timeout;
-    let mut used = 0;
-    while used < buffer.len() {
-        stream.set_read_timeout(Some(remaining(deadline)?))?;
-        match stream.read(&mut buffer[used..]) {
-            Ok(0) => return Ok(Some(&buffer[..used])),
-            Ok(n) => used += n,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(None)
-}
-
-fn write_frame(stream: &mut UnixStream, mut frame: &[u8]) -> io::Result<()> {
-    let deadline = Instant::now() + IO_TIMEOUT;
-    while !frame.is_empty() {
-        stream.set_write_timeout(Some(remaining(deadline)?))?;
-        match stream.write(frame) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => frame = &frame[n..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-            Err(error) => return Err(error),
-        }
-    }
-    stream.shutdown(Shutdown::Write)
 }
 
 #[cfg(test)]
@@ -291,12 +214,15 @@ mod tests {
     };
     use flow_store::native_task::SqliteTaskStore;
     use std::{
+        fs,
+        io::{Read, Write},
         os::unix::{
             fs::{DirBuilderExt, PermissionsExt},
             net::UnixListener,
         },
         path::PathBuf,
         thread,
+        time::{Duration, Instant},
     };
 
     struct Scratch(PathBuf);

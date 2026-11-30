@@ -49,7 +49,7 @@ original output provenance; a verified consumption receipt alone is not
 enough. The store verifies the local artifacts outside SQL, then rechecks
 the exact hold and native progress before committing both evidence halves,
 the audit, and full scope release together. Exact replay does not repeat
-external verification. There is no public mutation endpoint or repeat route.
+external verification. There is no repeat route or public CLI/SDK mutation command.
 
 The trusted Linux `operator_recovery::unix_combined::reconcile_selected`
 adapter checks the accepted stream's kernel UID and exact hold selector
@@ -59,6 +59,17 @@ none comes from the selector. A separate deployment-provisioned read-only
 verifier must establish original output provenance and destination finality
 for a fresh decision. This adapter does not provision a listener. After an
 unconfirmed response, inspect passive history without retrying automatically.
+
+Deployment code can use `operator_recovery::unix_combined::wire::serve_one`
+with a private Unix listener and a server-owned grant, verifier, and artifact
+store. The v8 request is a flat JSON object of at most 1024 bytes containing
+`version`, `namespace`, `incarnation`, `run`, `revision`, `task`, `attempt`, and
+`hold_generation`, followed by a write half-close. No evidence or policy is
+accepted on the wire. The reply is one byte and a write half-close: 18 confirms
+the decision (fresh or exact replay), 19 denies, and 20 means unconfirmed.
+The client checks the endpoint and server UID and sends only once. A missing or
+invalid reply is unconfirmed; inspect `flow recovery combined-reconciliation`
+instead of inferring non-commit or repeating dispatch.
 
 `InboxCombinedVerifier` implements this verification for the dedicated SQLite
 inbox only. It compares the exact configured intent, scopes and confirmation

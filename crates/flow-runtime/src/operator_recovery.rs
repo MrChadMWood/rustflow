@@ -29,6 +29,8 @@ pub mod unix_peer;
 pub mod unix_repeat;
 #[cfg(target_os = "linux")]
 pub mod unix_seal;
+#[cfg(target_os = "linux")]
+mod unix_wire;
 
 /// The only values an operator transport needs to accept. This is not proof,
 /// and carries neither the actor nor a destination address or credentials.

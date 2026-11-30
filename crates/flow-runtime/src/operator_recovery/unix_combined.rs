@@ -9,6 +9,8 @@ use flow_model::{
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use std::{os::unix::net::UnixStream, time::Instant};
 
+pub mod wire;
+
 /// Select the exact original hold without supplying evidence or authority.
 pub struct CombinedReconciliationSelection {
     pub deployment: Deployment,
