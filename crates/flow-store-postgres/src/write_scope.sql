@@ -34,9 +34,7 @@ CREATE INDEX write_reservation_unreleased ON flow_native_v1.write_reservation (g
 -- the fingerprint binds the exact assessment envelope to that retained history.
 CREATE TABLE flow_native_v1.write_exclusion_release (
     hold_generation bigint PRIMARY KEY REFERENCES flow_native_v1.write_reservation,
-    release_generation bigint NOT NULL UNIQUE
-        DEFAULT nextval('flow_native_v1.write_reservation_generation_seq'::regclass)
-        CHECK (release_generation > hold_generation),
+    release_generation bigint NOT NULL UNIQUE CHECK (release_generation > hold_generation),
     attempt text COLLATE "C" NOT NULL REFERENCES flow_native_v1.attempt,
     authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
     actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),

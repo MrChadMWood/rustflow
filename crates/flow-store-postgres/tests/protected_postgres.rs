@@ -1023,6 +1023,20 @@ fn restore_validates_assessed_release_history() {
         PostgresTasks::validate_restore(&mut admin, &copied),
         Err(Error::Invariant)
     ));
+    // PostgreSQL sequences can have gaps. A different unused generation
+    // within the allocator's range is not the original audited decision.
+    let unused: i64 = admin
+        .query_one(
+            "SELECT nextval('flow_native_v1.write_reservation_generation_seq'::regclass)",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    admin.execute("UPDATE flow_native_v1.write_exclusion_release SET release_generation = $1 WHERE hold_generation = $2", &[&unused, &generation]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
     admin.execute("UPDATE flow_native_v1.write_exclusion_release SET release_generation = $1 WHERE hold_generation = $2", &[&release_generation, &generation]).unwrap();
 
     let fresh = Deployment {

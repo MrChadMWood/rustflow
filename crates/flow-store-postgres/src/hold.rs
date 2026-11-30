@@ -56,8 +56,7 @@ impl PostgresTasks {
         if request.deployment != self.deployment {
             return Err(Rejection::Stale.into());
         }
-        let fingerprint = fingerprint(request);
-        if let Some(receipt) = self.command(|tx| match_release(tx, request, &fingerprint))? {
+        if let Some(receipt) = self.command(|tx| match_release(tx, request))? {
             return Ok(receipt);
         }
 
@@ -65,27 +64,32 @@ impl PostgresTasks {
         self.command(|tx| {
             // Even a denied call can have become an exact replay while the
             // adapter ran. Recheck every predicate under the invocation lock.
-            if let Some(receipt) = match_release(tx, request, &fingerprint)? {
+            if let Some(receipt) = match_release(tx, request)? {
                 return Ok(receipt);
             }
             validate(authorized)?;
             let hold = &request.hold.summary;
-            let release_generation = tx
+            let release_generation: i64 = tx
                 .query_one(
+                    "SELECT nextval('flow_native_v1.write_reservation_generation_seq'::regclass)",
+                    &[],
+                )?
+                .try_get(0)?;
+            tx.execute(
                     "INSERT INTO flow_native_v1.write_exclusion_release
-                 (hold_generation, attempt, authority, actor, reason, evidence, fingerprint)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING release_generation",
+                 (hold_generation, release_generation, attempt, authority, actor, reason, evidence, fingerprint)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
                     &[
                         &hold.generation,
+                        &release_generation,
                         &hold.attempt,
                         &request.deployment.incarnation,
                         &request.actor.as_str(),
                         &request.reason.as_str(),
                         &request.evidence,
-                        &fingerprint,
+                        &fingerprint(request, release_generation),
                     ],
-                )?
-                .try_get(0)?;
+                )?;
             if tx.execute(
                 "UPDATE flow_native_v1.write_reservation SET released = true
                  WHERE generation = $1 AND NOT released",
@@ -105,7 +109,6 @@ impl PostgresTasks {
 fn match_release(
     tx: &mut Transaction<'_>,
     request: &StoppedAndAssessed,
-    fingerprint: &str,
 ) -> Result<Option<HoldReleaseReceipt>, Error> {
     let id = &request.hold.summary.invocation;
     if lock_invocation(tx, id)?.is_none()
@@ -115,15 +118,14 @@ fn match_release(
     }
     let hold_generation = request.hold.summary.generation;
     let row = tx.query_one(
-        "SELECT r.released, x.release_generation,
-                (x.fingerprint, x.attempt, x.authority, x.actor, x.reason, x.evidence)
-                  = ($2, $3, $4, $5, $6, $7)
+        "SELECT r.released, x.release_generation, x.fingerprint,
+                (x.attempt, x.authority, x.actor, x.reason, x.evidence)
+                  = ($2, $3, $4, $5, $6)
          FROM flow_native_v1.write_reservation r
          LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
          WHERE r.generation = $1",
         &[
             &hold_generation,
-            &fingerprint,
             &request.hold.summary.attempt,
             &request.deployment.incarnation,
             &request.actor.as_str(),
@@ -138,8 +140,11 @@ fn match_release(
     let Some(release_generation) = release_generation else {
         return Ok(None);
     };
-    if !row.try_get::<_, bool>(2)? {
+    if !row.try_get::<_, bool>(3)? {
         return Err(Rejection::Conflict.into());
+    }
+    if row.try_get::<_, &str>(2)? != fingerprint(request, release_generation) {
+        return Err(Error::Invariant);
     }
     Ok(Some(HoldReleaseReceipt {
         hold_generation,
@@ -192,7 +197,7 @@ fn details(
     Ok(Some(HoldDetails { summary, writes }))
 }
 
-fn fingerprint(request: &StoppedAndAssessed) -> String {
+fn fingerprint(request: &StoppedAndAssessed, release_generation: i64) -> String {
     // Versioned, unambiguous encoding: all keys/digests are ASCII without NUL;
     // scope tuples and the reason variant have fixed arity.
     let hold = &request.hold.summary;
@@ -210,6 +215,7 @@ fn fingerprint(request: &StoppedAndAssessed) -> String {
         &hold.attempt,
         &hold.epoch.to_string(),
         &hold.generation.to_string(),
+        &release_generation.to_string(),
         request.actor.as_str(),
         request.reason.as_str(),
         &request.evidence,
@@ -274,7 +280,8 @@ pub(super) fn validate_release_history(
                 evidence: row.try_get("evidence")?,
             };
             if !request.is_valid()
-                || fingerprint(&request) != row.try_get::<_, &str>("fingerprint")?
+                || fingerprint(&request, row.try_get("release_generation")?)
+                    != row.try_get::<_, &str>("fingerprint")?
             {
                 return Err(Error::Invariant);
             }
