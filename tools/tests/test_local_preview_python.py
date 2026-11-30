@@ -989,6 +989,154 @@ class LocalRerun(unittest.TestCase):
             self.assertEqual(local.inspect(self.target), incomplete)
             self.assertIsNone(native.call_args.kwargs["input"])
 
+    def test_resume_linked_cli_and_sdk_send_the_exact_rerun_plan(self):
+        repair = self.source.read_bytes().replace(
+            b"return flag", "return not flag  # réparé".encode()
+        )
+        self.repair_source.write_bytes(repair)
+        args = ["resume-linked", str(self.source), "--db", str(self.target)]
+        for repaired in (False, True):
+            repair_kw = {"repair_source": self.repair_source} if repaired else {}
+            repair_flag = (
+                ["--repair-source", str(self.repair_source)] if repaired else []
+            )
+            lineage = self.lineage
+            if repaired:
+                lineage = {
+                    **lineage,
+                    "repair": {"task": "b", "source_digest": "sha256:" + "d" * 64},
+                }
+            report = {**self.executed, "rerun": lineage}
+            _, frame = local._rerun_request(
+                self.source,
+                self.parent,
+                ["b", "c"],
+                self.target,
+                dry_run=False,
+                workers=2,
+                include_downstream=False,
+                include_upstream=False,
+                repair_task="b" if repaired else None,
+                **repair_kw,
+            )
+            with (
+                self.subTest(repaired=repaired),
+                patch.dict(sys.modules, {"calendar": None}),
+                patch(
+                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                ) as native,
+            ):
+                self.assertEqual(
+                    local.resume_linked(
+                        self.source, self.target, workers=2, **repair_kw
+                    ),
+                    report,
+                )
+                self.assertEqual(
+                    _local_cli.main(args + repair_flag + ["--workers", "2"]), 0
+                )
+                sdk, cli = native.call_args_list
+                for call in (sdk, cli):
+                    self.assertEqual(
+                        call.args[0],
+                        [
+                            local._NATIVE,
+                            "resume-linked",
+                            "--db",
+                            str(self.target),
+                            "--python",
+                            os.path.abspath(sys.executable),
+                            "--workers",
+                            "2",
+                        ],
+                    )
+                    self.assertEqual(call.kwargs["input"], frame)
+                self.assertIsNone(cli.kwargs["stdout"])
+
+    def test_resume_linked_refuses_unsupported_args_and_missing_source(self):
+        args = ["resume-linked", str(self.source)]
+        target = ["--db", str(self.target)]
+        sentinel = "do-not-echo-this-dsn"
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for flags in (
+                [],
+                ["--postgres"],
+                target + ["--postgres"],
+                target + ["--from-db", str(self.parent)],
+                target + ["--task", "b"],
+                target + ["--repair-task", "b"],
+                target + ["--dry-run"],
+                target + ["--include-downstream"],
+                target + ["--include-upstream"],
+                target + ["--repair-sour", str(self.repair_source)],
+                target + ["--workers", sentinel],
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as failure,
+                ):
+                    _local_cli.main(args + flags)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertNotIn(sentinel, stderr.getvalue())
+            with self.assertRaisesRegex(ValueError, "nonempty SQLite path"):
+                local.resume_linked(self.source, None)
+            with self.assertRaisesRegex(ValueError, "workers"):
+                local.resume_linked(self.source, self.target, workers=True)
+            with self.assertRaises(TypeError):
+                local.resume_linked(self.source, self.target, postgres=True)
+            read_source.assert_not_called()
+            native.assert_not_called()
+
+        with patch("flow_sdk.local.subprocess.run") as native:
+            with self.assertRaises(FileNotFoundError):
+                local.resume_linked(
+                    self.source, self.target, repair_source=self.repair_source
+                )
+            self.source.unlink()
+            with self.assertRaises(FileNotFoundError):
+                local.resume_linked(self.source, self.target)
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(_local_cli.main(args + target), 2)
+            self.assertIn("cannot read local source", stderr.getvalue())
+            self.assertNotIn(str(self.source), stderr.getvalue())
+            native.assert_not_called()
+
+    def test_resume_linked_requires_valid_lineage_and_consistent_status(self):
+        args = ["resume-linked", str(self.source), "--db", str(self.target)]
+        incomplete = {
+            **self.dry,
+            "tasks": {"b": {"status": "held"}, "c": {"status": "cancelled"}},
+        }
+        ordinary = {"version": 1, "tasks": incomplete["tasks"]}
+        with patch("flow_sdk.local.subprocess.run") as native:
+            native.return_value = self.result(incomplete, 1)
+            with self.assertRaises(local.LocalRunIncomplete) as failure:
+                local.resume_linked(self.source, self.target)
+            self.assertEqual(failure.exception.report, incomplete)
+            self.assertEqual(failure.exception.returncode, 1)
+            self.assertEqual(_local_cli.main(args), 1)
+            for report, status in (
+                (ordinary, 1),
+                (incomplete, 0),
+                (self.executed, 1),
+                ({**incomplete, "rerun": {**self.lineage, "selected": ["b"]}}, 1),
+                ({**incomplete, "rerun": {**self.lineage, "repair": None}}, 1),
+            ):
+                with self.subTest(report=report, status=status):
+                    native.return_value = self.result(report, status)
+                    with self.assertRaisesRegex(
+                        local.LocalCommandError, "invalid report"
+                    ):
+                        local.resume_linked(self.source, self.target)
+            native.return_value = self.result(None, 2)
+            with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
+                local.resume_linked(self.source, self.target)
+            self.assertEqual(_local_cli.main(args), 2)
+
     def test_rejects_malformed_reports_without_exposing_untrusted_values(self):
         sentinel = "do-not-echo-this-credential"
         malformed = [

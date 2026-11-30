@@ -52,6 +52,23 @@ def main(argv=None):
         command.add_argument("source", metavar="SOURCE", help=source_help)
         _add_backend(command, db_help=db_help)
         command.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    resume_linked = commands.add_parser(
+        "resume-linked",
+        help="continue eligible work in an existing linked SQLite rerun target",
+        allow_abbrev=False,
+    )
+    resume_linked.add_argument(
+        "source", metavar="ORIGINAL", help="exact original complete UTF-8 Python file"
+    )
+    resume_linked.add_argument(
+        "--db", metavar="TARGET", required=True, help="existing linked SQLite target"
+    )
+    resume_linked.add_argument(
+        "--repair-source",
+        metavar="EDITED",
+        help="exact repair source used to create the target (repaired targets only)",
+    )
+    resume_linked.add_argument("--workers", type=int, choices=(1, 2), default=1)
     rerun = commands.add_parser(
         "rerun", help="select tasks from an ordinary SQLite run", allow_abbrev=False
     )
@@ -119,6 +136,13 @@ def main(argv=None):
                 options.workers,
                 postgres=options.postgres,
                 command=options.command,
+            )
+        elif options.command == "resume-linked":
+            request = local._resume_linked_request(
+                options.source,
+                options.db,
+                options.workers,
+                repair_source=options.repair_source,
             )
         elif options.command == "rerun":
             request = local._rerun_request(

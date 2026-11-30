@@ -22,6 +22,7 @@ __all__ = [
     "plan",
     "rerun",
     "resume",
+    "resume_linked",
     "run",
     "task",
 ]
@@ -464,6 +465,16 @@ def _run_request(source, db, workers, *, postgres=False, command="run"):
     return _execution_request(command, source, _backend_args(db, postgres), workers)
 
 
+def _resume_linked_request(source, db, workers, *, repair_source=None):
+    return _execution_request(
+        "resume-linked",
+        source,
+        ["--db", _db_path(db)],
+        workers,
+        repair_source=repair_source,
+    )
+
+
 def _task_selection(names):
     return (
         0 < len(names) <= _TASK_LIMIT
@@ -745,6 +756,23 @@ def resume(source, db=None, *, workers=1, postgres=False):
         ),
         running=True,
     )
+
+
+def resume_linked(source, db, *, repair_source=None, workers=1):
+    """Continue eligible work in an existing linked SQLite rerun target.
+
+    Pass the exact original complete UTF-8 source and, only for a repaired
+    target, the exact repair source used to create it. The target pins the
+    selection, any repair, and retained inputs; the parent database is not
+    needed. Accepted work is preserved, and holds and cancellations are not reset.
+
+    Return the execution report with linked lineage, or raise
+    LocalRunIncomplete with .report if any selected task has not succeeded.
+    This command does not wait for retry delays. If no usable report is returned,
+    inspect the target rather than assume that nothing ran.
+    """
+    request = _resume_linked_request(source, db, workers, repair_source=repair_source)
+    return _report(_native(request, capture=True), running=True, require_rerun=True)
 
 
 def rerun(
