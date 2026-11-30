@@ -1,5 +1,6 @@
 //! Ordinary-preview projection and exact-name cancellation over native invocations.
 
+pub use super::preview_rerun_source::plan_preview_rerun;
 pub use super::preview_revision::{
     PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
 };

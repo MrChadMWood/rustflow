@@ -47,8 +47,6 @@ impl SqliteTaskStore {
         include_upstream: bool,
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
-        // The validated source is nonempty and shares a single output contract.
-        let artifacts = source[0].invocation.output_contract == artifact_output_contract();
         for task in source {
             validate_request(&self.deployment, task.invocation, task.retry)
                 .map_err(|_| PreviewRerunError::Mismatch)?;
@@ -85,121 +83,159 @@ impl SqliteTaskStore {
         }
         let (revision, snapshots) = Self::read_local_preview(&tx)?;
         let parent_revision = revision.ok_or(CommandError::Format)?;
-        let states: BTreeMap<_, _> = snapshots
-            .iter()
-            .map(|task| (task.name.as_str(), &task.state))
-            .collect();
+        let plan = plan_preview_rerun(
+            &self.deployment,
+            &parent_revision,
+            source,
+            &snapshots,
+            selected,
+            include_downstream,
+            include_upstream,
+            |id, bundle| pin_success(&tx, id, bundle).map_err(PreviewRerunError::from),
+        )?;
+        tx.commit().map_err(CommandError::from)?;
+        Ok(plan)
+    }
+}
 
-        if selected.is_empty() || selected.len() > source.len() {
-            return Err(PreviewRerunError::InvalidSelection);
-        }
-        let mut names: BTreeSet<_> = selected.iter().map(String::as_str).collect();
-        if names.len() != selected.len() || !names.iter().all(|name| states.contains_key(name)) {
-            return Err(PreviewRerunError::InvalidSelection);
-        }
+/// Build a selected rerun manifest from an already validated source plan and snapshot.
+///
+/// The adapter must verify that `source` is the complete topological plan for
+/// `parent_revision`, that `snapshots` is its validated projection, and that
+/// `pin_success` reads the exact accepted receipt and value in that same snapshot.
+/// Pinning errors propagate without treating the success as missing or rerunning it.
+/// The manifest has no repair pin and grants no authority. Artifact pins are
+/// metadata only; recomputed artifact successes are history, not target inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
+    parent: &Deployment,
+    parent_revision: &str,
+    source: &[PreviewSubmission<'_>],
+    snapshots: &[TaskSnapshot],
+    selected: &[String],
+    include_downstream: bool,
+    include_upstream: bool,
+    mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
+) -> std::result::Result<PreviewRerun, E> {
+    let states: BTreeMap<_, _> = snapshots
+        .iter()
+        .map(|task| (task.name.as_str(), &task.state))
+        .collect();
 
-        // The verified plan is topological and contains both data and control
-        // predecessors. A forward pass reaches all descendants of the seeds.
-        if include_downstream {
-            for task in source {
-                if task
-                    .predecessors
-                    .iter()
-                    .any(|key| names.contains(key.as_str()))
-                {
-                    names.insert(task.invocation.id.task.as_str());
-                }
+    if selected.is_empty() || selected.len() > source.len() {
+        return Err(PreviewRerunError::InvalidSelection.into());
+    }
+    let mut names: BTreeSet<_> = selected.iter().map(String::as_str).collect();
+    if names.len() != selected.len() || !names.iter().all(|name| states.contains_key(name)) {
+        return Err(PreviewRerunError::InvalidSelection.into());
+    }
+
+    // The verified plan is topological and contains both data and control
+    // predecessors. A forward pass reaches all descendants of the seeds.
+    if include_downstream {
+        for task in source {
+            if task
+                .predecessors
+                .iter()
+                .any(|key| names.contains(key.as_str()))
+            {
+                names.insert(task.invocation.id.task.as_str());
             }
         }
-        // In reverse order, each added predecessor will be visited in turn.
-        // Accepted successes stop expansion here; the manifest below pins them
-        // in the same transaction and propagates any error rather than rerunning.
-        if include_upstream {
-            for task in source.iter().rev() {
-                if names.contains(task.invocation.id.task.as_str()) {
-                    for key in task.predecessors {
-                        let state = states.get(key.as_str()).ok_or(CommandError::Format)?;
-                        if !matches!(state, TaskState::Succeeded { .. }) {
-                            names.insert(key.as_str());
-                        }
+    }
+    // In reverse order, each added predecessor will be visited in turn.
+    // Accepted successes stop expansion here; the manifest below pins them
+    // in the same snapshot and propagates any error rather than rerunning.
+    if include_upstream {
+        for task in source.iter().rev() {
+            if names.contains(task.invocation.id.task.as_str()) {
+                for key in task.predecessors {
+                    let state = states
+                        .get(key.as_str())
+                        .ok_or(PreviewRerunError::Native(CommandError::Format))?;
+                    if !matches!(state, TaskState::Succeeded { .. }) {
+                        names.insert(key.as_str());
                     }
                 }
             }
         }
-
-        // A queued invocation can participate only if at least one required
-        // success can never arrive in this revision. Propagate that proof only
-        // through never-attempted queued nodes, not cancellation or uncertainty.
-        let mut failures_or_blocked = BTreeSet::new();
-        for task in source {
-            let name = task.invocation.id.task.as_str();
-            let state = states.get(name).ok_or(CommandError::Format)?;
-            let blocked = matches!(state, TaskState::Queued)
-                && task
-                    .predecessors
-                    .iter()
-                    .any(|key| failures_or_blocked.contains(key.as_str()));
-            if blocked || matches!(state, TaskState::Failed { .. }) {
-                failures_or_blocked.insert(name);
-            }
-            if names.contains(name)
-                && !blocked
-                && !matches!(
-                    state,
-                    TaskState::Failed { .. } | TaskState::Succeeded { .. }
-                )
-            {
-                return Err(PreviewRerunError::Uncertain(name.into()));
-            }
-        }
-
-        let mut tasks = Vec::with_capacity(names.len());
-        let mut recomputed = BTreeMap::new();
-        for task in source {
-            let name = &task.invocation.id.task;
-            if !names.contains(name.as_str()) {
-                continue;
-            }
-            if let Some(TaskState::Succeeded { bundle, .. }) = states.get(name.as_str())
-                && preview_artifact(bundle).is_some()
-            {
-                recomputed.insert(name.clone(), pin_success(&tx, &task.invocation.id, bundle)?);
-            }
-            let mut predecessors = Vec::new();
-            let mut retained = BTreeMap::new();
-            for key in task.predecessors {
-                if names.contains(key.as_str()) {
-                    predecessors.push(key.clone());
-                } else {
-                    let Some(TaskState::Succeeded { bundle, .. }) = states.get(key.as_str()) else {
-                        return Err(PreviewRerunError::MissingSuccess(key.clone()));
-                    };
-                    let original = InvocationId {
-                        run: task.invocation.id.run.clone(),
-                        revision: parent_revision.clone(),
-                        task: key.clone(),
-                    };
-                    retained.insert(key.clone(), pin_success(&tx, &original, bundle)?);
-                }
-            }
-            tasks.push(PreviewRerunTask {
-                name: name.clone(),
-                source_inputs: task.invocation.inputs.clone(),
-                predecessors,
-                retry: task.retry,
-                retained,
-            });
-        }
-        tx.commit().map_err(CommandError::from)?;
-        Ok(PreviewRerun {
-            parent: self.deployment.clone(),
-            parent_revision,
-            tasks,
-            repair: None,
-            artifacts,
-            recomputed,
-        })
     }
+
+    // A queued invocation can participate only if at least one required
+    // success can never arrive in this revision. Propagate that proof only
+    // through never-attempted queued nodes, not cancellation or uncertainty.
+    let mut failures_or_blocked = BTreeSet::new();
+    for task in source {
+        let name = task.invocation.id.task.as_str();
+        let state = states
+            .get(name)
+            .ok_or(PreviewRerunError::Native(CommandError::Format))?;
+        let blocked = matches!(state, TaskState::Queued)
+            && task
+                .predecessors
+                .iter()
+                .any(|key| failures_or_blocked.contains(key.as_str()));
+        if blocked || matches!(state, TaskState::Failed { .. }) {
+            failures_or_blocked.insert(name);
+        }
+        if names.contains(name)
+            && !blocked
+            && !matches!(
+                state,
+                TaskState::Failed { .. } | TaskState::Succeeded { .. }
+            )
+        {
+            return Err(PreviewRerunError::Uncertain(name.into()).into());
+        }
+    }
+
+    let mut tasks = Vec::with_capacity(names.len());
+    let mut recomputed = BTreeMap::new();
+    for task in source {
+        let name = &task.invocation.id.task;
+        if !names.contains(name.as_str()) {
+            continue;
+        }
+        if let Some(TaskState::Succeeded { bundle, .. }) = states.get(name.as_str())
+            && preview_artifact(bundle).is_some()
+        {
+            recomputed.insert(name.clone(), pin_success(&task.invocation.id, bundle)?);
+        }
+        let mut predecessors = Vec::new();
+        let mut retained = BTreeMap::new();
+        for key in task.predecessors {
+            if names.contains(key.as_str()) {
+                predecessors.push(key.clone());
+            } else {
+                let Some(TaskState::Succeeded { bundle, .. }) = states.get(key.as_str()) else {
+                    return Err(PreviewRerunError::MissingSuccess(key.clone()).into());
+                };
+                let original = InvocationId {
+                    run: task.invocation.id.run.clone(),
+                    revision: parent_revision.to_owned(),
+                    task: key.clone(),
+                };
+                retained.insert(key.clone(), pin_success(&original, bundle)?);
+            }
+        }
+        tasks.push(PreviewRerunTask {
+            name: name.clone(),
+            source_inputs: task.invocation.inputs.clone(),
+            predecessors,
+            retry: task.retry,
+            retained,
+        });
+    }
+    // The validated source is nonempty and shares a single output contract.
+    let artifacts = source[0].invocation.output_contract == artifact_output_contract();
+    Ok(PreviewRerun {
+        parent: parent.clone(),
+        parent_revision: parent_revision.to_owned(),
+        tasks,
+        repair: None,
+        artifacts,
+        recomputed,
+    })
 }
 
 fn pin_success(
