@@ -14,3 +14,18 @@ so unrelated safe work remains runnable.
 
 See [worker placement predicates](../worker-policy.md) for the pure task-group
 and hard-eligibility API and its proposed claim integration boundary.
+
+`partition::stable_write::bind_partition_write` derives a stable write scope
+for a single dynamic typed axis. The trusted planner supplies the asset's
+membership lineage anchor, the same revision or a validated direct successor,
+and an exact partition selection pinned to a space using that membership.
+The selected value must still be active. The key uses the canonical typed
+value and axis, not the member index or membership/space revision. The
+original selection remains the provenance pin.
+
+This bounded binding refuses other axis layouts, TIME bindings, unrelated
+lineage and axis type or name changes. It does not establish the current
+membership head, authenticate the anchor, or prove semantic equivalence to
+physical destination writes. The deploying planner must supply those facts
+and use the same stable coordinate across writer routes; no public planner
+or native admission changes are introduced by this helper.

@@ -9,6 +9,7 @@ use flow_model::{
 };
 pub mod coverage;
 pub mod predecessor;
+pub mod stable_write;
 pub mod window;
 
 /// Revision-local history continuity, not a mutable current-membership decision.
