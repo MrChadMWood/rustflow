@@ -3,6 +3,7 @@
 use flow_model::{
     identity::blob_digest,
     native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
+    ordinary_retry::RetryPolicy,
 };
 use flow_store::native_task::{
     SqliteTaskStore,
@@ -21,7 +22,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
@@ -89,10 +90,18 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     }
 
     fn run(&self, workers: &str, plan: &[u8]) -> Output {
+        self.execute("run", workers, plan)
+    }
+
+    fn resume(&self, workers: &str, plan: &Value) -> Output {
+        self.execute("resume", workers, &serde_json::to_vec(plan).unwrap())
+    }
+
+    fn execute(&self, mode: &str, workers: &str, plan: &[u8]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_flow-local"));
         let mut child = command
             .current_dir(&self.0)
-            .arg("run")
+            .arg(mode)
             .arg("--db")
             .arg(self.db())
             .arg("--python")
@@ -207,15 +216,12 @@ fn known_failure_blocks_descendants_without_claiming_them() {
 #[test]
 fn unusable_reply_holds_once_and_does_not_leak() {
     let fixture = Fixture::new();
-    let output = run(
-        &fixture,
-        "2",
-        json!([
-            {"name": "lost", "inputs": {}},
-            {"name": "blocked", "inputs": {"upstream": "lost"}},
-            {"name": "fail", "inputs": {}}
-        ]),
-    );
+    let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
+        {"name": "lost", "inputs": {}, "retry": {"delay_ms": 1}},
+        {"name": "blocked", "inputs": {"upstream": "lost"}},
+        {"name": "fail", "inputs": {}, "retry": {"delay_ms": 1}},
+    ]});
+    let output = fixture.run("2", &serde_json::to_vec(&plan).unwrap());
     let first = report(&output, 2);
     assert_eq!(
         output.stderr,
@@ -225,8 +231,229 @@ fn unusable_reply_holds_once_and_does_not_leak() {
     assert_eq!(first["tasks"]["blocked"], json!({"status": "blocked"}));
     assert_eq!(first["tasks"]["fail"]["status"], "failed");
     assert_eq!(report(&fixture.inspect(), 0), first);
+    assert_eq!(report(&fixture.resume("1", &plan), 1), first);
     assert!(fixture.0.join("lost.executed").exists());
     assert!(!fixture.0.join("blocked.executed").exists());
+}
+
+#[test]
+fn resume_is_exact_and_continues_only_the_scheduled_attempts() {
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, os, sys
+request = json.load(sys.stdin)
+assert set(request) == {"version", "source", "task", "inputs"}
+assert request["source"] == "source in private frame"
+task = request["task"]
+prior = os.path.exists(task + ".first")
+with open(task + (".second" if prior else ".first"), "x"):
+    pass
+if task == "root":
+    assert not prior
+    value = False
+elif task in {"retry", "exhaust"}:
+    assert request["inputs"]["x"] is False
+    if not prior or task == "exhaust":
+        print('{"version":1,"status":"retryable"}')
+        sys.exit(0)
+    value = None
+elif task == "finish":
+    assert not prior and request["inputs"] == {"x": None}
+    value = -7
+else:
+    raise AssertionError()
+print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
+"#,
+    );
+    let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
+        {"name": "root", "inputs": {}},
+        {"name": "retry", "inputs": {"x": "root"}, "retry": {"delay_ms": 3000}},
+        {"name": "exhaust", "inputs": {"x": "root"}, "retry": {"delay_ms": 3000}},
+        {"name": "finish", "inputs": {"x": "retry"}},
+    ]});
+    assert_eq!(fixture.resume("1", &plan).status.code(), Some(2));
+    assert!(!fixture.db().exists());
+    let output = fixture.run("2", &serde_json::to_vec(&plan).unwrap());
+    let first = report(&output, 1);
+    let tasks = &first["tasks"];
+    assert_eq!(tasks["root"]["value"], false);
+    assert_eq!(tasks["finish"], json!({"status": "pending"}));
+    for name in ["retry", "exhaust"] {
+        assert_eq!(tasks[name]["status"], "retry_waiting");
+        assert!(tasks[name]["eligible_at_ms"].is_i64());
+        assert!(tasks[name].get("worker").is_none());
+        assert!(!fixture.0.join(format!("{name}.second")).exists());
+    }
+    assert_eq!(report(&fixture.inspect(), 0), first);
+    assert_eq!(report(&fixture.resume("1", &plan), 1), first);
+    wait_until_eligible(tasks, &["retry", "exhaust"]);
+
+    // Validate while dispatch would otherwise be possible, including cases
+    // where the task count still matches. Failed validation must be passive.
+    let mut changed_source = plan.clone();
+    changed_source["source"] = json!("private source canary");
+    let mut changed_binding = plan.clone();
+    changed_binding["tasks"][1]["inputs"] = json!({"other": "root"});
+    let mut changed_predecessor = plan.clone();
+    changed_predecessor["tasks"][3]["inputs"]["x"] = json!("root");
+    let mut changed_policy = plan.clone();
+    changed_policy["tasks"][1]["retry"]["delay_ms"] = json!(3001);
+    let mut missing_task = plan.clone();
+    missing_task["tasks"].as_array_mut().unwrap().pop();
+    for changed in [
+        changed_source,
+        changed_binding,
+        changed_predecessor,
+        changed_policy,
+        missing_task,
+    ] {
+        let rejected = fixture.resume("2", &changed);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private source canary"));
+    }
+    assert!(!fixture.0.join("retry.second").exists());
+    assert!(!fixture.0.join("exhaust.second").exists());
+    assert_eq!(report(&fixture.inspect(), 0), first);
+
+    let mut reordered = plan.clone();
+    reordered["tasks"].as_array_mut().unwrap().reverse();
+    let finished = report(&fixture.resume("1", &reordered), 1);
+    let tasks = &finished["tasks"];
+    assert_eq!(tasks["root"], first["tasks"]["root"]);
+    assert_eq!(tasks["retry"]["status"], "succeeded");
+    assert_eq!(tasks["retry"]["value"], Value::Null);
+    assert_eq!(tasks["finish"]["value"], -7);
+    assert_eq!(tasks["exhaust"]["status"], "failed");
+    assert!(fixture.0.join("retry.second").exists());
+    assert!(fixture.0.join("exhaust.second").exists());
+    assert!(!fixture.0.join("root.second").exists());
+    assert_eq!(report(&fixture.resume("2", &plan), 1), finished);
+}
+
+fn wait_until_eligible(tasks: &Value, names: &[&str]) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let eligible = names
+        .iter()
+        .map(|name| tasks[*name]["eligible_at_ms"].as_i64().unwrap())
+        .max()
+        .unwrap();
+    let wait = (eligible - now).max(0) as u64;
+    assert!(wait <= 3000);
+    thread::sleep(Duration::from_millis(wait + 10));
+}
+
+#[test]
+fn due_retry_can_run_while_another_worker_still_has_a_live_claim() {
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, os, sys, time
+request = json.load(sys.stdin)
+assert request["inputs"] == {}
+task = request["task"]
+def mark(event):
+    with open(event, "x"):
+        pass
+def wait(event):
+    until = time.monotonic() + 5
+    while not os.path.exists(event):
+        assert time.monotonic() < until
+        time.sleep(0.01)
+if task == "keeper":
+    mark("keeper.started")
+    wait("retry.second")
+elif task == "retry":
+    wait("keeper.started")
+    if not os.path.exists("retry.first"):
+        mark("retry.first")
+        print('{"version":1,"status":"retryable"}')
+        sys.exit(0)
+    mark("retry.second")
+else:
+    raise AssertionError()
+print('{"version":1,"status":"succeeded","value":true}')
+"#,
+    );
+    let output = run(
+        &fixture,
+        "2",
+        json!([
+            {"name": "keeper", "inputs": {}},
+            {"name": "retry", "inputs": {}, "retry": {"delay_ms": 100}},
+        ]),
+    );
+    let finished = report(&output, 0);
+    assert_eq!(finished["tasks"]["retry"]["value"], true);
+    assert_eq!(finished["tasks"]["keeper"]["value"], true);
+}
+
+#[test]
+fn a_retryable_reply_without_an_opt_in_is_a_final_failure() {
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, sys
+json.load(sys.stdin)
+with open("once", "x"):
+    pass
+print('{"version":1,"status":"retryable"}')
+"#,
+    );
+    let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
+        {"name": "fail", "inputs": {}},
+    ]});
+    let first = report(&fixture.run("1", &serde_json::to_vec(&plan).unwrap()), 1);
+    assert_eq!(first["tasks"]["fail"]["status"], "failed");
+    let rejected = fixture.resume("1", &plan);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert_eq!(
+        rejected.stderr,
+        b"flow-local: invalid version-1 ordinary DAG request\n"
+    );
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(report(&fixture.inspect(), 0), first);
+}
+
+#[test]
+fn resume_refuses_a_retained_pin_mismatch_before_claiming_any_task() {
+    // Canonical runner JSON, including field order, so both retained IDs
+    // match the incoming revision and only the second task's pin differs.
+    let plan = br#"{"version":1,"source":"source in private frame","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":100}},{"name":"lost","inputs":{}}]}"#;
+    let revision = blob_digest(&[b"rustflow/local-preview/plan/v1\0".as_slice(), plan].concat());
+    let fixture = Fixture::new();
+    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
+    let mut invocation = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: "fail".into(),
+        },
+        definition: revision,
+        inputs: blob_digest(b"rustflow/local-preview/bindings/v1\0{}"),
+        output_contract: output_contract(),
+        loss_policy: LossPolicy::Hold,
+    };
+    store
+        .submit_preview_retry(&invocation, &[], Some(RetryPolicy { delay_ms: 100 }))
+        .unwrap();
+    invocation.id.task = "lost".into();
+    invocation.inputs = blob_digest(b"different retained bindings");
+    store.submit_preview_retry(&invocation, &[], None).unwrap();
+    drop(store);
+
+    let refused = fixture.execute("resume", "2", plan);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        report(&fixture.inspect(), 0)["tasks"],
+        json!({
+            "fail": {"status": "pending"}, "lost": {"status": "pending"}
+        })
+    );
+    assert!(!fixture.0.join("fail.executed").exists());
+    assert!(!fixture.0.join("lost.executed").exists());
 }
 
 #[test]
@@ -242,6 +469,17 @@ fn rejects_invalid_graph_before_creating_database_or_executing() {
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"b","inputs":{"value":"missing"}}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"a","inputs":{"value":"b"}},{"name":"b","inputs":{"value":"a"}}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"not-valid","inputs":{}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":null}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":[1]}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":1.0}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":true}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":-1}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":0}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":60001}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":1,"delay_ms":2}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":1,"limit":2}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":1},"retry":{"delay_ms":2}}]}"#,
     ] {
         let output = fixture.run("2", raw.as_bytes());
         assert_eq!(output.status.code(), Some(2), "{raw}");

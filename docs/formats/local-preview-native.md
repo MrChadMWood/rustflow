@@ -8,19 +8,22 @@ boundary validates the submitted graph, not Python source syntax.
 ## Run
 
 ```text
-flow-local run [--db PATH | --postgres] --python ABSOLUTE_PATH --workers {1,2}
+flow-local run (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
 ```
 
 Send one UTF-8 JSON object on stdin, terminated by EOF:
 
 ```json
-{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"join","inputs":{"value":"extract"}}]}
+{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"join","inputs":{"value":"extract"},"retry":{"delay_ms":1000}}]}
 ```
 
 The input is limited to 512 KiB, including at most 64 KiB of decoded UTF-8 source.
 Use 1–64 uniquely named tasks and at most 64 input bindings per task. Names and
 parameters match `[A-Za-z_][A-Za-z0-9_]{0,63}`. An input maps a keyword parameter
 to a required upstream task; multiple parameters may point to the same task.
+Omit `retry` for no retry. When present, it must be an object with only
+`delay_ms`, an integer in `1..=60000`. It enables at most one retry for a
+classified failure, not for an ordinary failure or an ambiguous exchange.
 Unknown or duplicate fields, missing predecessors, and cyclic graphs are
 refused before opening a database connection or launching Python.
 
@@ -29,12 +32,11 @@ SQLite filename in a trusted local directory. With `--postgres`, each run
 requires a dedicated, precreated PostgreSQL database (tested with PostgreSQL
 16). RustFlow does not create or drop databases. It initializes its schema
 once with the reserved preview namespace and a fresh deployment incarnation;
-it refuses an existing RustFlow schema without modifying it. There is no
-resume on either backend.
+it refuses an existing RustFlow schema without modifying it.
 
 The runner submits the validated graph in topological order and
-pins the exact code and normalized graph digest, keyword bindings digest, and
-inline scalar result contract on native invocations. Each worker claims through
+pins the exact code and normalized graph digest, keyword bindings digest,
+inline scalar result contract, and retry policy on native invocations. Each worker claims through
 its own connection bound to the run's deployment identity; a child starts
 only after an acknowledged native claim. Arguments come from immutable
 successful receipts and bundles identified in that claim, not from an in-memory
@@ -70,9 +72,11 @@ gets one EOF-delimited object on its private stdin pipe (at most 512 KiB):
 ```
 
 Its private stdout pipe returns one EOF-delimited object (at most 1 KiB) and the
-child must exit zero. Exact replies are `{"version":1,"status":"succeeded","value":null}`
-and `{"version":1,"status":"failed"}`; a successful value can be null, boolean,
-or a signed 64-bit integer, including `false`, `true`, and zero. Body stdout and
+child must exit zero. Exact replies are `{"version":1,"status":"succeeded","value":null}`,
+`{"version":1,"status":"failed"}`, and `{"version":1,"status":"retryable"}`. A successful
+value can be null, boolean, or a signed 64-bit integer, including `false`, `true`,
+and zero. Only the worker's explicit `RetryTask` classification produces a
+`retryable` reply; neither failure reply carries a value or error text. Body stdout and
 stderr are suppressed by the worker, and native diagnostics do not print child
 output, source, arguments, paths, or exceptions. The JSON report intentionally
 contains accepted scalar results; do not return secrets as results.
@@ -87,18 +91,43 @@ is not proof that the process or external effects stopped. Native acceptance
 fences late results. A valid `failed` response yields an accepted failure; its
 dependents are blocked and unrelated work can still run.
 
+## Resume a retry-enabled run
+
+```text
+flow-local resume (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
+```
+
+Use the existing database and supply the same plan as for `run`, with at least
+one explicit retry policy. Before registering a worker or dispatching anything,
+the runner reads the existing deployment and checks the full task count and
+every invocation, dependency, and retry policy. Exact source bytes must match;
+JSON object field order and task array order do not affect identity. A mismatch
+or incomplete submission is refused; `resume` does not submit or alter the plan.
+
+A valid `retryable` reply schedules one durable retry if the task's policy allows
+it. Without a policy, or after the retry was used, it becomes an ordinary final
+failure. The retry runs under a fresh fenced attempt, with the same pinned
+predecessor results. Accepted tasks and held attempts are not rerun. The worker
+engine continues ready tasks but does not stay alive solely for a future retry:
+`run` or `resume` then exits 1 with `retry_waiting`. Resume again at or after
+eligibility. If other work keeps the runner alive until the retry becomes due,
+the existing workers can claim the retry without an explicit restart.
+
 ## Inspect and report
 
 ```text
-flow-local inspect [--db PATH | --postgres]
+flow-local inspect (--db PATH | --postgres)
 ```
 
 Inspection works with no workers, source, or interpreter. It opens the native
 SQLite WAL database read-only (SQLite may use its normal WAL/SHM coordination
 files) or connects to PostgreSQL with a read-only session and verifies the
-preview deployment identity. Both commands report
+preview deployment identity. All three commands report
 `{"version":1,"tasks":{...}}` on stdout. Each task
-has `status`: `succeeded`, `failed`, `blocked`, `pending`, or `held`.
+has `status`: `succeeded`, `failed`, `blocked`, `pending`, `retry_waiting`, or `held`.
+`eligible_at_ms` is the persisted Unix epoch millisecond timestamp for
+`retry_waiting`. A scheduled retry retains that status until claimed, even if
+its timestamp has passed; it has no current execution receipt or worker.
 `value` is present only on success (including explicit `null`). `worker` is the
 native worker incarnation from an accepted execution receipt, not an assigned
 slot or a synthetic identity for unclaimed work. A claimed task still within its
@@ -106,7 +135,7 @@ lease is `pending` until a receipt or hold is visible. `blocked` is a read
 projection of a queued task whose predecessor failed, is held, or is itself
 blocked; no fictitious attempt or failed receipt is written for it.
 
-Run exits 0 if all tasks succeeded, 1 for a completed report with non-success
+Run and resume exit 0 if all tasks succeeded, 1 for a completed report with non-success
 outcomes, and 2 for usage, validation, or runtime errors. A runtime-error exit
 can still emit a native snapshot if one is available. Inspect exits 0 on a
 readable report regardless of task outcomes, 2 if it cannot read or report.
@@ -115,6 +144,8 @@ readable report regardless of task outcomes, 2 if it cannot read or report.
 
 The Python body, interpreter, and local environment are trusted: this is not a
 sandbox, privilege boundary, resource isolation service, or physical-stop
-guarantee for arbitrary subprocesses. Protected operations, automatic retries,
-continuation, asset publication, workflow selection, remote workers, and
-non-Linux platforms are not supported by this entry point.
+guarantee for arbitrary subprocesses. Retry is only for deliberately classified
+ordinary failures whose task can safely be run again. Arbitrary-exception retry,
+retry after ambiguous dispatch, protected operations, general continuation,
+asset publication, workflow selection, remote workers, and non-Linux platforms
+are not supported by this entry point.

@@ -2,6 +2,7 @@ use super::{Error, Result};
 use flow_model::{
     identity::blob_digest,
     native_task::MAX_PREDECESSORS,
+    ordinary_retry::RetryPolicy,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::MAX_TASKS;
@@ -48,6 +49,18 @@ pub struct Task {
     pub name: String,
     #[serde(deserialize_with = "unique_inputs")]
     pub inputs: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "present_retry",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retry: Option<RetryPolicy>,
+}
+
+fn present_retry<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<RetryPolicy>, D::Error> {
+    Object::<RetryPolicy>::deserialize(d).map(|Object(retry)| Some(retry))
 }
 
 fn unique_inputs<'de, D: Deserializer<'de>>(
@@ -123,6 +136,7 @@ impl Plan {
             || plan.tasks.len() > MAX_TASKS as usize
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
+                    || task.retry.is_some_and(|retry| !retry.is_valid())
                     || task
                         .inputs
                         .iter()
@@ -238,6 +252,7 @@ struct Reply {
 enum Status {
     Succeeded,
     Failed,
+    Retryable,
 }
 
 fn present_scalar<'de, D: Deserializer<'de>>(
@@ -246,12 +261,20 @@ fn present_scalar<'de, D: Deserializer<'de>>(
     Scalar::deserialize(d).map(Some)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AttemptReply {
+    Succeeded(Scalar),
+    Failed,
+    Retryable,
+}
+
 /// A well-formed known failure is distinct from an uncertain exchange.
-pub fn parse_reply(bytes: &[u8]) -> Result<Option<Scalar>> {
+pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
     match (reply.version, reply.status, reply.value) {
-        (1, Status::Succeeded, Some(value)) => Ok(Some(value)),
-        (1, Status::Failed, None) => Ok(None),
+        (1, Status::Succeeded, Some(value)) => Ok(AttemptReply::Succeeded(value)),
+        (1, Status::Failed, None) => Ok(AttemptReply::Failed),
+        (1, Status::Retryable, None) => Ok(AttemptReply::Retryable),
         _ => Err(Error::Child),
     }
 }
@@ -264,11 +287,15 @@ mod tests {
     fn reply_distinguishes_null_from_absent_and_refuses_non_scalars() {
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"succeeded","value":null}"#).unwrap(),
-            Some(Scalar::Null)
+            AttemptReply::Succeeded(Scalar::Null)
         );
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"failed"}"#).unwrap(),
-            None
+            AttemptReply::Failed
+        );
+        assert_eq!(
+            parse_reply(br#"{"version":1,"status":"retryable"}"#).unwrap(),
+            AttemptReply::Retryable
         );
         for raw in [
             r#"[1,"succeeded",null]"#,
@@ -278,6 +305,9 @@ mod tests {
             r#"{"version":1,"status":"succeeded","value":null,"value":false}"#,
             r#"{"version":1,"status":"succeeded","value":"secret"}"#,
             r#"{"version":1,"status":"failed","value":null}"#,
+            r#"{"version":1,"status":"retryable","value":null}"#,
+            r#"{"version":1,"status":"retryable","reason":"secret"}"#,
+            r#"{"version":2,"status":"retryable"}"#,
             r#"{"version":1,"status":"failed"} {}"#,
         ] {
             assert!(parse_reply(raw.as_bytes()).is_err(), "{raw}");

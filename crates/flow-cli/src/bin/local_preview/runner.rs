@@ -26,12 +26,13 @@ mod store;
 #[path = "wire.rs"]
 mod wire;
 use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
-use wire::{Plan, Request, Scalar, Task};
+use wire::{AttemptReply, Plan, Request, Scalar, Task};
 
 #[derive(Clone, Copy, Debug)]
 enum Error {
     Usage,
     Contract,
+    ResumeMismatch,
     DatabasePath,
     Postgres,
     Native,
@@ -43,9 +44,10 @@ impl Error {
     fn message(self) -> &'static str {
         match self {
             Self::Usage => {
-                "usage: flow-local run [--db PATH | --postgres] --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect [--db PATH | --postgres]"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres)"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
             Self::Native => "native task coordination or inspection failed",
@@ -58,7 +60,8 @@ impl Error {
 type Result<T> = std::result::Result<T, Error>;
 
 enum Args {
-    Run {
+    Execute {
+        mode: Mode,
         backend: Backend,
         python: PathBuf,
         workers: usize,
@@ -68,11 +71,18 @@ enum Args {
     },
 }
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Run,
+    Resume,
+}
+
 impl Args {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let run = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-            Some("run") => true,
-            Some("inspect") => false,
+        let mode = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+            Some("run") => Some(Mode::Run),
+            Some("resume") => Some(Mode::Resume),
+            Some("inspect") => None,
             _ => return Err(Error::Usage),
         };
         let (mut backend, mut python, mut workers) = (None, None, None);
@@ -91,14 +101,15 @@ impl Args {
                     backend = Some(Backend::Sqlite(PathBuf::from(path)));
                 }
                 Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
-                Some("--python") if run && python.is_none() => {
+                Some("--python") if mode.is_some() && python.is_none() => {
                     let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
                         return Err(Error::Usage);
                     }
                     python = Some(path);
                 }
-                Some("--workers") if run && workers.is_none() => match value()?.to_str() {
+                Some("--workers") if mode.is_some() && workers.is_none() => match value()?.to_str()
+                {
                     Some("1") => workers = Some(1),
                     Some("2") => workers = Some(2),
                     _ => return Err(Error::Usage),
@@ -107,8 +118,9 @@ impl Args {
             }
         }
         let backend = backend.ok_or(Error::Usage)?;
-        if run {
-            Ok(Self::Run {
+        if let Some(mode) = mode {
+            Ok(Self::Execute {
+                mode,
                 backend,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
@@ -135,16 +147,26 @@ fn command() -> Result<u8> {
             report(backend.snapshot()?)?;
             Ok(0)
         }
-        Args::Run {
+        Args::Execute {
+            mode,
             backend,
             python,
             workers,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
             let graph = Graph::new(&plan)?;
+            if matches!(mode, Mode::Resume)
+                && !graph.entries.iter().any(|entry| entry.task.retry.is_some())
+            {
+                return Err(Error::Contract);
+            }
             match backend {
                 Backend::Sqlite(db) => run(
-                    initialize_sqlite(&db)?,
+                    match mode {
+                        Mode::Run => initialize_sqlite(&db)?,
+                        Mode::Resume => store::open_sqlite_read_only(&db)?,
+                    },
+                    mode,
                     &python,
                     workers,
                     &graph,
@@ -153,7 +175,11 @@ fn command() -> Result<u8> {
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
                     run(
-                        endpoint.initialize()?,
+                        match mode {
+                            Mode::Run => endpoint.initialize()?,
+                            Mode::Resume => endpoint.open_read_only()?,
+                        },
+                        mode,
                         &python,
                         workers,
                         &graph,
@@ -167,6 +193,7 @@ fn command() -> Result<u8> {
 
 fn run<S: PreviewStore>(
     mut store: S,
+    mode: Mode,
     python: &Path,
     workers: usize,
     graph: &Graph<'_>,
@@ -175,8 +202,30 @@ fn run<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    for entry in &graph.entries {
-        store.submit_after(&entry.invocation, &entry.predecessors)?;
+    match mode {
+        Mode::Run => {
+            for entry in &graph.entries {
+                store.submit_preview_retry(
+                    &entry.invocation,
+                    &entry.predecessors,
+                    entry.task.retry,
+                )?;
+            }
+        }
+        Mode::Resume => {
+            // Verified read-only before registering workers or making any claims.
+            // Each worker attaches to this exact retained deployment.
+            if store.snapshot()?.len() != graph.entries.len() {
+                return Err(Error::ResumeMismatch);
+            }
+            for entry in &graph.entries {
+                store.verify_preview_retry(
+                    &entry.invocation,
+                    &entry.predecessors,
+                    entry.task.retry,
+                )?;
+            }
+        }
     }
 
     let deployment = store.deployment();
@@ -292,7 +341,21 @@ where
                 continue;
             };
             ran = true;
-            if let Err(error) = execute(&mut store, python, graph.source, entry, &claim, started) {
+            let result = match execute(&store, python, graph.source, entry, &claim, started) {
+                Ok(AttemptReply::Succeeded(value)) => finish(&mut store, &claim, Some(value)),
+                Ok(AttemptReply::Failed) => finish(&mut store, &claim, None),
+                Ok(AttemptReply::Retryable) => {
+                    // Do not issue a second mutation on an unknown recording
+                    // result: cancelling by invocation could target a newer attempt.
+                    if store.record_preview_retry(&claim.fence)? {
+                        Ok(())
+                    } else {
+                        finish(&mut store, &claim, None)
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
                 // No more authority is granted after an uncertain exchange or
                 // acceptance error. Cancellation of a claim preserves the hold;
                 // if acceptance already committed, its receipt stays unchanged.
@@ -311,13 +374,13 @@ where
 }
 
 fn execute<S: PreviewStore>(
-    store: &mut S,
+    store: &S,
     python: &Path,
     source: &str,
     entry: &Entry<'_>,
     claim: &Admission,
     started: Instant,
-) -> Result<()>
+) -> Result<AttemptReply>
 where
     Error: From<S::Error>,
 {
@@ -365,7 +428,13 @@ where
         task: &entry.task.name,
         inputs,
     };
-    let value = child::run(python, &request, started, claim.lease_until_ms)?;
+    child::run(python, &request, started, claim.lease_until_ms)
+}
+
+fn finish<S: PreviewStore>(store: &mut S, claim: &Admission, value: Option<Scalar>) -> Result<()>
+where
+    Error: From<S::Error>,
+{
     let bundle = value
         .map(|value| ResultBundle::new(NAMESPACE, value.proposal()))
         .transpose()
@@ -405,6 +474,7 @@ enum Outcome {
     Failed { worker: String },
     Blocked,
     Pending,
+    RetryWaiting { eligible_at_ms: i64 },
     Held,
 }
 
@@ -423,6 +493,7 @@ fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
                 Outcome::Pending
             }
             TaskState::InFlight => Outcome::Pending,
+            TaskState::RetryWaiting { eligible_at_ms } => Outcome::RetryWaiting { eligible_at_ms },
             TaskState::Held => Outcome::Held,
             TaskState::Failed { worker } => Outcome::Failed { worker },
             TaskState::Succeeded { worker, bundle } => Outcome::Succeeded {

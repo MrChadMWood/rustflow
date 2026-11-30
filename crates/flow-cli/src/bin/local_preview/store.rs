@@ -1,6 +1,7 @@
 use super::{Error, Result};
 use flow_model::{
-    native_task::{Completion, Deployment, Invocation, Receipt, TaskCommands},
+    native_task::{Completion, Deployment, Fence, Invocation, Receipt, TaskCommands},
+    ordinary_retry::RetryPolicy,
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::{
@@ -23,7 +24,19 @@ use std::{
 
 // Ordinary preview operations not already on the native task command port.
 pub(super) trait PreviewStore: TaskCommands {
-    fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<()>;
+    fn submit_preview_retry(
+        &mut self,
+        invocation: &Invocation,
+        tasks: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<()>;
+    fn verify_preview_retry(
+        &self,
+        invocation: &Invocation,
+        tasks: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<()>;
+    fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
     fn complete_bundle(
         &mut self,
@@ -37,8 +50,26 @@ pub(super) trait PreviewStore: TaskCommands {
 macro_rules! impl_preview_store {
     ($store:ty) => {
         impl PreviewStore for $store {
-            fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<()> {
-                <$store>::submit_after(self, invocation, None, tasks).map_err(Into::into)
+            fn submit_preview_retry(
+                &mut self,
+                invocation: &Invocation,
+                tasks: &[String],
+                retry: Option<RetryPolicy>,
+            ) -> Result<()> {
+                <$store>::submit_preview_retry(self, invocation, tasks, retry).map_err(Into::into)
+            }
+
+            fn verify_preview_retry(
+                &self,
+                invocation: &Invocation,
+                tasks: &[String],
+                retry: Option<RetryPolicy>,
+            ) -> Result<()> {
+                <$store>::verify_preview_retry(self, invocation, tasks, retry).map_err(Into::into)
+            }
+
+            fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool> {
+                <$store>::record_preview_retry(self, fence).map_err(Into::into)
             }
 
             fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>> {
@@ -87,13 +118,14 @@ pub(super) enum Backend {
 impl Backend {
     pub(super) fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         match self {
-            Self::Sqlite(db) => SqliteTaskStore::open_read_only(db)?.snapshot(),
-            Self::Postgres => {
-                let endpoint = SocketEndpoint::from_env()?;
-                PostgresTasks::open_local_preview(endpoint.connect(true)?)?.snapshot()
-            }
+            Self::Sqlite(db) => open_sqlite_read_only(db)?.snapshot(),
+            Self::Postgres => SocketEndpoint::from_env()?.open_read_only()?.snapshot(),
         }
     }
+}
+
+pub(super) fn open_sqlite_read_only(db: &Path) -> Result<SqliteTaskStore> {
+    Ok(SqliteTaskStore::open_read_only(db)?)
 }
 
 pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
@@ -204,6 +236,10 @@ impl SocketEndpoint {
         Ok(PostgresTasks::initialize_local_preview(
             self.connect(false)?,
         )?)
+    }
+
+    pub(super) fn open_read_only(&self) -> Result<PostgresTasks> {
+        Ok(PostgresTasks::open_local_preview(self.connect(true)?)?)
     }
 
     pub(super) fn open_worker(&self, deployment: &Deployment) -> Result<PostgresTasks> {

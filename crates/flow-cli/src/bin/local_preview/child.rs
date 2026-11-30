@@ -2,7 +2,7 @@
 
 use super::{
     Error, Result,
-    wire::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Request, Scalar, parse_reply},
+    wire::{AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Request, parse_reply},
 };
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -65,7 +65,7 @@ pub fn run(
     request: &Request<'_>,
     claim_started: Instant,
     lease_until_ms: i64,
-) -> Result<Option<Scalar>> {
+) -> Result<AttemptReply> {
     let deadline = Deadline {
         local: claim_started + Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS)),
         unix_ms: lease_until_ms
