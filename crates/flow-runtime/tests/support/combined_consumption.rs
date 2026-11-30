@@ -1,7 +1,7 @@
 use super::*;
 use flow_model::{
     combined_reconciliation::ReconcileCombinedConsumption,
-    native_consumption::CombinedConsumptionContract,
+    native_consumption::{CombinedConsumptionContract, ConsumptionReconciliationHistory},
     native_dispatch_gate::DispatchGate,
     native_task::{Admission, Deployment, Fence, ReadyPage, Receipt, Rejection},
 };
@@ -12,7 +12,10 @@ use flow_runtime::{
     },
     destination_inbox::{InboxRecovery, InboxWriter},
 };
-use flow_store::{destination_inbox::Inbox, native_task::CombinedConsumptionHold};
+use flow_store::{
+    destination_inbox::Inbox,
+    native_task::{CombinedConsumptionHold, CombinedReconciliationRecord},
+};
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -278,6 +281,12 @@ fn combined_dispatch_checks_exact_artifacts_before_admission_and_accepts_both_ha
         panic!("combined native acceptance expected")
     };
     assert_eq!(destination.calls, ["apply", "verify"]);
+    assert!(
+        store
+            .lookup_combined_reconciliation(&plan.id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         *receipt,
         plan.assert_accepted(&fixture, &inbox, &receipt.completion.commit)
@@ -904,6 +913,12 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         .collect();
     let assert_unaccepted = || {
         let mut reopened = fixture.reopen();
+        assert!(
+            reopened
+                .lookup_combined_reconciliation(&plan.id)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             reopened.inspect_hold(&plan.id).unwrap(),
             Some(held.hold.clone())
@@ -1031,16 +1046,69 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     );
     request.finality_digest = finality;
 
+    let assert_history = |observer: &SqliteTaskStore| {
+        let CombinedReconciliationRecord {
+            request: retained,
+            result,
+        } = observer
+            .lookup_combined_reconciliation(&plan.id)
+            .unwrap()
+            .expect("original invocation must retain the combined decision");
+        assert_eq!(retained.authority, request.authority);
+        assert_eq!(retained.hold, request.hold);
+        assert_eq!(retained.contract_digest, request.contract_digest);
+        assert_eq!(retained.actor, request.actor);
+        assert_eq!(retained.reason, request.reason);
+        assert_eq!(retained.commit, request.commit);
+        assert_eq!(retained.finality_digest, request.finality_digest);
+        assert_eq!(retained.confirmation, request.confirmation);
+        assert_eq!(
+            retained.bundle.canonical_bytes(),
+            request.bundle.canonical_bytes()
+        );
+        assert_eq!(result, accepted);
+        assert!(
+            observer
+                .lookup_consumption_reconciliation(&plan.id)
+                .unwrap()
+                .is_none()
+        );
+    };
+    let native_path = fixture.root.join("coord.sqlite");
+    // A read-only connection must suffice for both a hit and exact misses.
+    let observer = SqliteTaskStore::open_read_only(&native_path).unwrap();
+    assert_history(&observer);
+    for other in [
+        InvocationId {
+            run: "other-run".into(),
+            ..plan.id.clone()
+        },
+        InvocationId {
+            revision: "other-revision".into(),
+            ..plan.id.clone()
+        },
+        overlapping[0].clone(),
+    ] {
+        assert!(
+            observer
+                .lookup_combined_reconciliation(&other)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     for id in &overlapping {
         assert!(store.claim(id, &fixture.worker, LEASE).unwrap().is_some());
     }
     store.deactivate().unwrap();
-    let mut restored = SqliteTaskStore::restore_inactive(
-        &fixture.root.join("coord.sqlite"),
-        &fixture.root.join("reconciled-combined-restored.sqlite"),
-    )
-    .unwrap();
-    assert_eq!(restored.lookup(&commit).unwrap(), Some(accepted.receipt));
+    let restored_path = fixture.root.join("reconciled-combined-restored.sqlite");
+    let mut restored = SqliteTaskStore::restore_inactive(&native_path, &restored_path).unwrap();
+    let inactive_observer = SqliteTaskStore::open_read_only(&restored_path).unwrap();
+    assert_history(&inactive_observer);
+    assert_eq!(
+        restored.lookup(&commit).unwrap(),
+        Some(accepted.receipt.clone())
+    );
     assert_eq!(
         restored
             .lookup_bundle(&commit)
@@ -1068,7 +1136,110 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
             )
             .is_err()
     );
+
+    let new_deployment = restored.activate_restored().unwrap();
+    assert_ne!(new_deployment, request.authority);
+    assert!(matches!(
+        inactive_observer.lookup_combined_reconciliation(&plan.id),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let current = SqliteTaskStore::open_read_only(&restored_path).unwrap();
+    assert_history(&current);
+
+    // Damage separately retained evidence after restore and activation have
+    // validated it. The point read must reject corruption, not report a miss.
+    let corrupt = rusqlite::Connection::open(&restored_path).unwrap();
+    let change_audit = |digest: &str| {
+        let rows = corrupt
+            .execute(
+                "UPDATE consumption_reconciliation SET audit_digest = ?1 WHERE commit_id = ?2",
+                [digest, &commit],
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+    };
+    change_audit(&blob_digest(b"corrupt combined audit"));
+    assert!(matches!(
+        current.lookup_combined_reconciliation(&plan.id),
+        Err(CommandError::Format)
+    ));
+    change_audit(
+        &request
+            .validate(
+                &request.authority,
+                &held.hold,
+                held.dispatch_gate,
+                &held.contract,
+            )
+            .unwrap()
+            .audit_digest(accepted.resolution_generation)
+            .unwrap(),
+    );
+    assert_history(&current);
+    assert_eq!(
+        corrupt
+            .execute("DELETE FROM consumed_input WHERE commit_id = ?1", [&commit])
+            .unwrap(),
+        fixture.exact.len()
+    );
+    assert!(matches!(
+        current.lookup_combined_reconciliation(&plan.id),
+        Err(CommandError::Format)
+    ));
     assert_eq!(inbox.effect_count().unwrap(), 1);
+}
+
+#[test]
+fn combined_reconciliation_history_excludes_legacy_reconciliation() {
+    let (fixture, mut store) = Fixture::new();
+    let id = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+    let selection = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap();
+    let declaration = protected_admission(&selection, OPERATION, fixture.writes.clone()).unwrap();
+    assert!(
+        store
+            .claim_protected(&id, &fixture.worker, LEASE, &declaration)
+            .unwrap()
+            .is_some()
+    );
+    // Stop after the lost apply acknowledgement, before dispatch can recover it.
+    assert!(
+        destination
+            .apply_once(&intent, &selection, &fixture.writes)
+            .is_none()
+    );
+    assert_eq!(store.cancel(&id).unwrap(), Cancellation::HeldForRecovery);
+    let HeldLookup::Confirmed { held, confirmation } =
+        lookup_held(&store, &mut destination, &id).unwrap()
+    else {
+        panic!("legacy destination must retain its original receipt");
+    };
+    let request = ReconcileConsumption {
+        authority: store.deployment().clone(),
+        held: *held,
+        confirmation: *confirmation,
+        actor: StableKey::new("legacy-operator").unwrap(),
+        reason: StableKey::new("accept-legacy-receipt").unwrap(),
+        commit: StableKey::new("legacy-reconciled").unwrap(),
+    };
+    let accepted =
+        reconcile_held(&mut store, &mut destination, &request, |r| r == &request).unwrap();
+    let observer = SqliteTaskStore::open_read_only(&fixture.root.join("coord.sqlite")).unwrap();
+    assert_eq!(
+        observer
+            .lookup_consumption_reconciliation(&id)
+            .unwrap()
+            .unwrap()
+            .result,
+        accepted
+    );
+    assert!(
+        observer
+            .lookup_combined_reconciliation(&id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
