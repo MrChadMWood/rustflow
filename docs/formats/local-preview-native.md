@@ -39,9 +39,13 @@ requires a dedicated, precreated PostgreSQL database (tested with PostgreSQL
 once with the reserved preview namespace and a fresh deployment incarnation;
 it refuses an existing RustFlow schema without modifying it.
 
-The runner submits the validated graph in topological order and pins the exact
-code and normalized graph digest, keyword bindings digest, inline scalar result
-contract, and retry policy on native invocations. Both backends use the same
+Both backends submit the entire validated graph in one transaction, pinning the
+exact code and normalized graph digest, keyword bindings digest, inline scalar
+result contract, and optional retry policy on native invocations. Schema
+initialization is separate: interruption before the plan commits can leave an
+initialized but empty store. That store cannot be resumed or adopted by `run`;
+use a fresh SQLite path or dedicated fresh PostgreSQL database. The worker pool
+starts only after submission is acknowledged. Both backends use the same
 required-success predecessor union for native readiness and admission. Each
 worker claims through its own connection bound to the run's deployment identity;
 a child starts only after an acknowledged native claim and verification of the
@@ -98,26 +102,31 @@ is not proof that the process or external effects stopped. Native acceptance
 fences late results. A valid `failed` response yields an accepted failure; its
 dependents are blocked and unrelated work can still run.
 
-## Resume a retry-enabled run
+## Resume the exact retained run
 
 ```text
 flow-local resume (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
 ```
 
-Use the existing database and supply the same plan as for `run`, with at least
-one explicit retry policy. Before registering a worker or dispatching anything,
-the runner reads the existing deployment and checks the full task count and
-every invocation, dependency, and retry policy. Exact source bytes must match;
+Use the existing database and supply the same plan as for `run`. No retry policy
+is required. Before registering a worker or dispatching anything, the runner
+opens the existing deployment read-only and checks the full task count and every
+invocation, dependency, and optional retry policy. Exact source bytes must match;
 JSON object field order, task array order, and `after` list order do not affect
 identity. Adding or removing a control edge changes plan identity even if that
 producer is already required by an input binding. A mismatch or incomplete
-submission is refused; `resume` does not submit or alter the plan.
+submission is refused; `resume` does not submit or alter the plan. After an exact
+match, native readiness can dispatch pending tasks using the same accepted
+predecessor results. Accepted successes and final failures remain unchanged;
+held and cancelled work is not repeated. Expired claims are recovered as holds
+under the existing fences, not made runnable. Required-success dependents stay
+blocked while unrelated pending work can continue.
 
 A valid `retryable` reply schedules one durable retry if the task's policy allows
 it. Without a policy, or after the retry was used, it becomes an ordinary final
 failure. The retry runs under a fresh fenced attempt, with the same pinned
-predecessor results. Accepted tasks and held attempts are not rerun. The worker
-engine continues ready tasks but does not stay alive solely for a future retry:
+predecessor results. The worker engine continues ready tasks but does not stay
+alive solely for a future retry:
 `run` or `resume` then exits 1 with `retry_waiting`. Resume again at or after
 eligibility. If other work keeps the runner alive until the retry becomes due,
 the existing workers can claim the retry without an explicit restart.

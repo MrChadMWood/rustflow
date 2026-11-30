@@ -4,6 +4,7 @@ use flow_model::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
         OutcomeStatus,
     },
+    preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::{
@@ -196,11 +197,6 @@ fn command() -> Result<u8> {
         } => {
             let plan = Plan::read(io::stdin().lock())?;
             let graph = Graph::new(&plan)?;
-            if matches!(mode, Mode::Resume)
-                && !graph.entries.iter().any(|entry| entry.task.retry.is_some())
-            {
-                return Err(Error::Contract);
-            }
             match backend {
                 Backend::Sqlite(db) => run(
                     match mode {
@@ -245,13 +241,16 @@ where
 {
     match mode {
         Mode::Run => {
-            for entry in &graph.entries {
-                store.submit_preview_retry(
-                    &entry.invocation,
-                    &entry.predecessors,
-                    entry.task.retry,
-                )?;
-            }
+            let tasks = graph
+                .entries
+                .iter()
+                .map(|entry| PreviewSubmission {
+                    invocation: &entry.invocation,
+                    predecessors: &entry.predecessors,
+                    retry: entry.task.retry,
+                })
+                .collect::<Vec<_>>();
+            store.submit_local_preview_plan(&tasks)?;
         }
         Mode::Resume => {
             // Verified read-only before registering workers or making any claims.

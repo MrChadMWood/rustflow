@@ -2,12 +2,13 @@
 
 use flow_model::{
     identity::blob_digest,
-    native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
-    ordinary_retry::RetryPolicy,
+    native_task::{Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands},
+    preview_submission::PreviewSubmission,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
     SqliteTaskStore,
-    local_preview::{NAMESPACE, RUN, TaskState, output_contract},
+    local_preview::{NAMESPACE, RUN, TaskState, failed_outcome, output_contract},
 };
 use serde_json::{Value, json};
 use std::{
@@ -246,6 +247,7 @@ print('{"version":1,"status":"succeeded","value":false}')
             assert!(!fixture.0.join(format!("{name}.executed")).exists());
         }
     }
+    assert_eq!(report(&fixture.resume("2", &plan), 1), after);
     fs::remove_file(fixture.0.join("fixture-python")).unwrap();
     assert_cancelled(
         fixture.cancel("queued"),
@@ -630,46 +632,174 @@ print('{"version":1,"status":"retryable"}')
     ]});
     let first = report(&fixture.run("1", &serde_json::to_vec(&plan).unwrap()), 1);
     assert_eq!(first["tasks"]["fail"]["status"], "failed");
-    let rejected = fixture.resume("1", &plan);
-    assert_eq!(rejected.status.code(), Some(2));
-    assert_eq!(
-        rejected.stderr,
-        b"flow-local: invalid version-1 ordinary DAG request\n"
-    );
-    assert!(rejected.stdout.is_empty());
+    assert_eq!(report(&fixture.resume("1", &plan), 1), first);
     assert_eq!(report(&fixture.inspect(), 0), first);
 }
 
-#[test]
-fn resume_refuses_a_retained_pin_mismatch_before_claiming_any_task() {
-    // Canonical runner JSON, including field order, so both retained IDs
-    // match the incoming revision and only the second task's pin differs.
-    let plan = br#"{"version":1,"source":"source in private frame","tasks":[{"name":"fail","inputs":{},"retry":{"delay_ms":100}},{"name":"lost","inputs":{}}]}"#;
+// These fixture plans are already in the runner's normalized JSON encoding.
+// Seed exact pins directly so tests can stop before any particular dispatch.
+fn retained_invocation(plan: &[u8], task: &str, bindings: &[u8]) -> Invocation {
     let revision = blob_digest(&[b"rustflow/local-preview/plan/v1\0".as_slice(), plan].concat());
-    let fixture = Fixture::new();
-    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
-    let mut invocation = Invocation {
+    Invocation {
         id: InvocationId {
             run: RUN.into(),
             revision: revision.clone(),
-            task: "fail".into(),
+            task: task.into(),
         },
         definition: revision,
-        inputs: blob_digest(b"rustflow/local-preview/bindings/v1\0{}"),
+        inputs: blob_digest(
+            &[b"rustflow/local-preview/bindings/v1\0".as_slice(), bindings].concat(),
+        ),
         output_contract: output_contract(),
         loss_policy: LossPolicy::Hold,
-    };
+    }
+}
+
+#[test]
+fn exact_resume_without_retry_continues_pending_work_after_an_expired_claim() {
+    let plan = br#"{"version":1,"source":"source in private frame","tasks":[{"name":"blocked","inputs":{},"after":["lost"]},{"name":"independent","inputs":{}},{"name":"join","inputs":{"x":"root"}},{"name":"lost","inputs":{}},{"name":"root","inputs":{}}]}"#;
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, sys
+request = json.load(sys.stdin)
+assert request["source"] == "source in private frame"
+task = request["task"]
+with open(task + ".resumed", "x"):
+    pass
+if task == "join":
+    assert request["inputs"].keys() == {"x"} and request["inputs"]["x"] is False
+    value = None
+else:
+    assert task == "independent" and request["inputs"] == {}
+    value = 42
+print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
+"#,
+    );
+    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
+    let root = retained_invocation(plan, "root", b"{}");
+    let lost = retained_invocation(plan, "lost", b"{}");
     store
-        .submit_preview_retry(&invocation, &[], Some(RetryPolicy { delay_ms: 100 }))
+        .submit_local_preview_plan(&[
+            PreviewSubmission {
+                invocation: &root,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &lost,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &retained_invocation(plan, "blocked", b"{}"),
+                predecessors: std::slice::from_ref(&lost.id.task),
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &retained_invocation(plan, "independent", b"{}"),
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &retained_invocation(plan, "join", br#"{"x":"root"}"#),
+                predecessors: std::slice::from_ref(&root.id.task),
+                retry: None,
+            },
+        ])
         .unwrap();
-    invocation.id.task = "lost".into();
-    invocation.inputs = blob_digest(b"different retained bindings");
-    store.submit_preview_retry(&invocation, &[], None).unwrap();
+    let worker = store.register_worker("prior-runner").unwrap();
+    let claim = store.claim(&root.id, &worker, 10_000).unwrap().unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let success = Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let accepted = store.complete_bundle(&success, &bundle).unwrap();
+    let claim = store.claim(&lost.id, &worker, 10).unwrap().unwrap();
+    let late = Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence,
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    let stop = Instant::now() + Duration::from_secs(2);
+    while store.expired(1).unwrap().is_empty() {
+        assert!(Instant::now() < stop);
+        thread::sleep(Duration::from_millis(5));
+    }
     drop(store);
 
-    let refused = fixture.execute("resume", "2", plan);
-    assert_eq!(refused.status.code(), Some(2));
-    assert!(refused.stdout.is_empty());
+    let before = report(&fixture.inspect(), 0);
+    assert_eq!(before["tasks"]["root"]["value"], false);
+    assert_eq!(before["tasks"]["join"], json!({"status": "pending"}));
+    assert_eq!(before["tasks"]["independent"], json!({"status": "pending"}));
+    assert_eq!(before["tasks"]["lost"], json!({"status": "held"}));
+    assert_eq!(before["tasks"]["blocked"], json!({"status": "blocked"}));
+
+    let plan: Value = serde_json::from_slice(plan).unwrap();
+    let mut changed = plan.clone();
+    changed["source"] = json!("source in private frame\n");
+    assert_resume_refused(fixture.resume("2", &changed));
+    assert_eq!(report(&fixture.inspect(), 0), before);
+    let mut store = SqliteTaskStore::open(&fixture.db()).unwrap();
+    assert_eq!(store.expired(1).unwrap(), [lost.id]); // refusal was read-only
+
+    let after = report(&fixture.resume("2", &plan), 1);
+    for name in ["root", "lost", "blocked"] {
+        assert_eq!(after["tasks"][name], before["tasks"][name]);
+        assert!(!fixture.0.join(format!("{name}.resumed")).exists());
+    }
+    for (name, value) in [("join", Value::Null), ("independent", json!(42))] {
+        assert_eq!(after["tasks"][name]["status"], "succeeded");
+        assert_eq!(after["tasks"][name]["value"], value);
+        assert!(fixture.0.join(format!("{name}.resumed")).exists());
+    }
+    assert!(store.expired(1).unwrap().is_empty()); // resume persisted the hold
+    assert!(store.complete(&late).is_err());
+    assert!(store.lookup(&late.commit).unwrap().is_none());
+    assert_eq!(store.lookup(&success.commit).unwrap().unwrap(), accepted);
+    assert_eq!(report(&fixture.resume("1", &plan), 1), after);
+}
+
+fn assert_resume_refused(output: Output) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn resume_refuses_empty_partial_and_mismatched_retained_plans() {
+    // Canonical runner JSON, including field order, so both retained IDs
+    // match the incoming revision and only the second task's pin differs.
+    let plan = br#"{"version":1,"source":"source in private frame","tasks":[{"name":"fail","inputs":{}},{"name":"lost","inputs":{}}]}"#;
+    let fixture = Fixture::new();
+    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
+    assert_resume_refused(fixture.execute("resume", "2", plan));
+    assert!(store.ready(None, 2).unwrap().ready.is_empty());
+
+    // Simulate a partial store using the non-preview, single-task submit route.
+    let first = retained_invocation(plan, "fail", b"{}");
+    store.submit(&first).unwrap();
+    assert_resume_refused(fixture.execute("resume", "2", plan));
+    assert_eq!(store.ready(None, 2).unwrap().ready, [first.id]);
+
+    store
+        .submit(&retained_invocation(
+            plan,
+            "lost",
+            b"different retained bindings",
+        ))
+        .unwrap();
+    assert_resume_refused(fixture.execute("resume", "2", plan));
     assert_eq!(
         report(&fixture.inspect(), 0)["tasks"],
         json!({
