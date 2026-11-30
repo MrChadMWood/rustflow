@@ -7,7 +7,11 @@ use flow_model::{
 use flow_runtime::{
     destination_inbox::InboxRecovery,
     operator_recovery::{
-        unix_inbox::{InboxHoldSelector, endpoint_mode, serve_once, submit, trusted_parents},
+        unix_inbox::{
+            InboxHoldSelector, endpoint_mode, serve_once, serve_stop_once, submit, submit_stop,
+            trusted_parents,
+        },
+        unix_inbox_stop::{InboxStop, InboxStopGrant},
         unix_peer::PeerReconciliationGrant,
     },
 };
@@ -47,6 +51,14 @@ struct Config {
     task: String,
     destination_scope: String,
     writes: Vec<Scope>,
+    stop: Option<StopSelection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopSelection {
+    attempt: String,
+    hold_generation: i64,
 }
 
 #[derive(Deserialize)]
@@ -63,9 +75,11 @@ enum Scope {
 
 pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
     match (action, args) {
-        ("serve-inbox-once", [config]) => serve(Path::new(config)),
+        ("serve-inbox-once" | "serve-inbox-stop-once", [config]) => {
+            serve(Path::new(config), action == "serve-inbox-stop-once")
+        }
         (
-            "reconcile-inbox",
+            "reconcile-inbox" | "stop-and-release-inbox",
             [
                 socket,
                 uid,
@@ -78,30 +92,32 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
                 generation,
             ],
         ) => {
-            submit(
-                Path::new(socket),
-                number(uid)?,
-                InboxHoldSelector {
-                    deployment: Deployment {
-                        namespace: stable(namespace)?.into(),
-                        incarnation: stable(incarnation)?.into(),
-                    },
-                    invocation: InvocationId {
-                        run: stable(run)?.into(),
-                        revision: stable(revision)?.into(),
-                        task: stable(task)?.into(),
-                    },
-                    attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
-                    generation: number(generation)?,
+            let selector = InboxHoldSelector {
+                deployment: Deployment {
+                    namespace: stable(namespace)?.into(),
+                    incarnation: stable(incarnation)?.into(),
                 },
-            )?;
-            Ok(json!({"reconciled":true}))
+                invocation: InvocationId {
+                    run: stable(run)?.into(),
+                    revision: stable(revision)?.into(),
+                    task: stable(task)?.into(),
+                },
+                attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
+                generation: number(generation)?,
+            };
+            if action == "stop-and-release-inbox" {
+                submit_stop(Path::new(socket), number(uid)?, selector)?;
+                Ok(json!({"exclusion_released":true}))
+            } else {
+                submit(Path::new(socket), number(uid)?, selector)?;
+                Ok(json!({"reconciled":true}))
+            }
         }
         _ => Err(INVALID),
     }
 }
 
-fn serve(config_path: &Path) -> Result<Value, Error> {
+fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     trusted_parents(config_path, uid).map_err(|_| CONFIG)?;
     private_metadata(&fs::symlink_metadata(config_path).map_err(|_| CONFIG)?, uid)?;
@@ -121,6 +137,9 @@ fn serve(config_path: &Path) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     let config: Config = serde_json::from_slice(&raw).map_err(|_| CONFIG)?;
+    if stop_mode != config.stop.is_some() {
+        return Err(CONFIG);
+    }
     fn key(value: &str) -> Result<StableKey, Error> {
         StableKey::new(value).map_err(|_| CONFIG)
     }
@@ -174,14 +193,44 @@ fn serve(config_path: &Path) -> Result<Value, Error> {
     if store.deployment() != &grant.deployment || store.check_reconciliation_authority().is_err() {
         return Err(CONFIG);
     }
-    let mut inbox = InboxRecovery::open(
-        &config.inbox_db,
-        &grant.destination_scope,
-        grant.writes.clone(),
-    )
-    .map_err(|_| CONFIG)?;
+    let action = if let Some(selection) = config.stop {
+        if selection.hold_generation <= 0 {
+            return Err(CONFIG);
+        }
+        let hold = InboxHoldSelector {
+            deployment: grant.deployment.clone(),
+            invocation: grant.invocation.clone(),
+            attempt: key(&selection.attempt)?,
+            generation: selection.hold_generation,
+        };
+        let inbox = InboxStop::open(
+            &config.inbox_db,
+            &grant.destination_scope,
+            grant.writes.clone(),
+        )
+        .map_err(|_| CONFIG)?;
+        ServeAction::Stop(Box::new((
+            inbox,
+            InboxStopGrant {
+                uid: grant.uid,
+                actor: grant.actor,
+                reason: grant.reason,
+                hold,
+                destination_scope: grant.destination_scope,
+                writes: grant.writes,
+            },
+        )))
+    } else {
+        let inbox = InboxRecovery::open(
+            &config.inbox_db,
+            &grant.destination_scope,
+            grant.writes.clone(),
+        )
+        .map_err(|_| CONFIG)?;
+        ServeAction::Reconcile(Box::new((inbox, grant)))
+    };
     let mode = endpoint_mode(&config.socket, uid)?;
-    if grant.uid != uid && mode != 0o660 {
+    if config.peer_uid != uid && mode != 0o660 {
         return Err(CONFIG);
     }
     // bind does not adopt or unlink a pre-existing entry.
@@ -194,8 +243,21 @@ fn serve(config_path: &Path) -> Result<Value, Error> {
     };
     fs::set_permissions(&socket.path, fs::Permissions::from_mode(mode)).map_err(|_| ENDPOINT)?;
     let (stream, _) = listener.accept().map_err(|_| ENDPOINT)?;
-    serve_once(stream, &grant, &mut store, &mut inbox).map_err(|_| UNKNOWN)?;
+    match action {
+        ServeAction::Reconcile(mut endpoint) => {
+            serve_once(stream, &endpoint.1, &mut store, &mut endpoint.0).map_err(|_| UNKNOWN)?
+        }
+        ServeAction::Stop(mut endpoint) => {
+            serve_stop_once(stream, &endpoint.1, &mut store, &mut endpoint.0)
+                .map_err(|_| Error("INBOX_RELEASE_UNKNOWN_CHECK_HISTORY"))?
+        }
+    }
     Ok(json!({"served":true}))
+}
+
+enum ServeAction {
+    Reconcile(Box<(InboxRecovery, PeerReconciliationGrant)>),
+    Stop(Box<(InboxStop, InboxStopGrant)>),
 }
 
 fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {

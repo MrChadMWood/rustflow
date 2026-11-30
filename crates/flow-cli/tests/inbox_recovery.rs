@@ -64,9 +64,13 @@ impl Drop for Server {
 }
 
 fn start(config: &Path, socket: &Path, mode: u32) -> Server {
+    start_action(config, socket, mode, "serve-inbox-once")
+}
+
+fn start_action(config: &Path, socket: &Path, mode: u32, action: &str) -> Server {
     let mut server = Server(
         flow()
-            .arg("serve-inbox-once")
+            .arg(action)
             .arg(config)
             .arg("--json")
             .stdout(Stdio::piped())
@@ -86,7 +90,14 @@ fn start(config: &Path, socket: &Path, mode: u32) -> Server {
     server
 }
 
-fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
+#[derive(Debug, Clone, Copy)]
+enum StopCase {
+    Released,
+    LostReply,
+    DeliveryWon,
+}
+
+fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<StopCase>) {
     const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
     const LEASE: u32 = 60_000;
     let parent = Path::new("/tmp/opencode");
@@ -98,7 +109,7 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
     .canonicalize()
     .unwrap();
     let scratch = parent.join(format!(
-        "rf-inbox-cli-{}-{drop_reply}-{}",
+        "rf-inbox-cli-{}-{drop_reply}-{}-{stop:?}",
         std::process::id(),
         python.is_some()
     ));
@@ -213,7 +224,8 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
         .unwrap();
     let scope = intent.scope_digest();
     let mut inbox = Inbox::initialize(&inbox_path, &scope, &writes).unwrap();
-    let confirmation = inbox.apply(&intent, &writes).unwrap(); // No native acknowledgement recorded.
+    let confirmation = (stop.is_none() || matches!(stop, Some(StopCase::DeliveryWon)))
+        .then(|| inbox.apply(&intent, &writes).unwrap()); // No native acknowledgement recorded.
     store.cancel(&load.id).unwrap();
     let hold = store.inspect_hold(&load.id).unwrap().unwrap();
     let deployment = store.deployment().clone();
@@ -230,9 +242,9 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
         .unwrap()
         .write_all(&serde_json::to_vec(&document).unwrap())
         .unwrap();
-    let client = |generation: i64| {
+    let call = |action: &str, generation: i64| {
         flow()
-            .arg("reconcile-inbox")
+            .arg(action)
             .arg(&socket)
             .args([
                 &uid.to_string(),
@@ -248,6 +260,111 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
             .output()
             .unwrap()
     };
+    let client = |generation| call("reconcile-inbox", generation);
+    if let Some(stop) = stop {
+        let stop_service = "serve-inbox-stop-once";
+        let stop_client = "stop-and-release-inbox";
+        let bad_config = |action: &str| {
+            let output = flow()
+                .arg(action)
+                .arg(&config)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert_eq!(
+                result(output, false)["error"]["code"],
+                "INVALID_RECOVERY_CONFIG"
+            );
+            assert!(!socket.exists());
+        };
+        bad_config(stop_service);
+        let generation = hold.summary.generation;
+        let mut rejected = start(&config, &socket, 0o600);
+        assert_eq!(
+            result(call(stop_client, generation), false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(rejected.0.wait().unwrap().success());
+        let mut document = document;
+        document["stop"] = json!({"attempt":hold.summary.attempt,"hold_generation":generation});
+        fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+        bad_config("serve-inbox-once");
+        let mut rejected = start_action(&config, &socket, 0o600, stop_service);
+        assert_eq!(
+            result(client(generation), false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(rejected.0.wait().unwrap().success());
+        let mut rejected = start_action(&config, &socket, 0o600, stop_service);
+        assert_eq!(
+            result(call(stop_client, generation + 1), false)["error"]["code"],
+            "INBOX_STOP_DENIED"
+        );
+        assert!(rejected.0.wait().unwrap().success());
+        assert_eq!(inbox.lookup(&intent).unwrap(), confirmation);
+        let mut server = start_action(&config, &socket, 0o600, stop_service);
+        match stop {
+            StopCase::Released => {
+                assert_eq!(
+                    result(call(stop_client, generation), true)["data"]["exclusion_released"],
+                    true
+                );
+                assert!(server.0.wait().unwrap().success());
+            }
+            StopCase::DeliveryWon => {
+                assert_eq!(
+                    result(call(stop_client, generation), false)["error"]["code"],
+                    "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY"
+                );
+                assert!(server.0.wait().unwrap().success());
+            }
+            StopCase::LostReply => {
+                let mut stream = UnixStream::connect(&socket).unwrap();
+                let frame = json!({"version":2,"namespace":NS,"incarnation":deployment.incarnation,
+                    "run":"run","revision":"rev","task":"load","attempt":hold.summary.attempt,"hold_generation":generation});
+                stream
+                    .write_all(&serde_json::to_vec(&frame).unwrap())
+                    .unwrap();
+                stream.shutdown(Shutdown::Both).unwrap();
+                assert!(!server.0.wait().unwrap().success());
+                let response: Value =
+                    serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
+                assert_eq!(
+                    response["error"]["code"],
+                    "INBOX_RELEASE_UNKNOWN_CHECK_HISTORY"
+                );
+            }
+        }
+        let release = result(
+            flow()
+                .arg("release")
+                .arg(&db)
+                .args(["run", "rev", "load", "--json"])
+                .output()
+                .unwrap(),
+            true,
+        );
+        let store = SqliteTaskStore::open_read_only(&db).unwrap();
+        if matches!(stop, StopCase::DeliveryWon) {
+            assert_eq!(release["data"]["found"], false);
+            assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+        } else {
+            assert_eq!(release["data"]["record"]["actor"], "operator");
+            assert_eq!(
+                release["data"]["record"]["original"]["summary"]["generation"],
+                generation.to_string()
+            );
+            assert_eq!(store.inspect_hold(&load.id).unwrap(), None);
+            assert_eq!(
+                inbox.apply(&intent, &writes),
+                Err(flow_store::destination_inbox::InboxError::OperationStopped)
+            );
+            assert_eq!(inbox.effect_count().unwrap(), 0);
+        }
+        assert!(!socket.exists());
+        return;
+    }
     let history = || {
         result(
             flow()
@@ -385,7 +502,7 @@ assert record['original']['summary']['generation'] == generation
     assert_eq!(record["data"]["record"]["actor"], "operator");
     assert_eq!(
         record["data"]["record"]["destination_receipt_digest"],
-        confirmation.receipt_digest()
+        confirmation.unwrap().receipt_digest()
     );
     let mut replay = start(&config, &socket, 0o600);
     assert_eq!(
@@ -399,17 +516,32 @@ assert record['original']['summary']['generation'] == generation
 
 #[test]
 fn cli_reconciles_the_selected_inbox_hold() {
-    journey(false, None);
+    journey(false, None, None);
 }
 
 #[test]
 fn lost_operator_reply_is_recoverable_from_passive_history() {
-    journey(true, None);
+    journey(true, None, None);
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn python_sdk_reconciles_through_native_socket_and_reads_history() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    journey(false, Some(&python));
+    journey(false, Some(&python), None);
+}
+
+#[test]
+fn cli_stops_inbox_and_records_audited_release() {
+    journey(false, None, Some(StopCase::Released));
+}
+
+#[test]
+fn cli_stop_refuses_after_delivery() {
+    journey(false, None, Some(StopCase::DeliveryWon));
+}
+
+#[test]
+fn lost_inbox_stop_reply_is_recoverable_from_release_history() {
+    journey(false, None, Some(StopCase::LostReply));
 }

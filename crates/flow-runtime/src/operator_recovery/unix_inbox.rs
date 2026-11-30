@@ -1,13 +1,17 @@
 //! One-request private Linux transport for inbox reconciliation.
 use super::{
     OperatorRecoveryError, ReconcileHeldSelection, reconcile_selected,
+    unix_inbox_stop::{InboxStop, InboxStopError, InboxStopGrant, stop_and_release_selected},
     unix_peer::{PeerReconciliationGrant, UnixPeerAccess},
 };
 use crate::destination_inbox::InboxRecovery;
 use flow_model::{
-    identity::blob_digest, native_consumption::ProtectedConsumptionReconciliation,
-    native_task::TaskCommands, protected_admission::StableKey,
+    identity::blob_digest,
+    native_consumption::ProtectedConsumptionReconciliation,
+    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
+    protected_admission::StableKey,
 };
+use flow_store::native_task::SqliteTaskStore;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
@@ -19,7 +23,12 @@ const MAX_REQUEST: usize = 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 mod client;
-pub use client::{InboxHoldSelector, endpoint_mode, submit, trusted_parents};
+pub use client::{InboxHoldSelector, endpoint_mode, submit, submit_stop, trusted_parents};
+
+const RECONCILE: u8 = 1;
+const STOP: u8 = 2;
+const RELEASED: u8 = 6;
+const DELIVERY_WON: u8 = 7;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -99,26 +108,76 @@ fn read_frame<'a>(
     Ok(&buffer[..used])
 }
 
-fn parse_selection(
-    bytes: &[u8],
-    grant: &PeerReconciliationGrant,
-) -> Result<ReconcileHeldSelection, OperatorRecoveryError> {
-    use OperatorRecoveryError::{Denied, InvalidSelection};
+/// Serve only stop-and-release requests. Reconciliation frames are invalid
+/// here, even for the same UID and hold. Never return receipts over this wire.
+pub fn serve_stop_once(
+    mut stream: UnixStream,
+    grant: &InboxStopGrant,
+    store: &mut SqliteTaskStore,
+    inbox: &mut InboxStop,
+) -> io::Result<()> {
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let allowed = rustix::net::sockopt::socket_peercred(&stream)
+        .is_ok_and(|peer| peer.uid.as_raw() == grant.uid);
+    let mut buffer = [0; MAX_REQUEST + 1];
+    let frame = read_frame(&stream, &mut buffer);
+    let reply = if !allowed {
+        1
+    } else if let Ok(selector) = frame.and_then(|bytes| parse_frame(bytes, STOP)) {
+        match stop_and_release_selected(&stream, grant, store, inbox, &selector) {
+            Ok(_) => RELEASED,
+            Err(InboxStopError::Denied) => 1,
+            Err(InboxStopError::StaleSelection) => 3,
+            Err(InboxStopError::DeliveryWon) => DELIVERY_WON,
+            Err(
+                InboxStopError::ReadRejected
+                | InboxStopError::StopUnconfirmed
+                | InboxStopError::ReleaseUnconfirmed,
+            ) => 5,
+        }
+    } else {
+        2
+    };
+    stream.write_all(&[reply])
+}
+
+fn parse_frame(bytes: &[u8], version: u8) -> Result<InboxHoldSelector, OperatorRecoveryError> {
+    use OperatorRecoveryError::InvalidSelection;
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(InvalidSelection);
     }
     let selection: Selection = serde_json::from_slice(bytes).map_err(|_| InvalidSelection)?;
-    if selection.version != 1 || selection.hold_generation <= 0 {
+    let selector = InboxHoldSelector {
+        deployment: Deployment {
+            namespace: selection.namespace,
+            incarnation: selection.incarnation,
+        },
+        invocation: InvocationId {
+            run: selection.run,
+            revision: selection.revision,
+            task: selection.task,
+        },
+        attempt: StableKey::new(&selection.attempt).map_err(|_| InvalidSelection)?,
+        generation: selection.hold_generation,
+    };
+    if selection.version != version
+        || selector.generation <= 0
+        || !valid_key(&selector.deployment.namespace)
+        || !valid_key(&selector.deployment.incarnation)
+        || !selector.invocation.is_valid()
+    {
         return Err(InvalidSelection);
     }
-    let attempt = StableKey::new(&selection.attempt).map_err(|_| InvalidSelection)?;
-    if selection.namespace != grant.deployment.namespace
-        || selection.incarnation != grant.deployment.incarnation
-        || selection.run != grant.invocation.run
-        || selection.revision != grant.invocation.revision
-        || selection.task != grant.invocation.task
-    {
-        return Err(Denied);
+    Ok(selector)
+}
+
+fn parse_selection(
+    bytes: &[u8],
+    grant: &PeerReconciliationGrant,
+) -> Result<ReconcileHeldSelection, OperatorRecoveryError> {
+    let selection = parse_frame(bytes, RECONCILE)?;
+    if selection.deployment != grant.deployment || selection.invocation != grant.invocation {
+        return Err(OperatorRecoveryError::Denied);
     }
     let commit = blob_digest(
         &serde_json::to_vec(&(
@@ -128,16 +187,16 @@ fn parse_selection(
             grant.actor.as_str(),
             grant.reason.as_str(),
             &grant.destination_scope,
-            attempt.as_str(),
-            selection.hold_generation,
+            selection.attempt.as_str(),
+            selection.generation,
         ))
         .expect("bounded reconciliation selector"),
     );
     Ok(ReconcileHeldSelection {
         deployment: grant.deployment.clone(),
         invocation: grant.invocation.clone(),
-        attempt,
-        hold_generation: selection.hold_generation,
+        attempt: selection.attempt,
+        hold_generation: selection.generation,
         reason: grant.reason.clone(),
         commit: StableKey::new(&commit).expect("valid commit digest"),
     })

@@ -1,4 +1,4 @@
-use super::{IO_TIMEOUT, MAX_REQUEST, Selection};
+use super::{DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, STOP, Selection};
 use flow_model::{
     Error,
     native_task::{Deployment, InvocationId, valid_key},
@@ -35,6 +35,37 @@ pub struct InboxHoldSelector {
 /// Submit once to a trusted local service. On an ambiguous response, inspect
 /// passive reconciliation history. The client never opens the native database.
 pub fn submit(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result<(), Error> {
+    match request(path, uid, selector, RECONCILE, UNKNOWN)? {
+        0 => Ok(()),
+        1 => Err(Error("RECONCILIATION_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        4 => Err(Error("UNRESOLVED_DESTINATION")),
+        _ => Err(UNKNOWN),
+    }
+}
+
+/// Submit one assessed stop-and-release request. Consult passive release
+/// history after ambiguity; a prior delivery requires separate reconciliation.
+pub fn submit_stop(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result<(), Error> {
+    let unknown = Error("INBOX_RELEASE_UNKNOWN_CHECK_HISTORY");
+    match request(path, uid, selector, STOP, unknown)? {
+        RELEASED => Ok(()),
+        1 => Err(Error("INBOX_STOP_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        DELIVERY_WON => Err(Error("INBOX_DELIVERY_WON_RECONCILE_SEPARATELY")),
+        _ => Err(unknown),
+    }
+}
+
+fn request(
+    path: &Path,
+    uid: u32,
+    selector: InboxHoldSelector,
+    version: u8,
+    unknown: Error,
+) -> Result<u8, Error> {
     if !valid_key(&selector.deployment.namespace)
         || !valid_key(&selector.deployment.incarnation)
         || !selector.invocation.is_valid()
@@ -43,7 +74,7 @@ pub fn submit(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result<(), 
         return Err(INVALID);
     }
     let bytes = serde_json::to_vec(&Selection {
-        version: 1,
+        version,
         namespace: selector.deployment.namespace,
         incarnation: selector.deployment.incarnation,
         run: selector.invocation.run,
@@ -86,18 +117,11 @@ pub fn submit(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result<(), 
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|_| ENDPOINT)?;
-    stream.write_all(&bytes).map_err(|_| UNKNOWN)?;
-    stream.shutdown(Shutdown::Write).map_err(|_| UNKNOWN)?;
+    stream.write_all(&bytes).map_err(|_| unknown)?;
+    stream.shutdown(Shutdown::Write).map_err(|_| unknown)?;
     let mut reply = [0];
-    stream.read_exact(&mut reply).map_err(|_| UNKNOWN)?;
-    match reply[0] {
-        0 => Ok(()),
-        1 => Err(Error("RECONCILIATION_DENIED")),
-        2 => Err(INVALID),
-        3 => Err(Error("STALE_RECOVERY_SELECTION")),
-        4 => Err(Error("UNRESOLVED_DESTINATION")),
-        _ => Err(UNKNOWN),
-    }
+    stream.read_exact(&mut reply).map_err(|_| unknown)?;
+    Ok(reply[0])
 }
 
 /// Check prefixes from root. A root-owned sticky ancestor is permitted

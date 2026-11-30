@@ -123,8 +123,7 @@ incarnation and complete write set. Only after authorization may it write a stop
 It independently reads the committed stop from the pinned inbox before the
 native SQLite command atomically audits and releases exclusion. If delivery won,
 use a separate reconciliation decision. An interrupted native release cannot undo
-a durable inbox stop; inspect release history and do not assume success. The
-operator CLI and SDK still expose only completed-result reconciliation.
+a durable inbox stop; inspect release history and do not assume success.
 
 The private Linux `operator_recovery::unix_inbox::serve_once` handler takes a
 stream accepted by a deployment-owned listener, an exact grant, the native
@@ -189,3 +188,26 @@ For a lost response or store error, check `flow recovery reconciliation` through
 an authorized read path; don't infer failure or grant repeat authority. No other
 resolution actions are exposed by this command. The Python SDK uses the same
 native socket client; see [the Python boundary](python.md#inbox-reconciliation).
+
+### Assessed inbox stop and exclusion release
+
+Use a separate owner-only config and socket. The stop config uses the same
+deployment fields described above, plus `"stop": {"attempt": "ATTEMPT",
+"hold_generation": 42}`. Set its actor, peer UID and reason for the stop grant.
+`ATTEMPT` and the numeric generation must match the exact retained hold. This
+config is refused by the read-only inbox reconciliation listener; the stop
+listener refuses configs without an exact stop selector.
+
+```sh
+flow recovery serve-inbox-stop-once CONFIG --json
+flow recovery stop-and-release-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+```
+
+The listener only accepts stop requests. The client sends no proof, outcome,
+actor or destination address. If it reports `INBOX_DELIVERY_WON_RECONCILE_SEPARATELY`,
+the hold is unchanged; use the reconciliation service under a separate grant.
+For `INBOX_RELEASE_UNKNOWN_CHECK_HISTORY` or a lost reply, use `flow recovery
+release` through an authorized read path and compare the original attempt and
+generation. An absent audit is not proof that the destination stop failed. An
+assessed release permits distinct work, not a repeated operation. The Python
+SDK does not yet expose this stop command.
