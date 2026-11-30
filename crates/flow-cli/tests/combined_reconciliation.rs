@@ -19,6 +19,7 @@ use flow_store::{
 };
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     num::NonZeroU64,
     os::unix::fs::DirBuilderExt,
@@ -130,9 +131,74 @@ fn assert_miss(action: &str, db: &Path, id: &InvocationId) {
     );
 }
 
+fn assert_sdk_history(python: &OsStr, db: &Path, corrupt_db: &Path, expected: &Value) {
+    let output = Command::new(python)
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import json
+from pathlib import Path
+import sys
+
+sdk, flow, db, corrupt_db, invocation = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import NativeCommandError, combined_reconciliation_history
+
+flow, db, corrupt_db = map(Path, (flow, db, corrupt_db))
+original = json.loads(invocation)
+record = combined_reconciliation_history(db, **original, native_executable=flow)
+assert type(record) is dict, record
+print(json.dumps(record))
+
+for field in ("run", "revision", "task"):
+    wrong = {**original, field: "missing-" + field}
+    assert combined_reconciliation_history(db, **wrong, native_executable=flow) is None, wrong
+
+absent = db.with_name("absent.sqlite")
+for path, code in ((corrupt_db, "CORRUPT_STORE"), (absent, "READ_FAILED")):
+    try:
+        combined_reconciliation_history(path, **original, native_executable=flow)
+    except NativeCommandError as error:
+        assert str(error) == code, error
+    else:
+        raise AssertionError(f"{code} must not be returned as a miss")
+assert not absent.exists()
+"#,
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(db)
+        .arg(corrupt_db)
+        .arg(expected["invocation"].to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "SDK history: stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record, expected["record"]);
+}
+
 #[test]
 fn combined_reconciliation_projects_exact_retained_history_without_live_evidence() {
-    let scratch = Scratch::new("history");
+    history_journey("history", None);
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_reads_combined_reconciliation_history_through_native_cli() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    history_journey("sdk-history", Some(&python));
+}
+
+fn history_journey(case: &str, python: Option<&OsStr>) {
+    let scratch = Scratch::new(case);
     let db = scratch.0.join("native store.sqlite");
     let inbox_path = scratch.0.join("destination.sqlite");
     let artifacts = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
@@ -345,6 +411,9 @@ fn combined_reconciliation_projects_exact_retained_history_without_live_evidence
     assert_eq!(corrupt["error"]["code"], "CORRUPT_STORE");
     assert!(corrupt["data"].is_null(), "{corrupt}");
     assert_miss(HISTORY, &restored_path, &id("other-task"));
+    if let Some(python) = python {
+        assert_sdk_history(python, &db, &restored_path, &expected);
+    }
 }
 
 #[test]
