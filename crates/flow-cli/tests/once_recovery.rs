@@ -124,26 +124,68 @@ fn sqlite_once_recovery_reads_exact_repeat_and_duplicate_effects_risk() {
 
 #[test]
 fn cli_records_and_replays_non_start_without_authorizing_dispatch() {
-    recovery_journey("non_start", true, Journey::Cli);
+    recovery_journey(
+        "non_start",
+        true,
+        Journey::Socket(RecordClient::Cli, Reply::Deliver),
+    );
 }
 
 #[test]
 fn cli_records_and_replays_deliberate_repeat_without_authorizing_dispatch() {
-    recovery_journey("deliberate_repeat", false, Journey::Cli);
+    recovery_journey(
+        "deliberate_repeat",
+        false,
+        Journey::Socket(RecordClient::Cli, Reply::Deliver),
+    );
 }
 
 #[test]
 fn cli_reports_lost_committed_reply_and_finds_audit_in_history() {
-    recovery_journey("non_start", true, Journey::LostReply);
-    recovery_journey("deliberate_repeat", false, Journey::LostReply);
+    recovery_journey(
+        "non_start",
+        true,
+        Journey::Socket(RecordClient::Cli, Reply::Drop),
+    );
+    recovery_journey(
+        "deliberate_repeat",
+        false,
+        Journey::Socket(RecordClient::Cli, Reply::Drop),
+    );
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn sdk_reads_once_recovery_history_through_native_cli() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    recovery_journey("non_start", true, Journey::Sdk(&python));
-    recovery_journey("deliberate_repeat", false, Journey::Sdk(&python));
+    recovery_journey("non_start", true, Journey::SdkHistory(&python));
+    recovery_journey("deliberate_repeat", false, Journey::SdkHistory(&python));
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_records_and_replays_both_once_recovery_actions_through_native_cli() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    let client = RecordClient::Sdk(&python);
+    recovery_journey("non_start", true, Journey::Socket(client, Reply::Deliver));
+    recovery_journey(
+        "deliberate_repeat",
+        false,
+        Journey::Socket(client, Reply::Deliver),
+    );
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_reports_lost_committed_once_recovery_reply_and_reads_history_without_retry() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    let client = RecordClient::Sdk(&python);
+    recovery_journey("non_start", true, Journey::Socket(client, Reply::Drop));
+    recovery_journey(
+        "deliberate_repeat",
+        false,
+        Journey::Socket(client, Reply::Drop),
+    );
 }
 
 fn assert_sdk_history(python: &OsStr, db: &Path, expected_record: &Value) {
@@ -201,17 +243,30 @@ assert not absent.exists()
 
 enum Journey<'a> {
     Store,
-    Sdk(&'a OsStr),
+    SdkHistory(&'a OsStr),
+    Socket(RecordClient<'a>, Reply),
+}
+
+#[derive(Clone, Copy)]
+enum RecordClient<'a> {
     Cli,
-    LostReply,
+    Sdk(&'a OsStr),
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Deliver,
+    Drop,
 }
 
 fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
     let mode = match journey {
         Journey::Store => "store",
-        Journey::Sdk(_) => "sdk",
-        Journey::Cli => "cli",
-        Journey::LostReply => "lost",
+        Journey::SdkHistory(_) => "sdk",
+        Journey::Socket(RecordClient::Cli, Reply::Deliver) => "cli",
+        Journey::Socket(RecordClient::Cli, Reply::Drop) => "lost",
+        Journey::Socket(RecordClient::Sdk(_), Reply::Deliver) => "sdk-record",
+        Journey::Socket(RecordClient::Sdk(_), Reply::Drop) => "sdk-lost",
     };
     let scratch = Scratch::new(&format!("{mode}-{action_label}"));
     let db = scratch.0.join("native store.sqlite");
@@ -296,18 +351,21 @@ fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
     };
     let seal_before = store.lookup_dispatch_gate_seal(&original).unwrap();
     match journey {
-        Journey::Store | Journey::Sdk(_) => {
+        Journey::Store | Journey::SdkHistory(_) => {
             assert!(store.record_once_recovery(&decision).unwrap());
         }
-        Journey::Cli | Journey::LostReply => {
-            record_through_socket(&db, &decision, matches!(journey, Journey::LostReply))
-        }
+        Journey::Socket(client, reply) => record_through_socket(&db, &decision, client, reply),
     }
     let expected = json!({"invocation":original,"found":true,"record":{
         "authority":authority,"original":original_view,"replacement":replacement,
         "actor":"recovery-operator","reason":"operator-reviewed",
         "action":action_label,"evidence":evidence
     }});
+    if let Journey::SdkHistory(python) | Journey::Socket(RecordClient::Sdk(python), _) = journey {
+        // The SDK mutation receives no database path. Read the exact retained
+        // audit separately, after checking for retry on the lost-reply path.
+        assert_sdk_history(python, &db, &expected["record"]);
+    }
     assert_eq!(read(&db, &original, true)["data"], expected);
     for wrong in [
         invocation_id("other-run", &original.revision, &original.task),
@@ -317,10 +375,6 @@ fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
     ] {
         assert_miss(&db, &wrong);
     }
-    if let Journey::Sdk(python) = journey {
-        assert_sdk_history(python, &db, &expected["record"]);
-    }
-
     // Recording and reading the audit neither release the hold nor give an
     // ordinary reservation permission to start.
     assert_eq!(store.inspect_hold(&original).unwrap(), Some(hold));
@@ -425,7 +479,75 @@ fn request(action: &str, socket: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: bool) {
+impl RecordClient<'_> {
+    fn command(self, socket: &Path, exact: &[&str]) -> Command {
+        let Self::Sdk(python) = self else {
+            return request(RECORD, socket, exact);
+        };
+        let mut command = Command::new(python);
+        command
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import json
+from pathlib import Path
+import sys
+
+sdk, flow, socket, uid, *exact = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import (
+    InboxHoldSelector, OnceRecoverySelector, OnceRecoveryUnknown, record_once_recovery,
+)
+
+namespace, incarnation, run, revision, task, attempt, generation, *replacement = exact
+hold = InboxHoldSelector(namespace, incarnation, run, revision, task, attempt, int(generation))
+selector = OnceRecoverySelector(hold, *replacement)
+try:
+    retained = record_once_recovery(Path(socket), int(uid), selector, native_executable=Path(flow))
+except OnceRecoveryUnknown:
+    print(json.dumps({"unknown": True}))
+else:
+    assert type(retained) is bool, retained
+    print(json.dumps({"retained": retained}))
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(socket)
+            .args(exact);
+        command
+    }
+
+    fn assert_ack(self, output: Output, retained: bool) {
+        match self {
+            Self::Cli => assert_eq!(
+                result(output, true)["data"],
+                json!({"once_recovery_recorded":true,"retained":retained})
+            ),
+            Self::Sdk(_) => assert_eq!(result(output, true), json!({"retained":retained})),
+        }
+    }
+
+    fn assert_unknown(self, output: Output) {
+        match self {
+            Self::Cli => assert_eq!(
+                result(output, false)["error"]["code"],
+                "ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY"
+            ),
+            Self::Sdk(_) => assert_eq!(result(output, true), json!({"unknown":true})),
+        }
+    }
+}
+
+fn record_through_socket(
+    db: &Path,
+    decision: &OnceRecoveryRequest,
+    client: RecordClient<'_>,
+    reply: Reply,
+) {
     let socket = db.with_file_name("once.sock");
     let config = db.with_file_name("operator.json");
     let authority = &decision.authority;
@@ -467,7 +589,7 @@ fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: 
         .unwrap();
     drop(file);
 
-    if !lost_reply {
+    if matches!((client, reply), (RecordClient::Cli, Reply::Deliver)) {
         let refuses_config = |action| {
             let mut service = Process::spawn(flow(action).arg(&config).arg("--json"));
             let reply = result(service.finish(), false);
@@ -496,7 +618,7 @@ fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: 
         &replacement.revision,
         &replacement.task,
     ];
-    if lost_reply {
+    if matches!(reply, Reply::Drop) {
         let mut server = start_service(&config, &socket);
         let selector = json!({
             "namespace":authority.namespace, "incarnation":authority.incarnation,
@@ -505,49 +627,48 @@ fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: 
             "replacement_run":replacement.run, "replacement_revision":replacement.revision,
             "replacement_task":replacement.task,
         });
-        drop_committed_reply(&socket, &exact, selector);
+        drop_committed_reply(&socket, &exact, selector, client);
         result(server.finish(), true);
         assert!(!socket.exists());
         return; // Discover the outcome via a separate passive read, never a resubmission.
     }
 
-    let mut server = start_service(&config, &socket);
-    let mut wrong_mode = Process::spawn(&mut request("record-deliberate-repeat", &socket, &exact));
-    result(wrong_mode.finish(), false);
-    result(server.finish(), true);
-    assert!(!socket.exists());
-    assert_miss(db, id);
-
-    let wrong_generation = (hold.generation + 1).to_string();
-    for (field, value) in [
-        (2, "other-incarnation"),
-        (3, "other-run"),
-        (6, "other-attempt"),
-        (7, wrong_generation.as_str()),
-        (10, "other-task"),
-    ] {
-        let mut wrong = exact;
-        wrong[field] = value;
+    if matches!(client, RecordClient::Cli) {
         let mut server = start_service(&config, &socket);
-        let reply = result(
-            Process::spawn(&mut request(RECORD, &socket, &wrong)).finish(),
-            false,
-        );
-        assert_eq!(reply["error"]["code"], "ONCE_RECOVERY_DENIED");
+        let mut wrong_mode =
+            Process::spawn(&mut request("record-deliberate-repeat", &socket, &exact));
+        result(wrong_mode.finish(), false);
         result(server.finish(), true);
         assert!(!socket.exists());
         assert_miss(db, id);
+
+        let wrong_generation = (hold.generation + 1).to_string();
+        for (field, value) in [
+            (2, "other-incarnation"),
+            (3, "other-run"),
+            (6, "other-attempt"),
+            (7, wrong_generation.as_str()),
+            (10, "other-task"),
+        ] {
+            let mut wrong = exact;
+            wrong[field] = value;
+            let mut server = start_service(&config, &socket);
+            let reply = result(
+                Process::spawn(&mut request(RECORD, &socket, &wrong)).finish(),
+                false,
+            );
+            assert_eq!(reply["error"]["code"], "ONCE_RECOVERY_DENIED");
+            result(server.finish(), true);
+            assert!(!socket.exists());
+            assert_miss(db, id);
+        }
     }
 
     let record = |retained| {
         let mut server = start_service(&config, &socket);
-        let reply = result(
-            Process::spawn(&mut request(RECORD, &socket, &exact)).finish(),
-            true,
-        );
-        assert_eq!(
-            reply["data"],
-            json!({"once_recovery_recorded":true,"retained":retained})
+        client.assert_ack(
+            Process::spawn(&mut client.command(&socket, &exact)).finish(),
+            retained,
         );
         result(server.finish(), true);
         assert!(!socket.exists());
@@ -558,21 +679,20 @@ fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: 
     assert_eq!(record(true), first);
 }
 
-fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value) {
+fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value, record: RecordClient<'_>) {
     let proxy = socket.with_file_name("proxy.sock");
     let listener = UnixListener::bind(&proxy).unwrap();
     fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut client = Process::spawn(&mut request(RECORD, &proxy, exact));
+    let mut client = Process::spawn(&mut record.command(&proxy, exact));
     let deadline = Instant::now() + TIMEOUT;
     let downstream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                assert!(
-                    client.0.try_wait().unwrap().is_none(),
-                    "client exited before connecting"
-                );
+                if client.0.try_wait().unwrap().is_some() {
+                    panic!("client exited before connecting: {:?}", client.finish());
+                }
                 assert!(Instant::now() < deadline, "client did not connect");
                 thread::sleep(Duration::from_millis(10));
             }
@@ -591,16 +711,13 @@ fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value) {
     upstream.set_read_timeout(Some(TIMEOUT)).unwrap();
     upstream.write_all(&frame).unwrap();
     upstream.shutdown(Shutdown::Write).unwrap();
-    // Consume the actual service reply, then give the client EOF without a byte.
+    // Consume the service's RECORDED status (12), then give the client EOF
+    // without a byte.
     let mut swallowed = Vec::new();
     upstream.take(64).read_to_end(&mut swallowed).unwrap();
-    assert!(!swallowed.is_empty(), "service did not send a reply");
+    assert_eq!(swallowed, [12], "service did not acknowledge a fresh audit");
     drop(downstream);
-    let reply = result(client.finish(), false);
-    assert_eq!(
-        reply["error"]["code"],
-        "ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY"
-    );
+    record.assert_unknown(client.finish());
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         ErrorKind::WouldBlock,
