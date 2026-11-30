@@ -31,6 +31,8 @@ use std::{
 mod child;
 #[path = "placement.rs"]
 mod placement;
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "store.rs"]
 mod store;
 #[path = "wire.rs"]
@@ -65,6 +67,7 @@ enum Error {
     PlacementOffline(String),
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
+    Recovery,
 }
 
 impl Error {
@@ -101,6 +104,7 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is available only for ordinary scalar/control run and resume",
+            Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
         }.into()
     }
 }
@@ -558,7 +562,12 @@ pub fn main() -> ExitCode {
 }
 
 fn command() -> Result<u8> {
-    match Args::parse(std::env::args_os().skip(1))? {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if let Some(operation) = args.peek().and_then(|arg| recovery::Operation::parse(arg)) {
+        args.next();
+        return recovery::run(operation, args);
+    }
+    match Args::parse(args)? {
         Args::RestoreArtifact {
             task,
             file,

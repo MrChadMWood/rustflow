@@ -1,0 +1,269 @@
+//! Recovery administration never loads user source or launches a worker.
+
+use super::{Error, NAMESPACE, Result, absolute_path, store, write_response};
+use flow_model::native_task::{Deployment, valid_key};
+use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
+use flow_store_postgres::PostgresTasks;
+use serde::Serialize;
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+};
+use store::{Backend, SocketEndpoint};
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Status,
+    Deactivate,
+    Copy,
+    Validate,
+    Activate,
+}
+
+impl Operation {
+    pub(super) fn parse(name: &OsStr) -> Option<Self> {
+        Some(match name.to_str()? {
+            "recovery-status" => Self::Status,
+            "recovery-deactivate" => Self::Deactivate,
+            "recovery-copy" => Self::Copy,
+            "recovery-validate" => Self::Validate,
+            "recovery-activate" => Self::Activate,
+            _ => return None,
+        })
+    }
+}
+
+struct Request {
+    backend: Backend,
+    expected: Option<String>,
+    target: Option<PathBuf>,
+    root: Option<PathBuf>,
+}
+
+impl Request {
+    fn parse(op: Operation, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let (mut backend, mut expected, mut target, mut root) = (None, None, None, None);
+        while let Some(flag) = args.next() {
+            let mut value = || {
+                args.next()
+                    .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"--"))
+                    .ok_or(Error::Usage)
+            };
+            match flag.to_str() {
+                Some("--db") if backend.is_none() => {
+                    backend = Some(Backend::Sqlite(value()?.into()))
+                }
+                Some("--postgres") if backend.is_none() && !matches!(op, Operation::Copy) => {
+                    backend = Some(Backend::Postgres)
+                }
+                Some("--expect-incarnation")
+                    if expected.is_none() && !matches!(op, Operation::Status) =>
+                {
+                    expected = Some(
+                        value()?
+                            .into_string()
+                            .ok()
+                            .filter(|id| valid_key(id))
+                            .ok_or(Error::Usage)?,
+                    );
+                }
+                Some("--target-db") if target.is_none() && matches!(op, Operation::Copy) => {
+                    target = Some(value()?.into())
+                }
+                Some("--artifact-root")
+                    if root.is_none()
+                        && matches!(
+                            op,
+                            Operation::Copy | Operation::Validate | Operation::Activate
+                        ) =>
+                {
+                    root = Some(absolute_path(value()?)?)
+                }
+                _ => return Err(Error::Usage),
+            }
+        }
+        if (!matches!(op, Operation::Status) && expected.is_none())
+            || (matches!(op, Operation::Copy) && target.is_none())
+        {
+            return Err(Error::Usage);
+        }
+        Ok(Self {
+            backend: backend.ok_or(Error::Usage)?,
+            expected,
+            target,
+            root,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Report {
+    version: u8,
+    namespace: String,
+    incarnation: String,
+    active: bool,
+}
+
+pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result<u8> {
+    let Request {
+        backend,
+        expected,
+        target,
+        root,
+    } = Request::parse(op, args)?;
+    let cas = root
+        .as_deref()
+        .map(|path| LocalArtifacts::open(path, NAMESPACE))
+        .transpose()
+        .map_err(|_| Error::Artifact)?;
+    let expected = expected.as_deref().unwrap_or_default();
+    let (deployment, active) = match backend {
+        Backend::Sqlite(path) => match op {
+            Operation::Status => store::open_sqlite_read_only(&path)?
+                .local_preview_recovery_status()
+                .map_err(|_| Error::Recovery)?,
+            Operation::Copy => {
+                let source = path.canonicalize().map_err(|_| Error::Recovery)?;
+                let target = store::rerun_target(&source, &target.ok_or(Error::Usage)?)?;
+                store::require_fresh_sqlite(&target)?;
+                (
+                    SqliteTaskStore::copy_local_preview(&source, &target, expected, cas.as_ref())
+                        .map_err(|_| Error::Recovery)?,
+                    false,
+                )
+            }
+            _ => {
+                let mut store = if matches!(op, Operation::Validate) {
+                    SqliteTaskStore::open_read_only(&path)
+                } else {
+                    SqliteTaskStore::open(&path)
+                }
+                .map_err(|_| Error::Recovery)?;
+                let deployment = match op {
+                    Operation::Deactivate => store.deactivate_local_preview(expected),
+                    Operation::Validate => {
+                        store.validate_local_preview_restore(expected, cas.as_ref())
+                    }
+                    Operation::Activate => {
+                        store.activate_local_preview_restore(expected, cas.as_ref())
+                    }
+                    _ => return Err(Error::Usage),
+                }
+                .map_err(|_| Error::Recovery)?;
+                (deployment, matches!(op, Operation::Activate))
+            }
+        },
+        Backend::Postgres => {
+            let endpoint = SocketEndpoint::from_env()?;
+            // Validation may take the same exclusion lock as activation, even
+            // though it does not change retained state.
+            let mut client = endpoint.connect(matches!(op, Operation::Status))?;
+            match op {
+                Operation::Status => PostgresTasks::local_preview_recovery_status(&mut client)
+                    .map_err(|_| Error::Recovery)?,
+                _ => {
+                    let deployment = match op {
+                        Operation::Deactivate => {
+                            PostgresTasks::deactivate_local_preview(&mut client, expected)
+                        }
+                        Operation::Validate => PostgresTasks::validate_local_preview_restore(
+                            &mut client,
+                            expected,
+                            cas.as_ref(),
+                        ),
+                        Operation::Activate => PostgresTasks::activate_local_preview_restore(
+                            &mut client,
+                            expected,
+                            cas.as_ref(),
+                        ),
+                        _ => return Err(Error::Usage),
+                    }
+                    .map_err(|_| Error::Recovery)?;
+                    (deployment, matches!(op, Operation::Activate))
+                }
+            }
+        }
+    };
+    let Deployment {
+        namespace,
+        incarnation,
+    } = deployment;
+    write_response(&Report {
+        version: 1,
+        namespace,
+        incarnation,
+        active,
+    })?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_requires_exact_backend_and_explicit_mutation_pins() {
+        let parse =
+            |op, args: &[&str]| Request::parse(op, args.iter().copied().map(OsString::from));
+        assert!(parse(Operation::Status, &["--postgres"]).is_ok());
+        assert!(
+            parse(
+                Operation::Activate,
+                &[
+                    "--db",
+                    "copy",
+                    "--expect-incarnation",
+                    "old",
+                    "--artifact-root",
+                    "/cas"
+                ]
+            )
+            .is_ok()
+        );
+        for (op, args) in [
+            (Operation::Status, &["--postgres", "--db", "copy"][..]),
+            (Operation::Status, &["--db", "--postgres"]),
+            (
+                Operation::Status,
+                &["--postgres", "--expect-incarnation", "old"],
+            ),
+            (
+                Operation::Deactivate,
+                &[
+                    "--postgres",
+                    "--expect-incarnation",
+                    "old",
+                    "--artifact-root",
+                    "/cas",
+                ],
+            ),
+            (
+                Operation::Copy,
+                &[
+                    "--postgres",
+                    "--target-db",
+                    "copy",
+                    "--expect-incarnation",
+                    "old",
+                ],
+            ),
+            (
+                Operation::Copy,
+                &["--db", "original", "--expect-incarnation", "old"],
+            ),
+            (Operation::Activate, &["--postgres"]),
+            (
+                Operation::Validate,
+                &[
+                    "--postgres",
+                    "--expect-incarnation",
+                    "old",
+                    "--artifact-root",
+                    "relative",
+                ],
+            ),
+        ] {
+            assert!(parse(op, args).is_err(), "{args:?}");
+        }
+    }
+}

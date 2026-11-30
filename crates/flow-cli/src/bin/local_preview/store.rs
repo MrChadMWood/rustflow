@@ -329,7 +329,7 @@ impl SocketEndpoint {
         Ok(Self(config))
     }
 
-    fn connect(&self, read_only: bool) -> Result<Client> {
+    pub(super) fn connect(&self, read_only: bool) -> Result<Client> {
         let mut config = self.0.clone();
         config.options(if read_only {
             "-c statement_timeout=5000 -c lock_timeout=5000 -c default_transaction_read_only=on"

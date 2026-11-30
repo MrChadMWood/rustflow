@@ -117,8 +117,8 @@ provenance without using the old bytes. `inspect` reads metadata only and does
 not need the artifact root.
 
 Configured placement with artifacts, distributed or S3 storage on this path,
-linked chaining, and database restore of linked or artifact-backed previews are
-not supported. Restoring a blob is not restoring the database.
+and linked chaining are not supported. Restoring a blob is not restoring the
+database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
 ## Verify a composed wheel
 

@@ -1,6 +1,8 @@
 # Resume an ordinary DAG after local runner loss
 
 Use the composed Linux CPython preview wheel with ordinary resume support.
+For a database copy rather than a runner restart, follow
+[local database recovery](ordinary-recovery.md).
 For a run with configured task placement, use the
 [placement-specific resume procedure](ordinary-placement.md).
 This runbook uses SQLite. For a dedicated local PostgreSQL database over a

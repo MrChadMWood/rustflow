@@ -26,6 +26,7 @@ PUBLIC_PAGES = {
     "Static DAG planning and control edges": "runbooks/control-dag.md",
     "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
     "Resume an ordinary DAG": "runbooks/ordinary-resume.md",
+    "Recover an ordinary local database": "runbooks/ordinary-recovery.md",
     "Configure local task placement": "runbooks/ordinary-placement.md",
     "Rerun selected ordinary tasks": "runbooks/ordinary-rerun.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
