@@ -1,0 +1,195 @@
+//! Create a linked SQLite preview execution without touching the parent store.
+
+use super::{
+    local_preview::PreviewRerun,
+    preview_retry::{validate_request, verify_pins},
+    *,
+};
+use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+
+// Match native_task.sql. This also bounds decoding when SQL checks were bypassed.
+const MAX_LINK_BYTES: usize = 1_048_576;
+
+impl SqliteTaskStore {
+    /// Atomically create the selected graph and its immutable retained-input link.
+    /// The caller must have planned from an exact, read-only parent snapshot.
+    /// This operation does not read the parent, dispatch tasks, or allow replay.
+    pub fn submit_local_preview_rerun(&mut self, plan: &PreviewRerun) -> Result<()> {
+        plan.validate()?;
+        require(plan.parent != self.deployment)?;
+        let invocations = plan.invocations()?;
+        let tasks = submissions(plan, &invocations, &self.deployment)?;
+        let bytes = serde_json::to_vec(plan).map_err(|_| Rejection::Invalid)?;
+        require(bytes.len() <= MAX_LINK_BYTES)?;
+
+        self.write(|tx, deployment| {
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM invocation)
+                     OR EXISTS (SELECT 1 FROM preview_rerun_link)
+                     OR EXISTS (SELECT 1 FROM placement_policy)
+                     OR EXISTS (SELECT 1 FROM worker)
+                     OR EXISTS (SELECT 1 FROM trigger_evaluation)
+                     OR EXISTS (SELECT 1 FROM trigger_request_intent)
+                     OR EXISTS (SELECT 1 FROM catalog_task_cut)
+                     OR EXISTS (SELECT 1 FROM deployment_history WHERE sequence != 1)",
+                [],
+                |row| row.get(0),
+            )?;
+            if occupied {
+                return Err(Rejection::Conflict.into());
+            }
+            for task in tasks {
+                Self::prepare_bound_submission(
+                    task.invocation,
+                    None,
+                    task.predecessors,
+                    None,
+                    None,
+                    task.retry.map(placement::CompletionPin::PreviewRetry),
+                )?(tx, deployment)?;
+            }
+            if tx.execute("INSERT INTO preview_rerun_link VALUES (1, ?1)", [&bytes])? != 1 {
+                return Err(CommandError::Format);
+            }
+            Ok(())
+        })
+    }
+
+    /// Read history from one passive snapshot, including on an inactive restore.
+    /// A link is returned only if it still reconstructs the exact target graph.
+    pub fn local_preview_rerun_link(&self) -> Result<Option<PreviewRerun>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let link = read_validated_link(&tx)?;
+        tx.commit()?;
+        Ok(link)
+    }
+}
+
+/// Read the bounded, structurally validated link in the caller's snapshot.
+/// A database without the optional table predates linked reruns.
+pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
+    let kind: Option<String> = tx
+        .query_row(
+            "SELECT type FROM main.sqlite_schema WHERE name = 'preview_rerun_link'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match kind.as_deref() {
+        None => return Ok(None),
+        Some("table") => (),
+        _ => return Err(CommandError::Format),
+    }
+
+    // Filter oversized or non-BLOB values in SQL, before exposing payload bytes.
+    let mut stmt = tx.prepare(
+        "SELECT singleton, CASE WHEN typeof(plan) = 'blob' AND length(plan) BETWEEN 1 AND ?1
+                           THEN plan END FROM main.preview_rerun_link LIMIT 2",
+    )?;
+    let mut rows = stmt.query([MAX_LINK_BYTES])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    if row.get::<_, i64>(0)? != 1 {
+        return Err(CommandError::Format);
+    }
+    let bytes = row
+        .get_ref(1)?
+        .as_blob()
+        .map_err(|_| CommandError::Format)?;
+    let link: PreviewRerun = serde_json::from_slice(bytes).map_err(|_| CommandError::Format)?;
+    link.validate().map_err(|_| CommandError::Format)?;
+    // Reject duplicate map keys, ignored fields, and noncanonical encodings.
+    if serde_json::to_vec(&link).map_err(|_| CommandError::Format)? != bytes
+        || rows.next()?.is_some()
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(link))
+}
+
+pub(super) fn validate_history(conn: &Connection) -> Result<()> {
+    read_validated_link(conn).map(|_| ())
+}
+
+fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
+    let Some(link) = read_link(tx)? else {
+        return Ok(None);
+    };
+    let (deployment, parent_is_target): (Deployment, bool) = tx.query_row(
+        "SELECT namespace, incarnation, incarnation = ?1 OR EXISTS (
+             SELECT 1 FROM deployment_history WHERE incarnation = ?1)
+         FROM deployment WHERE singleton = 1",
+        [&link.parent.incarnation],
+        |row| {
+            Ok((
+                Deployment {
+                    namespace: row.get(0)?,
+                    incarnation: row.get(1)?,
+                },
+                row.get(2)?,
+            ))
+        },
+    )?;
+    let invocations = link.invocations().map_err(|_| CommandError::Format)?;
+    let tasks = submissions(&link, &invocations, &deployment).map_err(|_| CommandError::Format)?;
+    let count: usize = tx.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT ?1)",
+        [tasks.len() + 1],
+        |row| row.get(0),
+    )?;
+    if parent_is_target || count != tasks.len() {
+        return Err(CommandError::Format);
+    }
+    // Reject incompatible routes and bound fields before verify_pins reads them.
+    // The graph check is deliberately independent of attempts/outcome progress.
+    let incompatible: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM placement_policy)
+             OR EXISTS (SELECT 1 FROM declared_write)
+             OR EXISTS (SELECT 1 FROM write_reservation)
+             OR EXISTS (SELECT 1 FROM invocation WHERE
+                 length(CAST(definition AS BLOB)) != 71 OR length(CAST(inputs AS BLOB)) != 71
+                 OR length(CAST(output_contract AS BLOB)) != 71
+                 OR length(CAST(predecessors AS BLOB)) > 8385
+                 OR placement IS NOT NULL OR scope_count != 0 OR gated_dispatch != 0
+                 OR required_outputs IS NOT NULL OR capture_contract IS NOT NULL
+                 OR consumption_contract IS NOT NULL OR protected_binding IS NOT NULL
+                 OR protected_consumption IS NOT NULL OR gated_recipe IS NOT NULL
+                 OR once_only != 0 OR combined_plan IS NOT NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    if incompatible {
+        return Err(CommandError::Format);
+    }
+    for task in tasks {
+        verify_pins(tx, task.invocation, task.predecessors, task.retry)
+            .map_err(|_| CommandError::Format)?;
+    }
+    Ok(Some(link))
+}
+
+fn submissions<'a>(
+    plan: &'a PreviewRerun,
+    invocations: &'a [Invocation],
+    deployment: &Deployment,
+) -> Result<Vec<PreviewSubmission<'a>>> {
+    require(
+        plan.parent.namespace == deployment.namespace && invocations.len() == plan.tasks.len(),
+    )?;
+    let mut tasks = Vec::with_capacity(invocations.len());
+    for (invocation, task) in invocations.iter().zip(&plan.tasks) {
+        require(invocation.id.task == task.name && invocation.id.revision != plan.parent_revision)?;
+        validate_request(deployment, invocation, task.retry)?;
+        tasks.push(PreviewSubmission {
+            invocation,
+            predecessors: &task.predecessors,
+            retry: task.retry,
+        });
+    }
+    validate_preview_plan(&tasks)?;
+    Ok(tasks)
+}
+
+#[cfg(test)]
+mod tests;

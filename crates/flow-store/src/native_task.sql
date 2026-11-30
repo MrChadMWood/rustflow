@@ -64,6 +64,13 @@ CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 
+-- Optional immutable parent/retained-input history for a fresh local preview
+-- rerun. The bounded canonical payload and selected graph commit together.
+CREATE TABLE preview_rerun_link (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 1048576)
+) STRICT;
+
 CREATE TABLE attempt (
     id TEXT NOT NULL UNIQUE,
     run TEXT NOT NULL,
