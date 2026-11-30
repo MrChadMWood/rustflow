@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 19 includes protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 20 includes bounded hold inspection, protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -142,7 +142,7 @@ This is opt-in native coordination, not resource alias discovery, an external
 fence token, or proof that any process stopped. Unscoped work does not assert
 or check a write set and must not be used to write these targets. Semantic
 publication, operation/application deduplication, and
-inspection and operator resolution of holds are separate work.
+operator resolution of holds is separate work.
 
 ### Explicit protected admission (SQLite)
 
@@ -159,3 +159,19 @@ application keys together. A conflict on even one key refuses the entire claim.
 Success may release the write reservation, but cannot erase those keys. Loss,
 failure, cancellation and restore do not grant repeat permission. This API does
 not dispatch external work, authenticate a destination receipt, or resolve holds.
+
+### Native hold inspection
+
+`list_holds(after, limit)` scans up to 256 unreleased scoped reservations in
+generation order. It emits only recovered lease-loss holds, post-admission
+cancellation holds and accepted failures with an unreleased reservation. Live
+attempts (including expired leases not yet processed by recovery) count toward
+the scan but do not appear as holds. Follow `next` even for an empty page and
+restart from the beginning for a fresh sweep; the cursor is not a change
+watermark. Successful completions and unscoped invocations do not appear.
+
+`inspect_hold(id)` returns the same reason and exact attempt, epoch and
+reservation generation, plus the full declared write set in one read snapshot.
+These reads work on an inactive restore. They do not establish that external
+work stopped, release exclusion, or grant repeat authority. They are native
+library calls, not yet CLI/SDK commands.

@@ -90,6 +90,8 @@ CREATE TABLE write_reservation (
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
 
+CREATE INDEX write_reservation_unreleased ON write_reservation (generation) WHERE released = 0;
+
 CREATE TABLE accepted (
     commit_id TEXT PRIMARY KEY,
     run TEXT NOT NULL,
