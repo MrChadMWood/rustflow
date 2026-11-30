@@ -33,6 +33,7 @@ pub mod invocation_budget;
 pub mod json;
 pub mod keyed_expansions;
 pub mod native_consumption;
+pub mod native_dispatch_gate;
 pub mod native_hold;
 pub mod native_selection;
 pub mod native_task;

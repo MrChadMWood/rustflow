@@ -62,3 +62,30 @@ bindings and write scopes atomically before any possible dispatch, retain their
 history, and record justified resolution separately from repeat authorization.
 A model comparison against one prior record is not an admission or recovery
 decision, nor evidence that persistence, dispatch deduplication or restore works.
+
+## Dispatch non-start evidence
+
+The shared `native_dispatch_gate` transition model is for routes that reserve
+an explicit gate atomically with admission and require a separate acknowledged
+gate authorization before any dispatch. The currently wired protected paths do
+not yet use it: their acknowledged claim itself can authorize dispatch, so an
+unresolved claim cannot be classified as non-start from native state today.
+
+`Reserved` is not dispatch authority. A live exact attempt can advance the
+gate to `Authorized`, or an authorized operator can seal an exact held attempt
+as `SealedWithoutAuthorization`. The decisions are mutually exclusive and
+terminal for that attempt. Only the caller that receives an acknowledged fresh
+authorization may dispatch. If its response was lost, retained authorization
+both blocks a second dispatch and prevents a non-start decision; it does not
+say whether a dispatch actually occurred. An absent gate is untracked, not
+reserved. Lease expiry, cancellation after claim, missing destination receipts
+and an inbox stop are not evidence that a dispatch gate was never granted.
+
+Store integration must reject every ungated claim path for an invocation
+declared gated. It must bind the exact historical fence, reservation generation,
+complete scopes and pinned route to each gate; serialize against cancellation,
+expiry and restore activation; and retain an audit for an operator seal. On
+restore, no authorization is replayed as a grant. A sealed gate alone does not
+release exclusion, edit retained repeat keys or authorize replacement work. Any
+non-start resolution that does those things requires an explicit native command
+with its own transactional and audit checks. No CLI/SDK action uses this model yet.

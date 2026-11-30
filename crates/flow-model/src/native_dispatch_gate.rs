@@ -1,0 +1,71 @@
+//! Shared state machine for a protected route with a separate dispatch gate.
+//!
+//! These are transition rules, not proof objects. A backend must install the
+//! initial gate atomically with the exact admission, then serialize commands
+//! on that admission. Only a fresh authorization whose commit is acknowledged
+//! to the worker can permit dispatch. A replay, inspection, or restored gate
+//! never does. A route that doesn't enforce the gate cannot use this evidence.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchGate {
+    /// Explicitly reserved under a gated route; not dispatch authority.
+    Reserved,
+    /// A worker may have received authority. Not proof that dispatch happened.
+    Authorized,
+    /// No authorization was issued, and this attempt cannot obtain one later.
+    SealedWithoutAuthorization,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateCommand {
+    Authorize,
+    SealWithoutAuthorization,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateDecision {
+    /// The backend must durably compare-and-set from `Reserved` before
+    /// reporting a fresh decision. A lost commit response conveys no grant.
+    Advance(DispatchGate),
+    /// Exact same decision was already made. This is history, not a grant.
+    Retained,
+    /// No tracked gate or a different terminal decision already won.
+    Refused,
+}
+
+impl DispatchGate {
+    /// Stable storage labels; missing data is not equivalent to `Reserved`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Authorized => "authorized",
+            Self::SealedWithoutAuthorization => "sealed_without_authorization",
+        }
+    }
+
+    pub fn parse(label: &str) -> Result<Self, crate::Error> {
+        match label {
+            "reserved" => Ok(Self::Reserved),
+            "authorized" => Ok(Self::Authorized),
+            "sealed_without_authorization" => Ok(Self::SealedWithoutAuthorization),
+            _ => Err(crate::Error("INVALID_DISPATCH_GATE")),
+        }
+    }
+}
+
+/// Evaluate after checking the exact attempt, immutable route and native
+/// authority. Authorization additionally needs a live fence, and sealing needs
+/// the exact unresolved hold and an authorized, audited operator decision.
+/// Neither decision itself releases repeat keys or changes invocation state.
+pub const fn decide(current: Option<DispatchGate>, command: GateCommand) -> GateDecision {
+    use DispatchGate::*;
+    use GateCommand as Command;
+    use GateDecision::*;
+    match (current, command) {
+        (Some(Reserved), Command::Authorize) => Advance(Authorized),
+        (Some(Reserved), Command::SealWithoutAuthorization) => Advance(SealedWithoutAuthorization),
+        (Some(Authorized), Command::Authorize)
+        | (Some(SealedWithoutAuthorization), Command::SealWithoutAuthorization) => Retained,
+        _ => Refused,
+    }
+}
