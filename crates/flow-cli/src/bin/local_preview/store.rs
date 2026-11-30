@@ -1,6 +1,6 @@
 use super::{Error, Result};
 use flow_model::{
-    native_task::{Completion, Deployment, Fence, Invocation, Receipt, TaskCommands},
+    native_task::{Cancellation, Completion, Deployment, Fence, Invocation, Receipt, TaskCommands},
     ordinary_retry::RetryPolicy,
     result_bundle::ResultBundle,
 };
@@ -120,6 +120,24 @@ impl Backend {
         match self {
             Self::Sqlite(db) => open_sqlite_read_only(db)?.snapshot(),
             Self::Postgres => SocketEndpoint::from_env()?.open_read_only()?.snapshot(),
+        }
+    }
+
+    pub(super) fn cancel(&self, task: &str) -> Result<Cancellation> {
+        // Open only an existing store. Resolve the name and arbitrate against
+        // claim/completion in the backend's single native command, not via a
+        // separate snapshot. An error after submission may include a lost
+        // commit acknowledgement; do not claim the operation did not apply.
+        match self {
+            Self::Sqlite(db) => SqliteTaskStore::open(db)?
+                .cancel_local_preview_task(task)
+                .map_err(|_| Error::CancelUnknown),
+            Self::Postgres => {
+                let endpoint = SocketEndpoint::from_env()?;
+                PostgresTasks::open_local_preview(endpoint.connect(false)?)?
+                    .cancel_local_preview_task(task)
+                    .map_err(|_| Error::CancelUnknown)
+            }
         }
     }
 }

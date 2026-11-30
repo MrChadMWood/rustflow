@@ -1,7 +1,8 @@
 use flow_model::{
     identity::blob_digest,
     native_task::{
-        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+        Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus,
     },
     result_bundle::ResultBundle,
 };
@@ -36,6 +37,9 @@ enum Error {
     DatabasePath,
     Postgres,
     Native,
+    CancelNotFound,
+    CancelExclusionReleased,
+    CancelUnknown,
     Child,
     Output,
 }
@@ -44,13 +48,20 @@ impl Error {
     fn message(self) -> &'static str {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres)"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
             Self::Native => "native task coordination or inspection failed",
+            Self::CancelNotFound => "no matching task in the existing local preview",
+            Self::CancelExclusionReleased => {
+                "task exclusion has already been released; cancellation not acknowledged"
+            }
+            Self::CancelUnknown => {
+                "could not confirm local preview cancellation; inspect the retained task state"
+            }
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
         }
@@ -69,6 +80,10 @@ enum Args {
     Inspect {
         backend: Backend,
     },
+    Cancel {
+        backend: Backend,
+        task: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -79,10 +94,18 @@ enum Mode {
 
 impl Args {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let mode = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-            Some("run") => Some(Mode::Run),
-            Some("resume") => Some(Mode::Resume),
-            Some("inspect") => None,
+        let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+            Some("run") => (Some(Mode::Run), None),
+            Some("resume") => (Some(Mode::Resume), None),
+            Some("inspect") => (None, None),
+            Some("cancel") => {
+                let task = args
+                    .next()
+                    .and_then(|name| name.into_string().ok())
+                    .filter(|name| wire::identifier(name))
+                    .ok_or(Error::Usage)?;
+                (None, Some(task))
+            }
             _ => return Err(Error::Usage),
         };
         let (mut backend, mut python, mut workers) = (None, None, None);
@@ -125,6 +148,8 @@ impl Args {
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
             })
+        } else if let Some(task) = task {
+            Ok(Self::Cancel { backend, task })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -145,6 +170,22 @@ fn command() -> Result<u8> {
     match Args::parse(std::env::args_os().skip(1))? {
         Args::Inspect { backend } => {
             report(backend.snapshot()?)?;
+            Ok(0)
+        }
+        Args::Cancel { backend, task } => {
+            let disposition = match backend.cancel(&task)? {
+                Cancellation::CancelledBeforeDispatch => Disposition::CancelledBeforeDispatch,
+                Cancellation::HeldForRecovery => Disposition::Held,
+                Cancellation::AlreadyAccepted => Disposition::AlreadyAccepted,
+                Cancellation::NotFound => return Err(Error::CancelNotFound),
+                Cancellation::ExclusionReleased => return Err(Error::CancelExclusionReleased),
+            };
+            write_response(&CancellationReport {
+                version: 1,
+                task,
+                disposition,
+            })
+            .map_err(|_| Error::CancelUnknown)?;
             Ok(0)
         }
         Args::Execute {
@@ -466,6 +507,21 @@ where
 }
 
 #[derive(Serialize)]
+struct CancellationReport {
+    version: u8,
+    task: String,
+    disposition: Disposition,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Disposition {
+    CancelledBeforeDispatch,
+    Held,
+    AlreadyAccepted,
+}
+
+#[derive(Serialize)]
 struct Report {
     version: u8,
     tasks: BTreeMap<String, Outcome>,
@@ -479,6 +535,7 @@ enum Outcome {
     Blocked,
     Pending,
     RetryWaiting { eligible_at_ms: i64 },
+    Cancelled,
     Held,
 }
 
@@ -498,6 +555,7 @@ fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
             }
             TaskState::InFlight => Outcome::Pending,
             TaskState::RetryWaiting { eligible_at_ms } => Outcome::RetryWaiting { eligible_at_ms },
+            TaskState::Cancelled => Outcome::Cancelled,
             TaskState::Held => Outcome::Held,
             TaskState::Failed { worker } => Outcome::Failed { worker },
             TaskState::Succeeded { worker, bundle } => Outcome::Succeeded {
@@ -515,7 +573,10 @@ fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
                 for upstream in predecessors {
                     blocked |= matches!(
                         tasks.get(upstream).ok_or(Error::Native)?,
-                        Outcome::Failed { .. } | Outcome::Blocked | Outcome::Held
+                        Outcome::Failed { .. }
+                            | Outcome::Blocked
+                            | Outcome::Cancelled
+                            | Outcome::Held
                     );
                 }
                 if blocked {
@@ -531,11 +592,15 @@ fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
     let all_succeeded = tasks
         .values()
         .all(|outcome| matches!(outcome, Outcome::Succeeded { .. }));
+    write_response(&Report { version: 1, tasks })?;
+    Ok(all_succeeded)
+}
+
+fn write_response(response: &impl Serialize) -> Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &Report { version: 1, tasks }).map_err(|_| Error::Output)?;
+    serde_json::to_writer(&mut output, response).map_err(|_| Error::Output)?;
     output
         .write_all(b"\n")
         .and_then(|()| output.flush())
-        .map_err(|_| Error::Output)?;
-    Ok(all_succeeded)
+        .map_err(|_| Error::Output)
 }

@@ -122,6 +122,38 @@ engine continues ready tasks but does not stay alive solely for a future retry:
 eligibility. If other work keeps the runner alive until the retry becomes due,
 the existing workers can claim the retry without an explicit restart.
 
+## Cancel one task
+
+```text
+flow-local cancel TASK (--db PATH | --postgres)
+```
+
+Select the existing ordinary preview database and an exact, case-sensitive
+task name matching `[A-Za-z_][A-Za-z0-9_]{0,63}`. This command does not read
+stdin, load Python source, launch a worker, or create a database. It uses the
+existing writable SQLite store or the same PostgreSQL Unix-socket rules as run.
+
+On exit 0, stdout contains one JSON object, for example
+`{"version":1,"task":"join","disposition":"cancelled_before_dispatch"}`.
+The native disposition applies to the named task only:
+
+- `cancelled_before_dispatch`: the task never acquired a dispatch and will
+  not run.
+- `held`: the task has dispatch history and will not dispatch again, including
+  when its next retry was scheduled but unclaimed. A late worker reply cannot
+  publish a result or replace the hold; the running peer may exit 2 when its
+  late publication is refused. This is not a physical stop or evidence that
+  the body or external effects stopped.
+- `already_accepted`: a native result (success or failure) won arbitration;
+  the existing receipt and value, if any, are unchanged.
+
+Missing tasks, non-preview or ambiguous stores, and already-released exclusion
+do not produce a success acknowledgement and exit 2. A storage or output
+failure can leave the cancellation outcome unknown. Inspect the retained state;
+an error or missing acknowledgement is not evidence that nothing committed.
+Cancellation does not release a hold or authorize another attempt. Unrelated
+tasks remain eligible to proceed under native readiness rules.
+
 ## Inspect and report
 
 ```text
@@ -131,9 +163,10 @@ flow-local inspect (--db PATH | --postgres)
 Inspection works with no workers, source, or interpreter. It opens the native
 SQLite WAL database read-only (SQLite may use its normal WAL/SHM coordination
 files) or connects to PostgreSQL with a read-only session and verifies the
-preview deployment identity. All three commands report
+preview deployment identity. Run, resume, and inspect report
 `{"version":1,"tasks":{...}}` on stdout. Each task
-has `status`: `succeeded`, `failed`, `blocked`, `pending`, `retry_waiting`, or `held`.
+has `status`: `succeeded`, `failed`, `blocked`, `pending`, `retry_waiting`,
+`cancelled`, or `held`. A `cancelled` entry has no other fields.
 `eligible_at_ms` is the persisted Unix epoch millisecond timestamp for
 `retry_waiting`. A scheduled retry retains that status until claimed, even if
 its timestamp has passed; it has no current execution receipt or worker.
@@ -141,8 +174,9 @@ its timestamp has passed; it has no current execution receipt or worker.
 native worker incarnation from an accepted execution receipt, not an assigned
 slot or a synthetic identity for unclaimed work. A claimed task still within its
 lease is `pending` until a receipt or hold is visible. `blocked` is a read
-projection of a queued task whose predecessor failed, is held, or is itself
-blocked; no fictitious attempt or failed receipt is written for it.
+projection of a queued task whose required data or control predecessor failed,
+is held, was cancelled, or is itself blocked; no fictitious attempt or failed
+receipt is written for it.
 
 Run and resume exit 0 if all tasks succeeded, 1 for a completed report with non-success
 outcomes, and 2 for usage, validation, or runtime errors. A runtime-error exit

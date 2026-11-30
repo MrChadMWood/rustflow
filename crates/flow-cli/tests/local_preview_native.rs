@@ -19,7 +19,7 @@ use std::{
         net::UnixListener,
     },
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -103,8 +103,11 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     }
 
     fn execute(&self, mode: &str, workers: &str, plan: &[u8]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_flow-local"));
-        let mut child = command
+        self.start(mode, workers, plan).wait_with_output().unwrap()
+    }
+
+    fn start(&self, mode: &str, workers: &str, plan: &[u8]) -> Child {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flow-local"))
             .current_dir(&self.0)
             .arg(mode)
             .arg("--db")
@@ -125,7 +128,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
             .spawn()
             .unwrap();
         let _ = child.stdin.take().unwrap().write_all(plan); // early contract refusal may close the pipe
-        child.wait_with_output().unwrap()
+        child
     }
 
     fn inspect(&self) -> Output {
@@ -133,6 +136,15 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
             .current_dir(&self.0)
             .arg("inspect")
             .arg("--db")
+            .arg(self.db())
+            .output()
+            .unwrap()
+    }
+
+    fn cancel(&self, task: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_flow-local"))
+            .current_dir(&self.0)
+            .args(["cancel", task, "--db"])
             .arg(self.db())
             .output()
             .unwrap()
@@ -153,6 +165,199 @@ fn run(fixture: &Fixture, workers: &str, tasks: Value) -> Output {
 fn report(output: &Output, exit: i32) -> Value {
     assert_eq!(output.status.code(), Some(exit), "{:?}", output);
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_cancelled(output: Output, task: &str, disposition: &str) {
+    assert_eq!(
+        report(&output, 0),
+        json!({"version": 1, "task": task, "disposition": disposition})
+    );
+    assert!(output.stderr.is_empty());
+}
+
+fn assert_cancel_refused(output: Output) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn cancel_fences_a_live_reply_and_blocks_both_edge_kinds_without_stopping_independent_work() {
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, os, sys, time
+task = json.load(sys.stdin)["task"]
+with open(task + ".executed", "x"):
+    pass
+if task == "active":
+    until = time.monotonic() + 15
+    while not os.path.exists("active.release"):
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    with open("active.returned", "x"):
+        pass
+else:
+    assert task == "independent"
+print('{"version":1,"status":"succeeded","value":false}')
+"#,
+    );
+    let plan = json!({"version": 1, "source": "unused", "tasks": [
+        {"name": "active", "inputs": {}},
+        {"name": "queued", "inputs": {}, "after": ["active"]},
+        {"name": "control_child", "inputs": {}, "after": ["queued"]},
+        {"name": "data_child", "inputs": {"x": "queued"}},
+        {"name": "held_child", "inputs": {}, "after": ["active"]},
+        {"name": "independent", "inputs": {}},
+    ]});
+    let mut runner = fixture.start("run", "1", &serde_json::to_vec(&plan).unwrap());
+    let stop = Instant::now() + Duration::from_secs(5);
+    while !fixture.0.join("active.executed").exists() {
+        assert!(runner.try_wait().unwrap().is_none());
+        assert!(Instant::now() < stop);
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The single worker is still inside the first body. The cancelled queued
+    // task has an unsatisfied predecessor and cannot have been dispatched.
+    assert_cancelled(
+        fixture.cancel("queued"),
+        "queued",
+        "cancelled_before_dispatch",
+    );
+    assert_cancelled(fixture.cancel("active"), "active", "held");
+    let during = report(&fixture.inspect(), 0);
+    assert_eq!(during["tasks"]["queued"], json!({"status": "cancelled"}));
+    assert_eq!(during["tasks"]["active"], json!({"status": "held"}));
+    assert_eq!(during["tasks"]["independent"], json!({"status": "pending"}));
+    for name in ["control_child", "data_child", "held_child"] {
+        assert_eq!(during["tasks"][name], json!({"status": "blocked"}));
+    }
+    fs::write(fixture.0.join("active.release"), b"").unwrap();
+    let after = report(&runner.wait_with_output().unwrap(), 2);
+    assert!(fixture.0.join("active.returned").exists());
+    assert_eq!(after["tasks"]["independent"]["value"], false);
+    for name in [
+        "queued",
+        "control_child",
+        "data_child",
+        "held_child",
+        "active",
+    ] {
+        assert_eq!(after["tasks"][name], during["tasks"][name]);
+        if name != "active" {
+            assert!(!fixture.0.join(format!("{name}.executed")).exists());
+        }
+    }
+    fs::remove_file(fixture.0.join("fixture-python")).unwrap();
+    assert_cancelled(
+        fixture.cancel("queued"),
+        "queued",
+        "cancelled_before_dispatch",
+    );
+    assert_cancelled(fixture.cancel("active"), "active", "held");
+    assert_cancelled(
+        fixture.cancel("independent"),
+        "independent",
+        "already_accepted",
+    );
+    assert_cancel_refused(fixture.cancel("Independent")); // never fold case
+    assert_eq!(report(&fixture.inspect(), 0), after);
+}
+
+#[test]
+fn cancel_refuses_missing_non_preview_and_ambiguous_stores() {
+    let fixture = Fixture::new();
+    assert_cancel_refused(fixture.cancel("task"));
+    assert!(!fixture.db().exists());
+
+    let mut invocation = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: blob_digest(b"first revision"),
+            task: "task".into(),
+        },
+        definition: blob_digest(b"first revision"),
+        inputs: blob_digest(b"test inputs"),
+        output_contract: output_contract(),
+        loss_policy: LossPolicy::Hold,
+    };
+
+    let non_preview = Fixture::new();
+    let mut store = SqliteTaskStore::initialize(&non_preview.db(), "not-local-preview").unwrap();
+    store.submit(&invocation).unwrap();
+    assert_cancel_refused(non_preview.cancel("task"));
+    assert_eq!(store.ready(None, 5).unwrap().ready, [invocation.id.clone()]);
+
+    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
+    store.submit(&invocation).unwrap();
+    invocation.id.revision = blob_digest(b"another revision");
+    invocation.definition = invocation.id.revision.clone();
+    store.submit(&invocation).unwrap();
+    assert_cancel_refused(fixture.cancel("task"));
+    assert_eq!(store.ready(None, 5).unwrap().ready.len(), 2);
+}
+
+#[test]
+fn cancel_holds_a_scheduled_retry_without_running_it_on_resume() {
+    let fixture = Fixture::new();
+    fixture.python(
+        r#"import json, sys
+json.load(sys.stdin)
+with open("attempt", "x"):
+    pass
+print('{"version":1,"status":"retryable"}')
+"#,
+    );
+    let plan = json!({"version": 1, "source": "unused", "tasks": [
+        {"name": "retry", "inputs": {}, "retry": {"delay_ms": 3000}},
+        {"name": "child", "inputs": {}, "after": ["retry"]},
+    ]});
+    let first = report(&fixture.run("1", &serde_json::to_vec(&plan).unwrap()), 1);
+    assert_eq!(first["tasks"]["retry"]["status"], "retry_waiting");
+    assert!(fixture.0.join("attempt").exists());
+    assert_cancelled(fixture.cancel("retry"), "retry", "held");
+    let held = report(&fixture.inspect(), 0);
+    assert_eq!(held["tasks"]["retry"], json!({"status": "held"}));
+    assert_eq!(held["tasks"]["child"], json!({"status": "blocked"}));
+    wait_until_eligible(&first["tasks"], &["retry"]);
+    fs::remove_file(fixture.0.join("fixture-python")).unwrap();
+    // Resume requires a valid interpreter path, but no body should start.
+    fixture.python("raise AssertionError('no second dispatch')");
+    assert_eq!(report(&fixture.resume("1", &plan), 1), held);
+}
+
+#[test]
+fn cancel_refuses_bad_arguments_before_opening_a_postgres_session() {
+    let fixture = Fixture::new();
+    let listener = UnixListener::bind(fixture.0.join(".s.PGSQL.5432")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let dsn = format!("host={} dbname=d user=u", fixture.0.display());
+    let too_long = "a".repeat(65);
+    for args in [
+        vec!["--postgres"],
+        vec!["", "--postgres"],
+        vec!["1bad", "--postgres"],
+        vec!["with-dash", "--postgres"],
+        vec!["ü", "--postgres"],
+        vec![&too_long, "--postgres"],
+        vec!["valid"],
+        vec!["valid", "--postgres", "--postgres"],
+        vec!["valid", "--postgres", "--db", "unused"],
+        vec!["valid", "--postgres", "--python", "unused"],
+        vec!["valid", "--postgres", "--workers", "1"],
+        vec!["valid", "--postgres", "unused"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+            .arg("cancel")
+            .args(args)
+            .env("RUSTFLOW_POSTGRES_DSN", &dsn)
+            .output()
+            .unwrap();
+        assert!(
+            output.stderr.starts_with(b"flow-local: usage:"),
+            "{output:?}"
+        );
+        assert_cancel_refused(output);
+    }
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
 }
 
 #[test]
