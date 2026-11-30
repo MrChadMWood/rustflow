@@ -12,7 +12,7 @@ use flow_model::{
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
         Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, Recovery,
-        Rejection, TaskCommands,
+        TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -502,12 +502,12 @@ fn plain_protected_invocation_is_not_destination_dispatch_authority() {
     store.submit_protected(&load, &declaration).unwrap();
     let mut destination = Destination::new(&fixture, true);
 
-    assert!(matches!(
-        fixture.dispatch(&mut store, &mut destination, &load.id, LEASE),
-        Err(DispatchError::Claim(CommandError::Rejected(
-            Rejection::Conflict
-        )))
-    ));
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut destination, &load.id, LEASE)
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
     assert!(destination.calls.is_empty());
     assert!(destination.effects().is_empty());
     assert!(
