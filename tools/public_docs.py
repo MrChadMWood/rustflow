@@ -22,6 +22,7 @@ PUBLIC_PAGES = {
     "Current implementation": "reference/current-implementation.md",
     "Local ordinary-task preview": "runbooks/local-preview.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
+    "Ordinary retry preview": "runbooks/ordinary-retry.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
