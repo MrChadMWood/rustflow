@@ -107,6 +107,19 @@ or rolling back the database, or making out-of-band writes, is not supported as
 continuation under the same destination identity. This does not provide finality
 for arbitrary task side effects.
 
+The inbox also has a trusted store-level stop operation. It competes with
+delivery for the same terminal operation key in one SQLite write transaction.
+If delivery already committed, stop returns the verified delivery receipt; if
+stop wins, it records no delivery and every later apply of that operation is
+rejected. A read-only lookup can distinguish the two outcomes and verify the
+retained evidence. Absence alone proves neither.
+
+This stop covers only the exact operation in the pinned inbox. It does not
+prove non-start, stop the worker process, or assess effects outside the inbox.
+It does not release native holds or permit regrouping or repeat execution.
+The operator CLI and SDK still expose only completed-result reconciliation;
+they cannot issue stop requests or use a stop digest as caller-supplied proof.
+
 The private Linux `operator_recovery::unix_inbox::serve_once` handler takes a
 stream accepted by a deployment-owned listener, an exact grant, the native
 store, and a pre-opened `InboxRecovery`. It checks the kernel UID on the same

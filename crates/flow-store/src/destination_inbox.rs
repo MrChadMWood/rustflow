@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 const APPLICATION_ID: i32 = 0x5246_4942; // RFIB
-const FORMAT_VERSION: i32 = 1;
+const FORMAT_VERSION: i32 = 2;
 const SCHEMA: &str = "
     CREATE TABLE inbox_config (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -26,7 +26,9 @@ const SCHEMA: &str = "
     CREATE TABLE inbox_terminal (
         operation TEXT PRIMARY KEY,
         intent TEXT NOT NULL,
-        confirmation TEXT NOT NULL
+        confirmation TEXT,
+        stop_digest TEXT,
+        CHECK ((confirmation IS NULL) <> (stop_digest IS NULL))
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE inbox_delivery (
         operation TEXT NOT NULL REFERENCES inbox_terminal(operation),
@@ -46,6 +48,7 @@ pub enum InboxError {
     InvalidIntent,
     ReadOnly,
     OperationConflict,
+    OperationStopped,
     ApplicationConflict,
     InconsistentTerminal,
 }
@@ -62,6 +65,7 @@ impl fmt::Display for InboxError {
             Self::OperationConflict => {
                 "destination inbox operation already bound to a different intent"
             }
+            Self::OperationStopped => "destination inbox operation is permanently stopped",
             Self::ApplicationConflict => "destination inbox materialization already delivered",
             Self::InconsistentTerminal => "destination inbox terminal evidence is inconsistent",
         })
@@ -77,6 +81,14 @@ impl From<rusqlite::Error> for InboxError {
 }
 
 type Result<T> = std::result::Result<T, InboxError>;
+
+/// The two mutually exclusive terminal outcomes in the pinned inbox.
+/// A stop says nothing about whether the worker ran or caused other effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxTerminal {
+    Delivered(ConsumptionConfirmation),
+    Stopped { assessment_digest: String },
+}
 
 struct Binding {
     scope_digest: String,
@@ -140,17 +152,16 @@ impl Binding {
         // The receipt binds the exact intent (including ordered deliveries),
         // fixed destination scope and every configured write scope. It proves
         // nothing by itself; lookup checks the terminal and the delivery rows.
-        let receipt = blob_digest(
-            &serde_json::to_vec(&(
-                "rustflow/destination-inbox/receipt/v1",
-                &self.scope_digest,
-                &self.encoded_writes,
-                raw_intent,
-            ))
-            .expect("bounded destination inbox receipt"),
-        );
+        let receipt = self.evidence_digest("rustflow/destination-inbox/receipt/v1", raw_intent);
         ConsumptionConfirmation::for_intent(intent, &receipt, intent.inputs().len() as u64)
             .map_err(|_| InboxError::InvalidIntent)
+    }
+
+    fn evidence_digest(&self, domain: &str, raw_intent: &str) -> String {
+        blob_digest(
+            &serde_json::to_vec(&(domain, &self.scope_digest, &self.encoded_writes, raw_intent))
+                .expect("bounded destination inbox receipt"),
+        )
     }
 }
 
@@ -244,12 +255,15 @@ impl Inbox {
         self.binding.check(&tx)?;
         if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
             tx.commit()?;
-            return Ok(original);
+            return match original {
+                InboxTerminal::Delivered(confirmation) => Ok(confirmation),
+                InboxTerminal::Stopped { .. } => Err(InboxError::OperationStopped),
+            };
         }
 
         let confirmation = self.binding.confirmation(intent, &raw)?;
         tx.execute(
-            "INSERT INTO inbox_terminal VALUES (?1, ?2, ?3)",
+            "INSERT INTO inbox_terminal (operation, intent, confirmation) VALUES (?1, ?2, ?3)",
             params![intent.operation(), raw, confirmation.canonical_json()],
         )?;
         {
@@ -263,11 +277,50 @@ impl Inbox {
                 }
             }
         }
-        let retained = lookup_terminal(&tx, &self.binding, intent, &raw)?
-            .filter(|value| *value == confirmation)
-            .ok_or(InboxError::InconsistentTerminal)?;
+        if lookup_terminal(&tx, &self.binding, intent, &raw)?
+            != Some(InboxTerminal::Delivered(confirmation.clone()))
+        {
+            return Err(InboxError::InconsistentTerminal);
+        }
         tx.commit()?;
-        Ok(retained)
+        Ok(confirmation)
+    }
+
+    /// Trusted destination mutation. Permanently seal this exact operation
+    /// against delivery if it has not committed. If delivery won, return its
+    /// verified receipt instead. Only a committed stop prevents late delivery;
+    /// it neither stops the executor nor changes native admission or holds.
+    pub fn stop_if_undelivered(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<InboxTerminal> {
+        if !self.writable {
+            return Err(InboxError::ReadOnly);
+        }
+        if *writes != self.binding.writes {
+            return Err(InboxError::BindingMismatch);
+        }
+        let raw = self.binding.intent_json(intent)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.binding.check(&tx)?;
+        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
+            tx.commit()?;
+            return Ok(original);
+        }
+        let assessment_digest = stop_digest(&self.binding, &raw);
+        tx.execute(
+            "INSERT INTO inbox_terminal (operation, intent, stop_digest) VALUES (?1, ?2, ?3)",
+            params![intent.operation(), raw, assessment_digest],
+        )?;
+        let stopped = InboxTerminal::Stopped { assessment_digest };
+        if lookup_terminal(&tx, &self.binding, intent, &raw)?.as_ref() != Some(&stopped) {
+            return Err(InboxError::InconsistentTerminal);
+        }
+        tx.commit()?;
+        Ok(stopped)
     }
 
     /// Verify the exact terminal intent, canonical confirmation and actual
@@ -276,6 +329,15 @@ impl Inbox {
         &self,
         intent: &ProtectedConsumptionIntent,
     ) -> Result<Option<ConsumptionConfirmation>> {
+        Ok(match self.terminal(intent)? {
+            Some(InboxTerminal::Delivered(confirmation)) => Some(confirmation),
+            _ => None,
+        })
+    }
+
+    /// Verify which terminal record won, in one read snapshot. Neither absence
+    /// nor a digest in isolation is proof of stop.
+    pub fn terminal(&self, intent: &ProtectedConsumptionIntent) -> Result<Option<InboxTerminal>> {
         let raw = self.binding.intent_json(intent)?;
         let tx = self.conn.unchecked_transaction()?;
         self.binding.check(&tx)?;
@@ -315,24 +377,28 @@ fn check_wal(mode: &str) -> Result<()> {
     Ok(())
 }
 
+fn stop_digest(binding: &Binding, raw_intent: &str) -> String {
+    binding.evidence_digest("rustflow/destination-inbox/no-delivery-stop/v1", raw_intent)
+}
+
 fn lookup_terminal(
     conn: &Connection,
     binding: &Binding,
     intent: &ProtectedConsumptionIntent,
     raw_intent: &str,
-) -> Result<Option<ConsumptionConfirmation>> {
-    let stored: Option<(String, String)> = conn
+) -> Result<Option<InboxTerminal>> {
+    let stored: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT intent, confirmation FROM inbox_terminal WHERE operation = ?1",
+            "SELECT intent, confirmation, stop_digest FROM inbox_terminal WHERE operation = ?1",
             [intent.operation()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     let mut delivery = conn.prepare(
         "SELECT ordinal, materialization FROM inbox_delivery WHERE operation = ?1 ORDER BY ordinal",
     )?;
     let mut rows = delivery.query([intent.operation()])?;
-    let Some((stored_intent, stored_confirmation)) = stored else {
+    let Some((stored_intent, stored_confirmation, stored_stop)) = stored else {
         return if rows.next()?.is_some() {
             Err(InboxError::InconsistentTerminal)
         } else {
@@ -342,6 +408,15 @@ fn lookup_terminal(
     if stored_intent != raw_intent {
         return Err(InboxError::OperationConflict);
     }
+    let stored_confirmation = match (stored_confirmation, stored_stop) {
+        (Some(confirmation), None) => confirmation,
+        (None, Some(assessment_digest))
+            if assessment_digest == stop_digest(binding, raw_intent) && rows.next()?.is_none() =>
+        {
+            return Ok(Some(InboxTerminal::Stopped { assessment_digest }));
+        }
+        _ => return Err(InboxError::InconsistentTerminal),
+    };
     let expected = binding.confirmation(intent, raw_intent)?;
     if stored_confirmation != expected.canonical_json() {
         return Err(InboxError::InconsistentTerminal);
@@ -355,7 +430,7 @@ fn lookup_terminal(
     if rows.next()?.is_some() {
         return Err(InboxError::InconsistentTerminal);
     }
-    Ok(Some(expected))
+    Ok(Some(InboxTerminal::Delivered(expected)))
 }
 
 #[cfg(all(test, target_os = "linux"))]

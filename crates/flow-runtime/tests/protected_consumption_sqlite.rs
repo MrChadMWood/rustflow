@@ -688,6 +688,57 @@ fn inbox_dispatch_accepts_only_the_retained_delivery() {
 }
 
 #[test]
+fn stopped_inbox_operation_keeps_the_native_hold_and_cannot_confirm_consumption() {
+    use flow_runtime::destination_inbox::{InboxRecovery, InboxWriter};
+    use flow_store::destination_inbox::{Inbox, InboxTerminal};
+
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let admission = protected_admission(&plan, OPERATION, fixture.writes.clone()).unwrap();
+    store
+        .claim_protected(&load, &fixture.worker, LEASE, &admission)
+        .unwrap()
+        .unwrap();
+    store.cancel(&load).unwrap();
+    let hold = store.inspect_hold(&load).unwrap().unwrap();
+    let path = fixture.root.join("stopped-inbox.sqlite");
+    let scope = intent.scope_digest();
+    let mut stopper = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+    let mut delayed = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+    assert!(matches!(
+        stopper.stop_if_undelivered(&intent, &hold.writes).unwrap(),
+        InboxTerminal::Stopped { .. }
+    ));
+    drop(stopper);
+    assert!(
+        delayed
+            .apply_once(&intent, &plan, &fixture.writes)
+            .is_none()
+    );
+    let mut recovery = InboxRecovery::open(&path, &scope, fixture.writes.clone()).unwrap();
+    assert!(matches!(
+        lookup_held(&store, &mut recovery, &load).unwrap(),
+        HeldLookup::Unresolved(_)
+    ));
+    assert_eq!(store.inspect_hold(&load).unwrap(), Some(hold));
+    assert_eq!(
+        store
+            .consumed_input(plan.scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        Inbox::open_reader(&path, &scope, &fixture.writes)
+            .unwrap()
+            .effect_count()
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn inbox_dispatch_cannot_accept_a_fallback_receipt_for_different_writes() {
     use flow_runtime::destination_inbox::InboxWriter;
     use flow_store::destination_inbox::Inbox;

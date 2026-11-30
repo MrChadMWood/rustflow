@@ -245,3 +245,132 @@ fn lookup_and_replay_fail_closed_on_inconsistent_terminal_or_delivery() {
         assert_eq!(writer.conn.total_changes(), changes);
     }
 }
+
+#[test]
+fn durable_stop_refuses_late_delivery_and_preserves_unrelated_work() {
+    let scratch = Scratch::new("destination-inbox-stop");
+    let path = scratch.path().join("inbox.sqlite");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let original = intent("load", "cut", &[1, 2]);
+    let mut writer = Inbox::initialize(&path, &scope, &writes).unwrap();
+    let mut reader = Inbox::open_reader(&path, &scope, &writes).unwrap();
+    assert_eq!(reader.terminal(&original).unwrap(), None);
+    assert_eq!(
+        reader.stop_if_undelivered(&original, &writes),
+        Err(InboxError::ReadOnly)
+    );
+    let subset = WriteSet::new(writes.namespace().clone(), &writes.scopes()[..1]).unwrap();
+    assert_eq!(
+        writer.stop_if_undelivered(&original, &subset),
+        Err(InboxError::BindingMismatch)
+    );
+    let stopped = writer.stop_if_undelivered(&original, &writes).unwrap();
+    assert!(
+        matches!(&stopped, InboxTerminal::Stopped { assessment_digest } if valid_digest(assessment_digest))
+    );
+    drop(writer);
+    assert_eq!(reader.terminal(&original).unwrap(), Some(stopped.clone()));
+    assert_eq!(reader.lookup(&original).unwrap(), None);
+    let mut delayed = Inbox::open_writer(&path, &scope, &writes).unwrap();
+    assert_eq!(
+        delayed.stop_if_undelivered(&original, &writes).unwrap(),
+        stopped
+    );
+    assert_eq!(
+        delayed.apply(&original, &writes),
+        Err(InboxError::OperationStopped)
+    );
+    assert_eq!(
+        delayed.apply(&intent("load", "another-cut", &[3]), &writes),
+        Err(InboxError::OperationConflict)
+    );
+    assert_eq!(delayed.conn.total_changes(), 0);
+    assert_eq!(reader.effect_count().unwrap(), 0);
+    let other = intent("other", "other-cut", &[3]);
+    let delivery = delayed.apply(&other, &writes).unwrap();
+    let changes = delayed.conn.total_changes();
+    assert_eq!(
+        delayed.stop_if_undelivered(&other, &writes).unwrap(),
+        InboxTerminal::Delivered(delivery)
+    );
+    assert_eq!(delayed.conn.total_changes(), changes);
+    assert_eq!(reader.effect_count().unwrap(), 1);
+}
+
+#[test]
+fn concurrent_delivery_and_stop_have_one_terminal_decision() {
+    let scratch = Scratch::new("destination-inbox-stop-race");
+    let path = scratch.path().join("inbox.sqlite");
+    let scope = scope("first").digest();
+    let writes = &writes();
+    let original = &intent("load", "cut", &[1, 2]);
+    let mut stopper = Inbox::initialize(&path, &scope, writes).unwrap();
+    let mut writer = Inbox::open_writer(&path, &scope, writes).unwrap();
+    let start = Barrier::new(2);
+    let (delivery, terminal) = thread::scope(|threads| {
+        let delivery = threads.spawn(|| {
+            start.wait();
+            writer.apply(original, writes)
+        });
+        start.wait();
+        let stop = stopper.stop_if_undelivered(original, writes).unwrap();
+        (delivery.join().unwrap(), stop)
+    });
+    let reader = Inbox::open_reader(&path, &scope, writes).unwrap();
+    assert_eq!(reader.terminal(original).unwrap().as_ref(), Some(&terminal));
+    match terminal {
+        InboxTerminal::Delivered(receipt) => {
+            assert_eq!(delivery, Ok(receipt));
+            assert_eq!(reader.effect_count().unwrap(), 2);
+        }
+        InboxTerminal::Stopped { .. } => {
+            assert_eq!(delivery, Err(InboxError::OperationStopped));
+            assert_eq!(reader.effect_count().unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn corrupt_stop_is_not_evidence_and_failed_stop_rolls_back() {
+    let scratch = Scratch::new("destination-inbox-stop-corrupt");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let original = intent("load", "cut", &[1, 2]);
+    for (index, corruption) in [
+        "UPDATE inbox_terminal SET stop_digest = 'invalid'",
+        "INSERT INTO inbox_delivery VALUES ('load', 0, 'unexpected-effect')",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = scratch.path().join(format!("inbox-{index}.sqlite"));
+        let mut writer = Inbox::initialize(&path, &scope, &writes).unwrap();
+        writer.conn.execute_batch("CREATE TRIGGER corrupt_stop AFTER INSERT ON inbox_terminal
+          WHEN NEW.stop_digest IS NOT NULL BEGIN UPDATE inbox_terminal SET stop_digest = 'invalid'; END;").unwrap();
+        assert_eq!(
+            writer.stop_if_undelivered(&original, &writes),
+            Err(InboxError::InconsistentTerminal)
+        );
+        assert_eq!(writer.terminal(&original).unwrap(), None);
+        writer
+            .conn
+            .execute_batch("DROP TRIGGER corrupt_stop")
+            .unwrap();
+        writer.stop_if_undelivered(&original, &writes).unwrap();
+        writer.conn.execute_batch(corruption).unwrap();
+        let reader = Inbox::open_reader(&path, &scope, &writes).unwrap();
+        assert_eq!(
+            reader.terminal(&original),
+            Err(InboxError::InconsistentTerminal)
+        );
+        assert_eq!(
+            writer.apply(&original, &writes),
+            Err(InboxError::InconsistentTerminal)
+        );
+        assert_eq!(
+            writer.stop_if_undelivered(&original, &writes),
+            Err(InboxError::InconsistentTerminal)
+        );
+    }
+}
