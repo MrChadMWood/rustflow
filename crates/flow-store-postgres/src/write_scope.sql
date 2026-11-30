@@ -84,6 +84,20 @@ CREATE TABLE flow_native_v1.deliberate_repeat_use (
     CHECK (attempt <> replacement_attempt)
 );
 
+-- Ordered operator audit; neither action changes native write exclusion.
+CREATE TABLE flow_native_v1.held_resolution (
+    hold_generation bigint NOT NULL REFERENCES flow_native_v1.write_reservation,
+    action text NOT NULL CHECK (action IN ('keep_held', 'abandon')),
+    audit_generation bigint NOT NULL UNIQUE CHECK (audit_generation > hold_generation),
+    authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    actor text NOT NULL,
+    reason text NOT NULL,
+    hold_reason text NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    failure_commit text CHECK ((hold_reason = 'failed') = (failure_commit IS NOT NULL)),
+    digest text NOT NULL CHECK (length(digest) = 71),
+    PRIMARY KEY (hold_generation, action)
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.

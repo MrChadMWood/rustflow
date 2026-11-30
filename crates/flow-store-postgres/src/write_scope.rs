@@ -188,6 +188,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
             SELECT generation FROM flow_native_v1.write_reservation
             UNION ALL SELECT release_generation FROM flow_native_v1.write_exclusion_release
             UNION ALL SELECT resolution_generation FROM flow_native_v1.consumption_reconciliation
+            UNION ALL SELECT audit_generation FROM flow_native_v1.held_resolution
         ) generations
         WHERE generation > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
             FROM flow_native_v1.write_reservation_generation_seq)

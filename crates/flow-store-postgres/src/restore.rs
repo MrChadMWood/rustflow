@@ -176,6 +176,7 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
     protected::validate_history(tx, &copied.namespace)?;
     non_start::validate_history(tx, &copied.namespace)?;
     repeat::validate_history(tx, &copied.namespace)?;
+    held_resolution::validate_history(tx, &copied.namespace)?;
     consumption::validate_history(tx, &copied.namespace)?;
     reconciliation::validate_history(tx, &copied.namespace)?;
     retention_gap::validate_history(tx, &copied.namespace)?;

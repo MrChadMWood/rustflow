@@ -267,16 +267,17 @@ The response includes the original hold and scopes, recording authority, actor,
 reason, named replacement, and `possible_overlap_and_duplicate_effects` risk.
 `found` reports whether the audit exists, not whether any work can claim.
 
-### Keep-held and abandon audits (SQLite)
+### Keep-held and abandon audits
 
-`record_held_resolution` compares the full live hold in the native writer
-transaction. It records an ordered audit without changing the reservation
-generation, protected keys, or accepted outcome. Exact replay returns the
+`record_held_resolution` compares the full live hold in the SQLite writer
+transaction or under the PostgreSQL invocation lock. It records an ordered
+audit without changing the reservation generation, protected keys, or accepted
+outcome. Exact replay returns the
 retained audit generation. `lookup_held_resolutions` reads up to two ordered
 records, including on inactive restore.
 
 Abandon blocks new non-start and deliberate-repeat decisions and use of
-existing decisions under the same writer lock. It does not prove physical
+existing decisions under the same native locks. It does not prove physical
 stop or block independently justified reconciliation or release. If exclusion
 is transferred first, a new abandon against the original hold is stale.
-PostgreSQL and public recording are not wired in this slice.
+Public recording is not wired in this slice.

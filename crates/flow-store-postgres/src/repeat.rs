@@ -72,6 +72,7 @@ impl PostgresTasks {
             let Some(retained) = read_decision(tx, namespace, original)? else { return Ok(None); };
             if &retained != decision { return Err(Rejection::Conflict.into()); }
             if use_link(tx, &hold.attempt)?.is_some()
+                || held_resolution::abandoned(tx, namespace, original, hold.generation)?
                 || hold::details(tx, namespace, original, false)?.as_ref() != Some(&decision.original)
             { return Ok(None); }
             let candidate = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
@@ -117,6 +118,7 @@ impl PostgresTasks {
             }
             let replacement = &request.replacement;
             if is_selected_replacement(tx, id)? || is_selected_replacement(tx, replacement)?
+                || held_resolution::abandoned(tx, &self.deployment.namespace, id, request.original.summary.generation)?
                 || tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.non_start_eligibility
                      WHERE (run,revision,task) = ($1,$2,$3))", &params(replacement))?.try_get::<_, bool>(0)?
             { return Err(Rejection::Conflict.into()); }

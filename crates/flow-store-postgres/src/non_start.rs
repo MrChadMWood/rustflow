@@ -73,7 +73,9 @@ impl PostgresTasks {
                 validate_decision(tx, &prior)?;
                 return Ok(false);
             }
-            if repeat::is_selected_replacement(tx, &request.replacement)? {
+            if repeat::is_selected_replacement(tx, &request.replacement)?
+                || held_resolution::abandoned(tx, &authority.namespace, &request.original, request.hold_generation)?
+            {
                 return Err(Rejection::Conflict.into());
             }
             let (replacement, _, used) = check_pins(tx, request)?;
@@ -170,7 +172,15 @@ impl PostgresTasks {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if used || replacement.state != "ready" {
+            if used
+                || replacement.state != "ready"
+                || held_resolution::abandoned(
+                    tx,
+                    &self.deployment.namespace,
+                    &request.original,
+                    request.hold_generation,
+                )?
+            {
                 return Ok(None);
             }
             if predecessors::successful(tx, id, &replacement.predecessors)?.is_none() {
