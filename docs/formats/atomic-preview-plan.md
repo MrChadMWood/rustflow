@@ -29,6 +29,12 @@ plan. No partial graph is durable after rollback. There is no append, duplicate
 submission acknowledgement or adoption of retained tasks, even if the request
 exactly matches them.
 
+The empty-store test is made after acquiring native write authority, not on an
+unlocked reader. On PostgreSQL competing initial submissions must serialize
+even when their revisions and task keys do not collide. A reader sees either
+zero or all submitted rows; holding the submission lock across user execution
+is not part of the contract.
+
 Store initialization and submission are separate. If a crash leaves an
 initialized but empty store before submission commits, resume refuses it; use
 a new store for a fresh run. If submission committed but acknowledgement was
@@ -37,7 +43,8 @@ An incomplete retained graph is not repaired, adopted or migrated.
 
 ## Resume
 
-Before registering workers or claiming work, the runner verifies read-only that
+Before registering workers or claiming work, the runner verifies in one
+read-only snapshot that
 the same source and full graph match the retained tasks, including the task
 count, invocation pins, canonical predecessor lists and optional retry policies.
 Resume does not rewrite the plan. The normal native readiness and fencing rules
@@ -46,6 +53,11 @@ successes and final failures are not rerun, and held work is not reauthorized.
 An expired ambiguous dispatch remains governed by hold-on-loss. Independent
 ready tasks can progress even when failure or a hold blocks another branch.
 Any previously scheduled retry keeps its persisted eligibility time.
+
+Use a dedicated preview store, not one being modified by other native writers.
+The verification snapshot does not authorize work added by another writer.
+An expired claim may be reported as held before expiry recovery runs; that
+report does not attest physical stop or grant another attempt.
 
 This is not a selected rerun, code repair, new-revision reuse, protected recovery
 or cross-host continuation contract. Model tests cover structural validation;
