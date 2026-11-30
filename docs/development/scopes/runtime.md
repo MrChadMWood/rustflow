@@ -265,11 +265,12 @@ Use an owner-only version-1 config with `socket`, `native_db`, `peer_uid`,
 distinct `eligibility` object with `attempt`, `hold_generation`, `epoch`,
 `hold_reason`, `seal_actor`, `seal_reason`, `replacement_run`,
 `replacement_revision`, and `replacement_task`. Use the exact original hold
-and audit values from retained seal history; the sealing actor and reason are
-not the eligibility actor and reason. Do not include an inbox, destination
-scope, or stop grant. The listener handles one accepted connection, using the
-same private directory and peer checks as the seal listener. Other recovery
-actions are refused.
+and audit values from retained seal history. Encode `hold_generation` as a
+JSON integer and use `name` for asset names in configured `writes` (history
+reports them as `asset`). The sealing actor and reason are not the eligibility
+actor and reason. Do not include an inbox, destination scope, or stop grant.
+The listener handles one accepted connection, using the same private directory
+and peer checks as the seal listener. Other recovery actions are refused.
 
 `eligibility_recorded: true` acknowledges either a new decision or an exact
 retained decision. `ELIGIBILITY_UNKNOWN_CHECK_HISTORY` is not proof of failure;
