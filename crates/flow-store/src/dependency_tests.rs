@@ -1208,7 +1208,19 @@ fn genuine_unstarted_cancellation_reaches_resource_and_rollback_gates() {
     });
 }
 
+const TASK_CANDIDATE_PROFILE: &[u8] =
+    include_bytes!("../../../profiles/candidates/builder-linux-dx008.json");
+
 fn genuine_fixture_configured(settings: FixtureSettings) {
+    let profile_bytes: &[u8] = if settings.task_candidate {
+        TASK_CANDIDATE_PROFILE
+    } else {
+        include_bytes!("../../../profiles/candidates/builder-linux.json")
+    };
+    genuine_fixture_with_profile(settings, profile_bytes);
+}
+
+fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8]) {
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1229,11 +1241,6 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
     // candidate. Retained injected diagnostics still describe the original
     // profile; exact/short/zero controls below keep their original assertions.
     assert!(!task_candidate || diagnostic_budget.is_none());
-    let profile_bytes: &[u8] = if task_candidate {
-        include_bytes!("../../../profiles/candidates/builder-linux-dx008.json")
-    } else {
-        include_bytes!("../../../profiles/candidates/builder-linux.json")
-    };
     let p = flow_model::profile::parse(profile_bytes, true).unwrap();
     let mut cleanup_short = flow_model::profile::parse(profile_bytes, true).unwrap();
     cleanup_short.payload["limits"]["transaction_batch_events"] = "1".into();
