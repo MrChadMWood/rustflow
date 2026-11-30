@@ -5,7 +5,7 @@ use flow_model::{
     native_non_start::{
         GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
     },
-    protected_admission::StableKey,
+    protected_admission::{StableKey, WriteSet},
 };
 
 impl PostgresTasks {
@@ -55,11 +55,37 @@ impl PostgresTasks {
 
     /// Use the exact retained non-start decision once, transferring exclusion.
     /// The returned fence still needs fresh gated dispatch authorization.
+    /// Callers dispatching independently prepared work must use
+    /// [`Self::reserve_non_start_replacement_exact`] instead.
     pub fn reserve_non_start_replacement(
         &mut self,
         request: &NonStartEligibilityRequest,
         worker: &str,
         lease_ms: u32,
+    ) -> Result<Option<Fence>, Error> {
+        self.reserve_non_start_replacement_inner(request, worker, lease_ms, None)
+    }
+
+    /// Reserve only if the independently prepared intent and full write set
+    /// match the retained replacement pins. A mismatch leaves eligibility and
+    /// exclusion unchanged. The fence still needs fresh dispatch authorization.
+    pub fn reserve_non_start_replacement_exact(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>, Error> {
+        self.reserve_non_start_replacement_inner(request, worker, lease_ms, Some((intent, writes)))
+    }
+
+    fn reserve_non_start_replacement_inner(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        expected: Option<(&ProtectedConsumptionIntent, &WriteSet)>,
     ) -> Result<Option<Fence>, Error> {
         validate(
             request.original.is_valid()
@@ -86,10 +112,19 @@ impl PostgresTasks {
                 return Err(Rejection::Conflict.into());
             }
             let (replacement, intent, used) = validate_decision(tx, request)?;
+            let id = &request.replacement;
+            // The invocation locks protect the immutable intent and declaration
+            // through commit. Compare the full pins before transfer/use.
+            if let Some((expected_intent, writes)) = expected
+                && (expected_intent != &intent
+                    || writes.namespace().as_str() != self.deployment.namespace
+                    || !write_scope::matches_declaration(tx, id, Some(writes))?)
+            {
+                return Err(Rejection::Conflict.into());
+            }
             if used || replacement.state != "ready" {
                 return Ok(None);
             }
-            let id = &request.replacement;
             if predecessors::successful(tx, id, &replacement.predecessors)?.is_none() {
                 return Ok(None);
             }

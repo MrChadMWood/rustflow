@@ -453,7 +453,10 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     let plan = store.plan_protected_inputs(&request).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
     let inv = invocation("gated", plan.digest(), intent.contract_digest());
-    let writes = writes("warehouse");
+    let partial_writes = writes("warehouse");
+    let mut scopes = partial_writes.scopes().to_vec();
+    scopes.push(WriteScope::Resource(StableKey::new("audit").unwrap()));
+    let writes = WriteSet::new(partial_writes.namespace().clone(), &scopes).unwrap();
     let declaration = store
         .submit_gated_consumption(&inv, &request, OPERATION, &writes)
         .unwrap();
@@ -712,6 +715,35 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             .is_err()
     );
 
+    // The output contract digest alone does not cover the intent's input list.
+    let mut wrong_intent = serde_json::to_value(&intent).unwrap();
+    wrong_intent["inputs"] = serde_json::json!(other_inputs);
+    let wrong_intent: ProtectedConsumptionIntent = serde_json::from_value(wrong_intent).unwrap();
+    assert_eq!(wrong_intent.contract_digest(), intent.contract_digest());
+    let wrong_namespace =
+        WriteSet::new(StableKey::new("other-workspace").unwrap(), &scopes).unwrap();
+    for (expected_intent, expected_writes) in [
+        (&wrong_intent, &writes),
+        (&intent, &partial_writes),
+        (&intent, &wrong_namespace),
+    ] {
+        assert!(matches!(
+            store.reserve_non_start_replacement_exact(
+                &decision,
+                &worker,
+                60_000,
+                expected_intent,
+                expected_writes,
+            ),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(
+            store.inspect_hold(&inv.id).unwrap().as_ref(),
+            Some(&release.hold)
+        );
+        assert!(store.inspect_hold(&replacement.id).unwrap().is_none());
+    }
+
     // Force failure after ending the original exclusion and inserting the
     // replacement reservation. Nothing except allocator gaps may survive.
     admin
@@ -723,7 +755,7 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
         )
         .unwrap();
     assert!(matches!(
-        store.reserve_non_start_replacement(&decision, &worker, 60_000),
+        store.reserve_non_start_replacement_exact(&decision, &worker, 60_000, &intent, &writes),
         Err(Error::Database(_))
     ));
     admin
@@ -749,7 +781,8 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     let mut peer = PostgresTasks::attach(client(), store.deployment().clone()).unwrap();
     let barrier = std::sync::Barrier::new(3);
     let replacement_fence = std::thread::scope(|scope| {
-        let (barrier, decision, worker) = (&barrier, &decision, &worker);
+        let (barrier, decision, worker, intent, writes) =
+            (&barrier, &decision, &worker, &intent, &writes);
         let overlap = &overlap.id;
         let scoped = scope.spawn(move || {
             barrier.wait();
@@ -757,12 +790,12 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
         });
         let rival = scope.spawn(move || {
             barrier.wait();
-            peer.reserve_non_start_replacement(decision, worker, 60_000)
+            peer.reserve_non_start_replacement_exact(decision, worker, 60_000, intent, writes)
                 .unwrap()
         });
         barrier.wait();
         let ours = store
-            .reserve_non_start_replacement(decision, worker, 60_000)
+            .reserve_non_start_replacement_exact(decision, worker, 60_000, intent, writes)
             .unwrap();
         let theirs = rival.join().unwrap();
         assert_ne!(ours.is_some(), theirs.is_some());
@@ -791,7 +824,7 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     assert!(!store.record_non_start_eligibility(&decision).unwrap());
     assert!(
         store
-            .reserve_non_start_replacement(&decision, &worker, 60_000)
+            .reserve_non_start_replacement_exact(&decision, &worker, 60_000, &intent, &writes)
             .unwrap()
             .is_none()
     );
