@@ -124,6 +124,17 @@ fn assert_invalid_config(config: &Path, socket: &Path, service: &str, value: &Va
 
 #[test]
 fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
+    held_resolution_journey(None);
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_records_keep_held_and_finds_abandon_after_lost_reply() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    held_resolution_journey(Some(&python));
+}
+
+fn held_resolution_journey(python: Option<&std::ffi::OsStr>) {
     const SERVICE: &str = "serve-held-resolution-once";
     const RECORD: &str = "record-held-resolution";
     const UNKNOWN: &str = "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY";
@@ -136,7 +147,11 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
     }
     .canonicalize()
     .unwrap();
-    let scratch = parent.join(format!("rf-held-cli-{}", std::process::id()));
+    let scratch = parent.join(format!(
+        "rf-held-{}-{}",
+        std::process::id(),
+        python.is_some()
+    ));
     fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
     let scratch = Scratch(scratch);
     let db = scratch.0.join("native.sqlite");
@@ -192,6 +207,48 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
         let mut cmd = flow();
         cmd.arg(action).arg(endpoint).args(selector).arg("--json");
         cmd
+    };
+    let sdk_client = |python: &std::ffi::OsStr, endpoint: &Path, outcome: &str| {
+        let mut command = Command::new(python);
+        command
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import json, sys
+sdk, flow, db, socket, outcome, uid, namespace, incarnation, run, revision, task, attempt, generation = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import (
+    HeldResolutionUnknown, InboxHoldSelector, held_resolution_history, record_held_resolution,
+)
+
+selector = InboxHoldSelector(namespace, incarnation, run, revision, task, attempt, int(generation))
+
+def history():
+    return held_resolution_history(db, run, revision, task, native_executable=flow)
+
+assert [record['action'] for record in history()] == ([] if outcome == 'acknowledged' else ['keep_held'])
+try:
+    assert record_held_resolution(socket, int(uid), selector, native_executable=flow) is None
+except HeldResolutionUnknown:
+    assert outcome == 'unknown'
+else:
+    assert outcome == 'acknowledged'
+
+# A separate passive read checks the audit without retrying the mutation.
+print(json.dumps(history()))
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(&db)
+            .arg(endpoint)
+            .arg(outcome)
+            .args(exact)
+            .stderr(Stdio::inherit());
+        command
     };
     let read = |action: &str| {
         result(
@@ -281,7 +338,21 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
     store.submit_scoped(&contender, &writes).unwrap();
     write_config(&keep);
     let confirmed = json!({"held_resolution_recorded":true});
-    assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
+    let sdk_kept = if let Some(python) = python {
+        let mut server = start_action(&config, &socket, 0o600, SERVICE);
+        let records = result(
+            sdk_client(python, &socket, "acknowledged")
+                .output()
+                .unwrap(),
+            true,
+        );
+        assert!(server.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        Some(records)
+    } else {
+        assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
+        None
+    };
     let kept = read("held-resolutions");
     assert_eq!(kept["records"].as_array().unwrap().len(), 1);
     let kept_at = kept["records"][0]["audit_generation"].as_str().unwrap();
@@ -296,8 +367,12 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
             .is_none()
     );
 
-    assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
-    assert_eq!(read("held-resolutions"), kept);
+    if let Some(records) = sdk_kept {
+        assert_eq!(records, kept["records"]);
+    } else {
+        assert_eq!(exchange(SERVICE, RECORD, &exact, true)["data"], confirmed);
+        assert_eq!(read("held-resolutions"), kept);
+    }
 
     let mut abandon = keep;
     abandon["actor"] = json!("abandon-operator");
@@ -305,18 +380,17 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
     abandon["held_resolution"]["action"] = json!("abandon");
     write_config(&abandon);
     let mut server = start_action(&config, &socket, 0o600, SERVICE);
-    // Forward the actual CLI request unchanged to the real SQLite writer, but
-    // discard the reply on both sides. The operator must use passive history.
+    // Forward the actual CLI request (invoked by the SDK when selected) to the
+    // real SQLite writer, but discard the reply on both sides.
     let proxy = scratch.0.join("lost.sock");
     let listener = UnixListener::bind(&proxy).unwrap();
     fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut caller = Server(
-        client(RECORD, &proxy, &exact)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = match python {
+        Some(python) => sdk_client(python, &proxy, "unknown"),
+        None => client(RECORD, &proxy, &exact),
+    };
+    let mut caller = Server(command.stdout(Stdio::piped()).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(5);
     let downstream = loop {
         match listener.accept() {
@@ -351,9 +425,8 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
     assert_eq!(response["error"]["code"], UNKNOWN);
     assert!(!socket.exists());
     drop(downstream);
-    assert!(!caller.0.wait().unwrap().success());
+    assert_eq!(caller.0.wait().unwrap().success(), python.is_some());
     let response: Value = serde_json::from_reader(caller.0.stdout.take().unwrap()).unwrap();
-    assert_eq!(response["error"]["code"], UNKNOWN);
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -366,8 +439,13 @@ fn cli_records_keep_held_and_finds_abandon_after_lost_reply() {
         history,
         json!({"invocation":id,"records":[expected_keep,
         {"authority":authority,"hold":hold_view,"action":"abandon","actor":"abandon-operator",
-         "reason":"cancel-future-work","audit_generation":abandoned_at}]})
+          "reason":"cancel-future-work","audit_generation":abandoned_at}]})
     );
+    if python.is_some() {
+        assert_eq!(response, history["records"]);
+    } else {
+        assert_eq!(response["error"]["code"], UNKNOWN);
+    }
     assert_eq!(store.inspect_hold(id).unwrap(), Some(held));
     assert_eq!(read("release")["found"], false);
     assert!(
