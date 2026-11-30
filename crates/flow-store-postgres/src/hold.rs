@@ -140,14 +140,16 @@ fn match_release(
     if details(tx, &request.deployment.namespace, id, true)?.as_ref() != Some(&request.hold) {
         return Err(Rejection::Stale.into());
     }
-    if invocation.gated_dispatch
-        || tx
-            .query_opt(
-                "SELECT 1 FROM flow_native_v1.once_recovery_use WHERE hold_generation = $1",
-                &[&request.hold.summary.generation],
-            )?
-            .is_some()
+    if tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.once_recovery_use WHERE hold_generation = $1",
+            &[&request.hold.summary.generation],
+        )?
+        .is_some()
     {
+        return Err(Rejection::Stale.into());
+    }
+    if invocation.gated_dispatch {
         return Err(Rejection::Conflict.into());
     }
     let hold_generation = request.hold.summary.generation;
