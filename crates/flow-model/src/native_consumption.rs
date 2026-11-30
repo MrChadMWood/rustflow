@@ -17,6 +17,24 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 const INVALID: Error = Error("INVALID_CONSUMPTION_EVIDENCE");
 const MISMATCH: Error = Error("CONSUMPTION_SELECTION_MISMATCH");
 
+/// An unresolved protected consumption attempt and the exact original
+/// destination intent. This is a read snapshot, not a fence or a permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldConsumption {
+    pub hold: crate::native_hold::HoldDetails,
+    pub intent: ProtectedConsumptionIntent,
+}
+
+/// Read-only recovery port, deliberately independent of worker commands.
+pub trait ProtectedConsumptionHistory {
+    type Error;
+
+    fn inspect_held_consumption(
+        &self,
+        id: &crate::native_task::InvocationId,
+    ) -> Result<Option<HeldConsumption>, Self::Error>;
+}
+
 /// Native backend boundary for a trusted protected consumption runner.
 /// A successful claim must be committed and bound to the entire supplied
 /// intent. Plain protected tasks are not dispatchable through this interface.
