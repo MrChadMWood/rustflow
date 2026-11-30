@@ -36,6 +36,27 @@ comparison is separate from the write reservation, which may cover other
 scopes and can remain held indefinitely. The model does not persist the guard
 or authorize dispatch, release, policy activation or override.
 
+### Write-once recovery exception
+
+`once_recovery` validates an audit for one named, unclaimed gated replacement
+with the same definition, inputs, output contract, and complete write set as
+the held attempt. The backend must independently read the live hold, verify
+that the original attempt owns exactly its expected guard set, and rule out
+overlap with any other owner's guards. Abandonment, prior replacement, and
+released exclusion do not qualify.
+
+Non-start requires an independently retained native gate seal for the exact
+hold; existing ungated once claims cannot supply one. Deliberate repeat
+requires positive evidence of an ungated once claim or an authorized gate,
+in the same incarnation, and explicit acceptance of possible overlap and
+duplicate effects. Neither a missing gate nor a missing receipt is evidence
+of non-start.
+
+Use of a matching audit would be one-shot and transfer only exclusion. The
+original attempt owns the guards permanently, and the replacement would need
+a fresh acknowledged gate grant before dispatch. This is a pure model; neither
+backend nor the operator CLI implements these once-specific transitions yet.
+
 ### Keep-held and abandon decisions
 
 `native_hold::decide_held_resolution` distinguishes an explicit keep-held
