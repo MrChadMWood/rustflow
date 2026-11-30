@@ -7,7 +7,8 @@ use flow_model::{
         GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
     },
     native_repeat::{
-        DeliberateRepeatRequest, HeldRepeatOriginal, RepeatRisk, validate_deliberate_repeat,
+        DeliberateRepeatRequest, HeldRepeatOriginal, RepeatReservationState, RepeatRisk,
+        validate_deliberate_repeat, validate_deliberate_repeat_reservation,
     },
     native_task::{Deployment, Invocation, InvocationId, LossPolicy},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -16,6 +17,129 @@ use serde_json::json;
 
 fn key(value: &str) -> StableKey {
     StableKey::new(value).unwrap()
+}
+
+#[test]
+fn repeat_reservation_requires_unused_audit_and_live_exact_state() {
+    let f = Fixture::new();
+    let decision = f.repeat_request();
+    let state = || RepeatReservationState {
+        active_authority: &decision.authority,
+        retained: &decision,
+        original: Some(f.held_repeat()),
+        replacement: f.replacement(),
+        replacement_ready_unclaimed: true,
+        original_owns_complete_keys: true,
+        original_is_replacement: false,
+        decision_used: false,
+    };
+    let check = |state: RepeatReservationState<'_>| {
+        validate_deliberate_repeat_reservation(
+            &decision,
+            &state,
+            &f.intent,
+            &f.seal.original.writes,
+        )
+    };
+    assert_eq!(check(state()), Ok(()));
+    let mut changed_authority = decision.authority.clone();
+    changed_authority.incarnation = "fresh-restore".into();
+    let mut changed_decision = decision.clone();
+    changed_decision.reason = key("another-reason");
+    for invalid in [
+        RepeatReservationState {
+            active_authority: &changed_authority,
+            ..state()
+        },
+        RepeatReservationState {
+            retained: &changed_decision,
+            ..state()
+        },
+        RepeatReservationState {
+            original: None,
+            ..state()
+        },
+        RepeatReservationState {
+            decision_used: true,
+            ..state()
+        },
+        RepeatReservationState {
+            replacement_ready_unclaimed: false,
+            ..state()
+        },
+        RepeatReservationState {
+            original_owns_complete_keys: false,
+            ..state()
+        },
+        RepeatReservationState {
+            original_is_replacement: true,
+            ..state()
+        },
+    ] {
+        assert!(check(invalid).is_err());
+    }
+    let changed_intent = intent("warehouse-v2", "load", &[1, 2]);
+    assert!(
+        validate_deliberate_repeat_reservation(
+            &decision,
+            &state(),
+            &changed_intent,
+            &f.seal.original.writes
+        )
+        .is_err()
+    );
+    let partial = WriteSet::new(key("space"), &[WriteScope::Resource(key("warehouse"))]).unwrap();
+    assert!(
+        validate_deliberate_repeat_reservation(&decision, &state(), &f.intent, &partial).is_err()
+    );
+}
+
+#[test]
+fn repeat_reservation_binds_accepted_failure_without_authorizing_dispatch() {
+    use flow_model::native_dispatch_gate::{GateCommand, GateDecision, decide};
+
+    let mut f = Fixture::new();
+    f.seal.original.summary.reason = HoldReason::AcceptedFailure {
+        commit: "prior-failure".into(),
+    };
+    let decision = f.repeat_request();
+    let mut state = RepeatReservationState {
+        active_authority: &decision.authority,
+        retained: &decision,
+        original: Some(f.held_repeat()),
+        replacement: f.replacement(),
+        replacement_ready_unclaimed: true,
+        original_owns_complete_keys: true,
+        original_is_replacement: false,
+        decision_used: false,
+    };
+    let check = |state: &_| {
+        validate_deliberate_repeat_reservation(&decision, state, &f.intent, &f.seal.original.writes)
+    };
+    assert_eq!(check(&state), Ok(()));
+    let mut altered = f.seal.original.clone();
+    altered.summary.reason = HoldReason::AcceptedFailure {
+        commit: "other-failure".into(),
+    };
+    state.original = Some(HeldRepeatOriginal {
+        hold: &altered,
+        ..f.held_repeat()
+    });
+    assert!(check(&state).is_err());
+
+    // Model the use committing; neither replay of the reservation nor replay
+    // of authorization is a new grant. No backend transition is exercised here.
+    state.original = Some(f.held_repeat());
+    state.decision_used = true;
+    assert!(check(&state).is_err());
+    assert_eq!(
+        decide(Some(DispatchGate::Reserved), GateCommand::Authorize),
+        GateDecision::Advance(DispatchGate::Authorized)
+    );
+    assert_eq!(
+        decide(Some(DispatchGate::Authorized), GateCommand::Authorize),
+        GateDecision::Retained
+    );
 }
 
 fn intent(target_incarnation: &str, operation: &str, inputs: &[u8]) -> ProtectedConsumptionIntent {

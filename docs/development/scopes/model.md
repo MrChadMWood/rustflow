@@ -30,6 +30,16 @@ recheck current authority, retained gate and hold, protected keys, replacement
 route and lifecycle, and competing decisions atomically. Validation itself
 does not record a decision, clear a hold, consume keys, or grant dispatch.
 
+The separate `DeliberateRepeatReservation` port consumes a retained decision
+at most once. Its model validator checks the live, exact hold, unused audit,
+current incarnation, original key ownership, and independently prepared
+replacement intent and writes. A backend must make the use and native exclusion
+transfer atomic with a new reserved attempt, and must preserve the original
+outcome and repeat keys. Neither ordinary claims nor audit reads may consume
+the decision. A returned reservation is not dispatch authority: only a separate,
+freshly acknowledged gate authorization permits a destination call. No store
+implements this port yet.
+
 The [managed artifact reference format](../artifact-references.md) distinguishes
 byte identity from access, retention, and acceptance.
 The [proposed result bundle](../result-bundles.md) binds exact terminal content
