@@ -1,8 +1,9 @@
 //! Run the seed on a fresh disposable database, then quiesce and isolate it.
 //! Dump and restore into a separate quarantined database, and run the restore
 //! test with RUSTFLOW_TEST_POSTGRES pointing at that copy.
+//! Run the standalone runtime test on its own fresh disposable database.
 
-use std::{sync::Barrier, thread, time::Duration};
+use std::{convert::Infallible, sync::Barrier, thread, time::Duration};
 
 use flow_model::{
     identity::blob_digest,
@@ -10,12 +11,13 @@ use flow_model::{
     native_hold::{HeldResolutionAction, HeldResolutionRequest, HoldReason, StoppedAndAssessed},
     native_repeat::RepeatRisk,
     native_task::{
-        Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, Rejection, TaskCommands,
+        Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId,
+        LossPolicy, OutcomeStatus, ReadyPage, Receipt, Recovery, Rejection, TaskCommands,
     },
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
+use flow_runtime::native_worker::{OnceReplacementCommands, RunError, run_once_replacement};
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls, error::SqlState};
 
@@ -573,7 +575,11 @@ fn seed_spent_without_acknowledgment(store: &mut PostgresTasks, worker: &str) {
     );
 }
 
-fn retained_spent_fence(admin: &mut Client, request: &OnceRecoveryRequest) -> Fence {
+fn retained_replacement_fence(
+    admin: &mut Client,
+    request: &OnceRecoveryRequest,
+    expected_gate: &str,
+) -> Fence {
     let id = &request.replacement;
     let row = admin
         .query_one(
@@ -582,13 +588,195 @@ fn retained_spent_fence(admin: &mut Client, request: &OnceRecoveryRequest) -> Fe
             &[&id.run, &id.revision, &id.task],
         )
         .unwrap();
-    assert_eq!(row.get::<_, &str>(3), "reserved");
+    assert_eq!(row.get::<_, &str>(3), expected_gate);
     Fence {
         deployment: request.authority.clone(),
         invocation: id.clone(),
         worker_incarnation: row.get(1),
         attempt: row.get(0),
         epoch: row.get(2),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LostReply {
+    Reservation,
+    Authorization,
+}
+
+struct ReplyFault<'a> {
+    store: &'a mut PostgresTasks,
+    lose: LostReply,
+}
+
+impl OnceReplacementCommands for ReplyFault<'_> {
+    fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error> {
+        let fence = self
+            .store
+            .reserve_once_recovery(decision, worker, lease_ms)
+            .unwrap()
+            .expect("the reservation must commit before injecting a fault");
+        match self.lose {
+            LostReply::Reservation => Err(Error::Invariant),
+            LostReply::Authorization => Ok(Some(fence)),
+        }
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
+        assert!(matches!(self.lose, LostReply::Authorization));
+        assert!(self.store.authorize_gated_dispatch(fence).unwrap());
+        Err(Error::Invariant)
+    }
+}
+
+impl TaskCommands for ReplyFault<'_> {
+    type Error = Error;
+
+    fn deployment(&self) -> &Deployment {
+        self.store.deployment()
+    }
+    fn register_worker(&mut self, _: &str) -> Result<String, Self::Error> {
+        unreachable!()
+    }
+    fn submit(&mut self, _: &Invocation) -> Result<(), Self::Error> {
+        unreachable!()
+    }
+    fn ready(&self, _: Option<&InvocationId>, _: u32) -> Result<ReadyPage, Self::Error> {
+        unreachable!()
+    }
+    fn expired(&self, _: u32) -> Result<Vec<InvocationId>, Self::Error> {
+        unreachable!()
+    }
+    fn claim(
+        &mut self,
+        _: &InvocationId,
+        _: &str,
+        _: u32,
+    ) -> Result<Option<Admission>, Self::Error> {
+        panic!("unexpected ordinary claim")
+    }
+    fn renew(&mut self, _: &Fence, _: u32) -> Result<i64, Self::Error> {
+        unreachable!()
+    }
+    fn recover_expired(&mut self, _: &InvocationId) -> Result<Recovery, Self::Error> {
+        unreachable!()
+    }
+    fn cancel(&mut self, _: &InvocationId) -> Result<Cancellation, Self::Error> {
+        unreachable!()
+    }
+    fn complete(&mut self, _: &Completion) -> Result<Receipt, Self::Error> {
+        panic!("unexpected completion after a lost reply")
+    }
+    fn lookup(&self, _: &str) -> Result<Option<Receipt>, Self::Error> {
+        unreachable!()
+    }
+}
+
+#[test]
+#[ignore = "run only on a disposable PostgreSQL fixture"]
+fn once_replacement_runtime_requires_fresh_acknowledgments() {
+    fn no_body(_: &Fence) {
+        panic!("unexpected replacement body");
+    }
+    let no_prepare =
+        |_: &()| -> Result<Vec<u8>, Infallible> { panic!("unexpected outcome preparation") };
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &source()).unwrap();
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    let mut peer = PostgresTasks::attach(client(), source()).unwrap();
+    let worker = store.register_worker("runtime-writer").unwrap();
+
+    let decision = prepare(&mut store, &worker, "runtime-acknowledged", Route::Sealed);
+    assert!(store.record_once_recovery(&decision).unwrap());
+    let accepted = run_once_replacement(
+        &mut store,
+        &decision,
+        &worker,
+        LEASE_MS,
+        |fence| {
+            // A separate connection sees the authorization before user work runs.
+            assert_eq!(
+                fence,
+                &retained_replacement_fence(&mut admin, &decision, "authorized")
+            );
+            assert_eq!(fence.worker_incarnation, worker);
+            false
+        },
+        |value| Ok::<_, Infallible>(value.to_string().into_bytes()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!accepted.value);
+    let completion = &accepted.receipt.completion;
+    assert_eq!(completion.fence.invocation, decision.replacement);
+    assert_eq!(completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(completion.outcome, blob_digest(b"false"));
+    assert_eq!(
+        peer.lookup(&completion.commit).unwrap(),
+        Some(accepted.receipt)
+    );
+
+    assert!(
+        run_once_replacement(&mut peer, &decision, &worker, LEASE_MS, no_body, no_prepare)
+            .unwrap()
+            .is_none()
+    );
+
+    for (name, lose, gate) in [
+        (
+            "runtime-reservation-reply-lost",
+            LostReply::Reservation,
+            "reserved",
+        ),
+        (
+            "runtime-authorization-reply-lost",
+            LostReply::Authorization,
+            "authorized",
+        ),
+    ] {
+        let decision = prepare(&mut store, &worker, name, Route::Authorized);
+        assert!(store.record_once_recovery(&decision).unwrap());
+        let result = run_once_replacement(
+            &mut ReplyFault {
+                store: &mut store,
+                lose,
+            },
+            &decision,
+            &worker,
+            LEASE_MS,
+            no_body,
+            no_prepare,
+        );
+        match lose {
+            LostReply::Reservation => {
+                assert!(matches!(result, Err(RunError::Claim(Error::Invariant))))
+            }
+            LostReply::Authorization => assert!(matches!(
+                result,
+                Err(RunError::Authorization(Error::Invariant))
+            )),
+        }
+
+        // On a separate connection, observe the durable attempt and spend. In
+        // neither case can a clean retry reserve or execute the replacement.
+        let fence = retained_replacement_fence(&mut admin, &decision, gate);
+        assert!(
+            run_once_replacement(&mut peer, &decision, &worker, LEASE_MS, no_body, no_prepare)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            retained_replacement_fence(&mut admin, &decision, gate),
+            fence
+        );
+        if matches!(lose, LostReply::Authorization) {
+            assert!(!peer.authorize_gated_dispatch(&fence).unwrap());
+        }
     }
 }
 
@@ -788,7 +976,7 @@ fn restore_retains_once_recovery_audits() {
     assert_eq!(inactive.lookup_hold_release(&spent_original).unwrap(), None);
     assert_unchanged_guards(&mut admin, &spent);
     // This is evidence, not a dispatch grant: the copy still retains Reserved.
-    let old_fence = retained_spent_fence(&mut admin, &spent);
+    let old_fence = retained_replacement_fence(&mut admin, &spent, "reserved");
     assert!(matches!(
         inactive.reserve_once_recovery(&spent, &old_fence.worker_incarnation, LEASE_MS),
         Err(Error::Rejected(Rejection::Inactive))
@@ -842,7 +1030,10 @@ fn restore_retains_once_recovery_audits() {
     assert_eq!(replacement_hold.summary.attempt, old_fence.attempt);
     assert_eq!(replacement_hold.summary.epoch, old_fence.epoch);
     assert_eq!(replacement_hold.writes, spent.original.writes);
-    assert_eq!(retained_spent_fence(&mut admin, &spent), old_fence);
+    assert_eq!(
+        retained_replacement_fence(&mut admin, &spent, "reserved"),
+        old_fence
+    );
     assert!(
         store
             .reserve_gated_once(&replacement(AUTHORIZED).id, &worker, LEASE_MS)
