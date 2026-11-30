@@ -12,6 +12,28 @@ unknown, failed and successful meanings. Revise old wire shapes as needed for th
 initial release; update real producers/consumers/tests together. No old-reader
 compatibility or frozen-golden requirement overrides the adopted semantics.
 
+### Keep-held and abandon decisions
+
+`native_hold::decide_held_resolution` distinguishes an explicit keep-held
+audit from an abandon decision. A fresh decision requires active authority
+and the exact live hold, including its attempt, epoch, generation, reason,
+and full write scopes. Keep-held is observational: it does not veto later
+recovery. Abandon stops future replacement for that hold, including use of
+already recorded non-start or deliberate-repeat decisions. It does not stop
+an external process, release the existing reservation, erase protected keys,
+or change an accepted outcome. Reconciliation and justified assessed release
+remain separate actions.
+
+Allow one record of each action per hold, with keep-held allowed before
+abandon but not newly after it. Exact replay acknowledges history without
+changing it. Native stores must serialize these decisions with reconciliation,
+release and replacement: a resolved or transferred hold cannot accept a new
+decision, and a committed abandon must block both replacement routes under
+the same locks. Keep the reservation generation unchanged; order new audits
+with a separate decision generation. Restore preserves the abandon veto but
+does not grant old authority to write. No store command or public endpoint
+implements this model yet.
+
 ### Deliberate repeat after possible execution
 
 `native_repeat` defines a separate exact decision for a still-held gated
