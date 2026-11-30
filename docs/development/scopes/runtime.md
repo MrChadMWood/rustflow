@@ -106,3 +106,16 @@ deployment keeps the database and target incarnation bound together. Replacing
 or rolling back the database, or making out-of-band writes, is not supported as
 continuation under the same destination identity. This does not provide finality
 for arbitrary task side effects or enable public mutation.
+
+The private Linux `operator_recovery::unix_inbox::serve_once` handler takes a
+stream accepted by a deployment-owned listener, an exact grant, the native
+store, and a pre-opened `InboxRecovery`. It checks the kernel UID on the same
+connection, then reads one version-1 JSON request (maximum 1024 bytes, with a
+two-second read deadline and a write half-close). The selector contains only
+`version`, `namespace`, `incarnation`, `run`, `revision`, `task`, `attempt`, and
+`hold_generation`. Actor, reason and destination binding come from the grant;
+the server derives the commit key. The response is a status byte, not a receipt
+or a raw database error. After an ambiguous response, inspect reconciliation
+history rather than treating a retry as permission to act again. This handler
+does not provision a listener, load deployment configuration, or expose a
+public CLI/SDK mutation.

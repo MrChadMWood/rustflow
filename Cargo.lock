@@ -231,6 +231,7 @@ dependencies = [
  "flow-model",
  "flow-store",
  "rustix",
+ "serde",
  "serde_json",
 ]
 

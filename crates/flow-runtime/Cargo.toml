@@ -10,6 +10,7 @@ license.workspace = true
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
 serde_json.workspace = true
+serde.workspace = true
 flow-store = { path = "../flow-store" }
 rustix = { workspace = true, features = ["net"] }
 

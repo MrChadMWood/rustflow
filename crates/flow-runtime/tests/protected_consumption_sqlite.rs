@@ -726,12 +726,17 @@ fn inbox_dispatch_cannot_accept_a_fallback_receipt_for_different_writes() {
 
 #[test]
 fn inbox_commit_without_ack_reconciles_and_delayed_delivery_is_a_noop() {
+    use flow_model::native_consumption::ConsumptionReconciliationHistory;
     use flow_runtime::destination_inbox::{InboxRecovery, InboxWriter};
     use flow_runtime::operator_recovery::{
-        ReconcileHeldSelection, reconcile_selected,
-        unix_peer::{PeerReconciliationGrant, UnixPeerAccess},
+        unix_inbox::serve_once, unix_peer::PeerReconciliationGrant,
     };
     use flow_store::destination_inbox::Inbox;
+    use std::{
+        io::{Read, Write},
+        net::Shutdown,
+        os::unix::net::{UnixListener, UnixStream},
+    };
 
     struct LostAck(InboxWriter);
     impl DestinationLookup for LostAck {
@@ -785,32 +790,67 @@ fn inbox_commit_without_ack_reconciles_and_delayed_delivery_is_a_noop() {
     store.cancel(&load).unwrap();
     let mut reader = InboxRecovery::open(&inbox_path, &scope, fixture.writes.clone()).unwrap();
     let hold = store.inspect_hold(&load).unwrap().unwrap();
-    let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
-    let reason = StableKey::new("inbox-terminal").unwrap();
-    let grant = PeerReconciliationGrant {
+    let socket = fixture.root.join("inbox-operator.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut grant = PeerReconciliationGrant {
         uid: rustix::process::geteuid().as_raw(),
         deployment: store.deployment().clone(),
         invocation: load.clone(),
         writes: fixture.writes.clone(),
         destination_scope: scope.clone(),
         actor: StableKey::new("operator").unwrap(),
-        reason: reason.clone(),
+        reason: StableKey::new("inbox-terminal").unwrap(),
     };
-    let selection = ReconcileHeldSelection {
-        deployment: store.deployment().clone(),
-        invocation: load.clone(),
-        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
-        hold_generation: hold.summary.generation,
-        reason,
-        commit: StableKey::new("inbox-reconciled").unwrap(),
+    let request = serde_json::json!({
+        "version": 1,
+        "namespace": grant.deployment.namespace,
+        "incarnation": grant.deployment.incarnation,
+        "run": load.run,
+        "revision": load.revision,
+        "task": load.task,
+        "attempt": hold.summary.attempt,
+        "hold_generation": hold.summary.generation,
+    });
+    let mut send = |grant: &PeerReconciliationGrant, inbox: &mut InboxRecovery, bytes: &[u8]| {
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client.write_all(bytes).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        serve_once(server, grant, &mut store, inbox).unwrap();
+        let mut result = [255];
+        client.read_exact(&mut result).unwrap();
+        result[0]
     };
-    let outcome = reconcile_selected(
-        &mut store,
-        &mut UnixPeerAccess::authenticate(&server, &grant).unwrap(),
-        &mut reader,
-        selection,
-    )
-    .unwrap();
+    let exact = serde_json::to_vec(&request).unwrap();
+    grant.uid ^= 1;
+    assert_eq!(send(&grant, &mut reader, b""), 1);
+    grant.uid ^= 1;
+    assert_eq!(send(&grant, &mut reader, &[b' '; 1025]), 2);
+    let mut forged = request.clone();
+    forged["actor"] = serde_json::json!("forged");
+    assert_eq!(
+        send(&grant, &mut reader, &serde_json::to_vec(&forged).unwrap()),
+        2
+    );
+    let mut stale = request;
+    stale["hold_generation"] = serde_json::json!(hold.summary.generation + 1);
+    assert_eq!(
+        send(&grant, &mut reader, &serde_json::to_vec(&stale).unwrap()),
+        3
+    );
+    let empty_path = fixture.root.join("fixture-without-terminal.sqlite");
+    drop(Inbox::initialize(&empty_path, &scope, &fixture.writes).unwrap());
+    let mut empty = InboxRecovery::open(&empty_path, &scope, fixture.writes.clone()).unwrap();
+    assert_eq!(send(&grant, &mut empty, &exact), 4);
+    assert_eq!(send(&grant, &mut reader, &exact), 0);
+    assert_eq!(send(&grant, &mut reader, &exact), 3);
+    let history = store
+        .lookup_consumption_reconciliation(&load)
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.actor, grant.actor);
+    assert_eq!(history.reason, grant.reason);
+    let outcome = history.result;
     let confirmation = reader.lookup_original(&intent, &fixture.writes).unwrap();
     assert!(
         reader
@@ -822,14 +862,13 @@ fn inbox_commit_without_ack_reconciles_and_delayed_delivery_is_a_noop() {
         outcome.receipt.completion.outcome,
         confirmation.outcome_digest()
     );
-    assert_eq!(outcome.receipt.completion.commit, "inbox-reconciled");
     assert!(store.inspect_hold(&load).unwrap().is_none());
     assert_eq!(
         store
             .consumed_input(plan.scope(), &fixture.exact[0])
             .unwrap()
             .as_deref(),
-        Some("inbox-reconciled")
+        Some(outcome.receipt.completion.commit.as_str())
     );
     let mut delayed = InboxWriter::open(&inbox_path, &scope, fixture.writes.clone()).unwrap();
     assert!(
