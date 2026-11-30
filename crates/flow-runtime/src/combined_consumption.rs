@@ -11,7 +11,8 @@ use flow_model::{
     native_dispatch_gate::DispatchGate,
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
-        Completion, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands, valid_key,
+        Completion, Deployment, Fence, InvocationId, OutcomeStatus, Receipt, Rejection,
+        TaskCommands, valid_key,
     },
     protected_admission::WriteSet,
     result_bundle::{MaterializedOutputContract, ResultBundle},
@@ -21,6 +22,59 @@ use flow_store::{
     native_task::{CombinedConsumptionHold, CommandError, SqliteTaskStore},
 };
 use std::time::Instant;
+
+/// Complete pins resolved by the deploying planner, never by a worker or
+/// operator request. Submission and matching cannot reserve or dispatch.
+pub struct CombinedPlannerBinding<'a, 'selection> {
+    pub deployment: &'a Deployment,
+    pub invocation: &'a InvocationId,
+    pub definition: &'a str,
+    pub predecessors: &'a [String],
+    pub request: &'a CaptureSelectionRequest<'selection>,
+    pub operation: &'a str,
+    pub outputs: &'a MaterializedOutputContract,
+    pub writes: &'a WriteSet,
+}
+
+impl CombinedPlannerBinding<'_, '_> {
+    pub fn submit(&self, store: &mut SqliteTaskStore) -> Result<(), CommandError> {
+        self.check_deployment(store)?;
+        store.submit_planned_combined_consumption(
+            self.invocation.clone(),
+            self.definition.into(),
+            self.predecessors,
+            self.request,
+            self.operation,
+            self.outputs,
+            self.writes,
+        )
+    }
+
+    /// A match confirms immutable metadata only, not artifact availability,
+    /// readiness or dispatch authorization. A missing or other route is a miss.
+    pub fn check(
+        &self,
+        store: &SqliteTaskStore,
+    ) -> Result<Option<CombinedConsumptionContract>, CommandError> {
+        self.check_deployment(store)?;
+        store.recover_planned_combined_consumption(
+            self.invocation,
+            self.definition,
+            self.predecessors,
+            self.request,
+            self.operation,
+            self.outputs,
+            self.writes,
+        )
+    }
+
+    fn check_deployment(&self, store: &SqliteTaskStore) -> Result<(), CommandError> {
+        if store.deployment() != self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        Ok(())
+    }
+}
 
 /// Expected binding from trusted destination configuration, not from the hold.
 pub struct CombinedHoldBinding<'a> {

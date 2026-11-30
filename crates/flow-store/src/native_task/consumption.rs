@@ -417,6 +417,41 @@ impl SqliteTaskStore {
         .map(|admission| admission.map(|a| a.fence))
     }
 
+    /// Match a trusted planner's complete expected pins in one active snapshot.
+    /// A missing invocation or another route is a miss, not dispatch authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn recover_planned_combined_consumption(
+        &self,
+        id: &InvocationId,
+        definition: &str,
+        predecessors: &[String],
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        outputs: &flow_model::result_bundle::MaterializedOutputContract,
+        writes: &WriteSet,
+    ) -> Result<Option<CombinedConsumptionContract>> {
+        require(id.is_valid() && valid_digest(definition) && valid_key(operation))?;
+        let predecessors = canonical_predecessors(id, predecessors).ok_or(Rejection::Invalid)?;
+        let recipe = ExactCaptureRequest::from_request(request).map_err(CommandError::Selection)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let Some(raw) = read_combined_plan(&tx, id)? else {
+            return Ok(None);
+        };
+        let (pins, contract) = checked_combined_pins(&tx, &self.deployment.namespace, id, &raw)?;
+        if pins.definition != definition
+            || pins.predecessors != predecessors
+            || pins.recipe != recipe.canonical_json()
+            || contract.intent().operation() != operation
+            || pins.outputs != outputs.canonical_json()
+            || contract.writes() != writes
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(Some(contract))
+    }
+
     /// Pin a route that requires separate dispatch authorization.
     pub fn submit_gated_consumption(
         &mut self,
@@ -604,11 +639,14 @@ pub(super) fn read_gated_recipe(conn: &Connection, id: &InvocationId) -> Result<
 }
 
 pub(super) fn read_combined_plan(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
-    Ok(conn.query_row(
-        "SELECT combined_plan FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-        params![id.run, id.revision, id.task],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .query_row(
+            "SELECT combined_plan FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+            params![id.run, id.revision, id.task],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub(super) fn matches_combined_recipe(raw: &str, expected: &str) -> Result<bool> {
@@ -636,6 +674,15 @@ pub(super) fn checked_combined_plan(
     id: &InvocationId,
     raw: &str,
 ) -> Result<CombinedConsumptionContract> {
+    checked_combined_pins(conn, namespace, id, raw).map(|(_, contract)| contract)
+}
+
+fn checked_combined_pins(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+    raw: &str,
+) -> Result<(CombinedPlanPins, CombinedConsumptionContract)> {
     if raw.len() > MAX_COMBINED_PLAN_BYTES {
         return Err(CommandError::Format);
     }
@@ -650,12 +697,12 @@ pub(super) fn checked_combined_plan(
         invocation: pinned_id,
         definition,
         predecessors,
-    } = pins;
+    } = &pins;
     let format = |_| CommandError::Format;
-    let recipe = ExactCaptureRequest::parse_retained(&recipe).map_err(format)?;
-    let intent = ProtectedConsumptionIntent::parse_retained(&intent, namespace).map_err(format)?;
+    let recipe = ExactCaptureRequest::parse_retained(recipe).map_err(format)?;
+    let intent = ProtectedConsumptionIntent::parse_retained(intent, namespace).map_err(format)?;
     let outputs =
-        flow_model::result_bundle::MaterializedOutputContract::parse(&outputs).map_err(format)?;
+        flow_model::result_bundle::MaterializedOutputContract::parse(outputs).map_err(format)?;
     let writes = outputs.writes(namespace).map_err(format)?;
     let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
         .map_err(|error| match error {
@@ -671,10 +718,10 @@ pub(super) fn checked_combined_plan(
     .map_err(format)?;
     let stored = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
     if !id.is_valid()
-        || &pinned_id != id
-        || definition != stored.invocation.definition
-        || canonical_predecessors(id, &predecessors).as_ref() != Some(&predecessors)
-        || serde_json::to_string(&predecessors).ok().as_deref() != Some(&stored.predecessors)
+        || pinned_id != id
+        || definition != &stored.invocation.definition
+        || canonical_predecessors(id, predecessors).as_ref() != Some(predecessors)
+        || serde_json::to_string(predecessors).ok().as_deref() != Some(&stored.predecessors)
         || combined.intent() != &intent
         || stored.invocation.inputs != intent.selection_digest()
         || stored.invocation.output_contract != combined.digest()
@@ -689,7 +736,7 @@ pub(super) fn checked_combined_plan(
     if count != predecessors.len() as i64 {
         return Err(CommandError::Format);
     }
-    Ok(combined)
+    Ok((pins, combined))
 }
 
 pub(super) fn decode_combined_bundle(

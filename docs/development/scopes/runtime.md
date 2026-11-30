@@ -48,6 +48,16 @@ ambiguous reply never falls back to ordinary or replacement execution. This
 is an embedding entry point, not a generic CLI worker or a combined
 destination-and-output runner.
 
+Trusted SQLite planners can use `combined_consumption::CombinedPlannerBinding`
+to submit or check an exact combined destination-and-local-output plan. The
+binding includes the deployment, invocation, definition, required-success
+predecessors, exact capture recipe, destination operation, required output
+slots, and complete write set. A read-only check uses one active native
+snapshot and distinguishes a missing or differently routed invocation from
+changed pins on a combined plan. It does not verify artifact availability,
+reserve work, or grant dispatch. Generic and write-once claims are not a
+fallback for the dedicated combined route.
+
 Linux SQLite's trusted `combined_consumption::dispatch_combined` checks exact
 input availability before reservation. Only a fresh acknowledged reservation
 and a separate fresh gate acknowledgment allow one destination apply. Output
