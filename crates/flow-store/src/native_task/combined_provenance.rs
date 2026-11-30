@@ -139,7 +139,7 @@ fn check_bundle(
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT a.run,a.revision,a.task,a.id,a.dispatch_gate,c.succeeded,c.bundle
+        "SELECT a.run,a.revision,a.task,a.id,a.dispatch_gate,a.state,c.succeeded,c.bundle
         FROM combined_output_provenance p JOIN attempt a ON a.id = p.attempt
         LEFT JOIN accepted c USING (run,revision,task,epoch)",
     )?;
@@ -151,8 +151,12 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         let (digest, bytes) = read(conn, &row.get::<_, String>(3)?)?.ok_or(CommandError::Format)?;
         if digest != contract.digest()
             || row.get::<_, Option<String>>(4)?.as_deref() != Some(DispatchGate::Authorized.label())
-            || (row.get::<_, Option<bool>>(5)? == Some(true)
-                && row.get::<_, Option<Vec<u8>>>(6)?.as_deref() != Some(bytes.as_slice()))
+            || !matches!(
+                row.get::<_, String>(5)?.as_str(),
+                "dispatch" | "held" | "accepted"
+            )
+            || (row.get::<_, Option<bool>>(6)? == Some(true)
+                && row.get::<_, Option<Vec<u8>>>(7)?.as_deref() != Some(bytes.as_slice()))
         {
             return Err(CommandError::Format);
         }

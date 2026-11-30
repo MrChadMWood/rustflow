@@ -843,15 +843,28 @@ where
 
 #[test]
 fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
-    exercise_combined_reconciliation(true);
+    exercise_combined_reconciliation(ProvenanceCase::Reconcile);
 }
 
 #[test]
 fn combined_reconciliation_refuses_missing_producer_provenance() {
-    exercise_combined_reconciliation(false);
+    exercise_combined_reconciliation(ProvenanceCase::Missing);
 }
 
-fn exercise_combined_reconciliation(record_provenance: bool) {
+#[test]
+fn combined_producer_provenance_survives_unresolved_hold_restore() {
+    exercise_combined_reconciliation(ProvenanceCase::RestoreHeld);
+}
+
+#[derive(PartialEq)]
+enum ProvenanceCase {
+    Reconcile,
+    Missing,
+    RestoreHeld,
+}
+
+fn exercise_combined_reconciliation(case: ProvenanceCase) {
+    let record_provenance = case != ProvenanceCase::Missing;
     let (fixture, mut store) = Fixture::new();
     let plan = Plan::submit(&fixture, &mut store);
     let (inbox, mut writer) = plan.destination(&fixture);
@@ -957,6 +970,46 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
         }
     }
     drop(provenance);
+    if case == ProvenanceCase::RestoreHeld {
+        store.deactivate().unwrap();
+        let restored_path = fixture.root.join("held-provenance-restored.sqlite");
+        let source = rusqlite::Connection::open(&native_path).unwrap();
+        let set_state = |state: &str| {
+            assert_eq!(
+                source
+                    .execute(
+                        "UPDATE attempt SET state = ?1 WHERE id = ?2",
+                        [state, &original_fence.attempt],
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        set_state("expired");
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(&native_path, &restored_path),
+            Err(CommandError::Format)
+        ));
+        assert!(!restored_path.exists());
+        set_state("held");
+        let mut restored = SqliteTaskStore::restore_inactive(&native_path, &restored_path).unwrap();
+        let deployment = restored.activate_restored().unwrap();
+        assert_ne!(deployment, original_fence.deployment);
+        let reader = SqliteTaskStore::open_read_only(&restored_path).unwrap();
+        assert_eq!(
+            reader.inspect_hold(&plan.id).unwrap().as_ref(),
+            Some(&held.hold)
+        );
+        assert_eq!(
+            reader
+                .lookup_combined_output_provenance(&held.hold, &contract_digest)
+                .unwrap()
+                .as_deref(),
+            Some(original_outputs.as_str())
+        );
+        assert_eq!(inbox.effect_count().unwrap(), 1);
+        return;
+    }
     let open_verifier = || {
         let reader = InboxRecovery::open(
             &fixture.root.join("combined-inbox.sqlite"),
@@ -1133,9 +1186,11 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
     assert_denied(&mut store, &mut grant);
     assert_unaccepted();
 
-    let assess = |store: &mut SqliteTaskStore, grant: &PeerCombinedReconciliationGrant| {
-        // Every fresh case carries a valid native decision. The separately
-        // provisioned verifier, not model validation, must distinguish them.
+    let assess = |store: &mut SqliteTaskStore,
+                  grant: &PeerCombinedReconciliationGrant,
+                  expect_verification: bool| {
+        // Each candidate passes model validation; native provenance can
+        // still reject it before the separately provisioned verifier runs.
         grant
             .decision
             .validate(
@@ -1161,14 +1216,14 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
             OUTPUT_BYTES,
             deadline(),
         );
-        assert!(called, "fresh decision must reach the concrete verifier");
+        assert_eq!(called, expect_verification, "concrete verifier invocation");
         result
     };
     if !record_provenance {
         // The original artifact bytes and exact receipt are available, but no
         // independently attributable producer record exists.
         assert!(matches!(
-            assess(&mut store, &grant),
+            assess(&mut store, &grant, true),
             Err(CombinedOperatorError::DecisionUnconfirmed)
         ));
         assert_unaccepted();
@@ -1181,7 +1236,7 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
         blob_digest(b"unverified finality assessment"),
     );
     assert!(matches!(
-        assess(&mut store, &grant),
+        assess(&mut store, &grant, true),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
     assert_unaccepted();
@@ -1202,7 +1257,7 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
         grant.decision.finality_digest =
             inbox_finality_digest(intent, &grant.decision.confirmation);
         assert!(matches!(
-            assess(&mut store, &grant),
+            assess(&mut store, &grant, true),
             Err(CombinedOperatorError::DecisionUnconfirmed)
         ));
         assert_unaccepted();
@@ -1211,6 +1266,7 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
     grant.decision.finality_digest = inbox_finality_digest(intent, &grant.decision.confirmation);
 
     // A complete, readable bundle with the right pins can still be unoriginal.
+    // Native preflight rejects the mismatch before consulting the verifier.
     let ProposedOutcome::Succeeded { outputs, .. } = grant.decision.bundle.proposal() else {
         panic!("fixture must propose both materializations")
     };
@@ -1230,15 +1286,15 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
         },
     )
     .unwrap();
-    let original = std::mem::replace(&mut grant.decision.bundle, substitute);
+    let original = std::mem::replace(&mut grant.decision.bundle, substitute.clone());
     assert!(matches!(
-        assess(&mut store, &grant),
+        assess(&mut store, &grant, false),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
     assert_unaccepted();
     grant.decision.bundle = original;
 
-    let accepted = assess(&mut store, &grant).unwrap();
+    let accepted = assess(&mut store, &grant, true).unwrap();
     assert_eq!(
         accepted.receipt,
         plan.assert_accepted(&fixture, &inbox, &commit)
@@ -1343,6 +1399,60 @@ fn exercise_combined_reconciliation(record_provenance: bool) {
     }
     store.deactivate().unwrap();
     let restored_path = fixture.root.join("reconciled-combined-restored.sqlite");
+    // A well-formed digest is not enough: the provenance must still be bound
+    // to this attempt, contract and bundle before restore publishes a copy.
+    let source = rusqlite::Connection::open(&native_path).unwrap();
+    let binding: String = source
+        .query_row(
+            "SELECT binding_digest FROM combined_output_provenance WHERE attempt = ?1",
+            [&original_fence.attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let set_binding = |digest: &str| {
+        assert_eq!(
+            source
+                .execute(
+                    "UPDATE combined_output_provenance SET binding_digest = ?1 WHERE attempt = ?2",
+                    [digest, &original_fence.attempt],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    set_binding(&blob_digest(b"wrong provenance binding"));
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&native_path, &restored_path),
+        Err(CommandError::Format)
+    ));
+    assert!(!restored_path.exists());
+    let set_provenance = |bundle: &ResultBundle, digest: &str| {
+        assert_eq!(
+            source
+                .execute(
+                    "UPDATE combined_output_provenance SET bundle = ?1, binding_digest = ?2 WHERE attempt = ?3",
+                    rusqlite::params![bundle.canonical_bytes(), digest, &original_fence.attempt],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    let substitute_binding = blob_digest(
+        format!(
+            "rustflow/combined-output-provenance/v1\0{}\0{}\0{}",
+            original_fence.attempt,
+            request.contract_digest,
+            blob_digest(substitute.canonical_bytes())
+        )
+        .as_bytes(),
+    );
+    set_provenance(&substitute, &substitute_binding);
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&native_path, &restored_path),
+        Err(CommandError::Format)
+    ));
+    assert!(!restored_path.exists());
+    set_provenance(&request.bundle, &binding);
     let mut restored = SqliteTaskStore::restore_inactive(&native_path, &restored_path).unwrap();
     let inactive_observer = SqliteTaskStore::open_read_only(&restored_path).unwrap();
     assert_history(&inactive_observer);
