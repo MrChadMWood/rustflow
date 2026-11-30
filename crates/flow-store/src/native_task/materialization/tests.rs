@@ -1,23 +1,40 @@
 use super::*;
 use crate::{native_artifacts::LocalArtifacts, test_scratch::Scratch};
+use flow_model::native_consumption::{
+    CombinedConsumptionContract, ConsumptionConfirmation, DestinationEvidence,
+};
 use flow_model::result_bundle::{EmptyOutputSlot, ProposedOutcome};
 use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
-use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Instant};
+use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const COMBINED_TASK: &str = "planned-combined";
+const SUMMARY: &[u8] = b"summary";
+
+#[derive(PartialEq, Eq)]
+enum ConsumptionFixture {
+    Ordinary,
+    Protected,
+    Combined,
+}
 
 #[test]
 fn capture_batch_shares_checkpoint_history_with_empty_windows() {
-    capture_and_consume(false);
+    capture_and_consume(ConsumptionFixture::Ordinary);
 }
 
 #[test]
 fn protected_consumption_pins_exact_inputs_through_acceptance_and_restore() {
-    capture_and_consume(true);
+    capture_and_consume(ConsumptionFixture::Protected);
 }
 
-fn capture_and_consume(protected: bool) {
+#[test]
+fn combined_consumption_requires_authorization_and_atomically_accepts_both_halves() {
+    capture_and_consume(ConsumptionFixture::Combined);
+}
+
+fn capture_and_consume(fixture: ConsumptionFixture) {
+    let protected = fixture != ConsumptionFixture::Ordinary;
     let scratch = Scratch::new("batch-checkpoint");
     let cas = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
     let path = scratch.path().join("coord");
@@ -297,8 +314,7 @@ fn capture_and_consume(protected: bool) {
     };
     let plan = peer.plan_capture_inputs(&request).unwrap();
     use flow_model::native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
-        ProtectedConsumptionIntent, contract_digest,
+        ProtectedConsumptionCommands, ProtectedConsumptionIntent, contract_digest,
     };
     let applied: Vec<_> = plan
         .batches()
@@ -321,6 +337,9 @@ fn capture_and_consume(protected: bool) {
         let mut second = first.clone();
         second.coordinate = format!("asset_coordinate:sha256:{}", "c".repeat(64));
         second.binding = format!("asset_binding:sha256:{}", "d".repeat(64));
+        second.coverage = Coverage::Materialized(
+            ArtifactRef::local(WS, &blob_digest(SUMMARY), SUMMARY.len() as u64).unwrap(),
+        );
         let outputs = MaterializedOutputContract::new(vec![
             slot.clone(),
             EmptyOutputSlot {
@@ -373,7 +392,9 @@ fn capture_and_consume(protected: bool) {
         )
         .unwrap();
         assert!(combined.outcome_digest(&different, &both).is_err());
-        assert_combined_submission(&mut peer, &batch.id, &request, &outputs, &contract, &worker);
+        let (id, staged) = assert_combined_submission(
+            &mut peer, &batch.id, &request, &outputs, &contract, &worker,
+        );
         let not_exact = flow_model::native_selection::CaptureSelectionRequest {
             exact_inputs: None,
             ..request
@@ -386,6 +407,27 @@ fn capture_and_consume(protected: bool) {
             peer.consumed_input(plan.scope(), &applied[0]).unwrap(),
             None
         );
+        if fixture == ConsumptionFixture::Combined {
+            let confirmation = ConsumptionConfirmation::for_selection(
+                &plan,
+                &DestinationEvidence {
+                    operation: staged.intent().operation(),
+                    ..evidence
+                },
+            )
+            .unwrap();
+            assert_combined_acceptance(
+                &path,
+                &mut peer,
+                &cas,
+                &id,
+                &staged,
+                &both,
+                &confirmation,
+                &worker,
+            );
+            return;
+        }
     }
     // A separate, durable destination transaction records its no-op receipt.
     // The read-only verifier runs against that record, not the native ledger.
@@ -983,7 +1025,7 @@ fn assert_combined_submission(
     outputs: &MaterializedOutputContract,
     subset: &MaterializedOutputContract,
     worker: &str,
-) {
+) -> (InvocationId, CombinedConsumptionContract) {
     use flow_model::native_consumption::protected_admission;
     let id = InvocationId {
         task: COMBINED_TASK.into(),
@@ -1171,6 +1213,288 @@ fn assert_combined_submission(
         )
         .unwrap();
     assert_eq!(counts, (0, 0, 0));
+    (id, combined)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_combined_acceptance(
+    path: &Path,
+    store: &mut SqliteTaskStore,
+    cas: &LocalArtifacts,
+    id: &InvocationId,
+    plan: &CombinedConsumptionContract,
+    bundle: &ResultBundle,
+    confirmed: &ConsumptionConfirmation,
+    worker: &str,
+) {
+    use flow_model::native_dispatch_gate::DispatchGate;
+
+    let observer = SqliteTaskStore::open(path).unwrap();
+    let root = path.parent().unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    let budget = bundle.artifacts().map(ArtifactRef::byte_count).sum();
+    let binding = plan.intent().binding_pin().unwrap();
+    // Only stage the internal reservation. No supported claim route should be
+    // able to reach this state yet (asserted by assert_combined_submission).
+    let fence = store
+        .write(|tx, deployment| {
+            let (fence, _) = crate::native_task::protected::begin_attempt(
+                tx,
+                deployment,
+                id,
+                1,
+                worker,
+                60_000,
+                None,
+                Some(DispatchGate::Reserved.label()),
+            )?;
+            write_scope::reserve(tx, id, fence.epoch)?;
+            tx.execute(
+                "INSERT INTO protected_key VALUES ('operation', json_extract(?1, '$[1]'), ?2)",
+                params![binding, fence.attempt],
+            )?;
+            tx.execute(
+                "INSERT INTO protected_key SELECT 'application', value, ?2 FROM json_each(?1, '$[2]')",
+                params![binding, fence.attempt],
+            )?;
+            Ok(fence)
+        })
+        .unwrap();
+    let cmd = Completion {
+        fence,
+        commit: "combined-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: plan.outcome_digest(confirmed, bundle).unwrap(),
+    };
+    let reservation_released = |reader: &SqliteTaskStore| {
+        reader
+            .conn
+            .query_row(
+                "SELECT released FROM write_reservation WHERE task = ?1",
+                [COMBINED_TASK],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    let assert_unpublished = || {
+        assert_eq!(observer.lookup(&cmd.commit).unwrap(), None);
+        assert!(observer.materializations(&cmd.commit).unwrap().is_empty());
+        assert!(!observer.pending_outcomes(10).unwrap().contains(&cmd.commit));
+        assert!(!reservation_released(&observer));
+        for input in confirmed.applied() {
+            assert_eq!(
+                observer.consumed_input(confirmed.scope(), input).unwrap(),
+                None
+            );
+        }
+    };
+    let destination = rusqlite::Connection::open(root.join("combined-destination")).unwrap();
+    destination
+        .execute_batch("CREATE TABLE receipt (evidence TEXT NOT NULL)")
+        .unwrap();
+    let verify = |presented: &ConsumptionConfirmation| {
+        // An immediate transaction on a separate connection proves the
+        // destination verifier does not run under the native writer lock.
+        observer
+            .conn
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+            .unwrap();
+        let saved: String = destination
+            .query_row("SELECT evidence FROM receipt", [], |r| r.get(0))
+            .map_err(|_| flow_model::Error("FIXTURE_DESTINATION_UNCONFIRMED"))?;
+        if saved != presented.canonical_json() {
+            return Err(flow_model::Error("FIXTURE_DESTINATION_MISMATCH"));
+        }
+        Ok(())
+    };
+    let complete = |store: &mut SqliteTaskStore, byte_limit| {
+        store.complete_local_combined_consumption(
+            &cmd,
+            bundle,
+            confirmed,
+            verify,
+            cas,
+            byte_limit,
+            deadline(),
+        )
+    };
+
+    let summary = cas.install(SUMMARY, budget, deadline()).unwrap();
+    assert!(bundle.artifacts().any(|reference| reference == &summary));
+    destination
+        .execute(
+            "INSERT INTO receipt VALUES (?1)",
+            [confirmed.canonical_json()],
+        )
+        .unwrap();
+    assert!(matches!(
+        complete(store, budget),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_unpublished();
+    assert_eq!(store.conn.execute(
+        "UPDATE attempt SET dispatch_gate = 'authorized' WHERE id = ?1 AND dispatch_gate = 'reserved'",
+        [&cmd.fence.attempt],
+    ).unwrap(), 1);
+
+    let partial = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: bundle.materialized_outputs().unwrap()[..1].to_vec(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        store.complete_local_combined_consumption(
+            &cmd,
+            &partial,
+            confirmed,
+            verify,
+            cas,
+            budget,
+            deadline(),
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    destination
+        .execute("UPDATE receipt SET evidence = '{}'", [])
+        .unwrap();
+    assert!(matches!(
+        complete(store, budget),
+        Err(CommandError::Selection(_))
+    ));
+    assert_unpublished();
+    destination
+        .execute(
+            "UPDATE receipt SET evidence = ?1",
+            [confirmed.canonical_json()],
+        )
+        .unwrap();
+    assert!(matches!(
+        complete(store, budget - 1),
+        Err(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))
+    ));
+    let object = root.join(WS).join(summary.local_blob_name().unwrap());
+    std::fs::remove_file(&object).unwrap();
+    assert!(matches!(
+        complete(store, budget),
+        Err(CommandError::Artifact(_))
+    ));
+    assert_unpublished();
+    assert_eq!(cas.install(SUMMARY, budget, deadline()).unwrap(), summary);
+
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_combined_accept AFTER UPDATE OF state ON invocation
+         WHEN NEW.task = 'planned-combined' AND NEW.state = 'accepted'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        complete(store, budget),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_unpublished();
+    assert_eq!(
+        observer
+            .conn
+            .query_row(
+                "SELECT state FROM attempt WHERE id = ?1",
+                [&cmd.fence.attempt],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "dispatch"
+    );
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_combined_accept")
+        .unwrap();
+
+    let receipt = complete(store, budget).unwrap();
+    assert_eq!(receipt.completion, cmd);
+    assert_eq!(observer.lookup(&cmd.commit).unwrap(), Some(receipt.clone()));
+    let published = observer.materializations(&cmd.commit).unwrap();
+    assert_eq!(published.len(), 2);
+    assert!(observer.pending_outcomes(10).unwrap().contains(&cmd.commit));
+    assert!(reservation_released(&observer));
+    for input in confirmed.applied() {
+        assert_eq!(
+            observer
+                .consumed_input(confirmed.scope(), input)
+                .unwrap()
+                .as_deref(),
+            Some(cmd.commit.as_str())
+        );
+    }
+    // Exact retry requires neither a fresh destination read nor artifact I/O.
+    // Keep the source batch and remove only the newly produced object.
+    std::fs::remove_file(&object).unwrap();
+    let replay = |store: &mut SqliteTaskStore,
+                  bundle: &ResultBundle,
+                  confirmation: &ConsumptionConfirmation| {
+        store.complete_local_combined_consumption(
+            &cmd,
+            bundle,
+            confirmation,
+            |_| panic!("replay must not reread destination"),
+            cas,
+            0,
+            Instant::now(),
+        )
+    };
+    assert_eq!(replay(store, bundle, confirmed).unwrap(), receipt);
+    let altered = ConsumptionConfirmation::for_intent(
+        plan.intent(),
+        &blob_digest(b"another destination receipt"),
+        confirmed.changed_rows(),
+    )
+    .unwrap();
+    assert!(matches!(
+        replay(store, bundle, &altered),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        replay(store, &partial, confirmed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(observer.lookup(&cmd.commit).unwrap(), Some(receipt.clone()));
+
+    store.deactivate().unwrap();
+    let copy = SqliteTaskStore::restore_inactive(path, &root.join("combined-copy")).unwrap();
+    assert!(
+        !copy
+            .conn
+            .query_row("SELECT active FROM deployment", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    );
+    assert_eq!(copy.lookup(&cmd.commit).unwrap(), Some(receipt));
+    assert_eq!(copy.materializations(&cmd.commit).unwrap(), published);
+    assert!(reservation_released(&copy));
+    for input in confirmed.applied() {
+        assert_eq!(
+            copy.consumed_input(confirmed.scope(), input)
+                .unwrap()
+                .as_deref(),
+            Some(cmd.commit.as_str())
+        );
+    }
+    store
+        .conn
+        .execute(
+            "DELETE FROM consumed_input WHERE commit_id = ?1 AND materialization = ?2",
+            params![cmd.commit, confirmed.applied()[0]],
+        )
+        .unwrap();
+    let damaged = root.join("combined-incomplete-copy");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(path, &damaged),
+        Err(CommandError::Format)
+    ));
+    assert!(!damaged.exists());
 }
 
 #[test]
