@@ -1768,7 +1768,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Scoped ordinary cancellation versus native completion: fence a late result, keep an already accepted result immutable, and inspect the retained disposition without source after a missing acknowledgement.",
+        "limitations": "Installed Linux preview on SQLite and PostgreSQL over a local Unix socket. No physical-stop, hold release, run-wide cancellation, protected execution, or cross-host claim.",
+        "inputs": "A source-pinned preview wheel; the PostgreSQL case uses a disposable PostgreSQL 16 Unix-socket server."
+      }
     },
     {
       "acceptance_id": "R32-P16",
