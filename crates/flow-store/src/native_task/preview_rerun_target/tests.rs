@@ -1,4 +1,4 @@
-use super::super::local_preview::{NAMESPACE, PreviewRerunTask, PreviewRetained};
+use super::super::local_preview::{NAMESPACE, PreviewRepair, PreviewRerunTask, PreviewRetained};
 use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::{
@@ -46,7 +46,32 @@ fn linked_plan() -> PreviewRerun {
                 retained: Default::default(),
             },
         ],
+        repair: None,
     }
+}
+
+#[test]
+fn target_rejects_repair_of_omitted_task_and_persists_selected_repair() {
+    let scratch = Scratch::new("preview-rerun-repair-target");
+    let path = scratch.path().join("target.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut plan = linked_plan();
+    plan.repair = Some(PreviewRepair {
+        // A is a retained predecessor, not a selected invocation.
+        task: "a".into(),
+        source_digest: blob_digest(b"def b():\n    return 1\n"),
+    });
+    assert!(matches!(
+        store.submit_local_preview_rerun(&plan),
+        Err(CommandError::Rejected(Rejection::Invalid)),
+    ));
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert_eq!(reader.ready(None, 2).unwrap().scanned, 0);
+    assert!(reader.local_preview_rerun_link().unwrap().is_none());
+
+    plan.repair.as_mut().unwrap().task = "b".into();
+    store.submit_local_preview_rerun(&plan).unwrap();
+    assert_eq!(reader.local_preview_rerun_link().unwrap(), Some(plan));
 }
 
 #[test]

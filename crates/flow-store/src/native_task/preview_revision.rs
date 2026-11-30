@@ -1,4 +1,4 @@
-//! Content-addressed SQLite preview selection and exact retained scalar pins.
+//! Content-addressed SQLite preview selection, retained scalars, and repair pins.
 
 use super::{
     local_preview::{MAX_TASKS, NAMESPACE, RUN, output_contract},
@@ -15,6 +15,17 @@ pub struct PreviewRerun {
     pub parent: Deployment,
     pub parent_revision: String,
     pub tasks: Vec<PreviewRerunTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<PreviewRepair>,
+}
+
+/// Source identity for one selected task whose body was verified by the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewRepair {
+    pub task: String,
+    /// `flow_model::identity::blob_digest` of the raw repaired source UTF-8 bytes.
+    pub source_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +82,11 @@ impl PreviewRerun {
         )?;
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
+        if let Some(repair) = &self.repair {
+            require(
+                selected.contains(repair.task.as_str()) && valid_digest(&repair.source_digest),
+            )?;
+        }
         let mut seen = BTreeSet::new();
         let mut history = BTreeMap::new();
         let mut bundles = BTreeSet::new();
@@ -161,6 +177,50 @@ fn digest(domain: &[u8], value: &impl Serialize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flow_model::identity::blob_digest;
+
+    // Canonical bytes of an ordinary rerun before repair was added.
+    const UNREPAIRED_MANIFEST: &str = concat!(
+        r#"{"parent":{"namespace":"workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912","incarnation":"original"},"#,
+        r#""parent_revision":"sha256:41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d","#,
+        r#""tasks":[{"name":"consumer","source_inputs":"sha256:f528212a496dc7a0e9a57c129b561aa4609364d70f886c09d668e00797521eb5","#,
+        r#""predecessors":[],"retry":null,"retained":{}}]}"#,
+    );
+
+    #[test]
+    fn unrepaired_rerun_keeps_exact_manifest_and_revision() {
+        let plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        assert_eq!(plan.repair, None);
+        assert_eq!(serde_json::to_string(&plan).unwrap(), UNREPAIRED_MANIFEST);
+        assert_eq!(
+            plan.revision().unwrap(),
+            "sha256:9a2d8d3dfcce0d00922a93e88d33fcbe7ec842cc830e4255605b03d0fc8d22b0",
+        );
+    }
+
+    #[test]
+    fn repair_pin_changes_the_invocation_revision() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        let original = plan.invocations().unwrap().remove(0);
+        plan.repair = Some(PreviewRepair {
+            task: "consumer".into(),
+            source_digest: blob_digest(b"def consumer():\n    return 1\n"),
+        });
+        let repaired = plan.invocations().unwrap().remove(0);
+        assert_ne!(repaired.id.revision, original.id.revision);
+        assert_eq!(repaired.definition, repaired.id.revision);
+        assert_eq!(repaired.inputs, original.inputs);
+
+        plan.repair.as_mut().unwrap().source_digest =
+            blob_digest(b"def consumer():\n    return 2\n");
+        assert_ne!(plan.revision().unwrap(), repaired.id.revision);
+
+        plan.repair.as_mut().unwrap().source_digest = "not-a-digest".into();
+        assert!(matches!(
+            plan.revision(),
+            Err(CommandError::Rejected(Rejection::Invalid)),
+        ));
+    }
 
     #[test]
     fn rerun_pins_bind_receipt_identity_and_exact_scalar_type() {
@@ -193,6 +253,7 @@ mod tests {
                     },
                 )]),
             }],
+            repair: None,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

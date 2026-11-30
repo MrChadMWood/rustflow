@@ -148,6 +148,7 @@ fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
         .unwrap();
     assert_eq!(&prepared.parent, store.deployment());
     assert_eq!(prepared.parent_revision, invocations[0].id.revision);
+    assert_eq!(prepared.repair, None);
     assert_eq!(
         reader
             .prepare_local_preview_rerun_with_selection(&source, &keys(&["fail"]), true, false)

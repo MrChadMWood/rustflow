@@ -34,7 +34,7 @@ impl SqliteTaskStore {
     /// do not seed another downstream pass. The result lists tasks in source
     /// topological order and rejects any selected task that is neither accepted
     /// nor permanently failure-blocked and never attempted. The source remains
-    /// unchanged.
+    /// unchanged. The returned plan has no repair pin.
     pub fn prepare_local_preview_rerun_with_selection(
         &self,
         source: &[PreviewSubmission<'_>],
@@ -183,6 +183,7 @@ impl SqliteTaskStore {
             parent: self.deployment.clone(),
             parent_revision,
             tasks,
+            repair: None,
         })
     }
 }
