@@ -12,7 +12,8 @@ use flow_model::{
     native_repeat::RepeatRisk,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId,
-        LossPolicy, OutcomeStatus, ReadyPage, Receipt, Recovery, Rejection, TaskCommands,
+        LossPolicy, MAX_DISCOVERY_PAGE, OutcomeStatus, ReadyPage, Receipt, Recovery, Rejection,
+        TaskCommands,
     },
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -960,6 +961,246 @@ fn planned_gated_once_pins_and_predecessors() {
         .unwrap();
     assert_eq!(replacement_fence.invocation, replacement.id);
     assert_unchanged_guards(&mut admin, &decision);
+}
+
+#[test]
+#[ignore = "run only on a disposable PostgreSQL fixture"]
+fn gated_once_discovery_pages() {
+    #[track_caller]
+    fn assert_page(
+        page: ReadyPage,
+        ready: &[&InvocationId],
+        scanned: u32,
+        next: Option<&InvocationId>,
+    ) {
+        assert_eq!(
+            page,
+            ReadyPage {
+                ready: ready.iter().map(|id| (*id).clone()).collect(),
+                scanned,
+                next: next.cloned(),
+            }
+        );
+    }
+
+    let mut admin = client();
+    let authority = source();
+    PostgresTasks::initialize(&mut admin, &authority).unwrap();
+    let mut store = PostgresTasks::attach(client(), authority.clone()).unwrap();
+    let worker = store.register_worker("discovery-writer").unwrap();
+    let mut conn = client();
+    conn.batch_execute("SET default_transaction_read_only = on; SET lock_timeout = '1s'")
+        .unwrap();
+    let reader = PostgresTasks::attach(conn, authority.clone()).unwrap();
+
+    let task = |name: &str| {
+        let mut inv = invocation("a-discovery");
+        inv.id.task = name.into();
+        inv
+    };
+    let waiting = task("a-waiting");
+    let blocked = task("b-blocked");
+    let pending = task("pending");
+    let failed = task("failed");
+    let ordinary = invocation("n-ordinary");
+    let ungated = invocation("o-ungated-once");
+    let last = invocation("z-ready");
+    store.submit(&pending).unwrap();
+    store.submit(&failed).unwrap();
+    store.submit(&ordinary).unwrap();
+    store
+        .submit_once(&ungated, &declaration("ungated"))
+        .unwrap();
+    store
+        .submit_gated_once(&last, &declaration("last"))
+        .unwrap();
+    for (plan, upstream) in [(&waiting, &pending), (&blocked, &failed)] {
+        store
+            .submit_planned_gated_once(
+                plan,
+                std::slice::from_ref(&upstream.id.task),
+                &declaration(&plan.id.task),
+            )
+            .unwrap();
+    }
+    let complete_upstream = |store: &mut PostgresTasks, inv: &Invocation, status| {
+        let fence = store
+            .claim(&inv.id, &worker, LEASE_MS)
+            .unwrap()
+            .unwrap()
+            .fence;
+        store
+            .complete(&Completion {
+                fence,
+                commit: format!("{}-outcome", inv.id.task),
+                status,
+                outcome: blob_digest(inv.id.task.as_bytes()),
+            })
+            .unwrap();
+    };
+    complete_upstream(&mut store, &failed, OutcomeStatus::Failed);
+
+    let decision = prepare(
+        &mut store,
+        &worker,
+        "m-discovery-recovery",
+        Route::Authorized,
+    );
+    // Overlapping guards and holds are not discovery filters. The exact same
+    // candidate becomes hidden only when it is named in a recovery decision.
+    assert_page(
+        reader.ready_gated_once(Some(&blocked.id), 1).unwrap(),
+        &[&decision.replacement],
+        1,
+        Some(&decision.replacement),
+    );
+    assert!(store.record_once_recovery(&decision).unwrap());
+    assert_page(
+        reader.ready(None, 8).unwrap(),
+        &[&pending.id, &ordinary.id],
+        2,
+        None,
+    );
+
+    // Discovery doesn't wait for reservation-style locks on the deployment or candidates.
+    let mut locked = admin.transaction().unwrap();
+    locked
+        .query_one("SELECT 1 FROM flow_native_v1.deployment FOR UPDATE", &[])
+        .unwrap();
+    locked
+        .query(
+            "SELECT 1 FROM flow_native_v1.invocation WHERE state = 'ready' FOR UPDATE",
+            &[],
+        )
+        .unwrap();
+    let mut cursor = None;
+    for id in [&waiting.id, &blocked.id, &decision.replacement, &last.id] {
+        let page = reader.ready_gated_once(cursor.as_ref(), 1).unwrap();
+        cursor = page.next.clone();
+        let ready = [&last.id];
+        assert_page(page, if id == &last.id { &ready } else { &[] }, 1, Some(id));
+    }
+    assert_page(
+        reader.ready_gated_once(cursor.as_ref(), 1).unwrap(),
+        &[],
+        0,
+        None,
+    );
+    assert_page(
+        reader.ready_gated_once(None, 8).unwrap(),
+        &[&last.id],
+        4,
+        None,
+    );
+    locked.rollback().unwrap();
+
+    for (after, limit) in [
+        (None, 0),
+        (None, MAX_DISCOVERY_PAGE + 1),
+        (Some(&invocation("").id), 1),
+    ] {
+        assert!(matches!(
+            reader.ready_gated_once(after, limit),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+    }
+
+    // A fresh sweep finds work behind the earlier cursor once its predecessor
+    // succeeds, but continuation is still the last scanned (filtered) key.
+    complete_upstream(&mut store, &pending, OutcomeStatus::Succeeded);
+    let page = reader.ready_gated_once(None, 2).unwrap();
+    assert_page(page.clone(), &[&waiting.id], 2, Some(&blocked.id));
+    assert_page(
+        reader.ready_gated_once(page.next.as_ref(), 8).unwrap(),
+        &[&last.id],
+        2,
+        None,
+    );
+
+    let original = &decision.original.summary.invocation;
+    assert_eq!(
+        reader.inspect_hold(original).unwrap().as_ref(),
+        Some(&decision.original)
+    );
+    assert_eq!(
+        reader.lookup_once_recovery(original).unwrap().as_ref(),
+        Some(&decision)
+    );
+    assert_unchanged_guards(&mut admin, &decision);
+    assert!(
+        store
+            .reserve_gated_once(&decision.replacement, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .reserve_once_recovery(&decision, &worker, LEASE_MS)
+            .unwrap()
+            .is_some()
+    );
+
+    assert!(
+        store
+            .claim(&waiting.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_once(&waiting.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let fence = store
+        .reserve_gated_once(&waiting.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fence.epoch, 1);
+    assert_page(
+        reader.ready_gated_once(None, 8).unwrap(),
+        &[&last.id],
+        2,
+        None,
+    );
+    let completion = Completion {
+        fence,
+        commit: "gated-discovery-outcome".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(b"gated discovery outcome"),
+    };
+    assert!(matches!(
+        store.complete(&completion),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(store.authorize_gated_dispatch(&completion.fence).unwrap());
+    store.complete(&completion).unwrap();
+
+    // This disposable database stands in for an isolated restored copy.
+    PostgresTasks::stage_restore(&mut admin, &authority).unwrap();
+    assert!(matches!(
+        reader.ready_gated_once(None, 8),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let fresh = Deployment {
+        incarnation: admin
+            .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])
+            .unwrap()
+            .get(0),
+        ..authority.clone()
+    };
+    PostgresTasks::activate_restore(&mut admin, &authority, &fresh).unwrap();
+    assert!(matches!(
+        reader.ready_gated_once(None, 8),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let current = PostgresTasks::attach(client(), fresh).unwrap();
+    assert_page(
+        current.ready_gated_once(None, 8).unwrap(),
+        &[&last.id],
+        2,
+        None,
+    );
 }
 
 #[test]
