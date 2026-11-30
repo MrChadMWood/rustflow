@@ -227,9 +227,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND 9 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only') AND NOT attisdropped)
-               AND 2 = (SELECT count(*) FROM pg_catalog.pg_constraint
+               AND 3 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v2', 'invocation_protected_consumption') AND contype = 'c')",
+                   AND conname IN ('invocation_state_v2', 'invocation_protected_consumption', 'invocation_dispatch_route_v2') AND contype = 'c')",
             &[],
         )?
         .get(0);
@@ -527,7 +527,12 @@ impl TaskCommands for PostgresTasks {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>, Error> {
-        self.claim_inner(id, worker_incarnation, lease_ms, None, false)
+        self.claim_inner(
+            id,
+            worker_incarnation,
+            lease_ms,
+            protected::ClaimRoute::Ordinary,
+        )
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Error> {

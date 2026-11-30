@@ -8,6 +8,24 @@ use flow_model::{
 impl PostgresTasks {
     /// Pin the write-once route and the complete trusted write declaration.
     pub fn submit_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<(), Error> {
+        self.submit_once_route(invocation, writes, false)
+    }
+
+    /// Pin a write-once invocation whose reservation cannot authorize dispatch.
+    pub fn submit_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        self.submit_once_route(invocation, writes, true)
+    }
+
+    fn submit_once_route(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+        gated: bool,
+    ) -> Result<(), Error> {
         OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
@@ -15,7 +33,7 @@ impl PostgresTasks {
             &[],
             Some(writes),
             None,
-            Some(placement::CompletionPin::Once),
+            Some(placement::CompletionPin::Once { gated }),
         )
     }
 
@@ -26,7 +44,29 @@ impl PostgresTasks {
         worker: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>, Error> {
-        self.claim_inner(id, worker, lease_ms, None, true)
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            protected::ClaimRoute::Once { gated: false },
+        )
+    }
+
+    /// Commit guards with a Reserved gate. Only a fresh acknowledged
+    /// authorization from the separate gate command allows dispatch.
+    pub fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Error> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            protected::ClaimRoute::Once { gated: true },
+        )
+        .map(|admission| admission.map(|a| a.fence))
     }
 }
 

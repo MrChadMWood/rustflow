@@ -268,8 +268,10 @@ fn check_pins(
     let original = read_invocation(tx, &request.original, false)?.ok_or(Error::Invariant)?;
     let replacement = read_invocation(tx, &request.replacement, false)?.ok_or(Rejection::Stale)?;
     if !original.gated_dispatch
+        || original.once_only
         || repeat::is_selected_replacement(tx, &request.original)?
         || !replacement.gated_dispatch
+        || replacement.once_only
         || original.epoch != seal.original.summary.epoch
         || !write_scope::matches_declaration(tx, &request.replacement, Some(&seal.original.writes))?
     {

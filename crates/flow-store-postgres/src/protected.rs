@@ -6,6 +6,12 @@ use flow_model::{
     protected_admission::{MAX_APPLICATIONS, ProtectedAdmission},
 };
 
+pub(super) enum ClaimRoute<'a> {
+    Ordinary,
+    Protected(ProtectedClaim<'a>),
+    Once { gated: bool },
+}
+
 pub(super) struct ProtectedClaim<'a> {
     pub(super) admission: &'a ProtectedAdmission,
     pub(super) intent: Option<&'a ProtectedConsumptionIntent>,
@@ -104,12 +110,11 @@ impl PostgresTasks {
             id,
             worker,
             lease_ms,
-            Some(ProtectedClaim {
+            ClaimRoute::Protected(ProtectedClaim {
                 admission,
                 intent: None,
                 gated: false,
             }),
-            false,
         )
     }
 
@@ -126,12 +131,11 @@ impl PostgresTasks {
             id,
             worker,
             lease_ms,
-            Some(ProtectedClaim {
+            ClaimRoute::Protected(ProtectedClaim {
                 admission,
                 intent: Some(intent),
                 gated: true,
             }),
-            false,
         )
         .map(|value| value.map(|admission| admission.fence))
     }
@@ -141,14 +145,21 @@ impl PostgresTasks {
         id: &InvocationId,
         worker_incarnation: &str,
         lease_ms: u32,
-        protected: Option<ProtectedClaim<'_>>,
-        once_only: bool,
+        route: ClaimRoute<'_>,
     ) -> Result<Option<Admission>, Error> {
         validate(
             id.is_valid()
                 && valid_key(worker_incarnation)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
+        let (protected, once_only, gated) = match route {
+            ClaimRoute::Ordinary => (None, false, false),
+            ClaimRoute::Protected(claim) => {
+                let gated = claim.gated;
+                (Some(claim), false, gated)
+            }
+            ClaimRoute::Once { gated } => (None, true, gated),
+        };
         self.command(|tx| {
             let policy = placement::lock_head(tx, false)?;
             let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
@@ -159,9 +170,7 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
-            if invocation.once_only != once_only
-                || invocation.gated_dispatch != protected.as_ref().is_some_and(|claim| claim.gated)
-            {
+            if invocation.once_only != once_only || invocation.gated_dispatch != gated {
                 return Ok(None);
             }
             if invocation.gated_dispatch && repeat::is_selected_replacement(tx, id)? {

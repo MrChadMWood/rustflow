@@ -3,7 +3,9 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
-    Once,
+    Once {
+        gated: bool,
+    },
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
@@ -82,7 +84,7 @@ impl PostgresTasks {
                     && invocation.loss_policy == LossPolicy::Hold,
             )?;
         }
-        let once_only = matches!(&pin, Some(CompletionPin::Once));
+        let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
         let (
             capture_contract,
             consumption_contract,
@@ -105,7 +107,8 @@ impl PostgresTasks {
                 Some(intent),
                 gated_dispatch,
             ),
-            Some(CompletionPin::Once) | None => (None, None, None, None, false),
+            Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
+            None => (None, None, None, None, false),
         };
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);

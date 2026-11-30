@@ -38,14 +38,14 @@ trusted submitter to bind the complete stable write set. It does not infer
 once-only history from earlier ordinary work, and adds no public planner,
 worker discovery, or override route.
 
-SQLite also provides trusted `submit_gated_once` and `reserve_gated_once`.
+SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,
 acknowledged authorization allows dispatch. Completion before authorization
 is refused, including failure. An exact operator seal can establish non-start
 for a held reserved gate without releasing any guard or write scope. The
 trusted seal command supports this route; the existing consumption seal
 endpoint does not. Ungated once attempts cannot supply native seal evidence.
-PostgreSQL gated-once admission and once-specific replacement remain open.
+Once-specific replacement remains open.
 
 ### Protected required materializations
 

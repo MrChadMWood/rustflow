@@ -185,6 +185,8 @@ fn check_pins(
         || original.epoch != summary.epoch
         || !original.gated_dispatch
         || !candidate.gated_dispatch
+        || original.once_only
+        || candidate.once_only
         || !write_scope::matches_declaration(tx, replacement, Some(&request.original.writes))?
     {
         return Err(Rejection::Conflict.into());

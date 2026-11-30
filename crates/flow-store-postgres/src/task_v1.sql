@@ -49,12 +49,13 @@ CREATE TABLE flow_native_v1.invocation (
     capture_contract text CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND capture_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     consumption_contract text CHECK (consumption_contract IS NULL OR (required_outputs IS NULL AND NOT retry_safe AND scope_count > 0 AND consumption_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     protected_consumption text CHECK (octet_length(protected_consumption) BETWEEN 1 AND 24576),
-    gated_dispatch boolean NOT NULL DEFAULT false CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL),
+    gated_dispatch boolean NOT NULL DEFAULT false,
     once_only boolean NOT NULL DEFAULT false CHECK (NOT once_only OR
         (scope_count > 0 AND NOT retry_safe AND protected_binding IS NULL AND consumption_contract IS NULL AND required_outputs IS NULL)),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
+    CONSTRAINT invocation_dispatch_route_v2 CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL OR once_only),
     CONSTRAINT invocation_protected_consumption CHECK (
         (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
     ),

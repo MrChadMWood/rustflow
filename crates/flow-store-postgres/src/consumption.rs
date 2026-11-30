@@ -283,12 +283,11 @@ impl ProtectedConsumptionCommands for PostgresTasks {
             id,
             worker,
             lease_ms,
-            Some(protected::ProtectedClaim {
+            protected::ClaimRoute::Protected(protected::ProtectedClaim {
                 admission,
                 intent: Some(intent),
                 gated: false,
             }),
-            false,
         )
     }
 

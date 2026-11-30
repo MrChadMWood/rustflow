@@ -111,6 +111,10 @@ impl PostgresTasks {
         &mut self,
         request: &SealDispatchGate,
     ) -> Result<bool, Error> {
+        self.seal_gate(request, true)
+    }
+
+    fn seal_gate(&mut self, request: &SealDispatchGate, allow_once: bool) -> Result<bool, Error> {
         validate(request.is_valid())?;
         self.command(|tx| {
             let hold = &request.hold.summary;
@@ -119,7 +123,7 @@ impl PostgresTasks {
             if hold::details(tx, &self.deployment.namespace, &hold.invocation, false)?.as_ref() != Some(&request.hold) {
                 return Err(Rejection::Stale.into());
             }
-            if !invocation.gated_dispatch { return Err(Rejection::Conflict.into()); }
+            if !invocation.gated_dispatch || (invocation.once_only && !allow_once) { return Err(Rejection::Conflict.into()); }
             let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
             let args: &[&(dyn postgres::types::ToSql + Sync)] = &[&hold.attempt, &hold.generation, &request.authority.incarnation, &request.actor.as_str(), &request.reason.as_str(), &original_reason];
             match decide(gate(tx, &hold.attempt)?, GateCommand::SealWithoutAuthorization) {
@@ -140,14 +144,20 @@ impl flow_model::native_dispatch_gate::DispatchGateSealing for PostgresTasks {
         &self,
         id: &InvocationId,
     ) -> Result<Option<flow_model::native_hold::HoldDetails>, Error> {
-        self.inspect_hold(id)
+        validate(id.is_valid())?;
+        self.inspect(|tx| {
+            if read_invocation(tx, id, false)?.is_some_and(|invocation| invocation.once_only) {
+                return Ok(None);
+            }
+            hold::details(tx, &self.deployment.namespace, id, false)
+        })
     }
 
     fn seal_dispatch_without_authorization(
         &mut self,
         request: &SealDispatchGate,
     ) -> Result<bool, Error> {
-        PostgresTasks::seal_dispatch_without_authorization(self, request)
+        self.seal_gate(request, false)
     }
 }
 
