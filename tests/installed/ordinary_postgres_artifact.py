@@ -71,7 +71,9 @@ def check_journey(journey):
     continuation = [flow, "resume-linked", source, *opt, "--workers", "2"]
 
     def invoke(label, argv, *, db=parent, code=0):
-        return journey.command(label, argv, cwd=cwd, env=journey.flow_env(db), code=code)
+        return journey.command(
+            label, argv, cwd=cwd, env=journey.flow_env(db), code=code
+        )
 
     def refused(label, argv, *, db=parent):
         require(not invoke(label, argv, db=db, code=2).strip(), f"{label}: report")
@@ -122,6 +124,15 @@ def check_journey(journey):
         require(imports.read_bytes() == imported, f"{label}: imported task source")
         check_effects(cwd, effects)
 
+    unused = cwd / "unused-cas"
+    unused.mkdir(mode=0o700)
+    refused(
+        "occupied database with fresh CAS",
+        [flow, "run", source, "--postgres", "--artifact-root", unused],
+    )
+    require(not list(unused.iterdir()), "occupied database initialized the CAS")
+    unchanged(parent, retained, "occupied run refusal")
+
     backup = journey.root / "external backup.bin"
     backup.write_bytes(blob.read_bytes())
     wrong = journey.root / "wrong-backup.bin"
@@ -142,7 +153,9 @@ def check_journey(journey):
         for mode in (["--dry-run"], ["--target-database", linked]):
             refused(f"{condition} selected input", [*select(CONSUMER), *mode])
             unchanged(parent, retained, condition)
-            require(journey.snapshot(linked) == empty, "rerun refusal wrote target state")
+            require(
+                journey.snapshot(linked) == empty, "rerun refusal wrote target state"
+            )
         require(
             set(cas.rglob("*")) == (absent if condition == "missing" else populated)
             and (condition == "missing" or blob.read_bytes() == CORRUPT),
@@ -169,6 +182,7 @@ def check_journey(journey):
     require(set(cas.rglob("*")) == absent, "wrong backup changed CAS")
     unchanged(parent, retained, "wrong backup refusal")
     expected = {"version": 1, "task": "producer", "artifact": ref}
+
     def restored(label, argv):
         require(not blob.exists(), f"{label}: must start with missing bytes")
         reply = json.loads(invoke(label, argv))
@@ -193,7 +207,8 @@ def check_journey(journey):
     require(
         check_artifact(finished, OLD, {**ordinary_states, CONSUMER: consumed})[0] == ref
         and finished["tasks"]["producer"] == original["tasks"]["producer"]
-        and finished["tasks"][CONSUMER]["worker"] != original["tasks"]["producer"]["worker"]
+        and finished["tasks"][CONSUMER]["worker"]
+        != original["tasks"]["producer"]["worker"]
         and producer_acceptance(journey, parent) == prior_acceptance,
         "ordinary resume did not use the original receipt on an independent worker",
     )
@@ -203,12 +218,16 @@ def check_journey(journey):
 
     tasks = ["gate", CONSUMER]
     selected = select(*tasks)
-    dry = json.loads(invoke("preview retained artifact reuse", [*selected, "--dry-run"]))
+    dry = json.loads(
+        invoke("preview retained artifact reuse", [*selected, "--dry-run"])
+    )
     lineage = check_plan(
         dry, identity, revision, tasks, {CONSUMER: {"producer": receipts["producer"]}}
     )
     (cwd / "block-linked").touch()
-    interrupt([*selected, "--target-database", linked, "--workers", "1"], linked, "gate")
+    interrupt(
+        [*selected, "--target-database", linked, "--workers", "1"], linked, "gate"
+    )
     effects["gate"] = 1
     check_effects(cwd, effects)
     require(journey.snapshot(parent) == retained, "rerun wrote parent state")
@@ -269,14 +288,18 @@ def check_journey(journey):
     )
     unchanged(parent, retained, "implicit recomputation refusal")
     require(
-        journey.snapshot(recomputed) == recompute_empty, "refused recomputation wrote target"
+        journey.snapshot(recomputed) == recompute_empty,
+        "refused recomputation wrote target",
     )
     selected_tasks = ["producer", CONSUMER]
     explicit = select(*selected_tasks)
     dry = json.loads(invoke("preview explicit recomputation", [*explicit, "--dry-run"]))
     require(
         json.loads(
-            invoke("SDK recomputation preview", [*sdk, "dry-run", source, cas, *selected_tasks])
+            invoke(
+                "SDK recomputation preview",
+                [*sdk, "dry-run", source, cas, *selected_tasks],
+            )
         )
         == dry,
         "SDK preview did not report the same prior provenance",
@@ -289,11 +312,18 @@ def check_journey(journey):
     )
     check_plan({**dry, "rerun": exact_lineage}, identity, revision, selected_tasks, {})
     unchanged(parent, retained, "recomputation preview")
-    require(journey.snapshot(recomputed) == recompute_empty, "preview wrote recompute target")
+    require(
+        journey.snapshot(recomputed) == recompute_empty,
+        "preview wrote recompute target",
+    )
     require(set(cas.rglob("*")) == absent, "recomputation preflight changed CAS")
 
-    result = json.loads(invoke("explicitly recompute producer", [*explicit, *destination]))
-    require(result["rerun"] == dry["rerun"], "recomputation changed the preview provenance")
+    result = json.loads(
+        invoke("explicitly recompute producer", [*explicit, *destination])
+    )
+    require(
+        result["rerun"] == dry["rerun"], "recomputation changed the preview provenance"
+    )
     new_ref, new_relative = check_artifact(
         {key: val for key, val in result.items() if key != "rerun"},
         NEW,
@@ -326,10 +356,16 @@ def check_journey(journey):
 
     source.unlink()
     cas.rename(cwd / "unavailable-cas")
-    for db, expected in ((parent, finished), (linked, linked_finished), (recomputed, result)):
+    for db, expected in (
+        (parent, finished),
+        (linked, linked_finished),
+        (recomputed, result),
+    ):
         before = journey.snapshot(db)
         imported = imports.read_bytes()
-        journey.sql("postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on")
+        journey.sql(
+            "postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on"
+        )
         for argv in (inspect, [*sdk, "inspect"]):
             actual = json.loads(invoke("source-free and CAS-free inspect", argv, db=db))
             require(actual == expected, f"inspect changed the retained report for {db}")
@@ -390,12 +426,22 @@ def main():
                 "set TMPDIR to a shorter path for Unix sockets",
             )
             journey = Journey(root, Path(docker).resolve())
-            install(root, wheel, journey.env)  # Includes the passive source-import probe.
+            install(
+                root, wheel, journey.env
+            )  # Includes the passive source-import probe.
             with journey.server(args.image) as version:
                 check_bounds(journey)
                 check_journey(journey)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(f"FAIL installed ordinary artifact (PostgreSQL): {error}", file=sys.stderr)
+    except (
+        AssertionError,
+        KeyError,
+        OSError,
+        ValueError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        print(
+            f"FAIL installed ordinary artifact (PostgreSQL): {error}", file=sys.stderr
+        )
         return 1
     print(f"PASS installed ordinary artifact (PostgreSQL {version}): {wheel}")
     return 0

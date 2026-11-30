@@ -249,7 +249,7 @@ impl LocalArtifacts {
     /// Verify the exact object and complete its durability steps without
     /// buffering its contents. The configured namespace must remain immutable
     /// and excluded from collection through acceptance and retention.
-    pub(crate) fn verify_durable(
+    pub fn verify_durable(
         &self,
         reference: &ArtifactRef,
         byte_limit: u64,
