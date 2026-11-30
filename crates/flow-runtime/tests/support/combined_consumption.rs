@@ -618,6 +618,89 @@ enum LostAck {
 }
 
 #[test]
+fn staged_first_output_and_failed_second_output_leave_the_full_combined_hold() {
+    let (fixture, mut store) = Fixture::new();
+    let plan = Plan::submit(&fixture, &mut store);
+    let (inbox, mut destination) = plan.destination(&fixture);
+    destination.allow_apply = true;
+    let request = fixture.request();
+    let mut staged = None;
+    assert_eq!(
+        dispatch_combined(
+            &mut store,
+            &mut destination,
+            plan.args(&fixture, &request),
+            |selection| fixture.pinned_input_available(selection),
+            |_| {
+                staged = Some(
+                    fixture
+                        .artifacts
+                        .install(PAYLOADS[0], OUTPUT_BYTES, deadline())
+                        .unwrap(),
+                );
+                Err(Error("SECOND_REQUIRED_OUTPUT_FAILED"))
+            },
+        )
+        .unwrap(),
+        DispatchResult::Uncertain
+    );
+    assert_eq!(destination.calls, ["apply"]);
+    drop(store);
+    let mut store = fixture.reopen();
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    assert!(inbox.lookup(plan.contract.intent()).unwrap().is_some());
+    assert!(
+        fixture
+            .root
+            .join(WS)
+            .join(staged.unwrap().local_blob_name().unwrap())
+            .is_file()
+    );
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+    assert_eq!(
+        store
+            .consumed_input(plan.contract.intent().scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.cancel(&plan.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let held = store
+        .inspect_combined_consumption_hold(&plan.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&held.hold.writes, plan.contract.writes());
+    assert_eq!(held.dispatch_gate, DispatchGate::Authorized);
+    assert_eq!(
+        store
+            .lookup_combined_output_provenance(&held.hold, &held.contract.digest())
+            .unwrap(),
+        None
+    );
+    for (i, scope) in held.hold.writes.scopes().iter().enumerate() {
+        let writes = WriteSet::new(
+            held.hold.writes.namespace().clone(),
+            std::slice::from_ref(scope),
+        )
+        .unwrap();
+        let contender = invocation(
+            &format!("partial-output-contender-{i}"),
+            blob_digest(b"in"),
+            blob_digest(b"out"),
+        );
+        store.submit_scoped(&contender, &writes).unwrap();
+        assert!(
+            store
+                .claim(&contender.id, &fixture.worker, LEASE)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn registered_combined_does_not_retry_after_lost_acknowledgments() {
     use LostAck::{Authorization, Completion as CompletionAck, Destination, Reservation};
     for lost in [Reservation, Authorization, Destination, CompletionAck] {
