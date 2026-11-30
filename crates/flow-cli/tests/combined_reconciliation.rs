@@ -28,15 +28,15 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     net::Shutdown,
     num::NonZeroU64,
     os::unix::{
-        fs::{DirBuilderExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -45,6 +45,7 @@ const NAMESPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const LEASE_MS: u32 = 60_000;
 const BYTE_LIMIT: u64 = 128;
 const HISTORY: &str = "combined-reconciliation";
+const SERVICE: &str = "serve-combined-once";
 
 struct Scratch(PathBuf);
 
@@ -215,6 +216,12 @@ impl Reply {
     }
 }
 
+enum Journey {
+    History,
+    Wire(Reply),
+    Launcher(Reply),
+}
+
 fn client_command(
     python: Option<&OsStr>,
     socket: &Path,
@@ -353,6 +360,111 @@ fn assert_client_reply(output: Output, python: Option<&OsStr>, expected: Reply) 
     }
 }
 
+struct Server(Option<Child>);
+
+impl Server {
+    fn spawn(config: &Path) -> Self {
+        Self(Some(
+            Command::new(env!("CARGO_BIN_EXE_flow"))
+                .args(["recovery", SERVICE])
+                .arg(config)
+                .arg("--json")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ))
+    }
+
+    fn wait_ready(&mut self, socket: &Path, uid: u32) {
+        let until = deadline();
+        loop {
+            if self.0.as_mut().unwrap().try_wait().unwrap().is_some() {
+                let output = self.0.take().unwrap().wait_with_output().unwrap();
+                panic!("service exited before listening: {output:?}");
+            }
+            // Probing by connect would consume the one shot. Wait for the
+            // real client's connect_private ownership/mode preconditions.
+            if fs::symlink_metadata(socket).is_ok_and(|m| {
+                m.file_type().is_socket() && m.uid() == uid && m.mode() & 0o7777 == 0o600
+            }) {
+                return;
+            }
+            assert!(Instant::now() < until, "service did not become ready");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(mut self, while_waiting: impl Fn()) -> Output {
+        let until = deadline();
+        loop {
+            while_waiting();
+            if self.0.as_mut().unwrap().try_wait().unwrap().is_some() {
+                return self.0.take().unwrap().wait_with_output().unwrap();
+            }
+            assert!(Instant::now() < until, "service did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn write_config(path: &Path, value: &Value, mode: u32) {
+    fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn assert_invalid_config(path: &Path, socket: &Path, value: &Value, mode: u32) {
+    write_config(path, value, mode);
+    let assert_no_socket = || {
+        assert_eq!(
+            fs::symlink_metadata(socket).unwrap_err().kind(),
+            ErrorKind::NotFound,
+            "invalid configuration published a listener",
+        );
+    };
+    let output = Server::spawn(path).finish(assert_no_socket);
+    assert_no_socket();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "INVALID_RECOVERY_CONFIG", "{reply}");
+    assert!(reply["data"].is_null(), "{reply}");
+}
+
+fn submit_without_receiving_reply(socket: &Path, request: &ReconcileCombinedConsumption) {
+    let hold = &request.hold.summary;
+    let selector = json!({
+        "version": 8,
+        "namespace": request.authority.namespace,
+        "incarnation": request.authority.incarnation,
+        "run": hold.invocation.run,
+        "revision": hold.invocation.revision,
+        "task": hold.invocation.task,
+        "attempt": hold.attempt,
+        "hold_generation": hold.generation,
+    });
+    let mut stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    // Disable receiving before the valid frame is available for arbitration.
+    // This makes reply loss independent of the scheduler or SQLite timing.
+    stream.shutdown(Shutdown::Read).unwrap();
+    stream
+        .write_all(&serde_json::to_vec(&selector).unwrap())
+        .unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+}
+
 struct ObserveReply<V> {
     verifier: V,
     lose_reply: Option<UnixStream>,
@@ -378,31 +490,45 @@ impl<V: CombinedReconciliationVerifier> CombinedReconciliationVerifier for Obser
 
 #[test]
 fn combined_reconciliation_projects_exact_retained_history_without_live_evidence() {
-    reconciliation_journey("history", None, None);
+    reconciliation_journey("history", None, Journey::History);
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn sdk_reads_combined_reconciliation_history_through_native_cli() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    reconciliation_journey("sdk-history", Some(&python), None);
+    reconciliation_journey("sdk-history", Some(&python), Journey::History);
 }
 
 #[test]
 fn cli_reconciles_combined_consumption_over_private_socket() {
-    reconciliation_journey("cli-confirmed", None, Some(Reply::Confirmed));
-    reconciliation_journey("cli-lost", None, Some(Reply::Lost));
+    reconciliation_journey("cli-confirmed", None, Journey::Wire(Reply::Confirmed));
+    reconciliation_journey("cli-lost", None, Journey::Wire(Reply::Lost));
+}
+
+#[test]
+fn cli_launches_combined_reconciliation_with_deployment_owned_config() {
+    reconciliation_journey("launch", None, Journey::Launcher(Reply::Confirmed));
+}
+
+#[test]
+fn cli_launched_combined_reconciliation_is_readable_after_reply_loss() {
+    reconciliation_journey("launch-lost", None, Journey::Launcher(Reply::Lost));
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn sdk_reconciles_combined_consumption_over_private_socket() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    reconciliation_journey("sdk-confirmed", Some(&python), Some(Reply::Confirmed));
-    reconciliation_journey("sdk-lost", Some(&python), Some(Reply::Lost));
+    reconciliation_journey(
+        "sdk-confirmed",
+        Some(&python),
+        Journey::Wire(Reply::Confirmed),
+    );
+    reconciliation_journey("sdk-lost", Some(&python), Journey::Wire(Reply::Lost));
 }
 
-fn reconciliation_journey(case: &str, python: Option<&OsStr>, socket_reply: Option<Reply>) {
+fn reconciliation_journey(case: &str, python: Option<&OsStr>, journey: Journey) {
     let scratch = Scratch::new(case);
     let db = scratch.0.join("native store.sqlite");
     let inbox_path = scratch.0.join("destination.sqlite");
@@ -537,7 +663,80 @@ fn reconciliation_journey(case: &str, python: Option<&OsStr>, socket_reply: Opti
             SqliteOutputProvenance::new(SqliteTaskStore::open_read_only(&db).unwrap()),
         )
     };
-    let accepted = if let Some(reply) = socket_reply {
+    let accepted = if let Journey::Launcher(reply) = journey {
+        let config = scratch.0.join("combined.json");
+        let socket = scratch.0.join("reconcile.sock");
+        let document = json!({
+            "version": 1,
+            "socket": socket,
+            "native_db": db,
+            "inbox_db": inbox_path,
+            "artifact_root": scratch.0,
+            "peer_uid": grant.uid,
+            "namespace": request.authority.namespace,
+            "incarnation": request.authority.incarnation,
+            "run": original.run,
+            "revision": original.revision,
+            "task": original.task,
+            "attempt": request.hold.summary.attempt,
+            "hold_generation": request.hold.summary.generation,
+            "contract_digest": request.contract_digest,
+            "actor": request.actor.as_str(),
+            "reason": request.reason.as_str(),
+            "commit": request.commit.as_str(),
+            "intent": intent.canonical_json(),
+            "bundle": std::str::from_utf8(request.bundle.canonical_bytes()).unwrap(),
+            "receipt_digest": request.confirmation.receipt_digest(),
+            "changed_rows": request.confirmation.changed_rows(),
+            "byte_limit": BYTE_LIMIT,
+        });
+        if matches!(reply, Reply::Confirmed) {
+            // An otherwise valid but nonprivate file, and an extra field in an
+            // otherwise valid document, must both fail before listening.
+            assert_invalid_config(&config, &socket, &document, 0o644);
+            let mut unknown = document.clone();
+            unknown["extra"] = json!(true);
+            assert_invalid_config(&config, &socket, &unknown, 0o600);
+            let mut stale = document.clone();
+            stale["hold_generation"] = json!(request.hold.summary.generation + 1);
+            assert_invalid_config(&config, &socket, &stale, 0o600);
+            assert_miss(HISTORY, &db, &original);
+            assert_eq!(
+                store.inspect_hold(&original).unwrap().as_ref(),
+                Some(&request.hold)
+            );
+        }
+        write_config(&config, &document, 0o600);
+        let mut server = Server::spawn(&config);
+        server.wait_ready(&socket, grant.uid);
+        if matches!(reply, Reply::Lost) {
+            submit_without_receiving_reply(&socket, request);
+        } else {
+            let output = client_command(None, &socket, grant.uid, request, reply)
+                .output()
+                .unwrap();
+            assert_client_reply(output, None, reply);
+        }
+        let output = server.finish(|| {});
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let server_reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(server_reply["schema_version"], 1);
+        if matches!(reply, Reply::Confirmed) {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(server_reply["operation_status"], "OK");
+        }
+        assert!(
+            UnixStream::connect(&socket).is_err(),
+            "service was not one shot"
+        );
+        // Never resubmit after an ambiguous reply. The same passive history
+        // checked below is the authoritative evidence of the committed outcome.
+        store
+            .lookup_combined_reconciliation(&original)
+            .unwrap()
+            .unwrap()
+            .result
+    } else if let Journey::Wire(reply) = journey {
         let socket = scratch.0.join("reconcile.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
@@ -601,6 +800,13 @@ fn reconciliation_journey(case: &str, python: Option<&OsStr>, socket_reply: Opti
     assert_eq!(store.inspect_hold(&original).unwrap(), None);
     assert!(store.lookup_hold_release(&original).unwrap().is_none());
     assert_eq!(inbox.effect_count().unwrap(), 1);
+    assert!(
+        store
+            .reserve_combined_consumption(&original, &worker, LEASE_MS, &selection, &contract)
+            .unwrap()
+            .is_none(),
+        "reconciliation must not make the original invocation dispatchable again",
+    );
 
     // History must work with neither the inbox nor any payload bytes available.
     drop(inbox);
