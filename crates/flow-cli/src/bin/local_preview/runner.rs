@@ -1,19 +1,17 @@
 use flow_model::{
     identity::blob_digest,
     native_task::{
-        Admission, Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
     },
     result_bundle::ResultBundle,
 };
-use flow_store::native_task::{
-    SqliteTaskStore,
-    local_preview::{MAX_TASKS, NAMESPACE, RUN, TaskState, failed_outcome, output_contract},
+use flow_store::native_task::local_preview::{
+    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, failed_outcome, output_contract,
 };
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -23,8 +21,11 @@ use std::{
 
 #[path = "child.rs"]
 mod child;
+#[path = "store.rs"]
+mod store;
 #[path = "wire.rs"]
 mod wire;
+use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
 use wire::{Plan, Request, Scalar, Task};
 
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +33,7 @@ enum Error {
     Usage,
     Contract,
     DatabasePath,
+    Postgres,
     Native,
     Child,
     Output,
@@ -41,20 +43,15 @@ impl Error {
     fn message(self) -> &'static str {
         match self {
             Self::Usage => {
-                "usage: flow-local run --db PATH --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect --db PATH"
+                "usage: flow-local run [--db PATH | --postgres] --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect [--db PATH | --postgres]"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::DatabasePath => "run requires a fresh private database path",
-            Self::Native => "native SQLite coordination or inspection failed",
+            Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
+            Self::Native => "native task coordination or inspection failed",
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
         }
-    }
-}
-
-impl From<flow_store::native_task::CommandError> for Error {
-    fn from(_: flow_store::native_task::CommandError) -> Self {
-        Self::Native
     }
 }
 
@@ -62,12 +59,12 @@ type Result<T> = std::result::Result<T, Error>;
 
 enum Args {
     Run {
-        db: PathBuf,
+        backend: Backend,
         python: PathBuf,
         workers: usize,
     },
     Inspect {
-        db: PathBuf,
+        backend: Backend,
     },
 }
 
@@ -78,22 +75,30 @@ impl Args {
             Some("inspect") => false,
             _ => return Err(Error::Usage),
         };
-        let (mut db, mut python, mut workers) = (None, None, None);
+        let (mut backend, mut python, mut workers) = (None, None, None);
         while let Some(flag) = args.next() {
-            let value = args
-                .next()
-                .filter(|value| !value.is_empty())
-                .ok_or(Error::Usage)?;
+            let mut value = || {
+                args.next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or(Error::Usage)
+            };
             match flag.to_str() {
-                Some("--db") if db.is_none() => db = Some(PathBuf::from(value)),
+                Some("--db") if backend.is_none() => {
+                    let path = value()?;
+                    if path == "--postgres" {
+                        return Err(Error::Usage);
+                    }
+                    backend = Some(Backend::Sqlite(PathBuf::from(path)));
+                }
+                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
                 Some("--python") if run && python.is_none() => {
-                    let path = PathBuf::from(value);
+                    let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
                         return Err(Error::Usage);
                     }
                     python = Some(path);
                 }
-                Some("--workers") if run && workers.is_none() => match value.to_str() {
+                Some("--workers") if run && workers.is_none() => match value()?.to_str() {
                     Some("1") => workers = Some(1),
                     Some("2") => workers = Some(2),
                     _ => return Err(Error::Usage),
@@ -101,15 +106,15 @@ impl Args {
                 _ => return Err(Error::Usage),
             }
         }
-        let db = db.ok_or(Error::Usage)?;
+        let backend = backend.ok_or(Error::Usage)?;
         if run {
             Ok(Self::Run {
-                db,
+                backend,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
             })
         } else {
-            Ok(Self::Inspect { db })
+            Ok(Self::Inspect { backend })
         }
     }
 }
@@ -126,64 +131,81 @@ pub fn main() -> ExitCode {
 
 fn command() -> Result<u8> {
     match Args::parse(std::env::args_os().skip(1))? {
-        Args::Inspect { db } => {
-            report(&SqliteTaskStore::open_read_only(&db)?)?;
+        Args::Inspect { backend } => {
+            report(backend.snapshot()?)?;
             Ok(0)
         }
         Args::Run {
-            db,
+            backend,
             python,
             workers,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
             let graph = Graph::new(&plan)?;
-            let mut store = initialize(&db)?;
-            for entry in &graph.entries {
-                store.submit_after(&entry.invocation, None, &entry.predecessors)?;
-            }
-
-            let worker_error = thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                let mut error = None;
-                let (db, python, graph) = (&db, &python, &graph);
-                for worker in 1..=workers {
-                    match thread::Builder::new()
-                        .spawn_scoped(scope, move || work(db, python, graph, worker))
-                    {
-                        Ok(handle) => handles.push(handle),
-                        Err(_) => error = Some(Error::Native),
-                    }
+            match backend {
+                Backend::Sqlite(db) => run(
+                    initialize_sqlite(&db)?,
+                    &python,
+                    workers,
+                    &graph,
+                    |deployment| store::open_sqlite_worker(&db, deployment),
+                ),
+                Backend::Postgres => {
+                    let endpoint = SocketEndpoint::from_env()?;
+                    run(
+                        endpoint.initialize()?,
+                        &python,
+                        workers,
+                        &graph,
+                        |deployment| endpoint.open_worker(deployment),
+                    )
                 }
-                for handle in handles {
-                    match handle.join() {
-                        Ok(Ok(None)) => (),
-                        Ok(Ok(Some(cause)) | Err(cause)) => error = Some(cause),
-                        Err(_) => error = Some(Error::Native),
-                    }
-                }
-                error
-            });
-            let all_succeeded = report(&store)?;
-            if let Some(cause) = worker_error {
-                return Err(cause);
             }
-            Ok(u8::from(!all_succeeded))
         }
     }
 }
 
-fn initialize(db: &Path) -> Result<SqliteTaskStore> {
-    // Ordinary SQLite WAL files are authoritative coordination files, never
-    // reuse orphaned auxiliaries. The parent directory must be trusted.
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut path = db.as_os_str().to_owned();
-        path.push(suffix);
-        match fs::symlink_metadata(path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-            _ => return Err(Error::DatabasePath),
-        }
+fn run<S: PreviewStore>(
+    mut store: S,
+    python: &Path,
+    workers: usize,
+    graph: &Graph<'_>,
+    open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
+) -> Result<u8>
+where
+    Error: From<S::Error>,
+{
+    for entry in &graph.entries {
+        store.submit_after(&entry.invocation, &entry.predecessors)?;
     }
-    SqliteTaskStore::initialize(db, NAMESPACE).map_err(Into::into)
+
+    let deployment = store.deployment();
+    let worker_error = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        let mut error = None;
+        let open_worker = &open_worker;
+        for worker in 1..=workers {
+            match thread::Builder::new().spawn_scoped(scope, move || {
+                work(open_worker(deployment)?, python, graph, worker)
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => error = Some(Error::Native),
+            }
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(None)) => (),
+                Ok(Ok(Some(cause)) | Err(cause)) => error = Some(cause),
+                Err(_) => error = Some(Error::Native),
+            }
+        }
+        error
+    });
+    let all_succeeded = report(store.snapshot()?)?;
+    if let Some(cause) = worker_error {
+        return Err(cause);
+    }
+    Ok(u8::from(!all_succeeded))
 }
 
 struct Entry<'a> {
@@ -240,11 +262,15 @@ impl<'a> Graph<'a> {
     }
 }
 
-fn work(db: &Path, python: &Path, graph: &Graph<'_>, worker: usize) -> Result<Option<Error>> {
-    let mut store = SqliteTaskStore::open(db)?;
-    if store.deployment().namespace != NAMESPACE {
-        return Err(Error::Native);
-    }
+fn work<S: PreviewStore>(
+    mut store: S,
+    python: &Path,
+    graph: &Graph<'_>,
+    worker: usize,
+) -> Result<Option<Error>>
+where
+    Error: From<S::Error>,
+{
     let worker = store.register_worker(&format!("local-worker-{worker}"))?;
     let mut exchange_error = None;
     loop {
@@ -276,7 +302,7 @@ fn work(db: &Path, python: &Path, graph: &Graph<'_>, worker: usize) -> Result<Op
             break; // consult native readiness again after every attempt
         }
         if !ran {
-            if !store.local_preview_has_work()? {
+            if !store.has_work()? {
                 return Ok(exchange_error);
             }
             thread::sleep(Duration::from_millis(20));
@@ -284,14 +310,17 @@ fn work(db: &Path, python: &Path, graph: &Graph<'_>, worker: usize) -> Result<Op
     }
 }
 
-fn execute(
-    store: &mut SqliteTaskStore,
+fn execute<S: PreviewStore>(
+    store: &mut S,
     python: &Path,
     source: &str,
     entry: &Entry<'_>,
     claim: &Admission,
     started: Instant,
-) -> Result<()> {
+) -> Result<()>
+where
+    Error: From<S::Error>,
+{
     if claim.invocation != entry.invocation
         || claim.fence.invocation != entry.invocation.id
         || !claim
@@ -379,12 +408,12 @@ enum Outcome {
     Held,
 }
 
-fn report(store: &SqliteTaskStore) -> Result<bool> {
+fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     // Project the one native read snapshot. Blocked work has no fabricated claim
     // or failed receipt: it has an impossible required-success predecessor.
-    for row in store.local_preview_snapshot()? {
+    for row in snapshot {
         if !wire::identifier(&row.name) {
             return Err(Error::Native);
         }

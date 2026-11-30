@@ -11,8 +11,12 @@ use flow_store::native_task::{
 use serde_json::{Value, json};
 use std::{
     fs::{self, DirBuilder},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io::{self, Write},
+    net::TcpListener,
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        net::UnixListener,
+    },
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -37,6 +41,7 @@ impl Fixture {
             r#"import json, os, sys, time
 assert sys.argv[1:] == ["-I", "-m", "flow_sdk._local_worker"]
 assert "PYTHONPATH" not in os.environ and "LOCAL_TEST_SECRET" not in os.environ
+assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
 request = json.load(sys.stdin)
 assert set(request) == {"version", "source", "task", "inputs"}
 assert request["version"] == 1 and request["source"] == "source in private frame"
@@ -96,6 +101,10 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
             .arg(workers)
             .env("PYTHONPATH", "do not inherit")
             .env("LOCAL_TEST_SECRET", "do not inherit")
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                "ignored by SQLite, not inherited by Python",
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -279,4 +288,136 @@ fn inspect_reports_expired_hold_without_recovering_or_dispatching() {
     );
     assert_eq!(store.expired(1).unwrap(), vec![invocation.id]);
     assert!(!fixture.0.join("lost.executed").exists());
+}
+
+const POSTGRES_ERROR: &[u8] =
+    b"flow-local: local PostgreSQL configuration, connection or native store failed\n";
+
+fn postgres_inspect() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flow-local"));
+    command.args(["inspect", "--postgres"]);
+    command
+}
+
+fn assert_postgres_refused(output: Output) {
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr == POSTGRES_ERROR);
+}
+
+#[test]
+fn postgres_rejects_nonlocal_configs_and_does_not_use_environment_defaults() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fixture = Fixture::new();
+    let host = fixture.0.to_str().unwrap();
+    let secret = "PASSWORD_CANARY";
+    for dsn in [
+        format!("host=127.0.0.1 user=u dbname=d password={secret} port={port}"),
+        format!("host={host} hostaddr=127.0.0.1 user=u dbname=d password={secret} port={port}"),
+        format!("host={host},127.0.0.1 user=u dbname=d password={secret} port={port}"),
+        format!("host={host} host=127.0.0.1 user=u dbname=d password={secret} port={port}"),
+        format!("postgres://u:{secret}@127.0.0.1:{port}/d?host={host}"),
+        format!("host={host},{host} user=u dbname=d password={secret}"),
+        format!("host={host} user=u dbname=d password={secret} port=5432,{port}"),
+        format!("host=relative user=u dbname=d password={secret}"),
+        format!("user=u dbname=d password={secret}"),
+        format!("host={host} user=u password={secret}"),
+        format!("host={host} dbname=d password={secret}"),
+        format!("host={host} dbname='' user=u password={secret}"),
+        format!("host={host} dbname=d user=u password={secret} options='-c search_path=public'"),
+        format!("host={host} dbname=d user=u password={secret} sslmode=require"),
+        format!("host={host} dbname=d user=u password={secret} {secret}={secret}"),
+        // Valid config, missing socket: driver errors must be redacted too.
+        format!("host={host} dbname=d user=u password={secret}"),
+    ] {
+        assert_postgres_refused(
+            postgres_inspect()
+                .env("RUSTFLOW_POSTGRES_DSN", dsn)
+                .output()
+                .unwrap(),
+        );
+    }
+    assert_postgres_refused(
+        postgres_inspect()
+            .env_remove("RUSTFLOW_POSTGRES_DSN")
+            .env("PGHOST", "127.0.0.1")
+            .env("PGPORT", port.to_string())
+            .env("PGDATABASE", "d")
+            .env("PGUSER", "u")
+            .env("PGPASSWORD", secret)
+            .output()
+            .unwrap(),
+    );
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    assert!(!fixture.db().exists());
+}
+
+#[test]
+fn postgres_backend_is_exclusive_and_dsn_is_never_an_argument() {
+    for args in [
+        vec!["--postgres", "--db", "unused"],
+        vec!["--db", "unused", "--postgres"],
+        vec!["--db", "--postgres"],
+        vec!["--postgres", "--postgres"],
+        vec!["--postgres", "host=/SECRET_ARGUMENT"],
+        vec!["--postgres=SECRET_ARGUMENT"],
+        vec![],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+            .arg("inspect")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.starts_with(b"flow-local: usage:"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("SECRET_ARGUMENT"));
+    }
+}
+
+#[test]
+fn postgres_validates_manifest_before_connecting_and_bounds_startup() {
+    let fixture = Fixture::new();
+    let listener = UnixListener::bind(fixture.0.join(".s.PGSQL.5432")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let dsn = format!(
+        "host={} dbname=d user=u password=CANARY",
+        fixture.0.display()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["run", "--postgres", "--workers", "1", "--python"])
+        .arg(fixture.0.join("fixture-python"))
+        .env("RUSTFLOW_POSTGRES_DSN", &dsn)
+        .stdin(Stdio::null()) // Empty manifest
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"flow-local: invalid version-1 ordinary DAG request\n"
+    );
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+
+    let mut child = postgres_inspect()
+        .env("RUSTFLOW_POSTGRES_DSN", &dsn)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = Instant::now() + Duration::from_secs(9);
+    // The kernel accepts the Unix connection, but our endpoint never sends
+    // any PostgreSQL startup response. This exercises more than socket open.
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > stop {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("PostgreSQL startup was not bounded");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(listener.accept().is_ok());
+    assert_postgres_refused(child.wait_with_output().unwrap());
 }

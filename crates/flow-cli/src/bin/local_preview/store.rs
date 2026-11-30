@@ -1,0 +1,211 @@
+use super::{Error, Result};
+use flow_model::{
+    native_task::{Completion, Deployment, Invocation, Receipt, TaskCommands},
+    result_bundle::ResultBundle,
+};
+use flow_store::native_task::{
+    CommandError, SqliteTaskStore,
+    local_preview::{NAMESPACE, TaskSnapshot},
+};
+use flow_store_postgres::PostgresTasks;
+use postgres::{
+    Client, Config, NoTls,
+    config::{Host, SslMode, SslNegotiation},
+};
+use std::{
+    env, fs, io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+// Ordinary preview operations not already on the native task command port.
+pub(super) trait PreviewStore: TaskCommands {
+    fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<()>;
+    fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
+    fn complete_bundle(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt>;
+    fn has_work(&self) -> Result<bool>;
+    fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
+}
+
+macro_rules! impl_preview_store {
+    ($store:ty) => {
+        impl PreviewStore for $store {
+            fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<()> {
+                <$store>::submit_after(self, invocation, None, tasks).map_err(Into::into)
+            }
+
+            fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>> {
+                <$store>::lookup_bundle(self, commit).map_err(Into::into)
+            }
+
+            fn complete_bundle(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+            ) -> Result<Receipt> {
+                <$store>::complete_bundle(self, completion, bundle).map_err(Into::into)
+            }
+
+            fn has_work(&self) -> Result<bool> {
+                self.local_preview_has_work().map_err(Into::into)
+            }
+
+            fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
+                self.local_preview_snapshot().map_err(Into::into)
+            }
+        }
+    };
+}
+
+impl_preview_store!(SqliteTaskStore);
+impl_preview_store!(PostgresTasks);
+
+impl From<CommandError> for Error {
+    fn from(_: CommandError) -> Self {
+        Self::Native
+    }
+}
+
+impl From<flow_store_postgres::Error> for Error {
+    fn from(_: flow_store_postgres::Error) -> Self {
+        Self::Postgres
+    }
+}
+
+pub(super) enum Backend {
+    Sqlite(PathBuf),
+    Postgres,
+}
+
+impl Backend {
+    pub(super) fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
+        match self {
+            Self::Sqlite(db) => SqliteTaskStore::open_read_only(db)?.snapshot(),
+            Self::Postgres => {
+                let endpoint = SocketEndpoint::from_env()?;
+                PostgresTasks::open_local_preview(endpoint.connect(true)?)?.snapshot()
+            }
+        }
+    }
+}
+
+pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
+    // Ordinary SQLite WAL files are authoritative coordination files, never
+    // reuse orphaned auxiliaries. The parent directory must be trusted.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut path = db.as_os_str().to_owned();
+        path.push(suffix);
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(Error::DatabasePath),
+        }
+    }
+    Ok(SqliteTaskStore::initialize(db, NAMESPACE)?)
+}
+
+pub(super) fn open_sqlite_worker(db: &Path, deployment: &Deployment) -> Result<SqliteTaskStore> {
+    let store = SqliteTaskStore::open(db)?;
+    if store.deployment() != deployment {
+        return Err(Error::Native);
+    }
+    Ok(store)
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) struct SocketEndpoint(Config);
+
+impl SocketEndpoint {
+    pub(super) fn from_env() -> Result<Self> {
+        Self::parse(&env::var("RUSTFLOW_POSTGRES_DSN").map_err(|_| Error::Postgres)?)
+    }
+
+    fn parse(dsn: &str) -> Result<Self> {
+        let parsed: Config = dsn.parse().map_err(|_| Error::Postgres)?;
+        let [Host::Unix(host)] = parsed.get_hosts() else {
+            return Err(Error::Postgres);
+        };
+        if !host.is_absolute()
+            || host.as_os_str().as_bytes().contains(&0)
+            || host.as_os_str().as_bytes().contains(&b',')
+            || !parsed.get_hostaddrs().is_empty()
+            || parsed.get_options().is_some()
+            || parsed.get_ssl_mode() == SslMode::Require
+            || parsed.get_ssl_negotiation() != SslNegotiation::Postgres
+        {
+            return Err(Error::Postgres);
+        }
+        let (Some(db), Some(user)) = (parsed.get_dbname(), parsed.get_user()) else {
+            return Err(Error::Postgres);
+        };
+        if [db, user]
+            .iter()
+            .any(|v| v.trim().is_empty() || v.contains('\0'))
+        {
+            return Err(Error::Postgres);
+        }
+        let port = match parsed.get_ports() {
+            [] => 5432,
+            [port] if *port != 0 => *port,
+            _ => return Err(Error::Postgres),
+        };
+
+        // Parse DSN syntax, but never hand the parsed generic config to the
+        // connector. Use only the validated endpoint and auth fields.
+        let mut config = Config::new();
+        config
+            .host_path(host)
+            .port(port)
+            .dbname(db)
+            .user(user)
+            .ssl_mode(SslMode::Disable)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .notice_callback(|_| ());
+        if let Some(password) = parsed.get_password() {
+            config.password(password);
+        }
+        Ok(Self(config))
+    }
+
+    fn connect(&self, read_only: bool) -> Result<Client> {
+        let mut config = self.0.clone();
+        config.options(if read_only {
+            "-c statement_timeout=5000 -c lock_timeout=5000 -c default_transaction_read_only=on"
+        } else {
+            "-c statement_timeout=5000 -c lock_timeout=5000"
+        });
+        let (send, receive) = mpsc::sync_channel(1);
+        // The driver's socket timeout does not bound startup/authentication.
+        // This thread only connects: after a timeout it cannot issue any DB
+        // commands, and a late client is dropped rather than used or retried.
+        thread::Builder::new()
+            .spawn(move || {
+                let client = config.connect(NoTls).map_err(|_| Error::Postgres);
+                let _ = send.send(client);
+            })
+            .map_err(|_| Error::Postgres)?;
+        receive
+            .recv_timeout(CONNECT_TIMEOUT)
+            .map_err(|_| Error::Postgres)?
+    }
+
+    pub(super) fn initialize(&self) -> Result<PostgresTasks> {
+        Ok(PostgresTasks::initialize_local_preview(
+            self.connect(false)?,
+        )?)
+    }
+
+    pub(super) fn open_worker(&self, deployment: &Deployment) -> Result<PostgresTasks> {
+        Ok(PostgresTasks::attach(
+            self.connect(false)?,
+            deployment.clone(),
+        )?)
+    }
+}

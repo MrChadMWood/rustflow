@@ -8,7 +8,7 @@ boundary validates the submitted graph, not Python source syntax.
 ## Run
 
 ```text
-flow-local run --db PATH --python ABSOLUTE_PATH --workers {1,2}
+flow-local run [--db PATH | --postgres] --python ABSOLUTE_PATH --workers {1,2}
 ```
 
 Send one UTF-8 JSON object on stdin, terminated by EOF:
@@ -22,15 +22,43 @@ Use 1–64 uniquely named tasks and at most 64 input bindings per task. Names an
 parameters match `[A-Za-z_][A-Za-z0-9_]{0,63}`. An input maps a keyword parameter
 to a required upstream task; multiple parameters may point to the same task.
 Unknown or duplicate fields, missing predecessors, and cyclic graphs are
-refused before the database is created or Python launched.
+refused before opening a database connection or launching Python.
 
-Each run requires a fresh database filename in a trusted local directory. There
-is no resume. The runner submits the validated graph in topological order and
+Select exactly one database backend. With `--db`, each run requires a fresh
+SQLite filename in a trusted local directory. With `--postgres`, each run
+requires a dedicated, precreated PostgreSQL database (tested with PostgreSQL
+16). RustFlow does not create or drop databases. It initializes its schema
+once with the reserved preview namespace and a fresh deployment incarnation;
+it refuses an existing RustFlow schema without modifying it. There is no
+resume on either backend.
+
+The runner submits the validated graph in topological order and
 pins the exact code and normalized graph digest, keyword bindings digest, and
 inline scalar result contract on native invocations. Each worker claims through
-its own SQLite connection; a child starts only after an acknowledged native
-claim. Arguments come from immutable successful receipts and bundles identified
-in that claim, not from an in-memory results cache or a latest-value query.
+its own connection bound to the run's deployment identity; a child starts
+only after an acknowledged native claim. Arguments come from immutable
+successful receipts and bundles identified in that claim, not from an in-memory
+results cache or a latest-value query.
+
+### PostgreSQL endpoint
+
+Set `RUSTFLOW_POSTGRES_DSN` in the runner's environment, not on the command line.
+For example, with local peer authentication:
+
+```text
+host=/run/postgresql port=5432 dbname=rustflow_preview user=local_role
+```
+
+Provide exactly one absolute Unix-socket directory and explicit `dbname` and
+`user`. A single port may select a different local socket name; the default
+is 5432. An explicit password is optional, according to local server policy.
+Only these connection/authentication fields are used; caller-supplied startup
+`options` and TLS requirements are refused. There is no TCP, `hostaddr`, host
+list, implicit/default host, libpq environment or service fallback. Connect
+and authenticate within five seconds per session attempt, with no retries.
+Use a trusted local socket directory and server. Native errors do not print
+the DSN or driver diagnostics; the DSN is not passed to the Python child or
+stored in the preview database or report.
 
 The trusted interpreter runs `-I -m flow_sdk._local_worker` with a cleared
 environment. Preserve the actual interpreter path (e.g. a virtual environment
@@ -62,12 +90,14 @@ dependents are blocked and unrelated work can still run.
 ## Inspect and report
 
 ```text
-flow-local inspect --db PATH
+flow-local inspect [--db PATH | --postgres]
 ```
 
-Inspection opens the native SQLite WAL database read-only and works with no
-workers, source, or interpreter. SQLite may use its normal WAL/SHM coordination
-files. Both commands report `{"version":1,"tasks":{...}}` on stdout. Each task
+Inspection works with no workers, source, or interpreter. It opens the native
+SQLite WAL database read-only (SQLite may use its normal WAL/SHM coordination
+files) or connects to PostgreSQL with a read-only session and verifies the
+preview deployment identity. Both commands report
+`{"version":1,"tasks":{...}}` on stdout. Each task
 has `status`: `succeeded`, `failed`, `blocked`, `pending`, or `held`.
 `value` is present only on success (including explicit `null`). `worker` is the
 native worker incarnation from an accepted execution receipt, not an assigned
