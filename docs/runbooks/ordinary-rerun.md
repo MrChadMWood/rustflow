@@ -105,7 +105,11 @@ that no work ran or automatically submit again.
 Keep the exact original file and make a separate copy. In the copy, edit only
 the body of one explicitly selected task. Its declaration, signature, imports,
 helpers and all other functions must remain unchanged. The body starts on its
-own indented line. Use both repair options together:
+own indented line. Keep a consistent LF or CRLF convention. Keep comments
+before the first statement and after the last statement unchanged, and avoid
+shared-line statements in the edited suite. Each file is limited to 64 KiB;
+the combined JSON request, including declarations and escaping, must fit in
+512 KiB. Use both repair options together:
 
 ```sh
 flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
@@ -122,8 +126,8 @@ SDK uses `repair_task="B", repair_source="fixed.py"` on `local.rerun`.
 
 This is a structural check, not a proof of behavioral equivalence or safe
 external effects. The same eligibility, hold and exact receipt rules apply
-before target creation. Keep edited and original source out of diagnostic
-reports; do not put secrets in either file.
+before target creation. Diagnostic reports do not include either source file.
+Do not put secrets in either file.
 
 This path does not support general code changes, forcing all upstream tasks to rerun,
 chaining from a linked rerun, resuming a linked target, artifacts, protected
@@ -136,6 +140,7 @@ From the matching checkout, pass the composed wheel from outside it:
 
 ```sh
 python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
 ```
 
 The journey installs offline in a fresh private venv and runs outside the

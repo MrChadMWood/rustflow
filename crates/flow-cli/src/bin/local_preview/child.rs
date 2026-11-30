@@ -2,7 +2,7 @@
 
 use super::{
     Error, Result,
-    wire::{AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Request, parse_reply},
+    wire::{AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Plan, Request, parse_reply},
 };
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -81,9 +81,10 @@ pub fn run(
     )?)
 }
 
-pub fn verify_repair(python: &Path, original: &str, repaired: &str, task: &str) -> Result<()> {
+pub fn verify_repair(python: &Path, original: &Plan, repaired: &str, task: &str) -> Result<()> {
     let frame = serde_json::to_vec(&serde_json::json!({
-        "version": 1, "original": original, "repaired": repaired, "task": task,
+        "version": 1, "original": original.source, "tasks": original.tasks,
+        "repaired": repaired, "task": task,
     }))
     .map_err(|_| Error::RepairMismatch)?;
     let deadline = Deadline {

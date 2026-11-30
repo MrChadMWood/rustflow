@@ -363,7 +363,7 @@ fn command() -> Result<u8> {
                 include_upstream,
             )?;
             if let Some((task, repaired)) = repair {
-                child::verify_repair(&python, &plan.source, repaired, task)?;
+                child::verify_repair(&python, &plan, repaired, task)?;
                 link.repair = Some(PreviewRepair {
                     task: task.into(),
                     source_digest: blob_digest(repaired.as_bytes()),

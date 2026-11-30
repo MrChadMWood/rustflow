@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 from textwrap import dedent
 import unittest
@@ -12,7 +11,7 @@ import venv
 
 
 SDK = Path(__file__).resolve().parents[2] / "python" / "flow_sdk"
-ORIGINAL = dedent('''\
+ORIGINAL = dedent("""\
     from flow_sdk.local import task
     import math
 
@@ -35,15 +34,31 @@ ORIGINAL = dedent('''\
     @task(inputs={"b": "B"})
     def C(b):
         return b + helper()
-''')
+""")
 REPAIRED = ORIGINAL.replace(
     '    raise ValueError("é秘密")',
-    '    if a:\n        return (\n            a + 1\n        )\n    return a',
+    "    if a:\n        return (\n            a + 1\n        )\n    return a",
 )
 
 
 def request(original=ORIGINAL, repaired=REPAIRED, task="B"):
-    return json.dumps({"version": 1, "original": original, "repaired": repaired, "task": task}).encode()
+    if "def A(" in original:
+        tasks = [
+            {"name": "A", "inputs": {}},
+            {"name": "B", "inputs": {"a": "A"}},
+            {"name": "C", "inputs": {"b": "B"}},
+        ]
+    else:
+        tasks = [{"name": "B", "inputs": {}}]
+    return json.dumps(
+        {
+            "version": 1,
+            "original": original,
+            "repaired": repaired,
+            "task": task,
+            "tasks": tasks,
+        }
+    ).encode()
 
 
 class LocalRepair(unittest.TestCase):
@@ -55,10 +70,18 @@ class LocalRepair(unittest.TestCase):
         env = cls.root / "env"
         venv.EnvBuilder(with_pip=False, symlinks=True).create(env)
         cls.python = env / "bin" / "python"
-        site = Path(subprocess.check_output(
-            [cls.python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-            text=True,
-        ).strip())
+        site = Path(
+            subprocess.check_output(
+                [
+                    cls.python,
+                    "-I",
+                    "-B",
+                    "-c",
+                    "import sysconfig; print(sysconfig.get_path('purelib'))",
+                ],
+                text=True,
+            ).strip()
+        )
         package = site / "flow_sdk"
         package.mkdir()
         (package / "__init__.py").touch()
@@ -68,12 +91,17 @@ class LocalRepair(unittest.TestCase):
     def invoke(self, frame):
         return subprocess.run(
             [self.python, "-I", "-B", "-m", "flow_sdk._local_repair"],
-            input=frame, capture_output=True, cwd=self.root, timeout=10,
+            input=frame,
+            capture_output=True,
+            cwd=self.root,
+            timeout=10,
         )
 
     def accept(self, frame):
         response = self.invoke(frame)
-        self.assertEqual((response.returncode, response.stdout, response.stderr), (0, b"OK", b""))
+        self.assertEqual(
+            (response.returncode, response.stdout, response.stderr), (0, b"OK", b"")
+        )
 
     def refuse(self, frame):
         response = self.invoke(frame)
@@ -84,18 +112,22 @@ class LocalRepair(unittest.TestCase):
         # Different lengths and AST positions; exact inline suffix after a UTF-8 literal.
         self.accept(request())
         self.accept(request(REPAIRED, ORIGINAL))
-        self.accept(request(ORIGINAL.replace("\n", "\r\n"), REPAIRED.replace("\n", "\r\n")))
-        start = 'from flow_sdk.local import task\n@task\ndef B():\n\t'
+        self.accept(
+            request(ORIGINAL.replace("\n", "\r\n"), REPAIRED.replace("\n", "\r\n"))
+        )
+        start = "from flow_sdk.local import task\n@task\ndef B():\n\t"
         self.accept(request(start + 'return "é\u2028x"', start + 'return "β"'))
 
     def test_does_not_import_or_execute_user_source(self):
         # Importing this stdlib-rooted module at runtime would fail; static planning permits it.
-        prefix = 'import math.no_such_local_repair_module\nfrom flow_sdk.local import task\n@task\ndef B():\n'
+        prefix = "import math.no_such_local_repair_module\nfrom flow_sdk.local import task\n@task\ndef B():\n"
         marker = self.root / "not-executed"
-        self.accept(request(
-            prefix + '    raise RuntimeError("no execution")\n',
-            prefix + f'    open({str(marker)!r}, "w").close()\n',
-        ))
+        self.accept(
+            request(
+                prefix + '    raise RuntimeError("no execution")\n',
+                prefix + f'    open({str(marker)!r}, "w").close()\n',
+            )
+        )
         self.assertFalse(marker.exists())
 
     def test_rejects_drift_outside_body_even_with_same_plan(self):
@@ -105,7 +137,10 @@ class LocalRepair(unittest.TestCase):
             ("return b + helper()", "return b - helper()"),
             ("return 4", "return 5"),
             ("    a,\n", "    *, a,\n"),  # Same names, changed signature.
-            ('inputs={"a": "A"},', 'inputs={"a": "A"}, after=[],'),  # Same declarations.
+            (
+                'inputs={"a": "A"},',
+                'inputs={"a": "A"}, after=[],',
+            ),  # Same declarations.
             ('inputs={"a": "A"},', 'inputs={"a": "A"}, retry={"delay_ms": 1},'),
             ('inputs={"b": "B"}', 'inputs={"b": "A"}'),
             ("keep header exactly", "still outside"),
@@ -121,19 +156,27 @@ class LocalRepair(unittest.TestCase):
                 self.refuse(request(task=task))
         self.refuse(request(repaired=ORIGINAL))
         self.refuse(request(repaired=REPAIRED.replace("return a  #", "yield a  #")))
-        self.refuse(request(original=ORIGINAL.replace("def helper():", "async def helper():")))
+        self.refuse(
+            request(original=ORIGINAL.replace("def helper():", "async def helper():"))
+        )
 
     def test_statement_boundary_tricks(self):
-        header = 'from flow_sdk.local import task\n@task\ndef B():'
+        header = "from flow_sdk.local import task\n@task\ndef B():"
         for original, repaired in (
-            (header + ' return 1\n', header + ' return 2\n'),
-            (header + ' \\\n    return 1\n', header + ' \\\n    return 2\n'),
-            (header + '\n    x = 1; return x\n', header + '\n    x = 2; return x\n'),
-            (header + '\n    return 1;\n', header + '\n    return 2;\n'),
-            (header + '\n    return 1 \\\n\n', header + '\n    return 2 \\\n\n'),
-            (ORIGINAL, REPAIRED.replace('\ndef helper():\n    return 4', '\n    def helper():\n        return 4')),
-            (ORIGINAL, REPAIRED.replace('\n    return a', '\n    return a\r', 1)),
-            (ORIGINAL.replace('\n', '\r'), REPAIRED.replace('\n', '\r')),
+            (header + " return 1\n", header + " return 2\n"),
+            (header + " \\\n    return 1\n", header + " \\\n    return 2\n"),
+            (header + "\n    x = 1; return x\n", header + "\n    x = 2; return x\n"),
+            (header + "\n    return 1;\n", header + "\n    return 2;\n"),
+            (header + "\n    return 1 \\\n\n", header + "\n    return 2 \\\n\n"),
+            (
+                ORIGINAL,
+                REPAIRED.replace(
+                    "\ndef helper():\n    return 4",
+                    "\n    def helper():\n        return 4",
+                ),
+            ),
+            (ORIGINAL, REPAIRED.replace("\n    return a", "\n    return a\r", 1)),
+            (ORIGINAL.replace("\n", "\r"), REPAIRED.replace("\n", "\r")),
         ):
             with self.subTest(original=original, repaired=repaired):
                 self.refuse(request(original, repaired))
@@ -142,18 +185,53 @@ class LocalRepair(unittest.TestCase):
         good = request()
         message = json.loads(good)
         for raw in (
-            b"", b"\xff", b"\xef\xbb\xbf" + good, b"{}", b"[]", good[:-1],
-            good + b"\n{}", good + b"\0", b'{"version":1,' + good[1:],
+            b"",
+            b"\xff",
+            b"\xef\xbb\xbf" + good,
+            b"{}",
+            b"[]",
+            good[:-1],
+            good + b"\n{}",
+            good + b"\0",
+            b'{"version":1,' + good[1:],
             b'{"version":1,"original":"x","repaired":"y","task":"B","task":"B"}',
-            b" " * (512 * 1024 + 1), b"[" * 5000,
+            b" " * (512 * 1024 + 1),
+            b"[" * 5000,
         ):
             with self.subTest(raw=raw[:80]):
                 self.refuse(raw)
         for update in (
-            {"version": True}, {"version": 1.0}, {"version": 2}, {"version": float("nan")},
-            {"original": None}, {"original": "\ud800"}, {"original": "#" * (64 * 1024 + 1)},
-            {"repaired": "#\0"}, {"repaired": "def"}, {"repaired": 3},
-            {"task": "B\n"}, {"task": []}, {"extra": "field"},
+            {"version": True},
+            {"version": 1.0},
+            {"version": 2},
+            {"version": float("nan")},
+            {"original": None},
+            {"original": "\ud800"},
+            {"original": "#" * (64 * 1024 + 1)},
+            {"repaired": "#\0"},
+            {"repaired": "def"},
+            {"repaired": 3},
+            {"task": "B\n"},
+            {"task": []},
+            {"extra": "field"},
         ):
             with self.subTest(keys=list(update)):
                 self.refuse(json.dumps(message | update).encode())
+
+    def test_refuses_task_entries_that_do_not_match_the_original_source(self):
+        for change in ({"after": ["A"]}, {"inputs": {}}, {"retry": {"delay_ms": 1}}):
+            message = json.loads(request())
+            message["tasks"][2].update(change)
+            self.refuse(json.dumps(message).encode())
+
+    def test_refuses_nested_expressions_that_make_the_task_a_generator(self):
+        header = "from flow_sdk.local import task\n@task\ndef B():\n"
+        for generator in (
+            "    def nested(x=(yield 1)):\n        pass\n",
+            "    class Nested((yield 1)):\n        pass\n",
+        ):
+            self.refuse(
+                request(
+                    header + "    return 1\n", header + generator + "    return 2\n"
+                )
+            )

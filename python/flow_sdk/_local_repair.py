@@ -2,17 +2,21 @@
 
 import ast
 import io
+import json
+from inspect import CO_GENERATOR
 import sys
 import tokenize
+from types import CodeType
 import warnings
 
-from .local import _WIRE_LIMIT, _decode, _identifier, _plan, _version_one
+from .local import _WIRE_LIMIT, _decode, _identifier, _plan, _task_entries, _version_one
 
 
 def _body_parts(source, name):
     tree = ast.parse(source, filename="<local source>")
     function = next(
-        node for node in tree.body
+        node
+        for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == name
     )
     first = function.body[0]
@@ -72,16 +76,35 @@ def _body_parts(source, name):
 def _verify(raw):
     message = _decode(raw)
     if not _version_one(message) or message.keys() != {
-        "version", "original", "repaired", "task",
+        "version",
+        "original",
+        "repaired",
+        "task",
+        "tasks",
     }:
         raise ValueError("invalid repair request")
     original, repaired, name = message["original"], message["repaired"], message["task"]
     if not _identifier(name):
         raise ValueError("invalid task name")
-    _, original_tasks = _plan(original)
-    _, repaired_tasks = _plan(repaired)
+    original_code, original_tasks = _plan(original)
+    repaired_code, repaired_tasks = _plan(repaired)
     if name not in original_tasks or original_tasks != repaired_tasks:
         raise ValueError("repair must preserve task declarations")
+    expected = sorted(_task_entries(original_tasks), key=lambda task: task["name"])
+    # JSON comparison distinguishes a boolean from an integer even though
+    # Python equality does not. Rust supplies canonical task ordering.
+    if json.dumps(message["tasks"], sort_keys=True) != json.dumps(
+        expected, sort_keys=True
+    ):
+        raise ValueError("repair requires the exact original task declarations")
+    for module in (original_code, repaired_code):
+        body = next(
+            code
+            for code in module.co_consts
+            if isinstance(code, CodeType) and code.co_name == name
+        )
+        if body.co_flags & CO_GENERATOR:
+            raise ValueError("repair does not support generator tasks")
 
     before, body, after, structure = _body_parts(original, name)
     new_before, new_body, new_after, new_structure = _body_parts(repaired, name)

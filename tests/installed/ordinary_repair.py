@@ -21,16 +21,16 @@ from local_preview import (
 )
 from ordinary_rerun import check_effects, facts, install
 
-OLD_BODY = b'''\
+OLD_BODY = b"""\
     if Path("lose-b").exists():
         os._exit(23)
     raise ValueError("original B deliberately fails")
-'''
-NEW_BODY = '''\
+"""
+NEW_BODY = """\
     if a is not False:
         raise AssertionError("Réparation did not receive the retained False")
     return 41
-'''.encode("utf-8")
+""".encode("utf-8")
 
 SDK = """\
 import json
@@ -104,7 +104,9 @@ class Case:
                 not self.invoke(label, [*self.cli, *args], code=2),
                 f"{label} returned a report",
             )
-            require(not list(self.cwd.glob(f"{target.name}*")), f"{label} touched target")
+            require(
+                not list(self.cwd.glob(f"{target.name}*")), f"{label} touched target"
+            )
 
     def observe(self, db, expected, argv):
         actual = command("source-free inspect", argv, self.root, self.env)
@@ -170,7 +172,8 @@ def check_repair(root, flow, python, env):
     )
     require(
         type(dry["version"]) is int
-        and dry == {
+        and dry
+        == {
             "version": 1,
             "rerun": {
                 "parent": identity,
@@ -180,14 +183,16 @@ def check_repair(root, flow, python, env):
                 "reused": {"B": {"A": receipts["A"]}},
                 "repair": {
                     "task": "B",
-                    "source_digest": "sha256:" + hashlib.sha256(case.repaired).hexdigest(),
+                    "source_digest": "sha256:"
+                    + hashlib.sha256(case.repaired).hexdigest(),
                 },
             },
         },
         f"unexpected repair preview or retained receipt: {dry}",
     )
     require(
-        json.loads(case.invoke("SDK repair preview", [*sdk_repair, "--dry-run"])) == dry,
+        json.loads(case.invoke("SDK repair preview", [*sdk_repair, "--dry-run"]))
+        == dry,
         "CLI and SDK repair previews disagree",
     )
     require(not list(case.cwd.glob("repaired-*.sqlite*")), "preview touched a target")
@@ -202,7 +207,9 @@ def check_repair(root, flow, python, env):
         executed = json.loads(case.invoke(f"execute {db.stem}", argv))
         task_report = executed.copy()
         require(task_report.pop("rerun") == lineage, "execution disagreed with preview")
-        check_report(json.dumps(task_report), {"B": ("succeeded", 41), "C": ("succeeded", 42)})
+        check_report(
+            json.dumps(task_report), {"B": ("succeeded", 41), "C": ("succeeded", 42)}
+        )
         effects["B"] += 1
         effects["C"] = effects.get("C", 0) + 1
         check_effects(case.cwd, effects)
@@ -221,7 +228,9 @@ def check_repair(root, flow, python, env):
     imports = case.imports.read_bytes()
     case.source.unlink()
     case.edit.unlink()
-    case.observe(case.parent, json.loads(original), [flow, "inspect", "--db", case.parent])
+    case.observe(
+        case.parent, json.loads(original), [flow, "inspect", "--db", case.parent]
+    )
     for db, (report, durable) in targets.items():
         case.observe(db, report, [flow, "inspect", "--db", db])
         case.observe(db, report, [*sdk, "inspect", db])
@@ -257,6 +266,43 @@ def check_uncertain(root, flow, env):
     case.unchanged(retained, imports, effects)
 
 
+def check_native_declaration_mismatch(root, flow, python, env):
+    case = Case(root, flow, env, "native-plan-mismatch")
+    # Seed a parent through the private native wire with a valid graph that
+    # differs from the original Python declarations only at an unselected branch.
+    driver = """
+import json, subprocess, sys
+from pathlib import Path
+from flow_sdk.local import _NATIVE, plan
+source, edit, db, target = map(Path, sys.argv[1:])
+frame = plan(source)
+frame['source'] = source.read_text(encoding='utf-8')
+next(task for task in frame['tasks'] if task['name'] == 'D')['after'] = ['A']
+common = ['--python', sys.executable, '--workers', '1']
+def native(args):
+    return subprocess.run([_NATIVE, *args, *common], input=json.dumps(frame).encode(),
+                          capture_output=True, timeout=15)
+seed = native(['run', '--db', db])
+assert seed.returncode == 1
+assert json.loads(seed.stdout)['tasks']['D']['status'] == 'succeeded'
+before = Path('source-imports').read_bytes()
+frame['repair_source'] = edit.read_text(encoding='utf-8')
+refused = native(['rerun', '--from-db', db, '--db', target, '--task', 'B', '--repair-task', 'B'])
+assert refused.returncode == 2 and not refused.stdout
+assert b'change confined to its body' in refused.stderr
+assert Path('source-imports').read_bytes() == before
+"""
+    target = case.cwd / "mismatch.sqlite"
+    case.invoke(
+        "native source declaration mismatch",
+        [python, "-I", "-c", driver, case.source, case.edit, case.parent, target],
+    )
+    require(
+        not list(case.cwd.glob("mismatch.sqlite*")), "mismatched graph created a target"
+    )
+    check_effects(case.cwd, {"A": 1, "B": 1, "D": 1})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -279,6 +325,7 @@ def main():
             flow, python = install(root, wheel, env)
             check_repair(root, flow, python, env)
             check_uncertain(root, flow, env)
+            check_native_declaration_mismatch(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
