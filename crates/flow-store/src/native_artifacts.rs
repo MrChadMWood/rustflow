@@ -186,6 +186,26 @@ impl LocalArtifacts {
         Ok(reference)
     }
 
+    /// Restore exact supplied bytes for a trusted local reference, without
+    /// changing acceptance or repairing an existing corrupt or unsafe entry.
+    /// The caller must obtain the reference from the intended retained result.
+    pub fn restore_exact(
+        &self,
+        reference: &ArtifactRef,
+        bytes: &[u8],
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.name(reference)?;
+        if bytes.len() as u64 > byte_limit {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        verify_content(reference, bytes, byte_limit, deadline)?;
+        // The installer receives the same immutable slice we just verified,
+        // not a second read of an operator-supplied file.
+        self.install(bytes, byte_limit, deadline).map(|_| ())
+    }
+
     /// Return only the bytes verified on this read, never a pathname or a
     /// handle that would require the consumer to reopen unverified content.
     /// The explicit byte limit also bounds the returned buffer.

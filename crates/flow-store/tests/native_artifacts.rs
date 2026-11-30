@@ -307,6 +307,103 @@ fn stage_is_unnamed_and_rejections_leave_no_blob() {
 }
 
 #[test]
+fn restore_exact_rejects_wrong_inputs_without_changing_the_cas() {
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
+    LocalArtifacts::initialize(&scratch.0, OTHER).unwrap();
+    let kept = cas.install(&b"unrelated"[..], 1024, deadline()).unwrap();
+    let kept_path = scratch.object(&kept);
+    let kept_inode = fs::metadata(&kept_path).unwrap().ino();
+    let digest = blob_digest(PAYLOAD);
+    let count = PAYLOAD.len() as u64;
+    let reference = ArtifactRef::local(WS, &digest, count).unwrap();
+    let wrong_size = ArtifactRef::local(WS, &digest, count + 1).unwrap();
+    let wrong_workspace = ArtifactRef::local(OTHER, &digest, count).unwrap();
+    let wrong_backend = ArtifactRef::s3(WS, &digest, count, "managed-bucket", "version1").unwrap();
+    let wrong_bytes = vec![0; PAYLOAD.len()];
+    for (reference, bytes, limit, expires, error) in [
+        (&reference, PAYLOAD, count - 1, deadline(), "RESOURCE_LIMIT"),
+        (
+            &reference,
+            &wrong_bytes[..],
+            count,
+            deadline(),
+            "ARTIFACT_DIGEST_MISMATCH",
+        ),
+        (
+            &wrong_size,
+            PAYLOAD,
+            count + 1,
+            deadline(),
+            "ARTIFACT_LENGTH_MISMATCH",
+        ),
+        (
+            &wrong_workspace,
+            PAYLOAD,
+            count,
+            deadline(),
+            "ARTIFACT_WORKSPACE_MISMATCH",
+        ),
+        (
+            &wrong_backend,
+            PAYLOAD,
+            count,
+            deadline(),
+            "ARTIFACT_BACKEND_MISMATCH",
+        ),
+        (
+            &reference,
+            PAYLOAD,
+            count,
+            Instant::now(),
+            "ARTIFACT_DEADLINE",
+        ),
+    ] {
+        assert_eq!(
+            cas.restore_exact(reference, bytes, limit, expires),
+            Err(Error(error))
+        );
+        assert_eq!(fs::read_dir(scratch.0.join(WS)).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(scratch.0.join(OTHER)).unwrap().count(), 0);
+        assert_eq!(fs::metadata(&kept_path).unwrap().ino(), kept_inode);
+    }
+    assert_eq!(fs::read(kept_path).unwrap(), b"unrelated");
+}
+
+#[test]
+fn restore_exact_recreates_a_missing_object_and_reuses_its_inode() {
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
+    let count = PAYLOAD.len() as u64;
+    let reference = cas.install(PAYLOAD, count, deadline()).unwrap();
+    let path = scratch.object(&reference);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        cas.read_verified(&reference, count, deadline()),
+        Err(Error("ARTIFACT_UNAVAILABLE"))
+    );
+    cas.restore_exact(&reference, PAYLOAD, count, deadline())
+        .unwrap();
+    let restored = fs::metadata(&path).unwrap();
+    assert_eq!(restored.mode() & 0o777, 0o400);
+    assert_eq!(restored.nlink(), 1);
+    drop(cas);
+
+    let reopened = LocalArtifacts::open(&scratch.0, WS).unwrap();
+    assert_eq!(
+        reopened
+            .read_verified(&reference, count, deadline())
+            .unwrap(),
+        PAYLOAD
+    );
+    reopened
+        .restore_exact(&reference, PAYLOAD, count, deadline())
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().ino(), restored.ino());
+    assert_eq!(fs::read_dir(scratch.0.join(WS)).unwrap().count(), 1);
+}
+
+#[test]
 fn mismatched_and_unsafe_objects_are_not_replaced_or_read() {
     let scratch = Scratch::new();
     let cas = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
@@ -317,6 +414,10 @@ fn mismatched_and_unsafe_objects_are_not_replaced_or_read() {
     let original = fs::metadata(&name).unwrap().ino();
     assert_eq!(
         cas.install(&b"good"[..], 4, deadline()),
+        Err(Error("ARTIFACT_OBJECT_COLLISION"))
+    );
+    assert_eq!(
+        cas.restore_exact(&good, b"good", 4, deadline()),
         Err(Error("ARTIFACT_OBJECT_COLLISION"))
     );
     assert_eq!(
@@ -337,6 +438,10 @@ fn mismatched_and_unsafe_objects_are_not_replaced_or_read() {
     );
     assert_eq!(
         cas.install(&b"good"[..], 4, deadline()),
+        Err(Error("UNSAFE_ARTIFACT_PATH"))
+    );
+    assert_eq!(
+        cas.restore_exact(&good, b"good", 4, deadline()),
         Err(Error("UNSAFE_ARTIFACT_PATH"))
     );
     assert_eq!(fs::read_link(&name).unwrap(), outside);

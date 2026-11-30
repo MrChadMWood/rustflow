@@ -42,6 +42,13 @@ acknowledging a reference. Errors after link can leave an unreferenced object.
 Neither the final filename's existence nor read success implies the installer
 acknowledged durability: a concurrent reader could see a link before sync.
 
+`restore_exact` takes a trusted retained local reference and an operator-supplied
+byte slice. Before staging, it checks the backend and workspace, the explicit
+byte limit, and the exact length and SHA-256. It passes the same bytes to
+`install`: a missing entry can be restored, an exact existing entry is reused,
+and a corrupt or unsafe entry is not replaced. This does not select a receipt,
+write SQL, or authorize execution or recovery transitions.
+
 `read_verified` checks workspace, backend, size and SHA-256 through EOF and
 rechecks the inode/entry. It returns the exact verified bytes, not a path or
 handle to reopen. Its explicit byte limit also bounds the returned buffer; this
