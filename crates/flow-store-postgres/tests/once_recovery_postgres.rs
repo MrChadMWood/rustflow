@@ -10,7 +10,8 @@ use flow_model::{
     native_hold::{HeldResolutionAction, HeldResolutionRequest, HoldReason, StoppedAndAssessed},
     native_repeat::RepeatRisk,
     native_task::{
-        Cancellation, Deployment, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, Rejection, TaskCommands,
     },
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -25,6 +26,9 @@ const AUTHORIZED: &str = "authorized";
 const RELEASED: &str = "released-after-audit";
 const RELEASED_WITHOUT_AUDIT: &str = "released-without-audit";
 const ABANDONED: &str = "abandoned-without-audit";
+const NON_START_USE: &str = "non-start-use";
+const REPEAT_USE: &str = "repeat-use";
+const SPENT: &str = "spent-without-acknowledgment";
 
 fn client() -> Client {
     std::env::var("RUSTFLOW_TEST_POSTGRES")
@@ -337,13 +341,7 @@ fn race_exact_recording(store: &mut PostgresTasks, request: &OnceRecoveryRequest
 
 fn release(store: &mut PostgresTasks, request: &OnceRecoveryRequest) {
     // Nothing in the fixture runs user work. Stand in for the trusted adapter.
-    let assessment = StoppedAndAssessed {
-        deployment: request.authority.clone(),
-        hold: request.original.clone(),
-        actor: key("release-operator"),
-        reason: key("fixture-assessed"),
-        evidence: blob_digest(b"fixture assessment"),
-    };
+    let assessment = assessment(request);
     store
         .release_stopped_and_assessed(&assessment, |given| given == &assessment)
         .unwrap();
@@ -353,6 +351,245 @@ fn release(store: &mut PostgresTasks, request: &OnceRecoveryRequest) {
             .unwrap(),
         None
     );
+}
+
+fn assessment(request: &OnceRecoveryRequest) -> StoppedAndAssessed {
+    StoppedAndAssessed {
+        deployment: request.authority.clone(),
+        hold: request.original.clone(),
+        actor: key("release-operator"),
+        reason: key("fixture-assessed"),
+        evidence: blob_digest(b"fixture assessment"),
+    }
+}
+
+fn assert_use_rollback(
+    admin: &mut Client,
+    store: &mut PostgresTasks,
+    request: &OnceRecoveryRequest,
+    worker: &str,
+) {
+    // Fail at COMMIT, after the gate, transfer and spend have all been written.
+    admin
+        .batch_execute(
+            "CREATE FUNCTION flow_native_v1.fixture_once_use_fault() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN
+             RAISE EXCEPTION 'fixture once recovery use commit failure' USING ERRCODE = '23514';
+         END $$;
+         CREATE CONSTRAINT TRIGGER fixture_once_use_fault AFTER INSERT ON flow_native_v1.attempt
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+         EXECUTE FUNCTION flow_native_v1.fixture_once_use_fault();",
+        )
+        .unwrap();
+    let Err(Error::Database(error)) = store.reserve_once_recovery(request, worker, LEASE_MS) else {
+        panic!("expected deferred reservation failure");
+    };
+    assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+    assert_eq!(
+        error.as_db_error().unwrap().message(),
+        "fixture once recovery use commit failure"
+    );
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_once_use_fault ON flow_native_v1.attempt;
+             DROP FUNCTION flow_native_v1.fixture_once_use_fault();",
+        )
+        .unwrap();
+
+    let peer = PostgresTasks::attach(client(), source()).unwrap();
+    let original = &request.original.summary.invocation;
+    assert_eq!(
+        peer.inspect_hold(original).unwrap().as_ref(),
+        Some(&request.original)
+    );
+    assert_eq!(
+        peer.lookup_once_recovery(original).unwrap().as_ref(),
+        Some(request)
+    );
+    assert_unchanged_guards(admin, request);
+    let id = &request.replacement;
+    let row = admin
+        .query_one(
+            "SELECT state, epoch, (SELECT count(*) FROM flow_native_v1.attempt a
+            WHERE (a.run, a.revision, a.task) = (i.run, i.revision, i.task))
+         FROM flow_native_v1.invocation i WHERE (i.run, i.revision, i.task) = ($1, $2, $3)",
+            &[&id.run, &id.revision, &id.task],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, &str>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, i64>(2)
+        ),
+        ("ready", 0, 0)
+    );
+}
+
+fn exercise_once_use(admin: &mut Client, store: &mut PostgresTasks, worker: &str) {
+    for (name, route) in [
+        (NON_START_USE, Route::Sealed),
+        (REPEAT_USE, Route::Authorized),
+    ] {
+        let request = prepare(store, worker, name, route);
+        let original = &request.original.summary.invocation;
+        assert!(
+            store
+                .reserve_once_recovery(&request, worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.record_once_recovery(&request).unwrap());
+        let forged = OnceRecoveryRequest {
+            actor: key("other-operator"),
+            ..request.clone()
+        };
+        assert!(matches!(
+            store.reserve_once_recovery(&forged, worker, LEASE_MS),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.reserve_once_recovery(&request, "unregistered", LEASE_MS),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        let probe = invocation(&format!("{name}-resource-probe"));
+        store
+            .submit_scoped(&probe, &writes(&[resource(name)]))
+            .unwrap();
+        assert!(store.claim(&probe.id, worker, LEASE_MS).unwrap().is_none());
+        assert!(
+            store
+                .reserve_gated_once(&request.replacement, worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        assert_use_rollback(admin, store, &request, worker);
+
+        let mut peer = PostgresTasks::attach(client(), source()).unwrap();
+        let start = Barrier::new(2);
+        let request_ref = &request;
+        let (first, second) = thread::scope(|scope| {
+            let rival = scope.spawn(|| {
+                start.wait();
+                peer.reserve_once_recovery(request_ref, worker, LEASE_MS)
+                    .unwrap()
+            });
+            start.wait();
+            let first = store
+                .reserve_once_recovery(request_ref, worker, LEASE_MS)
+                .unwrap();
+            (first, rival.join().unwrap())
+        });
+        let fence = match (first, second) {
+            (Some(fence), None) | (None, Some(fence)) => fence,
+            pair => panic!("expected exactly one reservation for {name}, got {pair:?}"),
+        };
+        assert_eq!(fence.invocation, request.replacement);
+        assert_eq!(fence.deployment, request.authority);
+        assert_eq!(fence.worker_incarnation, worker);
+        assert_eq!(fence.epoch, 1);
+        assert_ne!(fence.attempt, request.original.summary.attempt);
+        assert_eq!(peer.inspect_hold(original).unwrap(), None);
+        assert_eq!(peer.lookup_hold_release(original).unwrap(), None);
+        assert_unchanged_guards(admin, &request);
+        // No once guard covers the resource, so only transferred exclusion blocks it.
+        assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_none());
+
+        let completion = Completion {
+            fence: fence.clone(),
+            commit: format!("{name}-outcome"),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"fixture replacement outcome"),
+        };
+        assert!(matches!(
+            peer.complete(&completion),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(peer.lookup(&completion.commit).unwrap(), None);
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        assert!(!peer.authorize_gated_dispatch(&fence).unwrap());
+        assert_eq!(peer.complete(&completion).unwrap().completion, completion);
+        assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_some());
+        for slice in ["today", "tomorrow"] {
+            let probe = invocation(&format!("{name}-{slice}-asset-probe"));
+            peer.submit_scoped(&probe, &writes(&[asset(name, slice)]))
+                .unwrap();
+            assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_none());
+        }
+        assert_eq!(
+            peer.lookup_once_recovery(original).unwrap().as_ref(),
+            Some(&request)
+        );
+        if let OnceRecoveryAction::NonStart { seal } = &request.action {
+            assert_eq!(
+                peer.lookup_dispatch_gate_seal(original).unwrap().as_ref(),
+                Some(seal.as_ref())
+            );
+        }
+        assert!(!peer.record_once_recovery(&request).unwrap());
+        assert!(
+            peer.reserve_once_recovery(&request, worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+fn seed_spent_without_acknowledgment(store: &mut PostgresTasks, worker: &str) {
+    let request = prepare(store, worker, SPENT, Route::Ungated);
+    assert!(store.record_once_recovery(&request).unwrap());
+    // Discard the only successful response and disconnect without authorizing.
+    {
+        let mut sender = PostgresTasks::attach(client(), source()).unwrap();
+        assert!(
+            sender
+                .reserve_once_recovery(&request, worker, LEASE_MS)
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(
+        store
+            .reserve_once_recovery(&request, worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .inspect_hold(&request.original.summary.invocation)
+            .unwrap(),
+        None
+    );
+    let assessment = assessment(&request);
+    assert!(matches!(
+        store.release_stopped_and_assessed(&assessment, |_| true),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        store
+            .lookup_hold_release(&request.original.summary.invocation)
+            .unwrap(),
+        None
+    );
+}
+
+fn retained_spent_fence(admin: &mut Client, request: &OnceRecoveryRequest) -> Fence {
+    let id = &request.replacement;
+    let row = admin
+        .query_one(
+            "SELECT id, worker, epoch, dispatch_gate FROM flow_native_v1.attempt
+             WHERE (run, revision, task) = ($1, $2, $3)",
+            &[&id.run, &id.revision, &id.task],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(3), "reserved");
+    Fence {
+        deployment: request.authority.clone(),
+        invocation: id.clone(),
+        worker_incarnation: row.get(1),
+        attempt: row.get(0),
+        epoch: row.get(2),
+    }
 }
 
 #[test]
@@ -415,6 +652,12 @@ fn seed_once_recovery_restore_source() {
                 Some(request.clone())
             );
             assert!(!store.record_once_recovery(&request).unwrap());
+            assert!(
+                store
+                    .reserve_once_recovery(&request, &worker, LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            );
             // Check the asset guards after release, before reserving the resource again.
             for slice in ["today", "tomorrow"] {
                 let probe = invocation(&format!("{name}-{slice}-asset-probe"));
@@ -461,6 +704,9 @@ fn seed_once_recovery_restore_source() {
             .unwrap(),
         Some(request.original)
     );
+
+    exercise_once_use(&mut admin, &mut store, &worker);
+    seed_spent_without_acknowledgment(&mut store, &worker);
 }
 
 #[test]
@@ -528,6 +774,30 @@ fn restore_retains_once_recovery_audits() {
         );
     }
 
+    let spent_original = invocation(SPENT).id;
+    let spent = inactive
+        .lookup_once_recovery(&spent_original)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spent.authority, copied);
+    assert_eq!(spent.original.summary.invocation, spent_original);
+    assert_eq!(spent.original.writes, declaration(SPENT));
+    assert_eq!(spent.replacement, replacement(SPENT).id);
+    assert_eq!(spent.action, repeat());
+    assert_eq!(inactive.inspect_hold(&spent_original).unwrap(), None);
+    assert_eq!(inactive.lookup_hold_release(&spent_original).unwrap(), None);
+    assert_unchanged_guards(&mut admin, &spent);
+    // This is evidence, not a dispatch grant: the copy still retains Reserved.
+    let old_fence = retained_spent_fence(&mut admin, &spent);
+    assert!(matches!(
+        inactive.reserve_once_recovery(&spent, &old_fence.worker_incarnation, LEASE_MS),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        inactive.authorize_gated_dispatch(&old_fence),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+
     let fresh = Deployment {
         incarnation: admin
             .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])
@@ -551,6 +821,28 @@ fn restore_retains_once_recovery_audits() {
         assert_unchanged_guards(&mut admin, &expected);
     }
     let worker = store.register_worker("restored-writer").unwrap();
+    assert_eq!(
+        store
+            .lookup_once_recovery(&spent_original)
+            .unwrap()
+            .as_ref(),
+        Some(&spent)
+    );
+    assert_eq!(store.inspect_hold(&spent_original).unwrap(), None);
+    assert_unchanged_guards(&mut admin, &spent);
+    assert!(matches!(
+        store.reserve_once_recovery(&spent, &worker, LEASE_MS),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        store.authorize_gated_dispatch(&old_fence),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let replacement_hold = store.inspect_hold(&spent.replacement).unwrap().unwrap();
+    assert_eq!(replacement_hold.summary.attempt, old_fence.attempt);
+    assert_eq!(replacement_hold.summary.epoch, old_fence.epoch);
+    assert_eq!(replacement_hold.writes, spent.original.writes);
+    assert_eq!(retained_spent_fence(&mut admin, &spent), old_fence);
     assert!(
         store
             .reserve_gated_once(&replacement(AUTHORIZED).id, &worker, LEASE_MS)
