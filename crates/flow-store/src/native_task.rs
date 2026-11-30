@@ -34,7 +34,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 20;
+const FORMAT_VERSION: i32 = 21;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -115,7 +115,7 @@ impl SqliteTaskStore {
             [namespace],
         )?;
         tx.execute(
-            "INSERT INTO deployment_history SELECT incarnation FROM deployment",
+            "INSERT INTO deployment_history (incarnation, generation_floor) SELECT incarnation, 0 FROM deployment",
             [],
         )?;
         tx.commit()?;
@@ -157,17 +157,22 @@ impl SqliteTaskStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND active = 1 AND namespace = ?1 AND incarnation = ?2)",
-            params![self.deployment.namespace, self.deployment.incarnation], |r| r.get(0),
-        )?;
-        if !active {
-            return Err(Rejection::Inactive.into());
-        }
+        require_active(&tx, &self.deployment)?;
         let value = command(&tx, &self.deployment)?;
         tx.commit()?;
         Ok(value)
     }
+}
+
+fn require_active(conn: &Connection, deployment: &Deployment) -> Result<()> {
+    let active: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND active = 1 AND namespace = ?1 AND incarnation = ?2)",
+        params![deployment.namespace, deployment.incarnation], |r| r.get(0),
+    )?;
+    if !active {
+        return Err(Rejection::Inactive.into());
+    }
+    Ok(())
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -421,6 +426,9 @@ impl TaskCommands for SqliteTaskStore {
         require(id.is_valid())?;
         self.write(|tx, _| {
             let Some(StoredInvocation { invocation, epoch, state, .. }) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
+            if matches!(state.as_str(), "held" | "cancel_held" | "accepted") && hold::exclusion_released(tx, id)? {
+                return Ok(Recovery::ExclusionReleased);
+            }
             if matches!(state.as_str(), "held" | "cancel_held") { return Ok(Recovery::Held); }
             if state != "claimed" { return Ok(Recovery::NotExpired); }
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
@@ -445,6 +453,10 @@ impl TaskCommands for SqliteTaskStore {
             let Some(StoredInvocation { epoch, state, .. }) = read_invocation(tx, id)? else {
                 return Ok(Cancellation::NotFound);
             };
+            if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)?
+            {
+                return Ok(Cancellation::ExclusionReleased);
+            }
             let (next, outcome) = match state.as_str() {
                 "accepted" => return Ok(Cancellation::AlreadyAccepted),
                 "cancelled" => return Ok(Cancellation::CancelledBeforeDispatch),

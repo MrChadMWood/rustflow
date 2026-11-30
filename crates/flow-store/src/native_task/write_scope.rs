@@ -91,11 +91,26 @@ pub(super) fn check_claim(conn: &Connection, id: &InvocationId) -> Result<Option
 }
 
 pub(super) fn reserve(conn: &Connection, id: &InvocationId, epoch: i64) -> Result<()> {
-    conn.execute(
-        "INSERT INTO write_reservation (run,revision,task,epoch) VALUES (?1,?2,?3,?4)",
-        params![id.run, id.revision, id.task, epoch],
+    let generation = next_generation(conn)?;
+    let inserted = conn.execute(
+        "INSERT INTO write_reservation (generation,run,revision,task,epoch) VALUES (?1,?2,?3,?4,?5)",
+        params![generation, id.run, id.revision, id.task, epoch],
     )?;
+    if inserted != 1 {
+        return Err(CommandError::Format);
+    }
     Ok(())
+}
+
+pub(super) fn next_generation(conn: &Connection) -> Result<i64> {
+    conn.query_row(
+        "UPDATE write_generation SET highwater = highwater + 1
+         WHERE singleton = 1 AND highwater < 9223372036854775807 RETURNING highwater",
+        [],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(CommandError::Format)
 }
 
 pub(super) fn finish(conn: &Connection, completion: &Completion) -> Result<()> {
@@ -126,16 +141,31 @@ pub(super) fn finish(conn: &Connection, completion: &Completion) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
+    // Generations are contiguous: both allocation paths commit the counter and
+    // exactly one immutable history row together. Activation only marks the cut.
+    let valid_generations: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM write_generation g WHERE g.singleton = 1
+            AND g.highwater = (SELECT count(*) FROM write_reservation) + (SELECT count(*) FROM hold_release)
+            AND g.highwater >= coalesce((SELECT max(generation) FROM write_reservation), 0)
+            AND g.highwater >= coalesce((SELECT max(release_generation) FROM hold_release), 0)
+            AND NOT EXISTS (SELECT 1 FROM hold_release h JOIN write_reservation r ON r.generation = h.release_generation))",
+        [], |row| row.get(0),
+    )?;
+    if !valid_generations {
+        return Err(CommandError::Format);
+    }
     let invalid: bool = conn.query_row(
         "SELECT EXISTS (
         SELECT 1 FROM invocation i
         LEFT JOIN write_reservation r USING (run, revision, task)
         LEFT JOIN accepted a USING (run, revision, task)
+        LEFT JOIN hold_release h ON h.hold_generation = r.generation
         WHERE i.scope_count != (SELECT count(*) FROM declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR r.generation <= 0 OR r.released != coalesce(a.succeeded, 0)))
+               OR (coalesce(a.succeeded, 0) = 1 AND h.hold_generation IS NOT NULL)
+               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write
         WHERE name GLOB '*[^a-zA-Z0-9_.:-]*' OR slice GLOB '*[^a-zA-Z0-9_.:-]*'
         UNION ALL SELECT 1 FROM write_reservation r
@@ -144,6 +174,22 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
         JOIN write_reservation s ON (s.run,s.revision,s.task) = (p.run,p.revision,p.task)
         WHERE r.released = 0 AND s.released = 0 AND r.generation < s.generation
+        UNION ALL SELECT 1 FROM deployment d
+        WHERE d.incarnation IS NOT (SELECT incarnation FROM deployment_history ORDER BY sequence DESC LIMIT 1)
+        UNION ALL SELECT 1 FROM deployment_history h
+        LEFT JOIN deployment_history previous ON previous.sequence = h.sequence - 1
+        WHERE (h.sequence = 1 AND h.generation_floor != 0)
+           OR (h.sequence > 1 AND (previous.sequence IS NULL OR h.generation_floor < previous.generation_floor))
+           OR h.generation_floor > (SELECT highwater FROM write_generation)
+        UNION ALL SELECT 1 FROM write_reservation r
+        JOIN attempt a USING (run,revision,task,epoch)
+        JOIN deployment_history h ON h.incarnation = a.deployment
+        LEFT JOIN deployment_history next ON next.sequence = h.sequence + 1
+        WHERE r.generation <= h.generation_floor OR r.generation > next.generation_floor
+        UNION ALL SELECT 1 FROM hold_release r
+        JOIN deployment_history h ON h.incarnation = r.authority
+        LEFT JOIN deployment_history next ON next.sequence = h.sequence + 1
+        WHERE r.release_generation <= h.generation_floor OR r.release_generation > next.generation_floor
     )",
         [],
         |r| r.get(0),

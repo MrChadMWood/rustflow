@@ -22,6 +22,13 @@ workers under the new incarnation. Already-open old handles cannot write and old
 workers cannot present historical permits as new authority. Exact replay of an
 already accepted completion remains a read of immutable history.
 
+Assessed-release receipts and protected keys survive the copy. Validation checks
+the historical hold, reservation, release authority and shared reservation/release
+generation high-water mark; a reservation must be released by either successful
+acceptance or a valid assessed release, not both. Activation preserves these
+decisions and their order, but does not allow an old-incarnation assessed-release
+request to replay or mutate against the new authority.
+
 This is a native coordination metadata slice, not a complete disaster recovery
 tool. An older snapshot cannot reconstruct decisions after its cut. The restore
 does not fence another copy or approve effectful retry. Do not activate two

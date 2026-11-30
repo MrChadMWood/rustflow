@@ -132,7 +132,10 @@ impl SqliteTaskStore {
             [],
             |r| r.get(0),
         )?;
-        tx.execute("INSERT INTO deployment_history VALUES (?1)", [&incarnation])?;
+        tx.execute(
+            "INSERT INTO deployment_history (incarnation,generation_floor) SELECT ?1,highwater FROM write_generation WHERE singleton = 1",
+            [&incarnation],
+        )?;
         tx.commit()?;
         Ok(Deployment {
             namespace: self.deployment.namespace.clone(),
@@ -174,6 +177,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    super::hold::validate_history(conn, &namespace)?;
     super::protected::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace)?;
     super::consumption::validate_history(conn, &namespace)?;

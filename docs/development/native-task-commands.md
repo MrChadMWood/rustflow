@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 20 includes bounded hold inspection, protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 21 includes audited stopped-and-assessed release, bounded hold inspection, protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -140,9 +140,8 @@ does not release any later attempt's reservation.
 
 This is opt-in native coordination, not resource alias discovery, an external
 fence token, or proof that any process stopped. Unscoped work does not assert
-or check a write set and must not be used to write these targets. Semantic
-publication, operation/application deduplication, and
-operator resolution of holds is separate work.
+or check a write set and must not be used to write these targets. Reservation,
+protected operation/application admission, and resolution are separate decisions.
 
 ### Explicit protected admission (SQLite)
 
@@ -160,7 +159,7 @@ Success may release the write reservation, but cannot erase those keys. Loss,
 failure, cancellation and restore do not grant repeat permission. This API does
 not dispatch external work, authenticate a destination receipt, or resolve holds.
 
-### Native hold inspection
+### Native hold inspection and assessed release (SQLite)
 
 `list_holds(after, limit)` scans up to 256 unreleased scoped reservations in
 generation order. It emits only unresolved prior dispatch holds, post-admission
@@ -175,3 +174,22 @@ reservation generation, plus the full declared write set in one read snapshot.
 These reads work on an inactive restore. They do not establish that external
 work stopped, release exclusion, or grant repeat authority. They are native
 library calls, not yet CLI/SDK commands.
+
+`release_stopped_and_assessed(request, authorize)` is for a trusted operator
+adapter, not direct operator input. The adapter must authenticate the actor,
+verify that the exact historical operation and delayed requests cannot affect
+any pinned scope, and verify assessment of partial effects. It binds its
+retained evidence digest to the full request. The store calls it outside SQL
+and checks the active authority and full hold (including reason and scopes)
+again in the write transaction.
+
+One transaction records the actor, reason code, evidence digest, current
+authority and historical reservation binding, allocates a generation from the
+reservation allocator, and releases the entire write set. An exact replay in the
+same active incarnation returns the original receipt without requiring a new
+authorization. A changed decision conflicts; a stale hold or authority is not a
+release permit. The historical state, protected keys, and accepted outcome (if
+any) are unchanged. Recovery of a released hold reports `ExclusionReleased`,
+as does cancellation unless the invocation already has an accepted outcome.
+Distinct work can acquire overlapping scopes, but neither the original
+invocation nor a regrouped protected input gains repeat permission.

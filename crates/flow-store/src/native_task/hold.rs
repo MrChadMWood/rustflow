@@ -1,7 +1,9 @@
-//! Read-only discovery of unresolved write exclusions; no recovery authority.
+//! Discovery and audited exclusion-only resolution of unresolved writes.
 use super::*;
 use flow_model::{
-    native_hold::{HoldDetails, HoldPage, HoldReason, HoldSummary},
+    native_hold::{
+        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldSummary, StoppedAndAssessed,
+    },
     protected_admission::{MAX_WRITE_SCOPES, StableKey, WriteScope, WriteSet},
 };
 
@@ -73,27 +75,237 @@ impl SqliteTaskStore {
     pub fn inspect_hold(&self, id: &InvocationId) -> Result<Option<HoldDetails>> {
         require(id.is_valid())?;
         let tx = self.conn.unchecked_transaction()?;
-        let result = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count
-                 FROM write_reservation r {JOINS}
-                 WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND r.released = 0"
-            ))?;
-            let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
-            match rows.next()? {
-                Some(row) => match summary(row)? {
-                    Some(summary) => Some(HoldDetails {
-                        writes: read_writes(&tx, id, &self.deployment.namespace, row.get(9)?)?,
-                        summary,
-                    }),
-                    None => None,
-                },
-                None => None,
-            }
-        };
+        let result = read_details(&tx, id, &self.deployment.namespace, false)?;
         tx.commit()?;
         Ok(result)
     }
+
+    /// Release all pinned scopes without accepting an outcome or allowing a
+    /// repeat. Only a trusted operator adapter may call this; it authenticates
+    /// the actor and verifies the bound assessment. It runs outside SQL.
+    pub fn release_stopped_and_assessed(
+        &mut self,
+        request: &StoppedAndAssessed,
+        authorize: impl FnOnce(&StoppedAndAssessed) -> bool,
+    ) -> Result<HoldReleaseReceipt> {
+        require(request.is_valid())?;
+        if request.deployment != self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &request.deployment)?;
+        let replay = match_release(&tx, request)?;
+        tx.commit()?;
+        if let Some(receipt) = replay {
+            return Ok(receipt);
+        }
+        let authorized = authorize(request);
+        self.write(|tx, _| {
+            // The adapter may be slow and other handles may act while it runs.
+            // Even after denial, replay a decision that just committed.
+            if let Some(receipt) = match_release(tx, request)? {
+                return Ok(receipt);
+            }
+            require(authorized)?;
+            let hold_generation = request.hold.summary.generation;
+            let release_generation = super::write_scope::next_generation(tx)?;
+            let appended = tx.execute(
+                "INSERT INTO hold_release VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    hold_generation,
+                    release_generation,
+                    request.deployment.incarnation,
+                    request.actor.as_str(),
+                    request.reason.as_str(),
+                    request.evidence,
+                    binding_digest(request, release_generation)
+                ],
+            )?;
+            if appended != 1 {
+                return Err(CommandError::Format);
+            }
+            let changed = tx.execute(
+                "UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0",
+                [hold_generation],
+            )?;
+            if changed != 1 {
+                return Err(CommandError::Format);
+            }
+            Ok(HoldReleaseReceipt {
+                hold_generation,
+                release_generation,
+            })
+        })
+    }
+}
+
+pub(super) fn exclusion_released(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM write_reservation r JOIN hold_release h ON r.generation = h.hold_generation
+         WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND r.released = 1)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
+
+fn match_release(
+    conn: &Connection,
+    request: &StoppedAndAssessed,
+) -> Result<Option<HoldReleaseReceipt>> {
+    let wanted = &request.hold;
+    if read_details(
+        conn,
+        &wanted.summary.invocation,
+        &request.deployment.namespace,
+        true,
+    )?
+    .as_ref()
+        != Some(wanted)
+    {
+        return Err(Rejection::Stale.into());
+    }
+    let hold_generation = wanted.summary.generation;
+    let audit: Option<(i64, String, bool, bool)> = conn
+        .query_row(
+            "SELECT release_generation,binding_digest,r.released,
+            authority = ?2 AND actor = ?3 AND reason = ?4 AND evidence = ?5
+         FROM hold_release h JOIN write_reservation r ON r.generation = h.hold_generation
+         WHERE h.hold_generation = ?1",
+            params![
+                hold_generation,
+                request.deployment.incarnation,
+                request.actor.as_str(),
+                request.reason.as_str(),
+                request.evidence
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    match audit {
+        None => Ok(None),
+        Some((_, _, false, _)) => Err(CommandError::Format),
+        Some((release_generation, digest, true, true))
+            if digest == binding_digest(request, release_generation) =>
+        {
+            Ok(Some(HoldReleaseReceipt {
+                hold_generation,
+                release_generation,
+            }))
+        }
+        Some(_) => Err(Rejection::Conflict.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count,
+                h.release_generation,h.authority,h.actor,h.reason,h.evidence,h.binding_digest,a.state
+         FROM hold_release h JOIN write_reservation r ON r.generation = h.hold_generation {JOINS}"
+    ))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let hold = details(conn, row, namespace, 16)?.ok_or(CommandError::Format)?;
+        let request = StoppedAndAssessed {
+            deployment: Deployment {
+                namespace: namespace.to_owned(),
+                incarnation: row.get(11)?,
+            },
+            hold,
+            actor: StableKey::new(&row.get::<_, String>(12)?).map_err(|_| CommandError::Format)?,
+            reason: StableKey::new(&row.get::<_, String>(13)?).map_err(|_| CommandError::Format)?,
+            evidence: row.get(14)?,
+        };
+        if !request.is_valid()
+            || binding_digest(&request, row.get(10)?) != row.get::<_, String>(15)?
+        {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
+}
+
+fn read_details(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+    historical: bool,
+) -> Result<Option<HoldDetails>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count, a.state
+         FROM write_reservation r {JOINS}
+         WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND (r.released = 0 OR (?4 AND EXISTS(
+             SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)))"
+    ))?;
+    let mut rows = stmt.query(params![id.run, id.revision, id.task, historical])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    details(conn, row, namespace, 10)
+}
+
+fn details(
+    conn: &Connection,
+    row: &Row<'_>,
+    namespace: &str,
+    attempt_state: usize,
+) -> Result<Option<HoldDetails>> {
+    let Some(summary) = summary(row)? else {
+        return Ok(None);
+    };
+    let expected = match summary.reason {
+        HoldReason::AcceptedFailure { .. } => "accepted",
+        _ => "held",
+    };
+    if row.get::<_, String>(attempt_state)? != expected {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(HoldDetails {
+        writes: read_writes(conn, &summary.invocation, namespace, row.get(9)?)?,
+        summary,
+    }))
+}
+
+// All variable identifiers are validated and cannot contain NUL. Each scope
+// has a fixed-width tuple, in canonical WriteSet order, with empty = whole asset.
+fn binding_digest(request: &StoppedAndAssessed, release_generation: i64) -> String {
+    use std::fmt::Write as _;
+    let hold = &request.hold.summary;
+    let (state, commit) = match &hold.reason {
+        HoldReason::PriorDispatchUnresolved => ("held", ""),
+        HoldReason::CancelledAfterAdmission => ("cancel_held", ""),
+        HoldReason::AcceptedFailure { commit } => ("accepted_failure", commit.as_str()),
+    };
+    let mut binding = format!(
+        "rustflow/sqlite-hold-release/v1\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{release_generation}\0{state}\0{commit}\0{}\0{}\0{}",
+        request.deployment.namespace,
+        request.deployment.incarnation,
+        hold.invocation.run,
+        hold.invocation.revision,
+        hold.invocation.task,
+        hold.attempt,
+        hold.epoch,
+        hold.generation,
+        request.hold.writes.namespace().as_str(),
+        request.actor.as_str(),
+        request.reason.as_str(),
+        request.evidence,
+    );
+    for scope in request.hold.writes.scopes() {
+        match scope {
+            WriteScope::Asset { asset, partition } => write!(
+                binding,
+                "\0asset\0{}\0{}",
+                asset.as_str(),
+                partition.as_ref().map_or("", StableKey::as_str)
+            ),
+            WriteScope::Resource(resource) => {
+                write!(binding, "\0resource\0{}\0", resource.as_str())
+            }
+        }
+        .expect("write to String");
+    }
+    flow_model::identity::blob_digest(binding.as_bytes())
 }
 
 fn read_writes(

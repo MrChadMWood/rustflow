@@ -5,7 +5,11 @@ CREATE TABLE deployment (
     active INTEGER NOT NULL CHECK (active IN (0, 1))
 ) STRICT;
 
-CREATE TABLE deployment_history (incarnation TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+CREATE TABLE deployment_history (
+    sequence INTEGER PRIMARY KEY CHECK (sequence > 0),
+    incarnation TEXT NOT NULL UNIQUE,
+    generation_floor INTEGER NOT NULL CHECK (generation_floor >= 0)
+) STRICT;
 
 CREATE TABLE worker (
     incarnation TEXT PRIMARY KEY,
@@ -79,8 +83,15 @@ CREATE TABLE declared_write (
 
 CREATE INDEX declared_overlap ON declared_write (kind, name, slice);
 
+-- Shared native generation space for reservations and resolutions.
+CREATE TABLE write_generation (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    highwater INTEGER NOT NULL CHECK (highwater >= 0)
+) STRICT;
+INSERT INTO write_generation VALUES (1, 0);
+
 CREATE TABLE write_reservation (
-    generation INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation INTEGER PRIMARY KEY CHECK (generation > 0),
     run TEXT NOT NULL,
     revision TEXT NOT NULL,
     task TEXT NOT NULL,
@@ -91,6 +102,19 @@ CREATE TABLE write_reservation (
 ) STRICT;
 
 CREATE INDEX write_reservation_unreleased ON write_reservation (generation) WHERE released = 0;
+
+-- The reservation references the exact attempt and its immutable declaration.
+-- The binding digest ties the receipt to the audit fields and exact hold,
+-- including the declaration and preserved historical hold reason.
+CREATE TABLE hold_release (
+    hold_generation INTEGER PRIMARY KEY REFERENCES write_reservation (generation),
+    release_generation INTEGER NOT NULL UNIQUE CHECK (release_generation > hold_generation),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128),
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128),
+    evidence TEXT NOT NULL CHECK (length(evidence) = 71),
+    binding_digest TEXT NOT NULL CHECK (length(binding_digest) = 71)
+) STRICT;
 
 CREATE TABLE accepted (
     commit_id TEXT PRIMARY KEY,
