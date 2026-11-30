@@ -1,0 +1,269 @@
+"""Run the G1 public journey against a composed wheel, not source imports."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().with_name("fixtures")
+SENTINELS = (
+    "G1_SENTINEL_STDOUT_4B5B14",
+    "G1_SENTINEL_STDERR_08CDC7",
+    "G1_SENTINEL_EXCEPTION_81C2E9",
+)
+NO_VALUE = object()
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def command(label, args, cwd, env, *, code=0):
+    result = subprocess.run(
+        args, cwd=cwd, env=env, capture_output=True, timeout=120, check=False
+    )
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    stderr = result.stderr.decode("utf-8", errors="replace")
+    # Check before including output in diagnostics, so this runner cannot echo a leak.
+    require(
+        not any(token in stdout or token in stderr for token in SENTINELS),
+        f"{label}: task output or exception text leaked into command output",
+    )
+    require(
+        result.returncode == code,
+        f"{label}: expected exit {code}, got {result.returncode}\nstdout: {stdout}\nstderr: {stderr}",
+    )
+    return stdout
+
+
+def check_report(stdout, expected):
+    report = json.loads(stdout)
+    require(
+        isinstance(report, dict) and set(report) == {"version", "tasks"},
+        "invalid report shape",
+    )
+    require(
+        type(report["version"]) is int and report["version"] == 1,
+        "invalid report version",
+    )
+    tasks = report["tasks"]
+    require(
+        isinstance(tasks, dict) and tasks.keys() == expected.keys(),
+        "unexpected task names",
+    )
+    for name, (status, value) in expected.items():
+        row = tasks[name]
+        require(
+            isinstance(row, dict)
+            and row.get("status") == status
+            and row.keys() <= {"status", "value", "worker"},
+            f"{name}: expected status {status} and a valid report row",
+        )
+        if value is NO_VALUE:
+            require("value" not in row, f"{name}: unexpected accepted value")
+        else:
+            require("value" in row, f"{name}: missing accepted value")
+            actual = row["value"]
+            require(
+                type(actual) is type(value) and actual == value,
+                f"{name}: wrong value or scalar type",
+            )
+        if "worker" in row:
+            require(isinstance(row["worker"], str), f"{name}: invalid worker identity")
+    return tasks
+
+
+def case(root, fixture):
+    directory = root / fixture.stem
+    directory.mkdir()
+    source = directory / "dag.py"
+    shutil.copyfile(fixture, source)
+    return directory, source, directory / "run.sqlite"
+
+
+def db_snapshot(db):
+    # Compare durable file contents, not rebuildable WAL shared-memory bookkeeping.
+    contents = db.read_bytes()
+    require(contents.startswith(b"SQLite format 3\0"), "not a SQLite database")
+    snapshot = {db.name: contents}
+    for suffix in ("-wal", "-journal"):
+        sidecar = db.with_name(db.name + suffix)
+        if sidecar.exists():
+            snapshot[sidecar.name] = sidecar.read_bytes()
+    require(
+        not any(
+            token.encode() in data for token in SENTINELS for data in snapshot.values()
+        ),
+        "task output or exception text leaked into durable run files",
+    )
+    return snapshot
+
+
+def check_overlap(root, flow, env):
+    cwd, source, db = case(root, FIXTURES / "overlap.py")
+    expected = {
+        "flag": ("succeeded", False),
+        "empty": ("succeeded", None),
+        "combine": ("succeeded", 42),
+    }
+    run = [flow, "run", source, "--db", db, "--workers", "2"]
+    stdout = command("two-worker run", run, cwd, env)
+    tasks = check_report(stdout, expected)
+    require(
+        all((cwd / f"{name}.entered").is_file() for name in ("flag", "empty")),
+        "missing rendezvous markers",
+    )
+    if "worker" in tasks["flag"] and "worker" in tasks["empty"]:
+        require(
+            tasks["flag"]["worker"] != tasks["empty"]["worker"],
+            "overlap reported the same worker twice",
+        )
+
+    initial_db = db_snapshot(db)
+    source.unlink()
+    stdout = command("source-free inspect", [flow, "inspect", "--db", db], root, env)
+    check_report(stdout, expected)
+    require(db_snapshot(db) == initial_db, "inspect changed the existing database")
+
+
+def check_failure(root, flow, env):
+    cwd, source, db = case(root, FIXTURES / "failure.py")
+    run = [flow, "run", source, "--db", db]
+    expected = {
+        "upstream": ("succeeded", 7),
+        "fails": ("failed", NO_VALUE),
+        "blocked": ("blocked", NO_VALUE),
+        "independent": ("succeeded", -9),
+    }
+    check_report(command("failing run", run, cwd, env, code=1), expected)
+    effects = cwd / "effects.txt"
+    initial_effects = effects.read_bytes()
+    require(
+        sorted(initial_effects.splitlines()) == [b"fails:7", b"independent"],
+        "wrong task executions",
+    )
+    require(not (cwd / "blocked.effect").exists(), "blocked task ran")
+    initial_db = db_snapshot(db)
+
+    # Leave valid source in place so refusal cannot merely be a missing-source error.
+    command("same database rerun", run, cwd, env, code=2)
+    require(db_snapshot(db) == initial_db, "rerun changed the existing database")
+    require(effects.read_bytes() == initial_effects, "rerun executed a task body")
+    require(not (cwd / "blocked.effect").exists(), "rerun executed the blocked task")
+
+    # The run command has exited. Inspect from a fresh process without the DAG file.
+    source.unlink()
+    stdout = command("failed-run inspect", [flow, "inspect", "--db", db], cwd, env)
+    check_report(stdout, expected)
+    require(db_snapshot(db) == initial_db, "inspect changed the existing database")
+    require(effects.read_bytes() == initial_effects, "inspect executed a task body")
+    require(not (cwd / "blocked.effect").exists(), "inspect executed the blocked task")
+
+
+def check_unsupported(root, flow, env):
+    cwd, source, db = case(root, FIXTURES / "unsupported.py")
+    run = [flow, "run", source, "--db", db]
+    command("unsupported protected declaration", run, cwd, env, code=2)
+    require(not list(cwd.glob("run.sqlite*")), "unsupported path touched database")
+    require(not list(cwd.glob("*.effect")), "unsupported path ran a task body")
+
+
+def check_sdk(root, python, env):
+    cwd, source, db = case(root, ROOT / "examples/local_preview/scalars.py")
+    invocation = """\
+import json
+import sys
+from pathlib import Path
+
+import flow_sdk.local as local
+from flow_sdk.local import inspect, run, task
+
+if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
+    raise RuntimeError("SDK did not import from the acceptance venv")
+if not callable(task):
+    raise RuntimeError("SDK did not export task")
+source, db = sys.argv[1:]
+print(json.dumps(run(source, db=db, workers=1) if source else inspect(db=db)))
+"""
+    expected = {
+        "disabled": ("succeeded", False),
+        "empty": ("succeeded", None),
+        "total": ("succeeded", 42),
+    }
+    sdk = [python, "-I", "-c", invocation]
+    check_report(command("SDK run", [*sdk, source, db], cwd, env), expected)
+    source.unlink()
+    check_report(command("SDK inspect", [*sdk, "", db], cwd, env), expected)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="preview wheel outside this checkout")
+    wheel = parser.parse_args().wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="rustflow-installed-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            # Do not inherit source/package/binary overrides or user pip configuration.
+            env = {
+                "PATH": os.defpath,
+                "HOME": str(root),
+                "TMPDIR": str(root),
+                "LANG": "C.UTF-8",
+            }
+            venv = root / "venv"
+            create = [sys.executable, "-I", "-m", "venv", venv]
+            command("create fresh venv", create, root, env)
+            bin_dir = venv / "bin"
+            env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
+            python = bin_dir / "python"
+            flow = bin_dir / "flow"
+            pip = [
+                python,
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "--disable-pip-version-check",
+            ]
+            command("install wheel", [*pip, "install", "--no-index", wheel], root, env)
+            help_text = command("installed flow help", [flow, "--help"], root, env)
+            require(
+                {"run", "inspect"} <= set(re.findall(r"\w+", help_text)),
+                "missing commands",
+            )
+            options = {"run": ("--db", "--workers"), "inspect": ("--db",)}
+            for name, flags in options.items():
+                help_text = command(
+                    f"flow {name} help", [flow, name, "--help"], root, env
+                )
+                require(
+                    all(flag in help_text for flag in flags), f"missing {name} flags"
+                )
+
+            check_overlap(root, flow, env)
+            check_failure(root, flow, env)
+            check_unsupported(root, flow, env)
+            check_sdk(root, python, env)
+    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+        print(f"FAIL installed local preview: {error}", file=sys.stderr)
+        return 1
+
+    print(f"PASS installed local preview: {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

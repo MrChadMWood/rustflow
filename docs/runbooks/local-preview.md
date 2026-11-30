@@ -1,0 +1,98 @@
+# Run a local Python DAG from the preview wheel
+
+This Linux preview runs a static DAG of ordinary Python tasks on one machine
+using native SQLite and one or two local workers. Use a wheel that matches
+your Linux platform and ordinary CPython interpreter. This is a bounded preview,
+not the complete [r3.2 initial release](../architecture/initial-release.md).
+
+## Install and run outside the checkout
+
+Set `wheel` to the path of the composed preview wheel and `repo` to the path of
+the matching source checkout. The checkout supplies the example, not any runtime
+imports. Use a CPython installation with `venv` and `pip` available.
+
+```sh
+wheel=/absolute/path/to/preview.whl
+repo=/absolute/path/to/rustflow
+work=$(mktemp -d)
+cd "$work"
+unset PYTHONPATH PYTHONHOME
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip --isolated install --no-index "$wheel"
+flow --help
+cp "$repo/examples/local_preview/scalars.py" ./scalars.py
+flow run scalars.py --db run.sqlite --workers 2
+```
+
+Use a new database path for each run. The
+[example](../../examples/local_preview/scalars.py) defines `disabled`, `empty`,
+and `total`. The first two succeed with `false` and `null` in JSON. `total`
+checks that its Python inputs are exactly `False` and `None`, then succeeds with
+`42`. Neither `False` nor `None` is a failure or missing result.
+
+Once `flow run` has returned and its local workers have stopped, move the input
+file aside and inspect the database from a separate command:
+
+```sh
+mv scalars.py saved-scalars.py
+flow inspect --db run.sqlite
+```
+
+Inspect reads retained state without loading the source, starting workers, or
+rerunning task bodies. An attempt to run again against `run.sqlite` is refused;
+use `inspect` to read it, not `run` to reopen it.
+
+## Authoring and SDK
+
+A source file declares synchronous tasks with `@task` or
+`@task(inputs={"parameter": "upstream_task"})`. In the mapping, each key is a
+function parameter and each value names the task that supplies its input. Use
+only imports, function definitions, and an optional docstring at module scope.
+Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
+Run only trusted Python source and imports; the preview is not a sandbox.
+
+With the same venv active, use a separate new database for an SDK run:
+
+```python
+from flow_sdk.local import inspect, run
+
+report = run("saved-scalars.py", db="sdk.sqlite", workers=1)
+retained = inspect(db="sdk.sqlite")
+```
+
+Reports have `version: 1` and a `tasks` object keyed by task name. Each task has
+a `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`). An accepted
+scalar appears in `value`, including JSON `null` when a task returned `None`.
+An optional `worker` string identifies a worker when reported.
+
+`flow run` exits `0` on success, `1` on task failure, and `2` for rejected input.
+`flow inspect` exits `0` on a successful read even if a task failed. An exception
+fails the task without accepting a value or exposing the raw exception text or
+task output in the report. Its dependents are blocked; unrelated tasks can
+succeed. Failure does not roll back effects already made by user code.
+
+## Limits and verification
+
+This path does not provide protected execution, retries, selection or
+reprocessing, continuation, remote workers or PostgreSQL, asset publication,
+partitions, automation, or catalog support. Unsupported declarations such as
+`@task(protected=True)` are rejected before run creation or task execution.
+The preview makes no non-Linux platform claim.
+
+From the matching checkout, run the focused acceptance journey against the
+exact wheel under test:
+
+```sh
+python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
+```
+
+The runner creates its own fresh venv and temporary run directories outside the
+checkout. It uses `pip` and the installed CLI and SDK with no source imports or
+mocks. The two-worker case makes independent tasks wait for each other's entry
+markers, so success requires overlap, not just two worker IDs. The failure case
+checks blocked dependents, independent progress, no accepted value or sentinel
+leak, rerun refusal, and source-free inspection without repeat effects. A
+separate case checks that an unsupported declaration creates neither a database
+nor task effects. These checks cover the local preview, not the full R32-M2-02
+acceptance catalog.
