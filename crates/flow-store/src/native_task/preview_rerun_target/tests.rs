@@ -71,6 +71,12 @@ fn target_rejects_repair_of_omitted_task_and_persists_selected_repair() {
 
     plan.repair.as_mut().unwrap().task = "b".into();
     store.submit_local_preview_rerun(&plan).unwrap();
+    assert_eq!(
+        reader
+            .verify_local_preview_linked_resume(&plan.parent_revision)
+            .unwrap(),
+        plan,
+    );
     assert_eq!(reader.local_preview_rerun_link().unwrap(), Some(plan));
 }
 
@@ -118,12 +124,29 @@ fn graph_rolls_back_on_link_insert_failure_then_restores_passively() {
     };
     assert_link(&reader);
     store.deactivate().unwrap();
+    let assert_inactive = |store: &SqliteTaskStore| {
+        assert!(matches!(
+            store.verify_local_preview_linked_resume(&plan.parent_revision),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+    };
+    assert_inactive(&reader);
     let copy = scratch.path().join("inactive.db");
     let mut restored = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
     assert_link(&restored);
+    assert_inactive(&restored);
     let active = restored.activate_restored().unwrap();
     assert_ne!(active.incarnation, plan.parent.incarnation);
-    assert_link(&SqliteTaskStore::open_read_only(&copy).unwrap());
+    // The file is now active, but this handle is still attached to its old incarnation.
+    assert_inactive(&restored);
+    let reopened = SqliteTaskStore::open_read_only(&copy).unwrap();
+    assert_link(&reopened);
+    assert_eq!(
+        reopened
+            .verify_local_preview_linked_resume(&plan.parent_revision)
+            .unwrap(),
+        plan,
+    );
 }
 
 #[test]
@@ -145,6 +168,10 @@ fn passive_and_restore_reject_target_pin_drift() {
     assert!(read_link(&store.conn).unwrap().is_some());
     assert!(matches!(
         store.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        store.verify_local_preview_linked_resume(&plan.parent_revision),
         Err(CommandError::Format)
     ));
     store.deactivate().unwrap();
@@ -203,6 +230,10 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
         .unwrap();
     let reader = SqliteTaskStore::open_read_only(&path).unwrap();
     assert!(reader.local_preview_rerun_link().unwrap().is_none());
+    assert!(matches!(
+        reader.verify_local_preview_linked_resume(&original.id.revision),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     unlinked.deactivate().unwrap();
     let copy = scratch.path().join("unlinked-inactive.db");
     let restored = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
@@ -211,13 +242,18 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
 
     let mut linked =
         SqliteTaskStore::initialize(&scratch.path().join("linked.db"), NAMESPACE).unwrap();
-    linked.submit_local_preview_rerun(&linked_plan()).unwrap();
+    let plan = linked_plan();
+    linked.submit_local_preview_rerun(&plan).unwrap();
     linked
         .conn
         .execute_batch("UPDATE preview_rerun_link SET plan = X'7B7D'")
         .unwrap();
     assert!(matches!(
         linked.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        linked.verify_local_preview_linked_resume(&plan.parent_revision),
         Err(CommandError::Format)
     ));
     linked
@@ -233,6 +269,104 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
         .unwrap();
     assert!(matches!(
         linked.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn linked_resume_requires_exact_parent_revision_and_complete_graph() {
+    let scratch = Scratch::new("preview-rerun-resume-graph");
+    let path = scratch.path().join("target.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let plan = linked_plan();
+    store.submit_local_preview_rerun(&plan).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let invocations = plan.invocations().unwrap();
+    let tasks = submissions(&plan, &invocations, store.deployment()).unwrap();
+
+    assert!(matches!(
+        reader.verify_local_preview_linked_resume(&invocations[0].id.revision),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        reader.verify_local_preview_plan(&tasks),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        reader
+            .verify_local_preview_linked_resume(&plan.parent_revision)
+            .unwrap(),
+        plan,
+    );
+
+    // The remaining invocation is ordinarily readable, but the graph is incomplete.
+    store
+        .conn
+        .execute("DELETE FROM invocation WHERE task = 'c'", [])
+        .unwrap();
+    assert_eq!(reader.local_preview_snapshot().unwrap().len(), 1);
+    assert!(matches!(
+        reader.verify_local_preview_linked_resume(&plan.parent_revision),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn linked_resume_checks_current_accepted_outcome() {
+    let scratch = Scratch::new("preview-rerun-resume-outcome");
+    let path = scratch.path().join("target.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let plan = linked_plan();
+    store.submit_local_preview_rerun(&plan).unwrap();
+    let invocations = plan.invocations().unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let fence = store
+        .claim(&invocations[0].id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let request = Completion {
+        commit: format!("preview:{}", fence.attempt),
+        fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store.complete_bundle(&request, &bundle).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert_eq!(
+        reader
+            .verify_local_preview_linked_resume(&plan.parent_revision)
+            .unwrap(),
+        plan,
+    );
+    assert_eq!(
+        reader.ready(None, 2).unwrap().ready,
+        [invocations[1].id.clone()]
+    );
+
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET digest = ?1 WHERE commit_id = ?2",
+            params![blob_digest(b"wrong accepted outcome"), request.commit],
+        )
+        .unwrap();
+    // Pin/link verification alone does not inspect current outcomes.
+    assert_eq!(
+        reader.local_preview_rerun_link().unwrap().as_ref(),
+        Some(&plan)
+    );
+    assert!(matches!(
+        reader.verify_local_preview_linked_resume(&plan.parent_revision),
         Err(CommandError::Format)
     ));
 }

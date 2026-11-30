@@ -1,4 +1,4 @@
-//! Create a linked SQLite preview execution without touching the parent store.
+//! Create and verify a linked SQLite preview execution without touching the parent store.
 
 use super::{
     local_preview::PreviewRerun,
@@ -60,6 +60,26 @@ impl SqliteTaskStore {
     pub fn local_preview_rerun_link(&self) -> Result<Option<PreviewRerun>> {
         let tx = self.conn.unchecked_transaction()?;
         let link = read_validated_link(&tx)?;
+        tx.commit()?;
+        Ok(link)
+    }
+
+    /// Verify the active attached target, its retained link for the exact parent
+    /// revision, and its current ordinary task state in one passive snapshot.
+    /// Does not open the parent, verify source bytes, or grant dispatch authority.
+    pub fn verify_local_preview_linked_resume(
+        &self,
+        parent_revision: &str,
+    ) -> Result<PreviewRerun> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let link = read_validated_link(&tx)?.ok_or(Rejection::Conflict)?;
+        if link.parent_revision != parent_revision {
+            return Err(Rejection::Conflict.into());
+        }
+        if Self::read_local_preview(&tx)?.1.len() != link.tasks.len() {
+            return Err(CommandError::Format);
+        }
         tx.commit()?;
         Ok(link)
     }
