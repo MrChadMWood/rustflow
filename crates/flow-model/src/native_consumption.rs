@@ -282,6 +282,11 @@ mod protected_key_tests {
             inputs: vec![format!("materialization:sha256:{}", "a".repeat(64))],
         };
         let raw = intent.canonical_json();
+        let receipt = blob_digest(b"terminal receipt");
+        let confirmation = ConsumptionConfirmation::for_intent(&intent, &receipt, 1).unwrap();
+        assert!(intent.matches_confirmation(&confirmation));
+        assert_eq!(confirmation.receipt_digest(), receipt);
+        assert!(ConsumptionConfirmation::for_intent(&intent, "invalid", 1).is_err());
         assert_eq!(
             ProtectedConsumptionIntent::parse_retained(&raw, "space").unwrap(),
             intent
