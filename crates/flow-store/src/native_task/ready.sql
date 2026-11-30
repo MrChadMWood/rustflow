@@ -1,6 +1,6 @@
 WITH candidates AS MATERIALIZED (
     SELECT run, revision, task, predecessors FROM invocation INDEXED BY invocation_ready
-    WHERE state = 'ready' AND protected_binding IS NULL AND (run, revision, task) > (?1, ?2, ?3)
+    WHERE state = 'ready' AND protected_binding IS NULL AND once_only = 0 AND (run, revision, task) > (?1, ?2, ?3)
     ORDER BY run, revision, task LIMIT ?4
 )
 SELECT i.run, i.revision, i.task, NOT EXISTS (

@@ -20,6 +20,7 @@ mod materialization;
 pub use materialization::NativeMaterialization;
 mod dispatch_gate;
 mod non_start;
+mod once;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -39,7 +40,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 33;
+const FORMAT_VERSION: i32 = 34;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -455,7 +456,14 @@ impl TaskCommands for SqliteTaskStore {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker_incarnation, lease_ms, None, None, false)
+        self.claim_inner(
+            id,
+            worker_incarnation,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::Regular,
+        )
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {

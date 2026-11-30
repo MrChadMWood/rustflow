@@ -39,6 +39,13 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
     )?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimRoute {
+    Regular,
+    Gated,
+    Once,
+}
+
 impl SqliteTaskStore {
     /// The trusted planner supplies canonical operation and application keys,
     /// validates accepted input references, and declares the complete write set.
@@ -68,7 +75,14 @@ impl SqliteTaskStore {
         lease_ms: u32,
         admission: &ProtectedAdmission,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker, lease_ms, Some(admission), None, false)
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(admission),
+            None,
+            ClaimRoute::Regular,
+        )
     }
 
     /// Reserve exact gated consumption. The returned fence is not dispatch authority.
@@ -86,7 +100,7 @@ impl SqliteTaskStore {
             lease_ms,
             Some(admission),
             Some(&intent.canonical_json()),
-            true,
+            ClaimRoute::Gated,
         )
         .map(|value| value.map(|admission| admission.fence))
     }
@@ -98,7 +112,7 @@ impl SqliteTaskStore {
         lease_ms: u32,
         protected: Option<&ProtectedAdmission>,
         expected_consumption: Option<&str>,
-        gated: bool,
+        route: ClaimRoute,
     ) -> Result<Option<Admission>> {
         require(
             id.is_valid()
@@ -120,7 +134,9 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
-            if gated_route(tx, id)? != gated {
+            let gated = route == ClaimRoute::Gated;
+            if gated_route(tx, id)? != gated || once::route(tx, id)? != (route == ClaimRoute::Once)
+            {
                 return Ok(None);
             }
             if gated
@@ -191,6 +207,9 @@ impl SqliteTaskStore {
             )?;
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
+            }
+            if route == ClaimRoute::Once {
+                once::retain(tx, id, &deployment.namespace, &fence.attempt)?;
             }
             for (kind, key) in retained {
                 tx.execute(

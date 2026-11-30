@@ -89,6 +89,10 @@ pub(super) fn check_claim_except(
     if !scoped(conn, id)? {
         return Ok(Some(false));
     }
+    // Transferring exclusion does not authorize reuse of a once-only guard.
+    if once::blocks_claim(conn, id)? {
+        return Ok(None);
+    }
     let blocked: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM declared_write d
         JOIN declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')

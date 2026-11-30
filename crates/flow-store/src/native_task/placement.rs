@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    Once,
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
@@ -81,6 +82,7 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
+        let once_only = matches!(&pin, Some(CompletionPin::Once));
         let (
             capture_contract,
             consumption_contract,
@@ -108,7 +110,7 @@ impl SqliteTaskStore {
                 gated_dispatch,
                 gated_recipe,
             ),
-            None => (None, None, None, None, false, None),
+            Some(CompletionPin::Once) | None => (None, None, None, None, false, None),
         };
         self.write(|tx, deployment| {
             if let Some(writes) = writes {
@@ -125,6 +127,7 @@ impl SqliteTaskStore {
                     && protected::read_binding(tx, id)?.as_deref() == protected_binding
                     && consumption::read_intent(tx, id)?.as_deref() == consumption_intent
                     && consumption::read_gated_recipe(tx, id)?.as_deref() == gated_recipe
+                    && once::route(tx, id)? == once_only
                     && protected::gated_route(tx, id)? == gated_dispatch {
                     Ok(())
                 } else {
@@ -136,10 +139,10 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)", params![id.run, id.revision, id.task, invocation.definition,
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only])?;
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }

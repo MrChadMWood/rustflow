@@ -20,23 +20,21 @@ verification and staging/acceptance boundary.
 
 ### Write-once enforcement boundary
 
-The pure [write-once identity model](model.md#write-once-admission-identities)
-is not yet enforced by either store. Native enforcement must compare retained
-guards with all declared candidate writes, even if the new submission uses
-operation-scoped or ordinary admission. Looking up only equal digests is
-insufficient because whole-asset and partition identities overlap. The check
-and any fresh guard insertion must share the reservation transaction and its
-per-asset arbitration, including competing whole-asset and slice claims.
-Use structured scope coordinates for overlap, with the original admitted
-attempt as the owner, rather than treating an opaque identity digest as an
-overlap index.
-Completion, assessed exclusion release and fresh-incarnation restore must not
-delete or rekey a guard. Validate retained identities against historical
-admission pins on restore, not against current policy. An exclusion transfer
-is not permission to reuse the guard. A trusted planner must bind the actual
-complete write set; changing a policy label cannot stand in for a separately
-authorized replacement. The model does not infer prior once-only admission
-from historical ordinary writes.
+SQLite's trusted `submit_once` and `claim_once` apply the
+[write-once identity model](model.md#write-once-admission-identities) to
+prebound scoped invocations. Native admission inserts structured guards
+owned by the original attempt in the same transaction as the reservation.
+Every native scoped claim checks overlap with retained guards, including
+ordinary and operation-scoped work; the exception for transferring a hold
+does not waive this check. Whole-asset and slice identities can conflict
+even when their digests differ.
+
+Successful completion and assessed release can remove exclusion without
+removing guards. Inactive restore validates guards and their original
+declarations; fresh activation does not rekey them. The route requires a
+trusted submitter to bind the complete stable write set. It does not infer
+once-only history from earlier ordinary work, and adds no public planner,
+worker discovery, override route, or PostgreSQL enforcement.
 
 ### Protected required materializations
 

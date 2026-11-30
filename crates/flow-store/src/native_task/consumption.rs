@@ -107,7 +107,7 @@ impl ProtectedConsumptionCommands for SqliteTaskStore {
             lease_ms,
             Some(admission),
             Some(&intent.canonical_json()),
-            false,
+            protected::ClaimRoute::Regular,
         )
     }
 

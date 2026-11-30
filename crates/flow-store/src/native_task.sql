@@ -44,11 +44,14 @@ CREATE TABLE invocation (
     gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL)),
     gated_recipe TEXT CHECK (gated_recipe IS NULL OR
         (gated_dispatch = 1 AND length(CAST(gated_recipe AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(gated_recipe))),
+    once_only INTEGER NOT NULL DEFAULT 0 CHECK (once_only IN (0, 1) AND (once_only = 0 OR
+        (scope_count > 0 AND retry_safe = 0 AND protected_binding IS NULL AND consumption_contract IS NULL
+         AND required_outputs IS NULL))),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 'ready' AND protected_binding IS NULL;
+CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 'ready' AND protected_binding IS NULL AND once_only = 0;
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 
 CREATE TABLE attempt (
@@ -76,6 +79,15 @@ CREATE TABLE protected_key (
     PRIMARY KEY (kind, key)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX protected_key_attempt ON protected_key (attempt);
+
+-- One coordination namespace per database. Empty slice denotes a whole asset.
+CREATE TABLE once_guard (
+    asset TEXT NOT NULL CHECK (length(asset) BETWEEN 1 AND 128),
+    slice TEXT NOT NULL CHECK (length(slice) <= 128),
+    attempt TEXT NOT NULL REFERENCES attempt (id),
+    PRIMARY KEY (asset, slice)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX once_guard_attempt ON once_guard (attempt);
 
 CREATE TABLE declared_write (
     run TEXT NOT NULL,
