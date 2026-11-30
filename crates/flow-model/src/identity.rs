@@ -164,9 +164,10 @@ fn valid_structural_number(number: &serde_json::Number) -> bool {
         || number.as_u64().is_some_and(|n| n < (1 << 53))
 }
 
-// Passive encoder bookkeeping only. Ordinary encoders use the zero-sized noop;
-// neither hook can fail, emit bytes, allocate, or alter validation/sink order.
+// Encoder bookkeeping; only typed result data opts into the full i64 range.
 trait EncodeObservation<W> {
+    const SIGNED_I64: bool = false;
+
     fn node(&mut self, _depth: usize) {}
     fn admit(&mut self, _value: &Value) -> Result<(), Error> {
         Ok(())
@@ -269,7 +270,7 @@ fn encode<W: Write, O: EncodeObservation<W>>(
             observation,
         ),
         Value::Number(number) => {
-            if !valid_structural_number(number) {
+            if !(valid_structural_number(number) || O::SIGNED_I64 && number.is_i64()) {
                 return Err(Error("INVALID_STRUCTURAL_NUMBER"));
             }
             serde_json::to_writer(out, number).map_err(|_| Error("RESOURCE_LIMIT"))
@@ -320,6 +321,16 @@ fn encode_object<'a, W: Write, O: EncodeObservation<W>>(
 
 pub fn canonical(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
     canonical_observed(value, limits, &mut NoObservation)
+}
+
+/// Canonical encoding for typed result-bundle data, without changing the
+/// structural integer range of generic identities and records.
+pub(crate) fn canonical_with_signed_i64(value: &Value, limits: Limits) -> Result<Vec<u8>, Error> {
+    struct SignedIntegers;
+    impl EncodeObservation<BoundedBytes> for SignedIntegers {
+        const SIGNED_I64: bool = true;
+    }
+    canonical_observed(value, limits, &mut SignedIntegers)
 }
 
 /// Archive composition hook. Existing callers retain their original encoder and

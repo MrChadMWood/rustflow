@@ -26,6 +26,7 @@ const MAX_EVIDENCE: usize = 256;
 pub enum ReturnValue {
     Null,
     Bool(bool),
+    Integer(i64),
     /// Other ordinary values may be encoded in a managed artifact. The output
     /// contract, not the bundle, specifies the decoder and expected schema.
     Artifact(ArtifactRef),
@@ -280,7 +281,7 @@ impl ResultBundle {
                 return Err(Error("DUPLICATE_RESULT_EVIDENCE"));
             }
         }
-        let canonical = identity::canonical(&wire(workspace, &proposal), WIRE)?;
+        let canonical = identity::canonical_with_signed_i64(&wire(workspace, &proposal), WIRE)?;
         Ok(Self {
             workspace: workspace.to_owned(),
             proposal,
@@ -291,7 +292,7 @@ impl ResultBundle {
     /// Strict bounded wire admission. Field order and order within evidence
     /// sets do not affect the digest; duplicates and extra fields are refused.
     pub fn parse(raw: &[u8]) -> Result<Self, Error> {
-        let wire = json::parse(raw, WIRE)?;
+        let wire = json::parse_with_signed_i64(raw, WIRE)?;
         if text(&wire, "format")? != FORMAT {
             return Err(INVALID);
         }
@@ -339,7 +340,8 @@ impl ResultBundle {
     /// The bounded inline return subset admitted by the native stores.
     pub fn is_inline_ordinary(&self) -> bool {
         matches!(&self.proposal, ProposedOutcome::Succeeded {
-            returned: Some(ReturnValue::Null | ReturnValue::Bool(false)), outputs, checks,
+            returned: Some(ReturnValue::Null | ReturnValue::Bool(_) | ReturnValue::Integer(_)),
+            outputs, checks,
         } if outputs.is_empty() && checks.is_empty())
     }
 
@@ -454,6 +456,10 @@ fn parse_return(value: &Value) -> Result<Option<ReturnValue>, Error> {
             fields(value, &["kind", "value"])?;
             ReturnValue::Bool(value["value"].as_bool().ok_or(INVALID)?)
         }
+        "integer" => {
+            fields(value, &["kind", "value"])?;
+            ReturnValue::Integer(value["value"].as_i64().ok_or(INVALID)?)
+        }
         "artifact" => {
             fields(value, &["kind", "artifact"])?;
             ReturnValue::Artifact(ArtifactRef::parse_value(&value["artifact"])?)
@@ -495,6 +501,7 @@ fn wire(workspace: &str, proposal: &ProposedOutcome) -> Value {
                 None => Value::Null,
                 Some(ReturnValue::Null) => json!({"kind":"null"}),
                 Some(ReturnValue::Bool(value)) => json!({"kind":"bool","value":value}),
+                Some(ReturnValue::Integer(value)) => json!({"kind":"integer","value":value}),
                 Some(ReturnValue::Artifact(reference)) => {
                     json!({"kind":"artifact","artifact":reference.to_value()})
                 }

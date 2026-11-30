@@ -32,6 +32,7 @@ struct Seed<'a> {
     max_depth: usize,
     object_member: Option<&'a str>,
     require_object: bool,
+    signed_i64: bool,
 }
 
 struct Retention<'a> {
@@ -156,6 +157,7 @@ impl Seed<'_> {
             max_depth: self.max_depth,
             object_member: None,
             require_object: false,
+            signed_i64: self.signed_i64,
         }
     }
 }
@@ -173,13 +175,13 @@ impl<'de> Visitor<'de> for Seed<'_> {
         Ok(Value::Bool(value))
     }
     fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
-        if value.unsigned_abs() > MAX_STRUCTURAL_INTEGER {
+        if !self.signed_i64 && value.unsigned_abs() > MAX_STRUCTURAL_INTEGER {
             return Err(E::custom("STRUCTURAL_NUMBER_RANGE"));
         }
         Ok(Value::Number(Number::from(value)))
     }
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
-        if value > MAX_STRUCTURAL_INTEGER {
+        if value > MAX_STRUCTURAL_INTEGER && !(self.signed_i64 && i64::try_from(value).is_ok()) {
             return Err(E::custom("STRUCTURAL_NUMBER_RANGE"));
         }
         Ok(Value::Number(Number::from(value)))
@@ -249,7 +251,12 @@ impl<'de> Visitor<'de> for Seed<'_> {
 }
 
 pub fn parse(raw: &[u8], limits: Limits) -> Result<Value, Error> {
-    parse_with_member(raw, limits, None, None)
+    parse_with_member(raw, limits, None, None, false)
+}
+
+/// For typed result-bundle data, not for generic structural records.
+pub(crate) fn parse_with_signed_i64(raw: &[u8], limits: Limits) -> Result<Value, Error> {
+    parse_with_member(raw, limits, None, None, true)
 }
 
 /// Parse a complete root object whose named member must itself be an object.
@@ -257,7 +264,7 @@ pub fn parse(raw: &[u8], limits: Limits) -> Result<Value, Error> {
 /// accepted fields still undergo the ordinary strict JSON grammar and limits.
 /// This establishes structural shape only, never a domain's authority.
 pub fn parse_with_object_member(raw: &[u8], limits: Limits, member: &str) -> Result<Value, Error> {
-    parse_with_member(raw, limits, Some(member), None)
+    parse_with_member(raw, limits, Some(member), None, false)
 }
 
 /// Run the ordinary strict decode, but only retain a tree while its value and
@@ -268,7 +275,7 @@ pub fn parse_with_key_inclusive_capacity(
     limits: Limits,
 ) -> Result<Option<Value>, Error> {
     let mut capacity = Some(limits.nodes);
-    let value = parse_with_member(raw, limits, None, Some(&mut capacity))?;
+    let value = parse_with_member(raw, limits, None, Some(&mut capacity), false)?;
     Ok(capacity.map(|_| value))
 }
 
@@ -277,6 +284,7 @@ fn parse_with_member(
     limits: Limits,
     member: Option<&str>,
     capacity: Option<&mut Option<usize>>,
+    signed_i64: bool,
 ) -> Result<Value, Error> {
     limits.validate()?;
     if raw.len() > limits.bytes {
@@ -294,6 +302,7 @@ fn parse_with_member(
         max_depth: limits.depth,
         object_member: member,
         require_object: member.is_some(),
+        signed_i64,
     };
     let result = seed.deserialize(&mut decoder).map_err(|error| {
         let text = error.to_string();

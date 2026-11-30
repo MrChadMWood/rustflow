@@ -108,6 +108,88 @@ fn outcome_and_evidence_are_distinct() {
 }
 
 #[test]
+fn inline_scalars_have_distinct_exact_encodings_and_no_semantic_evidence() {
+    let mut digests = std::collections::BTreeSet::new();
+    for (value, returned) in [
+        (ReturnValue::Null, r#"{"kind":"null"}"#),
+        (ReturnValue::Bool(false), r#"{"kind":"bool","value":false}"#),
+        (ReturnValue::Bool(true), r#"{"kind":"bool","value":true}"#),
+        (ReturnValue::Integer(0), r#"{"kind":"integer","value":0}"#),
+        (ReturnValue::Integer(1), r#"{"kind":"integer","value":1}"#),
+        (
+            ReturnValue::Integer(i64::MIN),
+            r#"{"kind":"integer","value":-9223372036854775808}"#,
+        ),
+        (
+            ReturnValue::Integer(i64::MAX),
+            r#"{"kind":"integer","value":9223372036854775807}"#,
+        ),
+    ] {
+        let bundle = success(Some(value.clone()), vec![], vec![]).unwrap();
+        assert!(bundle.is_inline_ordinary());
+        assert_eq!(bundle.artifacts().count(), 0);
+        assert!(digests.insert(bundle.outcome_digest()));
+        let expected = format!(
+            r#"{{"checks":[],"format":"result-bundle-v1","outputs":[],"returned":{returned},"status":"SUCCEEDED","workspace":"{WS}"}}"#
+        );
+        assert_eq!(bundle.canonical_bytes(), expected.as_bytes());
+        let reordered = format!(
+            r#"{{ "returned": {returned}, "outputs": [], "workspace":"{WS}", "status":"SUCCEEDED", "checks":[], "format":"result-bundle-v1" }}"#
+        );
+        assert_eq!(ResultBundle::parse(reordered.as_bytes()).unwrap(), bundle);
+        for (outputs, checks) in [
+            (vec![entry(1, Coverage::CompletedEmpty)], vec![]),
+            (vec![], vec![check(1)]),
+        ] {
+            let mixed = success(Some(value.clone()), outputs, checks).unwrap();
+            assert!(!mixed.is_inline_ordinary());
+            assert!(mixed.empty_outputs().is_none());
+            assert!(mixed.materialized_outputs().is_none());
+        }
+    }
+    assert!(!success(None, vec![], vec![]).unwrap().is_inline_ordinary());
+}
+
+#[test]
+fn integer_returns_do_not_coerce_other_json_values() {
+    let parse_return = |returned: &str| {
+        ResultBundle::parse(
+            format!(
+                r#"{{"format":"result-bundle-v1","workspace":"{WS}","status":"SUCCEEDED","returned":{returned},"outputs":[],"checks":[]}}"#
+            )
+            .as_bytes(),
+        )
+    };
+    for value in [
+        "-9223372036854775809",
+        "9223372036854775808",
+        "18446744073709551616",
+        "-0",
+        "1.0",
+        "1e0",
+        "true",
+        "null",
+        r#""1""#,
+    ] {
+        assert!(
+            parse_return(&format!(r#"{{"kind":"integer","value":{value}}}"#)).is_err(),
+            "accepted {value}"
+        );
+    }
+    assert_eq!(
+        parse_return(r#"{"kind":"integer","value":0,"\u0076alue":9223372036854775807}"#),
+        Err(Error("DUPLICATE_KEY"))
+    );
+    for returned in [
+        r#"{"kind":"integer"}"#,
+        r#"{"kind":"integer","value":1,"extra":null}"#,
+        r#"{"kind":"bool","value":1}"#,
+    ] {
+        assert_eq!(parse_return(returned), Err(Error("INVALID_RESULT_BUNDLE")));
+    }
+}
+
+#[test]
 fn digest_normalizes_set_order_but_binds_exact_artifacts_and_check_subject() {
     let bytes = blob_digest(b"text");
     let artifact = |v| ArtifactRef::s3(WS, &bytes, 4, "managed-bucket", v).unwrap();
