@@ -77,9 +77,9 @@ impl SqliteTaskStore {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
             if state != "ready" { return Ok(None); }
-            if let Some(expected) = expected_consumption
-                && consumption::read_intent(tx, id)?.as_deref() != Some(expected) {
-                return Err(Rejection::Conflict.into());
+            if let Some(expected) = expected_consumption {
+                let Some(stored) = consumption::read_intent(tx, id)? else { return Ok(None); };
+                if stored != expected { return Err(Rejection::Conflict.into()); }
             }
             let stored = read_binding(tx, id)?;
             let retained = match (stored, protected) {
