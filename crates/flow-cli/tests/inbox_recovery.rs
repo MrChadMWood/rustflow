@@ -3,9 +3,11 @@
 use flow_model::{
     identity::blob_digest,
     native_consumption::{ProtectedConsumptionIntent, contract_digest, protected_admission},
+    native_hold::HoldDetails,
     native_selection::CaptureSelectionRequest,
     native_task::{
-        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+        TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -97,6 +99,8 @@ enum StopCase {
     DeliveryWon,
     Seal,
     SealLostReply,
+    Eligibility,
+    EligibilityLostReply,
 }
 
 #[test]
@@ -107,6 +111,16 @@ fn cli_seals_exact_hold_without_releasing_it() {
 #[test]
 fn lost_seal_reply_is_recoverable_from_passive_history() {
     journey(false, None, Some(StopCase::SealLostReply));
+}
+
+#[test]
+fn cli_records_and_replays_exact_eligibility_without_releasing_the_hold() {
+    journey(false, None, Some(StopCase::Eligibility));
+}
+
+#[test]
+fn lost_eligibility_reply_is_recoverable_from_passive_history_without_retry() {
+    journey(false, None, Some(StopCase::EligibilityLostReply));
 }
 
 #[test]
@@ -229,7 +243,11 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
-    let sealing = matches!(stop, Some(StopCase::Seal | StopCase::SealLostReply));
+    let eligibility = matches!(
+        stop,
+        Some(StopCase::Eligibility | StopCase::EligibilityLostReply)
+    );
+    let sealing = eligibility || matches!(stop, Some(StopCase::Seal | StopCase::SealLostReply));
     if sealing {
         let declaration = store
             .submit_gated_consumption(&load, &request, operation, &writes)
@@ -398,14 +416,35 @@ assert record['original']['summary']['generation'] == generation
         );
         let reader = SqliteTaskStore::open_read_only(&db).unwrap();
         let mut writer = SqliteTaskStore::open(&db).unwrap();
-        let replacement = invocation(
+        let mut replacement = invocation(
             "replacement",
             plan.digest().into(),
             intent.contract_digest(),
         );
+        if eligibility {
+            replacement.id.run = "replacement-run".into();
+            replacement.id.revision = "replacement-rev".into();
+        }
         writer
             .submit_gated_consumption(&replacement, &request, operation, &writes)
             .unwrap();
+        if eligibility {
+            drop(writer);
+            eligibility_journey(
+                (&config, &socket, &db),
+                document,
+                &deployment,
+                &hold,
+                &replacement.id,
+                matches!(stop, Some(StopCase::EligibilityLostReply)),
+            );
+            assert_eq!(history(), audit);
+            assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
+            assert!(reader.inspect_hold(&replacement.id).unwrap().is_none());
+            assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
+            assert_eq!(inbox.effect_count().unwrap(), 0);
+            return;
+        }
         let decision = flow_model::native_non_start::NonStartEligibilityRequest {
             authority: deployment.clone(),
             original: load.id.clone(),
@@ -546,7 +585,10 @@ else:
             assert!(server.0.wait().unwrap().success());
         } else {
             match stop {
-                StopCase::Seal | StopCase::SealLostReply => unreachable!(),
+                StopCase::Seal
+                | StopCase::SealLostReply
+                | StopCase::Eligibility
+                | StopCase::EligibilityLostReply => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
                         result(call(stop_client, generation), true)["data"]["exclusion_released"],
@@ -756,6 +798,208 @@ assert record['original']['summary']['generation'] == generation
     assert!(replay.0.wait().unwrap().success());
     assert_eq!(history()["data"], record["data"]);
     assert_eq!(inbox.effect_count().unwrap(), 1);
+}
+
+fn eligibility_journey(
+    (config, socket, db): (&Path, &Path, &Path),
+    seal_config: Value,
+    deployment: &Deployment,
+    hold: &HoldDetails,
+    replacement: &InvocationId,
+    lost_reply: bool,
+) {
+    const SERVICE: &str = "serve-eligibility-once";
+    let uid = rustix::process::geteuid().as_raw().to_string();
+    let summary = &hold.summary;
+    let id = &summary.invocation;
+    let generation = summary.generation.to_string();
+    let selector = [
+        uid.as_str(),
+        &deployment.namespace,
+        &deployment.incarnation,
+        &id.run,
+        &id.revision,
+        &id.task,
+        &summary.attempt,
+        &generation,
+    ];
+    let exact = [&replacement.run, &replacement.revision, &replacement.task].map(String::as_str);
+    let record = |selector: [&str; 8], replacement_selector: [&str; 3]| {
+        flow()
+            .arg("record-eligibility")
+            .arg(socket)
+            .args(selector)
+            .args(replacement_selector)
+            .arg("--json")
+            .output()
+            .unwrap()
+    };
+    let history = || {
+        result(
+            flow()
+                .arg("eligibility")
+                .arg(db)
+                .args([id.run.as_str(), &id.revision, &id.task, "--json"])
+                .output()
+                .unwrap(),
+            true,
+        )
+    };
+    let write_config =
+        |value: &Value| fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
+    let invalid_config = |service: &str, value: &Value| {
+        write_config(value);
+        let mut process = Server(
+            flow()
+                .arg(service)
+                .arg(config)
+                .arg("--json")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                !socket.exists(),
+                "invalid config unexpectedly bound a socket"
+            );
+            assert!(Instant::now() < deadline, "invalid config was not rejected");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!status.success());
+        let response: Value = serde_json::from_reader(process.0.stdout.take().unwrap()).unwrap();
+        assert_eq!(response["error"]["code"], "INVALID_RECOVERY_CONFIG");
+        assert!(!socket.exists());
+    };
+
+    let mut document = seal_config.clone();
+    let seal = document.as_object_mut().unwrap().remove("seal").unwrap();
+    document["actor"] = json!("eligibility-operator");
+    document["reason"] = json!("replace-exact");
+    document["eligibility"] = seal;
+    let provisioned = &mut document["eligibility"];
+    provisioned["seal_actor"] = seal_config["actor"].clone();
+    provisioned["seal_reason"] = seal_config["reason"].clone();
+    provisioned["replacement_run"] = json!(replacement.run);
+    provisioned["replacement_revision"] = json!(replacement.revision);
+    provisioned["replacement_task"] = json!(replacement.task);
+
+    if !lost_reply {
+        invalid_config(SERVICE, &seal_config);
+        invalid_config("serve-seal-once", &document);
+        for (key, value) in [
+            ("seal", seal_config["seal"].clone()),
+            ("inbox_db", json!(db.with_file_name("inbox.sqlite"))),
+            ("destination_scope", json!(blob_digest(b"scope"))),
+        ] {
+            let mut mixed = document.clone();
+            mixed[key] = value;
+            invalid_config(SERVICE, &mixed);
+        }
+
+        write_config(&seal_config);
+        let mut server = start_action(config, socket, 0o600, "serve-seal-once");
+        assert_eq!(
+            result(record(selector, exact), false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(server.0.wait().unwrap().success());
+
+        write_config(&document);
+        let mut server = start_action(config, socket, 0o600, SERVICE);
+        let wrong_action = flow()
+            .arg("seal-non-start")
+            .arg(socket)
+            .args(selector)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(
+            result(wrong_action, false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(server.0.wait().unwrap().success());
+
+        for i in 0..exact.len() {
+            let mut wrong = exact;
+            wrong[i] = "other";
+            let mut server = start_action(config, socket, 0o600, SERVICE);
+            assert_eq!(
+                result(record(selector, wrong), false)["error"]["code"],
+                "ELIGIBILITY_DENIED"
+            );
+            assert!(server.0.wait().unwrap().success());
+        }
+        let wrong_generation = (summary.generation + 1).to_string();
+        let mut wrong = selector;
+        wrong[7] = &wrong_generation;
+        let mut server = start_action(config, socket, 0o600, SERVICE);
+        assert_eq!(
+            result(record(wrong, exact), false)["error"]["code"],
+            "ELIGIBILITY_DENIED"
+        );
+        assert!(server.0.wait().unwrap().success());
+
+        let mut stale = document.clone();
+        stale["eligibility"]["seal_reason"] = json!("other-seal-reason");
+        write_config(&stale);
+        let mut server = start_action(config, socket, 0o600, SERVICE);
+        assert_eq!(
+            result(record(selector, exact), false)["error"]["code"],
+            "STALE_RECOVERY_SELECTION"
+        );
+        assert!(server.0.wait().unwrap().success());
+    }
+    assert_eq!(history()["data"]["found"], false);
+    write_config(&document);
+    let mut server = start_action(config, socket, 0o600, SERVICE);
+    if lost_reply {
+        let frame = json!({"version":4,"namespace":deployment.namespace,"incarnation":deployment.incarnation,
+            "run":id.run,"revision":id.revision,"task":id.task,"attempt":summary.attempt,
+            "hold_generation":summary.generation,"replacement_run":replacement.run,
+            "replacement_revision":replacement.revision,"replacement_task":replacement.task});
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream
+            .write_all(&serde_json::to_vec(&frame).unwrap())
+            .unwrap();
+        stream.shutdown(Shutdown::Both).unwrap();
+        assert!(!server.0.wait().unwrap().success());
+        let response: Value = serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
+        assert_eq!(
+            response["error"]["code"],
+            "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"
+        );
+    } else {
+        assert_eq!(
+            result(record(selector, exact), true)["data"],
+            json!({"eligibility_recorded":true})
+        );
+        assert!(server.0.wait().unwrap().success());
+    }
+    assert!(!socket.exists());
+    let audit = history();
+    assert_eq!(audit["data"]["found"], true);
+    assert_eq!(
+        audit["data"]["record"],
+        json!({"authority":deployment,"original":id,"attempt":summary.attempt,
+            "hold_generation":generation,"replacement":replacement,
+            "actor":"eligibility-operator","reason":"replace-exact"})
+    );
+    if !lost_reply {
+        let mut replay = start_action(config, socket, 0o600, SERVICE);
+        assert_eq!(
+            result(record(selector, exact), true)["data"],
+            json!({"eligibility_recorded":true})
+        );
+        assert!(replay.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        assert_eq!(history(), audit);
+    }
 }
 
 #[test]
