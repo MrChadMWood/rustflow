@@ -78,6 +78,13 @@ CREATE TABLE attempt (
 
 CREATE INDEX attempt_expired ON attempt (deadline, run, revision, task) WHERE state = 'dispatch';
 
+CREATE TABLE combined_output_provenance (
+    attempt TEXT PRIMARY KEY REFERENCES attempt (id),
+    contract_digest TEXT NOT NULL CHECK (length(contract_digest) = 71),
+    bundle BLOB NOT NULL CHECK (length(bundle) BETWEEN 1 AND 65536),
+    binding_digest TEXT NOT NULL CHECK (length(binding_digest) = 71)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE protected_key (
     kind TEXT NOT NULL CHECK (kind IN ('operation', 'application')),
     key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 128),

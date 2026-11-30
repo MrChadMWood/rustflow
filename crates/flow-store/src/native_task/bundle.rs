@@ -201,6 +201,7 @@ impl SqliteTaskStore {
                         let contract = super::consumption::checked_combined_plan(tx, &deployment.namespace, &fence.invocation, &plan)?;
                         if super::materialization::local_outputs(bundle).is_none()
                             || contract.outcome_digest(confirmation, bundle).ok().as_deref() != Some(&completion.outcome)
+                            || !super::combined_provenance::matches_if_recorded(tx, &fence.attempt, &contract.digest(), bundle)?
                         { return Err(Rejection::Conflict.into()); }
                         let scope = confirmation.scope().digest();
                         for input in confirmation.applied() {

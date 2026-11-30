@@ -191,7 +191,8 @@ fn candidate(conn: &Connection, request: &ReconcileCombinedConsumption) -> Resul
             &live.contract,
         )
         .map_err(|_| Rejection::Conflict)?;
-    if !consumption::intent_pending(conn, live.contract.intent())? || conn.query_row(
+    if !super::combined_provenance::matches_if_recorded(conn, &summary.attempt, &request.contract_digest, &request.bundle)?
+        || !consumption::intent_pending(conn, live.contract.intent())? || conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM accepted WHERE (run,revision,task) = (?1,?2,?3) OR commit_id = ?4)",
         params![id.run,id.revision,id.task,request.commit.as_str()], |row| row.get::<_, bool>(0),
     )? { return Err(Rejection::Conflict.into()); }

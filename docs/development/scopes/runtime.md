@@ -64,7 +64,13 @@ the original attempt's recorded canonical bundle digest for the exact hold and
 contract. The verifier refuses missing or substituted provenance even when the
 proposed artifacts exist. RustFlow does not provision that provenance source,
 infer attribution from the artifact store, or extend inbox finality to writes
-outside the dedicated inbox protocol.
+outside the dedicated inbox protocol. Trusted SQLite producers can explicitly
+record the complete canonical bundle through `record_combined_output_provenance`
+while the original authorized fence is live. `SqliteOutputProvenance` reads that
+record for the exact hold and contract after restart. Recording does not accept
+outputs or verify artifact durability; once recorded, a different bundle cannot
+be accepted for that attempt. The generic runtime does not record this evidence
+automatically, and the operator cannot create it after the hold begins.
 
 `lookup_combined_reconciliation` reads the retained decision by exact original
 invocation, including on an inactive SQLite copy. It verifies the audit,

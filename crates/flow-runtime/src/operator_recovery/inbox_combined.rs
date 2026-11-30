@@ -9,6 +9,7 @@ use flow_model::{
     native_hold::HoldDetails,
     native_task::valid_digest,
 };
+use flow_store::native_task::SqliteTaskStore;
 
 const UNVERIFIED: Error = Error("COMBINED_ORIGINAL_EVIDENCE_UNVERIFIED");
 
@@ -23,6 +24,28 @@ pub trait OriginalOutputProvenance {
         hold: &HoldDetails,
         contract_digest: &str,
     ) -> Result<Option<String>, Error>;
+}
+
+/// Read the native producer record. Provision the store with
+/// `SqliteTaskStore::open_read_only`; this adapter has no write methods.
+pub struct SqliteOutputProvenance(SqliteTaskStore);
+
+impl SqliteOutputProvenance {
+    pub fn new(reader: SqliteTaskStore) -> Self {
+        Self(reader)
+    }
+}
+
+impl OriginalOutputProvenance for SqliteOutputProvenance {
+    fn lookup_original_bundle_digest(
+        &mut self,
+        hold: &HoldDetails,
+        contract_digest: &str,
+    ) -> Result<Option<String>, Error> {
+        self.0
+            .lookup_combined_output_provenance(hold, contract_digest)
+            .map_err(|_| UNVERIFIED)
+    }
 }
 
 pub struct InboxCombinedVerifier<P> {

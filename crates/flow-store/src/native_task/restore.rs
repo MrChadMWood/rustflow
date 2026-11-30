@@ -186,6 +186,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     super::repeat::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace)?;
     super::consumption::validate_history(conn, &namespace)?;
+    super::combined_provenance::validate_history(conn, &namespace)?;
     super::reconciliation::validate_history(conn, &namespace)?;
     super::retention_gap::validate_history(conn, &namespace)?;
     let mut bundles = conn.prepare(
