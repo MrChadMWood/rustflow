@@ -3,6 +3,7 @@ use flow_model::{
     combined_reconciliation::ReconcileCombinedConsumption,
     native_consumption::{CombinedConsumptionContract, ConsumptionReconciliationHistory},
     native_dispatch_gate::DispatchGate,
+    native_hold::HoldDetails,
     native_task::{Admission, Deployment, Fence, ReadyPage, Receipt, Rejection},
 };
 use flow_runtime::{
@@ -11,16 +12,19 @@ use flow_runtime::{
         CombinedHoldObservation, dispatch_combined, observe_combined_hold,
     },
     destination_inbox::{InboxRecovery, InboxWriter},
-    operator_recovery::unix_combined::{
-        CombinedOperatorError, CombinedReconciliationSelection, CombinedReconciliationVerifier,
-        PeerCombinedReconciliationGrant, reconcile_selected,
+    operator_recovery::{
+        inbox_combined::{InboxCombinedVerifier, OriginalOutputProvenance, inbox_finality_digest},
+        unix_combined::{
+            CombinedOperatorError, CombinedReconciliationSelection, CombinedReconciliationVerifier,
+            PeerCombinedReconciliationGrant, reconcile_selected,
+        },
     },
 };
 use flow_store::{
     destination_inbox::Inbox,
     native_task::{CombinedConsumptionHold, CombinedReconciliationRecord},
 };
-use std::os::unix::net::UnixStream;
+use std::{cell::Cell, os::unix::net::UnixStream};
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -835,6 +839,25 @@ where
     }
 }
 
+struct OriginalOutputRecord<'a> {
+    held: &'a CombinedConsumptionHold,
+    digest: Option<&'a str>,
+    lookups: &'a Cell<u32>,
+}
+
+impl OriginalOutputProvenance for OriginalOutputRecord<'_> {
+    fn lookup_original_bundle_digest(
+        &mut self,
+        hold: &HoldDetails,
+        contract_digest: &str,
+    ) -> Result<Option<String>, Error> {
+        assert_eq!(hold, &self.held.hold);
+        assert_eq!(contract_digest, self.held.contract.digest());
+        self.lookups.set(self.lookups.get() + 1);
+        Ok(self.digest.map(str::to_owned))
+    }
+}
+
 #[test]
 fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
     let (fixture, mut store) = Fixture::new();
@@ -846,7 +869,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
 
     // The original producer durably stages both outputs, but its response is
     // lost before native acceptance. Keep its evidence outside the inbox.
-    let mut original_bundle = None;
+    let mut original_outputs = None;
     assert_eq!(
         dispatch_combined(
             &mut store,
@@ -854,7 +877,8 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
             plan.args(&fixture, &fixture.request()),
             |selection| fixture.pinned_input_available(selection),
             |confirmation| {
-                original_bundle = Some(plan.prepare(&fixture, confirmation));
+                let bundle = plan.prepare(&fixture, confirmation);
+                original_outputs = Some((blob_digest(bundle.canonical_bytes()), bundle));
                 Err(Error("ORIGINAL_OUTPUT_ACK_LOST"))
             },
         )
@@ -883,14 +907,8 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     .unwrap() else {
         panic!("expected the durable receipt of the original attempt")
     };
-    let bundle = original_bundle.unwrap();
-    let original_outputs = blob_digest(bundle.canonical_bytes());
+    let (original_outputs, bundle) = original_outputs.unwrap();
     let actor = StableKey::new("fixture-authenticated-operator").unwrap();
-    // The fixture has one synchronous writer, now dropped, and the inbox is
-    // terminal for this exact intent. Bind the separate finality assessment.
-    let finality_digest = |receipt: &ConsumptionConfirmation| {
-        blob_digest(format!("fixture-terminal-delivery:{}", receipt.receipt_digest()).as_bytes())
-    };
     let request = ReconcileCombinedConsumption {
         authority: store.deployment().clone(),
         hold: held.hold.clone(),
@@ -898,7 +916,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         actor: actor.clone(),
         reason: StableKey::new("accept-original-combined-work").unwrap(),
         commit: StableKey::new("reconciled-combined-work").unwrap(),
-        finality_digest: finality_digest(&confirmation),
+        finality_digest: inbox_finality_digest(intent, &confirmation),
         confirmation: *confirmation,
         bundle,
     };
@@ -907,7 +925,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         candidate.actor == actor
             && inbox.lookup(intent).unwrap().as_ref() == Some(&candidate.confirmation)
             && inbox.effect_count().unwrap() == 1
-            && candidate.finality_digest == finality_digest(&candidate.confirmation)
+            && candidate.finality_digest == inbox_finality_digest(intent, &candidate.confirmation)
             && blob_digest(candidate.bundle.canonical_bytes()) == original_outputs
     };
 
@@ -1053,37 +1071,100 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     assert_denied(&mut store, &mut grant);
     assert_unaccepted();
 
-    let assess =
-        |store: &mut SqliteTaskStore, grant: &PeerCombinedReconciliationGrant, calls: &mut u32| {
-            reconcile_selected(
-                &session,
-                grant,
-                store,
-                &selected(),
-                &mut OriginalEvidenceVerifier(|candidate: &ReconcileCombinedConsumption| {
-                    *calls += 1;
-                    verify(candidate)
-                        .then_some(())
-                        .ok_or(Error("ORIGINAL_EVIDENCE_NOT_VERIFIED"))
-                }),
-                &fixture.artifacts,
-                OUTPUT_BYTES,
-                deadline(),
+    let lookups = Cell::new(0);
+    let assess = |store: &mut SqliteTaskStore,
+                  grant: &PeerCombinedReconciliationGrant,
+                  digest: Option<&str>| {
+        // Every fresh case carries a valid native decision. The separately
+        // provisioned verifier, not model validation, must distinguish them.
+        grant
+            .decision
+            .validate(
+                store.deployment(),
+                &held.hold,
+                held.dispatch_gate,
+                &held.contract,
             )
-        };
+            .unwrap();
+        lookups.set(0);
+        let reader = InboxRecovery::open(
+            &fixture.root.join("combined-inbox.sqlite"),
+            &intent.scope_digest(),
+            writes.clone(),
+        )
+        .unwrap();
+        let mut verifier = InboxCombinedVerifier::new(
+            reader,
+            intent.clone(),
+            OriginalOutputRecord {
+                held: &held,
+                digest,
+                lookups: &lookups,
+            },
+        );
+        let mut called = false;
+        let result = reconcile_selected(
+            &session,
+            grant,
+            store,
+            &selected(),
+            &mut OriginalEvidenceVerifier(|candidate: &ReconcileCombinedConsumption| {
+                assert!(!called);
+                called = true;
+                verifier.verify_original(candidate)
+            }),
+            &fixture.artifacts,
+            OUTPUT_BYTES,
+            deadline(),
+        );
+        assert!(called, "fresh decision must reach the concrete verifier");
+        result
+    };
+    let original_digest = Some(original_outputs.as_str());
+
+    // The original artifact bytes and exact receipt are available, but no
+    // independently attributable producer record is available to this verifier.
+    assert!(matches!(
+        assess(&mut store, &grant, None),
+        Err(CombinedOperatorError::DecisionUnconfirmed)
+    ));
+    assert_eq!(lookups.get(), 1);
+    assert_unaccepted();
+
     // The same confirmed receipt does not establish finality on its own.
     let finality = std::mem::replace(
         &mut grant.decision.finality_digest,
         blob_digest(b"unverified finality assessment"),
     );
-    let mut calls = 0;
     assert!(matches!(
-        assess(&mut store, &grant, &mut calls),
+        assess(&mut store, &grant, original_digest),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
-    assert_eq!(calls, 1);
     assert_unaccepted();
     grant.decision.finality_digest = finality;
+
+    // A matching intent and a recomputed finality digest cannot substitute
+    // for the exact receipt retained in the inbox.
+    let receipt = grant.decision.confirmation.clone();
+    for (digest, changed_rows) in [
+        (blob_digest(b"substituted receipt"), receipt.changed_rows()),
+        (
+            receipt.receipt_digest().to_owned(),
+            receipt.changed_rows() + 1,
+        ),
+    ] {
+        grant.decision.confirmation =
+            ConsumptionConfirmation::for_intent(intent, &digest, changed_rows).unwrap();
+        grant.decision.finality_digest =
+            inbox_finality_digest(intent, &grant.decision.confirmation);
+        assert!(matches!(
+            assess(&mut store, &grant, original_digest),
+            Err(CombinedOperatorError::DecisionUnconfirmed)
+        ));
+        assert_unaccepted();
+    }
+    grant.decision.confirmation = receipt;
+    grant.decision.finality_digest = inbox_finality_digest(intent, &grant.decision.confirmation);
 
     // A complete, readable bundle with the right pins can still be unoriginal.
     let ProposedOutcome::Succeeded { outputs, .. } = grant.decision.bundle.proposal() else {
@@ -1106,18 +1187,16 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     )
     .unwrap();
     let original = std::mem::replace(&mut grant.decision.bundle, substitute);
-    calls = 0;
     assert!(matches!(
-        assess(&mut store, &grant, &mut calls),
+        assess(&mut store, &grant, original_digest),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
-    assert_eq!(calls, 1);
+    assert_eq!(lookups.get(), 1);
     assert_unaccepted();
     grant.decision.bundle = original;
 
-    calls = 0;
-    let accepted = assess(&mut store, &grant, &mut calls).unwrap();
-    assert_eq!(calls, 1);
+    let accepted = assess(&mut store, &grant, original_digest).unwrap();
+    assert_eq!(lookups.get(), 1);
     assert_eq!(
         accepted.receipt,
         plan.assert_accepted(&fixture, &inbox, &commit)
