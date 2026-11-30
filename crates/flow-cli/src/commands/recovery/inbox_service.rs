@@ -1,17 +1,19 @@
 use super::{Error, INVALID, Path, number, stable};
 use flow_model::{
     native_consumption::ProtectedConsumptionReconciliation,
-    native_dispatch_gate::SealDispatchGate,
+    native_dispatch_gate::{DispatchGateSealRecord, SealDispatchGate},
     native_hold::{HoldDetails, HoldReason, HoldSummary},
+    native_non_start::NonStartEligibilityRequest,
     native_task::{Deployment, InvocationId, TaskCommands, valid_digest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::{
     destination_inbox::InboxRecovery,
     operator_recovery::{
+        unix_eligibility::{EligibilitySelection, PeerEligibilityGrant},
         unix_inbox::{
-            InboxHoldSelector, endpoint_mode, serve_once, serve_seal_once, serve_stop_once, submit,
-            submit_seal, submit_stop, trusted_parents,
+            InboxHoldSelector, endpoint_mode, serve_eligibility_once, serve_once, serve_seal_once,
+            serve_stop_once, submit, submit_eligibility, submit_seal, submit_stop, trusted_parents,
         },
         unix_inbox_stop::{InboxStop, InboxStopGrant},
         unix_peer::PeerReconciliationGrant,
@@ -56,6 +58,21 @@ struct Config {
     writes: Vec<Scope>,
     stop: Option<StopSelection>,
     seal: Option<SealSelection>,
+    eligibility: Option<EligibilityConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EligibilityConfig {
+    attempt: String,
+    hold_generation: i64,
+    epoch: i64,
+    hold_reason: SealHoldReason,
+    seal_actor: String,
+    seal_reason: String,
+    replacement_run: String,
+    replacement_revision: String,
+    replacement_task: String,
 }
 
 #[derive(Deserialize)]
@@ -95,8 +112,50 @@ enum Scope {
 
 pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
     match (action, args) {
-        ("serve-inbox-once" | "serve-inbox-stop-once" | "serve-seal-once", [config]) => {
-            serve(Path::new(config), action)
+        (
+            "serve-inbox-once"
+            | "serve-inbox-stop-once"
+            | "serve-seal-once"
+            | "serve-eligibility-once",
+            [config],
+        ) => serve(Path::new(config), action),
+        (
+            "record-eligibility",
+            [
+                socket,
+                uid,
+                namespace,
+                incarnation,
+                run,
+                revision,
+                task,
+                attempt,
+                generation,
+                replacement_run,
+                replacement_revision,
+                replacement_task,
+            ],
+        ) => {
+            let selection = EligibilitySelection {
+                deployment: Deployment {
+                    namespace: stable(namespace)?.into(),
+                    incarnation: stable(incarnation)?.into(),
+                },
+                original: InvocationId {
+                    run: stable(run)?.into(),
+                    revision: stable(revision)?.into(),
+                    task: stable(task)?.into(),
+                },
+                attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
+                hold_generation: number(generation)?,
+                replacement: InvocationId {
+                    run: stable(replacement_run)?.into(),
+                    revision: stable(replacement_revision)?.into(),
+                    task: stable(replacement_task)?.into(),
+                },
+            };
+            submit_eligibility(Path::new(socket), number(uid)?, selection)?;
+            Ok(json!({"eligibility_recorded":true}))
         }
         (
             "reconcile-inbox" | "stop-and-release-inbox" | "seal-non-start",
@@ -161,10 +220,13 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     }
     let config: Config = serde_json::from_slice(&raw).map_err(|_| CONFIG)?;
     let seal_mode = mode == "serve-seal-once";
+    let eligibility_mode = mode == "serve-eligibility-once";
+    let inbox_mode = !seal_mode && !eligibility_mode;
     if (mode == "serve-inbox-stop-once") != config.stop.is_some()
         || seal_mode != config.seal.is_some()
-        || seal_mode == config.inbox_db.is_some()
-        || seal_mode == config.destination_scope.is_some()
+        || eligibility_mode != config.eligibility.is_some()
+        || inbox_mode != config.inbox_db.is_some()
+        || inbox_mode != config.destination_scope.is_some()
     {
         return Err(CONFIG);
     }
@@ -221,7 +283,53 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     if store.deployment() != &deployment || store.check_reconciliation_authority().is_err() {
         return Err(CONFIG);
     }
-    let action = if let Some(selection) = config.seal {
+    let action = if let Some(selection) = config.eligibility {
+        let replacement = InvocationId {
+            run: selection.replacement_run,
+            revision: selection.replacement_revision,
+            task: selection.replacement_task,
+        };
+        if !replacement.is_valid() || replacement == invocation {
+            return Err(CONFIG);
+        }
+        let attempt = key(&selection.attempt)?;
+        let sealed = SealDispatchGate {
+            authority: deployment.clone(),
+            actor: key(&selection.seal_actor)?,
+            reason: key(&selection.seal_reason)?,
+            hold: HoldDetails {
+                summary: HoldSummary {
+                    invocation: invocation.clone(),
+                    attempt: attempt.as_str().into(),
+                    generation: selection.hold_generation,
+                    epoch: selection.epoch,
+                    reason: selection.hold_reason.into(),
+                },
+                writes,
+            },
+        };
+        if !sealed.is_valid() {
+            return Err(CONFIG);
+        }
+        ServeAction::Eligibility(Box::new(PeerEligibilityGrant {
+            uid: config.peer_uid,
+            seal: DispatchGateSealRecord {
+                authority: sealed.authority,
+                original: sealed.hold,
+                actor: sealed.actor,
+                reason: sealed.reason,
+            },
+            decision: NonStartEligibilityRequest {
+                authority: deployment,
+                original: invocation,
+                attempt,
+                hold_generation: selection.hold_generation,
+                replacement,
+                actor,
+                reason,
+            },
+        }))
+    } else if let Some(selection) = config.seal {
         let decision = SealDispatchGate {
             authority: deployment,
             actor,
@@ -232,14 +340,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
                     attempt: key(&selection.attempt)?.as_str().into(),
                     generation: selection.hold_generation,
                     epoch: selection.epoch,
-                    reason: match selection.hold_reason {
-                        SealHoldReason::PriorDispatchUnresolved => {
-                            HoldReason::PriorDispatchUnresolved
-                        }
-                        SealHoldReason::CancelledAfterAdmission => {
-                            HoldReason::CancelledAfterAdmission
-                        }
-                    },
+                    reason: selection.hold_reason.into(),
                 },
                 writes,
             },
@@ -321,6 +422,8 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         }
         ServeAction::Seal(grant) => serve_seal_once(stream, &grant, &mut store)
             .map_err(|_| Error("DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"))?,
+        ServeAction::Eligibility(grant) => serve_eligibility_once(stream, &grant, &mut store)
+            .map_err(|_| Error("ELIGIBILITY_UNKNOWN_CHECK_HISTORY"))?,
     }
     Ok(json!({"served":true}))
 }
@@ -329,6 +432,16 @@ enum ServeAction {
     Reconcile(Box<(InboxRecovery, PeerReconciliationGrant)>),
     Stop(Box<(InboxStop, InboxStopGrant)>),
     Seal(Box<PeerSealGrant>),
+    Eligibility(Box<PeerEligibilityGrant>),
+}
+
+impl From<SealHoldReason> for HoldReason {
+    fn from(reason: SealHoldReason) -> Self {
+        match reason {
+            SealHoldReason::PriorDispatchUnresolved => Self::PriorDispatchUnresolved,
+            SealHoldReason::CancelledAfterAdmission => Self::CancelledAfterAdmission,
+        }
+    }
 }
 
 fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {

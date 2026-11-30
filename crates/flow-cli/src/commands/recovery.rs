@@ -149,6 +149,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             | "stop-and-release-inbox"
             | "serve-seal-once"
             | "seal-non-start"
+            | "serve-eligibility-once"
+            | "record-eligibility"
     ) {
         #[cfg(target_os = "linux")]
         return inbox_service::execute(action, rest).map(output);

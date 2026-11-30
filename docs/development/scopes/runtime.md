@@ -249,4 +249,32 @@ accepted stream's kernel UID and compares the seal; the native transaction
 rechecks the seal, current authority and retained replacement pins. Recording
 or replaying a decision never transfers exclusion or grants dispatch. On an
 ambiguous response, consult passive eligibility history. No listener or
-public mutation is exposed for this action yet.
+destination access is needed to inspect that history.
+
+On Linux with a native SQLite database:
+
+```text
+flow recovery serve-eligibility-once CONFIG --json
+flow recovery record-eligibility SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+flow recovery eligibility NATIVE_DB RUN REVISION TASK --json
+```
+
+Use an owner-only version-1 config with `socket`, `native_db`, `peer_uid`,
+`namespace`, `incarnation`, the original `run`, `revision`, `task`, the full
+`writes`, and eligibility `actor` and `reason`. Instead of `seal`, provision a
+distinct `eligibility` object with `attempt`, `hold_generation`, `epoch`,
+`hold_reason`, `seal_actor`, `seal_reason`, `replacement_run`,
+`replacement_revision`, and `replacement_task`. Use the exact original hold
+and audit values from retained seal history; the sealing actor and reason are
+not the eligibility actor and reason. Do not include an inbox, destination
+scope, or stop grant. The listener handles one accepted connection, using the
+same private directory and peer checks as the seal listener. Other recovery
+actions are refused.
+
+`eligibility_recorded: true` acknowledges either a new decision or an exact
+retained decision. `ELIGIBILITY_UNKNOWN_CHECK_HISTORY` is not proof of failure;
+inspect `flow recovery eligibility` and compare the authority, original
+attempt, hold generation, and named replacement. An absent record is not
+authorization to retry. This endpoint does not transfer exclusion, dispatch
+a replacement, or authorize repeat after possible execution. PostgreSQL
+listener provisioning and Python SDK eligibility mutation are not exposed.
