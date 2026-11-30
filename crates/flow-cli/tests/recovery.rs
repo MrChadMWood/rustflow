@@ -68,6 +68,149 @@ fn sdk_reads_held_resolution_history_through_native_cli() {
     recovery_history(true);
 }
 
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_discovers_and_inspects_live_holds_through_native_cli() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    let scratch = std::env::temp_dir().join(format!(
+        "rustflow-cli-hold-discovery-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&scratch).unwrap();
+    let db = scratch.join("native store.sqlite");
+    let mut store = SqliteTaskStore::initialize(&db, "space").unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let key = |s| StableKey::new(s).unwrap();
+    // The middle reservation is still active: it consumes a scan slot without
+    // yielding a hold and must not hide the later hold.
+    for (run, revision, target, held) in [
+        ("run", "rev1", "first", true),
+        ("run", "rev2", "active", false),
+        ("other-run", "rev1", "last", true),
+    ] {
+        let id = InvocationId {
+            run: run.into(),
+            revision: revision.into(),
+            task: "load".into(),
+        };
+        let writes = WriteSet::new(
+            key("space"),
+            &[
+                WriteScope::Resource(key(target)),
+                WriteScope::Asset {
+                    asset: key("target"),
+                    partition: Some(key(target)),
+                },
+            ],
+        )
+        .unwrap();
+        store
+            .submit_scoped(
+                &Invocation {
+                    id: id.clone(),
+                    definition: blob_digest(b"definition"),
+                    inputs: blob_digest(b"inputs"),
+                    output_contract: blob_digest(b"output"),
+                    loss_policy: LossPolicy::Hold,
+                },
+                &writes,
+            )
+            .unwrap();
+        store.claim(&id, &worker, 60_000).unwrap().unwrap();
+        if held {
+            store.cancel(&id).unwrap();
+        }
+    }
+
+    let output = Command::new(python)
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import json, sqlite3, subprocess, sys
+from pathlib import Path
+
+assert sys.version_info[:2] == (3, 13), sys.version
+sdk, flow, db = map(Path, sys.argv[1:])
+sys.path.insert(0, str(sdk))
+from flow_sdk import NativeCommandError, inspect_recovery_hold, list_recovery_holds
+
+def cli(action, *args):
+    return json.loads(subprocess.check_output([flow, 'recovery', action, db, *args, '--json']))['data']
+
+def page(after=None):
+    result = list_recovery_holds(db, limit=1, after=after, native_executable=flow)
+    args = [] if after is None else ['--after', after]
+    assert result == cli('list', '--limit', '1', *args), result
+    return result
+
+# A single observer connection's data_version changes if another connection
+# commits writes, including SQLite WAL commits that leave the main file intact.
+observer = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+version = observer.execute('PRAGMA data_version').fetchone()
+first = page()
+empty = page(first['next'])
+last = page(empty['next'])
+assert page(last['next']) == {'holds': [], 'scanned': 0, 'next': None}
+assert empty['holds'] == [] and empty['scanned'] == 1, empty
+assert all(type(p['next']) is str and p['next'].isascii() and p['next'].isdecimal()
+           for p in (first, empty, last))
+assert 0 < int(first['next']) < int(empty['next']) < int(last['next'])
+
+for p, selector, target in [
+    (first, ('run', 'rev1', 'load'), 'first'),
+    (last, ('other-run', 'rev1', 'load'), 'last'),
+]:
+    assert p['scanned'] == 1 and len(p['holds']) == 1, p
+    summary = p['holds'][0]
+    assert summary['invocation'] == dict(zip(('run', 'revision', 'task'), selector)), summary
+    assert summary['reason'] == {'kind': 'cancelled_after_admission'}, summary
+    assert summary['generation'] == p['next'], summary
+    details = inspect_recovery_hold(db, *selector, native_executable=flow)
+    assert details == cli('hold', *selector)['record'], details
+    assert details == {
+        'summary': summary,
+        'namespace': 'space',
+        'scopes': [
+            {'kind': 'asset', 'asset': 'target', 'partition': target},
+            {'kind': 'resource', 'name': target},
+        ],
+    }, details
+
+for selector in [('run', 'rev2', 'load'), ('missing', 'rev1', 'load'), ('run', 'rev1', 'missing')]:
+    assert inspect_recovery_hold(db, *selector, native_executable=flow) is None, selector
+
+missing_db = db.with_name('absent.sqlite')
+for read in (
+    lambda: list_recovery_holds(missing_db, limit=1, native_executable=flow),
+    lambda: inspect_recovery_hold(missing_db, 'run', 'rev1', 'load', native_executable=flow),
+):
+    try:
+        read()
+    except NativeCommandError as exc:
+        assert str(exc) == 'READ_FAILED', exc
+    else:
+        raise AssertionError('read failure must not be reported as absence')
+assert not missing_db.exists()
+assert observer.execute('PRAGMA data_version').fetchone() == version
+observer.close()
+"#,
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(&db)
+        .output()
+        .unwrap();
+    drop(store);
+    std::fs::remove_dir_all(scratch).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn recovery_history(sdk: bool) {
     let scratch = std::env::temp_dir().join(format!(
         "rustflow-cli-recovery-{}-{sdk}",
