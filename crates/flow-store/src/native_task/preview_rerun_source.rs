@@ -1,4 +1,4 @@
-//! Read-only planning for an exact selection from an ordinary preview run.
+//! Read-only selection planning from an ordinary preview run.
 
 use super::{
     local_preview::{
@@ -23,6 +23,24 @@ impl SqliteTaskStore {
         &self,
         source: &[PreviewSubmission<'_>],
         selected: &[String],
+    ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
+        self.prepare_local_preview_rerun_with_selection(source, selected, false, false)
+    }
+
+    /// Plan from one verified source snapshot. Optionally include all descendants
+    /// of the explicit selection, then recursively include predecessors that
+    /// lack accepted success. An omitted success must pin exact retained evidence;
+    /// malformed evidence is an error, not a reason to rerun. Upstream additions
+    /// do not seed another downstream pass. The result lists tasks in source
+    /// topological order and rejects any selected task that is neither accepted
+    /// nor permanently failure-blocked and never attempted. The source remains
+    /// unchanged.
+    pub fn prepare_local_preview_rerun_with_selection(
+        &self,
+        source: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
         for task in source {
@@ -69,9 +87,38 @@ impl SqliteTaskStore {
         if selected.is_empty() || selected.len() > source.len() {
             return Err(PreviewRerunError::InvalidSelection);
         }
-        let names: BTreeSet<_> = selected.iter().map(String::as_str).collect();
+        let mut names: BTreeSet<_> = selected.iter().map(String::as_str).collect();
         if names.len() != selected.len() || !names.iter().all(|name| states.contains_key(name)) {
             return Err(PreviewRerunError::InvalidSelection);
+        }
+
+        // The verified plan is topological and contains both data and control
+        // predecessors. A forward pass reaches all descendants of the seeds.
+        if include_downstream {
+            for task in source {
+                if task
+                    .predecessors
+                    .iter()
+                    .any(|key| names.contains(key.as_str()))
+                {
+                    names.insert(task.invocation.id.task.as_str());
+                }
+            }
+        }
+        // In reverse order, each added predecessor will be visited in turn.
+        // Accepted successes stop expansion here; the manifest below pins them
+        // in the same transaction and propagates any error rather than rerunning.
+        if include_upstream {
+            for task in source.iter().rev() {
+                if names.contains(task.invocation.id.task.as_str()) {
+                    for key in task.predecessors {
+                        let state = states.get(key.as_str()).ok_or(CommandError::Format)?;
+                        if !matches!(state, TaskState::Succeeded { .. }) {
+                            names.insert(key.as_str());
+                        }
+                    }
+                }
+            }
         }
 
         // A queued invocation can participate only if at least one required

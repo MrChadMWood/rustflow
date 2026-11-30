@@ -48,6 +48,36 @@ fn admit(store: &mut SqliteTaskStore, invocation: &Invocation, worker: &str) -> 
         .fence
 }
 
+fn accept_success(store: &mut SqliteTaskStore, original: &Invocation, worker: &str) -> Completion {
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        fence: admit(store, original, worker),
+        commit: format!("accepted-{}", original.id.task),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store.complete_bundle(&completion, &bundle).unwrap();
+    completion
+}
+
+fn accept_failure(store: &mut SqliteTaskStore, original: &Invocation, worker: &str) {
+    let completion = Completion {
+        fence: admit(store, original, worker),
+        commit: format!("accepted-{}", original.id.task),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    store.complete(&completion).unwrap();
+}
+
 #[test]
 fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
     let scratch = Scratch::new("preview-rerun-snapshot");
@@ -118,6 +148,12 @@ fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
         .unwrap();
     assert_eq!(&prepared.parent, store.deployment());
     assert_eq!(prepared.parent_revision, invocations[0].id.revision);
+    assert_eq!(
+        reader
+            .prepare_local_preview_rerun_with_selection(&source, &keys(&["fail"]), true, false)
+            .unwrap(),
+        prepared,
+    );
     assert_eq!(
         prepared
             .tasks
@@ -191,6 +227,149 @@ fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
         reader.prepare_local_preview_rerun(&source, &keys(&["fail"])),
         Err(PreviewRerunError::Native(CommandError::Format))
     ));
+}
+
+#[test]
+fn missing_upstream_expands_through_failure_but_combined_selection_excludes_its_sibling() {
+    let scratch = Scratch::new("preview-rerun-expand");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let invocations = [
+        "base", "retain", "seed", "fail", "middle", "join", "end", "sibling",
+    ]
+    .map(invocation);
+    let predecessors = [
+        keys(&[]),
+        keys(&["base"]),
+        keys(&["retain"]),
+        keys(&["retain"]),
+        keys(&["fail"]),
+        keys(&["middle", "seed"]),
+        keys(&["join"]),
+        keys(&["fail"]),
+    ];
+    let source = read_plan(&invocations, &predecessors, &[None; 8]);
+    store.submit_local_preview_plan(&source).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    accept_success(&mut store, &invocations[0], &worker);
+    let retained = accept_success(&mut store, &invocations[1], &worker);
+    let seed = accept_success(&mut store, &invocations[2], &worker);
+    accept_failure(&mut store, &invocations[3], &worker);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(matches!(
+        reader.prepare_local_preview_rerun_with_selection(&source, &keys(&["seed"]), true, false),
+        Err(PreviewRerunError::MissingSuccess(name)) if name == "middle"
+    ));
+    let exact = reader
+        .prepare_local_preview_rerun(&source, &keys(&["fail", "middle", "join"]))
+        .unwrap();
+    let upstream = reader
+        .prepare_local_preview_rerun_with_selection(&source, &keys(&["join"]), false, true)
+        .unwrap();
+    assert_eq!(upstream, exact);
+    assert_eq!(upstream.tasks[2].predecessors, ["middle"]);
+    assert_eq!(upstream.tasks[2].retained["seed"].commit, seed.commit);
+
+    let combined = reader
+        .prepare_local_preview_rerun_with_selection(&source, &keys(&["seed"]), true, true)
+        .unwrap();
+    assert_eq!(
+        combined,
+        reader
+            .prepare_local_preview_rerun(&source, &keys(&["end", "join", "middle", "fail", "seed"]))
+            .unwrap(),
+    );
+    assert_eq!(
+        combined
+            .tasks
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["seed", "fail", "middle", "join", "end"],
+    );
+    for task in &combined.tasks[..2] {
+        assert!(task.predecessors.is_empty());
+        assert_eq!(task.retained.len(), 1);
+        assert_eq!(task.retained["retain"].commit, retained.commit);
+        assert_eq!(task.retained["retain"].outcome, retained.outcome);
+        assert_eq!(task.retained["retain"].value, Value::Bool(false));
+    }
+    assert_eq!(combined.tasks[3].predecessors, ["middle", "seed"]);
+    assert!(combined.tasks[3].retained.is_empty());
+
+    // Corrupt accepted evidence is not missing work that can be recomputed.
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET digest = ?1 WHERE commit_id = ?2",
+            params![blob_digest(b"changed outcome"), retained.commit],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.prepare_local_preview_rerun_with_selection(&source, &keys(&["seed"]), true, true),
+        Err(PreviewRerunError::Native(CommandError::Format))
+    ));
+}
+
+#[test]
+fn expansion_rechecks_the_status_of_each_added_task() {
+    for disposition in ["queued", "retry", "cancelled", "held", "inflight"] {
+        let scratch = Scratch::new("preview-rerun-unsafe-expand");
+        let path = scratch.path().join("tasks.db");
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        let invocations = ["root", "unsafe", "fail", "join"].map(invocation);
+        let predecessors = [
+            keys(&[]),
+            keys(&["root"]),
+            keys(&[]),
+            keys(&["fail", "unsafe"]),
+        ];
+        let retries = [None, Some(RetryPolicy { delay_ms: 60_000 }), None, None];
+        let source = read_plan(&invocations, &predecessors, &retries);
+        store.submit_local_preview_plan(&source).unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        accept_success(&mut store, &invocations[0], &worker);
+        accept_failure(&mut store, &invocations[2], &worker);
+        match disposition {
+            "queued" => {}
+            "retry" => {
+                let fence = admit(&mut store, &invocations[1], &worker);
+                assert!(store.record_preview_retry(&fence).unwrap());
+            }
+            "cancelled" => assert_eq!(
+                store.cancel_local_preview_task("unsafe").unwrap(),
+                Cancellation::CancelledBeforeDispatch,
+            ),
+            "held" => {
+                admit(&mut store, &invocations[1], &worker);
+                assert_eq!(
+                    store.cancel_local_preview_task("unsafe").unwrap(),
+                    Cancellation::HeldForRecovery,
+                );
+            }
+            "inflight" => {
+                admit(&mut store, &invocations[1], &worker);
+            }
+            _ => unreachable!(),
+        }
+
+        let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+        // Both seeds are eligible on their own: root succeeded and join
+        // is permanently blocked by fail, independently of unsafe.
+        for (seed, downstream, upstream) in [("root", true, false), ("join", false, true)] {
+            let result = reader.prepare_local_preview_rerun_with_selection(
+                &source,
+                &keys(&[seed]),
+                downstream,
+                upstream,
+            );
+            assert!(
+                matches!(&result, Err(PreviewRerunError::Uncertain(name)) if name == "unsafe"),
+                "{disposition} from {seed}: {result:?}",
+            );
+        }
+    }
 }
 
 #[test]
