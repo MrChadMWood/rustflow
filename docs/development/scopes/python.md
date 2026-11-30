@@ -11,3 +11,34 @@ selections can differ. Resources, I/O, typed config, sensors, schedules, definit
 and factories lower to the common lifecycle. Ordinary packages supply integrations;
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
+
+### Inbox reconciliation
+
+On Linux, the Python SDK calls the installed `flow` executable to reach the
+[one-request inbox service](runtime.md#sqlite-materialization-inbox-destination).
+It sends only the exact hold selector, never a receipt, actor, or database path.
+The service derives authority from the authenticated session and verifies the
+original delivery before resolving the hold.
+
+```python
+from flow_sdk import (
+    InboxHoldSelector, ReconciliationUnknown,
+    inbox_reconciliation_history, reconcile_inbox,
+)
+
+selector = InboxHoldSelector(namespace, incarnation, run, revision, task,
+                             attempt, int(hold_generation))
+try:
+    reconcile_inbox(socket_path, server_uid, selector)
+except ReconciliationUnknown:
+    # Use an authorized read-only view of the native database.
+    record = inbox_reconciliation_history(native_db, run, revision, task)
+    # Check the retained authority and original attempt/generation. None is
+    # not proof that no decision committed, and is not authorization to retry.
+```
+
+Both functions accept an optional `native_executable` path. Use only a trusted
+installation. A definitive service refusal raises `NativeCommandError`.
+Transport failures after possible submission, timeouts, and unusable mutation
+responses raise `ReconciliationUnknown`; the SDK does not resubmit. History is
+a separate read-only call and does not provide mutation or repeat authority.

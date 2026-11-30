@@ -8,7 +8,7 @@ use flow_model::{
     identity::blob_digest, native_consumption::ProtectedConsumptionReconciliation,
     native_task::TaskCommands, protected_admission::StableKey,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
@@ -18,7 +18,10 @@ use std::{
 const MAX_REQUEST: usize = 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Deserialize)]
+mod client;
+pub use client::{InboxHoldSelector, endpoint_mode, submit, trusted_parents};
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     version: u8,

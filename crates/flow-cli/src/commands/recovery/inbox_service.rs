@@ -6,7 +6,10 @@ use flow_model::{
 };
 use flow_runtime::{
     destination_inbox::InboxRecovery,
-    operator_recovery::{unix_inbox::serve_once, unix_peer::PeerReconciliationGrant},
+    operator_recovery::{
+        unix_inbox::{InboxHoldSelector, endpoint_mode, serve_once, submit, trusted_parents},
+        unix_peer::PeerReconciliationGrant,
+    },
 };
 use flow_store::native_task::SqliteTaskStore;
 use serde::Deserialize;
@@ -14,14 +17,12 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     fs::{self, Metadata, OpenOptions},
-    io::{Read, Write},
-    net::Shutdown,
+    io::Read,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+        net::UnixListener,
     },
-    path::{Component, PathBuf},
-    time::Duration,
+    path::PathBuf,
 };
 
 const CONFIG: Error = Error("INVALID_RECOVERY_CONFIG");
@@ -77,15 +78,24 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
                 generation,
             ],
         ) => {
-            let generation: i64 = number(generation)?;
-            if generation <= 0 {
-                return Err(INVALID);
-            }
-            let request = json!({"version":1,"namespace":stable(namespace)?,
-                "incarnation":stable(incarnation)?,"run":stable(run)?,
-                "revision":stable(revision)?,"task":stable(task)?,
-                "attempt":stable(attempt)?,"hold_generation":generation});
-            submit(Path::new(socket), number(uid)?, &request)
+            submit(
+                Path::new(socket),
+                number(uid)?,
+                InboxHoldSelector {
+                    deployment: Deployment {
+                        namespace: stable(namespace)?.into(),
+                        incarnation: stable(incarnation)?.into(),
+                    },
+                    invocation: InvocationId {
+                        run: stable(run)?.into(),
+                        revision: stable(revision)?.into(),
+                        task: stable(task)?.into(),
+                    },
+                    attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
+                    generation: number(generation)?,
+                },
+            )?;
+            Ok(json!({"reconciled":true}))
         }
         _ => Err(INVALID),
     }
@@ -195,43 +205,6 @@ fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {
     Ok(())
 }
 
-// Check path prefixes from root before inspecting descendants. Only the
-// service (and root) may replace a component. A root-owned sticky ancestor
-// such as /tmp is usable because the next component also has a trusted owner.
-fn trusted_parents(path: &Path, uid: u32) -> Result<(), Error> {
-    if !path.is_absolute() || path.file_name().is_none() {
-        return Err(ENDPOINT);
-    }
-    let mut prefix = PathBuf::new();
-    for component in path.parent().ok_or(ENDPOINT)?.components() {
-        if !matches!(component, Component::RootDir | Component::Normal(_)) {
-            return Err(ENDPOINT);
-        }
-        prefix.push(component);
-        let m = fs::symlink_metadata(&prefix).map_err(|_| ENDPOINT)?;
-        if !m.is_dir()
-            || (m.uid() != uid && m.uid() != 0)
-            || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & 0o1000 != 0))
-        {
-            return Err(ENDPOINT);
-        }
-    }
-    Ok(())
-}
-
-fn endpoint_mode(path: &Path, uid: u32) -> Result<u32, Error> {
-    trusted_parents(path, uid)?;
-    let parent = fs::symlink_metadata(path.parent().ok_or(ENDPOINT)?).map_err(|_| ENDPOINT)?;
-    if parent.uid() != uid || !parent.is_dir() {
-        return Err(ENDPOINT);
-    }
-    match parent.mode() & 0o7777 {
-        0o700 => Ok(0o600),
-        0o2710 => Ok(0o660),
-        _ => Err(ENDPOINT),
-    }
-}
-
 struct SocketEntry {
     path: PathBuf,
     dev: u64,
@@ -246,54 +219,5 @@ impl Drop for SocketEntry {
         {
             let _ = fs::remove_file(&self.path);
         }
-    }
-}
-
-fn submit(path: &Path, uid: u32, request: &Value) -> Result<Value, Error> {
-    use rustix::net::{
-        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with, sockopt,
-    };
-    let mode = endpoint_mode(path, uid)?;
-    let meta = fs::symlink_metadata(path).map_err(|_| ENDPOINT)?;
-    if !meta.file_type().is_socket() || meta.uid() != uid || meta.mode() & 0o7777 != mode {
-        return Err(ENDPOINT);
-    }
-    let address = SocketAddrUnix::new(path).map_err(|_| ENDPOINT)?;
-    let fd = socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        None,
-    )
-    .map_err(|_| ENDPOINT)?;
-    connect(&fd, &address).map_err(|_| ENDPOINT)?;
-    if sockopt::socket_peercred(&fd)
-        .map_err(|_| ENDPOINT)?
-        .uid
-        .as_raw()
-        != uid
-    {
-        return Err(ENDPOINT);
-    }
-    let mut stream = UnixStream::from(fd);
-    stream.set_nonblocking(false).map_err(|_| ENDPOINT)?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .map_err(|_| ENDPOINT)?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .map_err(|_| ENDPOINT)?;
-    let bytes = serde_json::to_vec(request).map_err(|_| INVALID)?;
-    stream.write_all(&bytes).map_err(|_| UNKNOWN)?;
-    stream.shutdown(Shutdown::Write).map_err(|_| UNKNOWN)?;
-    let mut reply = [0];
-    stream.read_exact(&mut reply).map_err(|_| UNKNOWN)?;
-    match reply[0] {
-        0 => Ok(json!({"reconciled":true})),
-        1 => Err(Error("RECONCILIATION_DENIED")),
-        2 => Err(INVALID),
-        3 => Err(Error("STALE_RECOVERY_SELECTION")),
-        4 => Err(Error("UNRESOLVED_DESTINATION")),
-        _ => Err(UNKNOWN),
     }
 }

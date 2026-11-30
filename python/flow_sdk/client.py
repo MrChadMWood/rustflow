@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from .authoring import AssetKey
 
@@ -29,6 +30,172 @@ class NativeCommandError(RuntimeError):
     def __init__(self, result):
         self.result = result
         super().__init__(result.get("error", {}).get("code", "NATIVE_COMMAND_FAILED"))
+
+
+class ReconciliationUnknown(NativeCommandError):
+    """The decision may have committed. Check read-only history; do not retry blindly."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "RECONCILIATION_UNKNOWN_CHECK_HISTORY"}})
+
+
+@dataclass(frozen=True)
+class InboxHoldSelector:
+    namespace: str
+    incarnation: str
+    run: str
+    revision: str
+    task: str
+    attempt: str
+    generation: int
+
+
+def _recovery_key(value: str) -> str:
+    if (
+        type(value) is not str
+        or not 1 <= len(value) <= 128
+        or not value.isascii()
+        or not all(char.isalnum() or char in "_-.:" for char in value)
+    ):
+        raise ValueError("INVALID_ARGUMENTS")
+    return value
+
+
+def _recovery_path(value: str | os.PathLike[str]) -> str:
+    path = os.fspath(value)
+    if not isinstance(path, str) or not path or "\0" in path or path.startswith("-"):
+        raise ValueError("INVALID_ARGUMENTS")
+    return path
+
+
+def _recovery_response(executable: str, args: list[str], *, mutation: bool) -> Any:
+    def unknown() -> Exception:
+        if mutation:
+            return ReconciliationUnknown()
+        return ValueError("INVALID_NATIVE_RESPONSE")
+
+    try:
+        completed = subprocess.run(
+            [executable, "recovery", *args, "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise unknown() from None
+    if len(completed.stdout) > 512 * 1024:
+        raise unknown()
+    try:
+        result = json.loads(completed.stdout)
+    except (ValueError, RecursionError):
+        raise unknown() from None
+    if (
+        type(result) is not dict
+        or type(result.get("schema_version")) is not int
+        or result["schema_version"] != 1
+        or result.get("operation") != "recovery"
+    ):
+        raise unknown()
+    if (
+        completed.returncode == 0
+        and result.get("operation_status") == "OK"
+        and "error" in result
+        and result["error"] is None
+    ):
+        return result.get("data")
+    error = result.get("error")
+    if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
+        code = error["code"]
+        known = (
+            {
+                "INVALID_ARGUMENTS",
+                "RECOVERY_ENDPOINT_UNAVAILABLE",
+                "RECONCILIATION_DENIED",
+                "STALE_RECOVERY_SELECTION",
+                "UNRESOLVED_DESTINATION",
+                "UNSUPPORTED_INBOX_RECOVERY",
+            }
+            if mutation
+            else {"INVALID_ARGUMENTS", "READ_FAILED", "CORRUPT_STORE"}
+        )
+        if code in known:
+            raise NativeCommandError({"error": {"code": code}})
+    raise unknown()
+
+
+def reconcile_inbox(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: InboxHoldSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Reconcile one exact hold through the Linux service, without database access."""
+    if (
+        type(selector) is not InboxHoldSelector
+        or type(selector.generation) is not int
+        or not 0 < selector.generation < 2**63
+        or type(server_uid) is not int
+        or not 0 <= server_uid < 2**32
+    ):
+        raise ValueError("INVALID_ARGUMENTS")
+    endpoint = _recovery_path(socket)
+    if not os.path.isabs(endpoint):
+        raise ValueError("INVALID_ARGUMENTS")
+    keys = (
+        selector.namespace,
+        selector.incarnation,
+        selector.run,
+        selector.revision,
+        selector.task,
+        selector.attempt,
+    )
+    data = _recovery_response(
+        _recovery_path(native_executable),
+        [
+            "reconcile-inbox",
+            endpoint,
+            str(server_uid),
+            *map(_recovery_key, keys),
+            str(selector.generation),
+        ],
+        mutation=True,
+    )
+    if (
+        type(data) is not dict
+        or set(data) != {"reconciled"}
+        or data["reconciled"] is not True
+    ):
+        raise ReconciliationUnknown()
+
+
+def inbox_reconciliation_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read an audited reconciliation record from an authorized SQLite read path."""
+    invocation = {
+        "run": _recovery_key(run),
+        "revision": _recovery_key(revision),
+        "task": _recovery_key(task),
+    }
+    data = _recovery_response(
+        _recovery_path(native_executable),
+        ["reconciliation", _recovery_path(native_db), *invocation.values()],
+        mutation=False,
+    )
+    if type(data) is dict and data.get("invocation") == invocation:
+        if data.get("found") is True and type(data.get("record")) is dict:
+            return data["record"]
+        if data.get("found") is False and "record" in data and data["record"] is None:
+            return None
+    raise ValueError("INVALID_NATIVE_RESPONSE")
 
 
 def _partition_selection(partition):

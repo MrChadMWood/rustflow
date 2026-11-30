@@ -86,7 +86,7 @@ fn start(config: &Path, socket: &Path, mode: u32) -> Server {
     server
 }
 
-fn journey(drop_reply: bool) {
+fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>) {
     const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
     const LEASE: u32 = 60_000;
     let parent = Path::new("/tmp/opencode");
@@ -97,7 +97,11 @@ fn journey(drop_reply: bool) {
     }
     .canonicalize()
     .unwrap();
-    let scratch = parent.join(format!("rf-inbox-cli-{}-{drop_reply}", std::process::id()));
+    let scratch = parent.join(format!(
+        "rf-inbox-cli-{}-{drop_reply}-{}",
+        std::process::id(),
+        python.is_some()
+    ));
     fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
     let scratch = Scratch(scratch);
     let db = scratch.0.join("native.sqlite");
@@ -331,6 +335,44 @@ fn journey(drop_reply: bool) {
             response["error"]["code"],
             "RECONCILIATION_UNKNOWN_CHECK_HISTORY"
         );
+    } else if let Some(python) = python {
+        let output = Command::new(python)
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import sys
+sdk, flow, db, socket, uid, namespace, incarnation, attempt, generation = sys.argv[1:]
+sys.path.insert(0, sdk)
+from flow_sdk import InboxHoldSelector, inbox_reconciliation_history, reconcile_inbox
+selector = InboxHoldSelector(namespace, incarnation, 'run', 'rev', 'load', attempt, int(generation))
+read = lambda: inbox_reconciliation_history(db, 'run', 'rev', 'load', native_executable=flow)
+assert read() is None
+assert reconcile_inbox(socket, int(uid), selector, native_executable=flow) is None
+record = read()
+assert record['actor'] == 'operator'
+assert record['original']['summary']['attempt'] == attempt
+assert record['original']['summary']['generation'] == generation
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(&db)
+            .arg(&socket)
+            .arg(uid.to_string())
+            .arg(NS)
+            .arg(&deployment.incarnation)
+            .arg(&hold.summary.attempt)
+            .arg(hold.summary.generation.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(server.0.wait().unwrap().success());
     } else {
         assert_eq!(
             result(client(hold.summary.generation), true)["data"]["reconciled"],
@@ -357,10 +399,17 @@ fn journey(drop_reply: bool) {
 
 #[test]
 fn cli_reconciles_the_selected_inbox_hold() {
-    journey(false);
+    journey(false, None);
 }
 
 #[test]
 fn lost_operator_reply_is_recoverable_from_passive_history() {
-    journey(true);
+    journey(true, None);
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_reconciles_through_native_socket_and_reads_history() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    journey(false, Some(&python));
 }

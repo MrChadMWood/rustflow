@@ -168,4 +168,5 @@ it reconciled the hold. It never adopts an existing socket. After a forced stop,
 the service owner must verify a remaining socket is stale before removing it.
 For a lost response or store error, check `flow recovery reconciliation` through
 an authorized read path; don't infer failure or grant repeat authority. No other
-resolution actions or SDK mutation are exposed by this command.
+resolution actions are exposed by this command. The Python SDK uses the same
+native socket client; see [the Python boundary](python.md#inbox-reconciliation).
