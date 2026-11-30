@@ -296,7 +296,8 @@ fn capture_and_consume(protected: bool) {
     };
     let plan = peer.plan_capture_inputs(&request).unwrap();
     use flow_model::native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, contract_digest,
+        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
+        ProtectedConsumptionIntent, contract_digest,
     };
     let applied: Vec<_> = plan
         .batches()
@@ -399,8 +400,15 @@ fn capture_and_consume(protected: bool) {
             peer.submit_consumption(&load, &request, evidence.operation, &writes),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
+        let wrong =
+            ProtectedConsumptionIntent::for_selection(&plan, "different-operation").unwrap();
+        assert!(matches!(
+            peer.claim_consumption(&load.id, &worker, 60_000, &admission, &wrong),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, evidence.operation).unwrap();
         Some(
-            peer.claim_protected(&load.id, &worker, 60_000, &admission)
+            peer.claim_consumption(&load.id, &worker, 60_000, &admission, &intent)
                 .unwrap()
                 .unwrap(),
         )
