@@ -9,7 +9,9 @@ impl PostgresTasks {
     /// Retrying with the same identity while staged is harmless.
     pub fn stage_restore(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
         let mut tx = transaction(client)?;
-        if lock_deployment(&mut tx, copied)? {
+        let active = lock_deployment(&mut tx, copied)?;
+        Self::require_unlinked_preview_restore(&mut tx)?;
+        if active {
             tx.execute("UPDATE flow_native_v1.deployment SET active = false", &[])?;
         }
         tx.commit()?;
@@ -83,7 +85,9 @@ fn lock_deployment(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<bool
 }
 
 fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    if lock_deployment(tx, copied)? {
+    let active = lock_deployment(tx, copied)?;
+    PostgresTasks::require_unlinked_preview_restore(tx)?;
+    if active {
         return Err(Rejection::Conflict.into());
     }
     Ok(())

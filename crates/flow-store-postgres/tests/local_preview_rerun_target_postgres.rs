@@ -1,0 +1,176 @@
+use std::{collections::BTreeMap, sync::Barrier, thread, time::Duration};
+
+use flow_model::{
+    identity::blob_digest,
+    native_task::Deployment,
+    ordinary_retry::RetryPolicy,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
+use flow_store::native_task::local_preview::{
+    NAMESPACE, PreviewRerun, PreviewRerunTask, PreviewRetained, TaskState,
+};
+use flow_store_postgres::{Error, PostgresTasks};
+use postgres::{Client, Config, NoTls};
+
+fn connect(url: &str) -> Client {
+    let mut config: Config = url.parse().expect("local fixture config");
+    config
+        .connect_timeout(Duration::from_secs(5))
+        .options("-c lock_timeout=3000 -c statement_timeout=10000");
+    config.connect(NoTls).expect("local fixture connection")
+}
+
+fn link() -> PreviewRerun {
+    let result = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    PreviewRerun {
+        parent: Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: "fixture-parent".into(),
+        },
+        parent_revision: blob_digest(b"fixture source"),
+        tasks: vec![
+            PreviewRerunTask {
+                name: "consumer".into(),
+                source_inputs: blob_digest(b"consumer parameters"),
+                predecessors: vec![],
+                retry: Some(RetryPolicy { delay_ms: 100 }),
+                retained: BTreeMap::from([(
+                    "producer".into(),
+                    PreviewRetained {
+                        commit: "fixture-acceptance".into(),
+                        outcome: result.outcome_digest(),
+                        value: serde_json::Value::Bool(false),
+                    },
+                )]),
+            },
+            PreviewRerunTask {
+                name: "downstream".into(),
+                source_inputs: blob_digest(b"downstream parameters"),
+                predecessors: vec!["consumer".into()],
+                retry: None,
+                retained: BTreeMap::new(),
+            },
+        ],
+        repair: None,
+        artifacts: false,
+        recomputed: BTreeMap::new(),
+    }
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn local_preview_rerun_target_is_atomic_validated_and_not_restorable() {
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_RERUN_TARGET").expect("fresh fixture config");
+    let mut admin = connect(url);
+    let plan = link();
+    let mut unsupported = plan.clone();
+    unsupported.artifacts = true;
+    assert!(unsupported.validate().is_ok());
+    assert!(matches!(
+        PostgresTasks::initialize_local_preview_rerun(connect(url), &unsupported),
+        Err(Error::Rejected(_))
+    ));
+    assert!(matches!(
+        PostgresTasks::open_local_preview(connect(url)),
+        Err(Error::UnsupportedFormat)
+    ));
+
+    // Neither concurrent initializer can adopt the other or add a second graph.
+    let barrier = Barrier::new(2);
+    let [first, second] = thread::scope(|s| {
+        let start = || {
+            let client = connect(url);
+            barrier.wait();
+            PostgresTasks::initialize_local_preview_rerun(client, &plan)
+        };
+        let first = s.spawn(start);
+        let second = s.spawn(start);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let target = match (first, second) {
+        (Ok(store), Err(_)) | (Err(_), Ok(store)) => store,
+        _ => panic!("exactly one fresh initializer may succeed"),
+    };
+    let identity = target.deployment();
+    assert_ne!(identity, &plan.parent);
+
+    let mut read = connect(url);
+    read.batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    let read = PostgresTasks::open_local_preview(read).unwrap();
+    assert_eq!(read.deployment(), identity);
+    assert_eq!(read.local_preview_rerun_link().unwrap(), Some(plan.clone()));
+    let tasks = read.local_preview_snapshot().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| matches!(task.state, TaskState::Queued))
+    );
+    assert_eq!(tasks[0].name, "consumer");
+    assert_eq!(tasks[1].predecessors, ["consumer"]);
+
+    // A destination resolving to the parent database may not alter it.
+    let mut wrong_target = plan.clone();
+    wrong_target.parent = identity.clone();
+    assert!(matches!(
+        PostgresTasks::initialize_local_preview_rerun(connect(url), &wrong_target),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, identity),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert_eq!(read.local_preview_rerun_link().unwrap(), Some(plan.clone()));
+
+    let bytes = serde_json::to_vec(&plan).unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.preview_rerun_link SET plan = plan || decode('20', 'hex')",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        read.local_preview_rerun_link(),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.preview_rerun_link SET plan = $1",
+            &[&bytes],
+        )
+        .unwrap();
+    admin.execute(
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_delay_ms = 101 WHERE task = 'consumer'",
+        &[],
+    ).unwrap();
+    assert!(matches!(
+        read.local_preview_rerun_link(),
+        Err(Error::Invariant)
+    ));
+
+    // Activation is also blocked if an operator already staged the copy.
+    admin
+        .execute("UPDATE flow_native_v1.deployment SET active = false", &[])
+        .unwrap();
+    let fresh = Deployment {
+        namespace: NAMESPACE.into(),
+        incarnation: "fixture-activation".into(),
+    };
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, identity),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::activate_restore(&mut admin, identity, &fresh),
+        Err(Error::UnsupportedFormat)
+    ));
+}

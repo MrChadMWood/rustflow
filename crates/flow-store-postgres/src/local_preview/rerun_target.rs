@@ -1,0 +1,210 @@
+//! Atomically install a selected scalar graph and its retained-input link.
+
+use super::*;
+use flow_store::native_task::local_preview::PreviewRerun;
+
+const MAX_LINK_BYTES: i32 = 1_048_576;
+
+impl PostgresTasks {
+    /// Create a linked rerun in a dedicated precreated database, atomically with
+    /// its deployment and complete selected graph. The caller must have verified
+    /// the link against an exact parent snapshot. No parent access or dispatch.
+    pub fn initialize_local_preview_rerun(
+        mut client: Client,
+        link: &PreviewRerun,
+    ) -> Result<Self, Error> {
+        validate_link(link)?;
+        let bytes = serde_json::to_vec(link).map_err(|_| Rejection::Invalid)?;
+        validate(bytes.len() <= MAX_LINK_BYTES as usize)?;
+        let invocations = link.invocations().map_err(|_| Rejection::Invalid)?;
+        let tasks = submissions(link, &invocations)?;
+
+        let mut tx = transaction(&mut client)?;
+        let deployment = initialize_preview(&mut tx, Some(&link.parent))?;
+        tx.batch_execute(&format!(
+            "CREATE TABLE flow_native_v1.preview_rerun_link (
+                singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
+                    REFERENCES flow_native_v1.local_preview_v1 (singleton),
+                plan bytea NOT NULL CHECK (octet_length(plan) BETWEEN 1 AND {MAX_LINK_BYTES})
+            )"
+        ))?;
+        for task in tasks {
+            if !placement::submit_bound_in(
+                &mut tx,
+                task.invocation,
+                None,
+                task.predecessors,
+                None,
+                None,
+                Some(placement::CompletionPin::PreviewRetry(task.retry)),
+            )? {
+                return Err(Error::Invariant);
+            }
+        }
+        if tx.execute(
+            "INSERT INTO flow_native_v1.preview_rerun_link (plan) VALUES ($1)",
+            &[&bytes],
+        )? != 1
+        {
+            return Err(Error::Invariant);
+        }
+        tx.commit()?;
+        Ok(Self {
+            client: RefCell::new(client),
+            deployment,
+        })
+    }
+
+    /// Read the historical link without touching the parent or changing task
+    /// state. Return it only if it reconstructs the exact target graph and pins.
+    pub fn local_preview_rerun_link(&self) -> Result<Option<PreviewRerun>, Error> {
+        self.inspect_preview(|tx| {
+            let Some(link) = read_link(tx)? else {
+                return Ok(None);
+            };
+            let invocations = link.invocations().map_err(|_| Error::Invariant)?;
+            let tasks = submissions(&link, &invocations).map_err(|_| Error::Invariant)?;
+            let expected = tasks.len() as i64;
+            // Check the graph's closed world and bound the pins before reading
+            // them into Rust. Task progress does not change these declarations.
+            if !tx
+                .query_one(
+                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id = $1)
+                         AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)
+                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
+                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write)
+                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
+                         AND $2::bigint = (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT $2::bigint + 1) bounded)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM flow_native_v1.invocation i WHERE
+                                 octet_length(i.definition) <> 71 OR octet_length(i.inputs) <> 71
+                                 OR octet_length(i.output_contract) <> 71 OR cardinality(i.predecessors) >= 64
+                                 OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
+                                 OR EXISTS (SELECT 1 FROM unnest(i.predecessors) p(name)
+                                            WHERE p.name IS NULL OR octet_length(p.name) > 64))",
+                    &[&link.parent.incarnation, &expected],
+                )?
+                .try_get::<_, bool>(0)?
+            {
+                return Err(Error::Invariant);
+            }
+            for task in tasks {
+                match ordinary_retry::verify_preview_pins(tx, task.invocation, task.predecessors, task.retry) {
+                    Ok(()) => (),
+                    Err(Error::Rejected(_)) => return Err(Error::Invariant),
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(Some(link))
+        })
+    }
+
+    pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
+        // Generic restore has not qualified linked previews for reactivation
+        // under a new deployment incarnation.
+        if read_link(tx)?.is_some() {
+            return Err(Error::UnsupportedFormat);
+        }
+        Ok(())
+    }
+}
+
+/// Shared fresh-preview DDL. An existing native schema, even an empty or
+/// malformed one, rules out initialization before any writes. A concurrent
+/// initializer that passed the check still cannot share the new schema: the
+/// native CREATE SCHEMA is exclusive and not IF NOT EXISTS.
+pub(super) fn initialize_preview(
+    tx: &mut Transaction<'_>,
+    parent: Option<&Deployment>,
+) -> Result<Deployment, Error> {
+    require_preview_server(tx)?;
+    if tx
+        .query_one("SELECT to_regnamespace('flow_native_v1') IS NOT NULL", &[])?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::UnsupportedFormat);
+    }
+    let deployment = Deployment {
+        namespace: NAMESPACE.into(),
+        incarnation: tx
+            .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])?
+            .try_get(0)?,
+    };
+    validate(parent != Some(&deployment))?;
+    PostgresTasks::initialize_schema(tx, &deployment)?;
+    tx.batch_execute(
+        "CREATE TABLE flow_native_v1.local_preview_v1 (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            incarnation text COLLATE \"C\" NOT NULL REFERENCES flow_native_v1.deployment_incarnation
+        )",
+    )?;
+    tx.execute(
+        "INSERT INTO flow_native_v1.local_preview_v1 (incarnation) VALUES ($1)",
+        &[&deployment.incarnation],
+    )?;
+    Ok(deployment)
+}
+
+/// Read and structurally validate the link in the caller's snapshot. Only the
+/// absence of the relation denotes an unlinked store; an empty or malformed
+/// relation is not permission to resume, chain, or restore.
+pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+    let kind = tx.query_opt(
+        "SELECT relkind::text FROM pg_catalog.pg_class
+         WHERE oid = to_regclass('flow_native_v1.preview_rerun_link')",
+        &[],
+    )?;
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    if kind.try_get::<_, &str>(0)? != "r" {
+        return Err(Error::Invariant);
+    }
+
+    // Bound transfer before decoding, even if the SQL CHECK was bypassed.
+    let rows = tx.query(
+        "SELECT singleton, CASE WHEN octet_length(plan) BETWEEN 1 AND $1 THEN plan END
+         FROM flow_native_v1.preview_rerun_link LIMIT 2",
+        &[&MAX_LINK_BYTES],
+    )?;
+    let [row] = rows.as_slice() else {
+        return Err(Error::Invariant);
+    };
+    if !row.try_get::<_, bool>(0)? {
+        return Err(Error::Invariant);
+    }
+    let bytes = row
+        .try_get::<_, Option<&[u8]>>(1)?
+        .ok_or(Error::Invariant)?;
+    let link: PreviewRerun = serde_json::from_slice(bytes).map_err(|_| Error::Invariant)?;
+    validate_link(&link).map_err(|_| Error::Invariant)?;
+    // Reject duplicate map keys, ignored defaults, and noncanonical encodings.
+    if serde_json::to_vec(&link).map_err(|_| Error::Invariant)? != bytes {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(link))
+}
+
+fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
+    validate(!link.artifacts && link.repair.is_none() && link.recomputed.is_empty())?;
+    let revision = link.revision().map_err(|_| Rejection::Invalid)?;
+    validate(revision != link.parent_revision)
+}
+
+fn submissions<'a>(
+    link: &'a PreviewRerun,
+    invocations: &'a [Invocation],
+) -> Result<Vec<PreviewSubmission<'a>>, Error> {
+    let tasks = invocations
+        .iter()
+        .zip(&link.tasks)
+        .map(|(invocation, task)| PreviewSubmission {
+            invocation,
+            predecessors: &task.predecessors,
+            retry: task.retry,
+        })
+        .collect::<Vec<_>>();
+    validate_preview_plan(&tasks)?;
+    validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+    Ok(tasks)
+}
