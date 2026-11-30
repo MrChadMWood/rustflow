@@ -22,7 +22,8 @@ const AUDIT_COLUMNS: &str = "r.run, r.revision, r.task, a.id, r.epoch, r.generat
         LEFT JOIN deployment_history next ON next.sequence = d.sequence + 1
         WHERE d.incarnation = h.authority AND h.release_generation > d.generation_floor
           AND (next.sequence IS NULL OR h.release_generation <= next.generation_floor)),
-    EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= h.release_generation)";
+    (EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= h.release_generation)
+        AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = h.release_generation))";
 
 fn summary(row: &Row<'_>) -> Result<Option<HoldSummary>> {
     let reason = match row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)? {
