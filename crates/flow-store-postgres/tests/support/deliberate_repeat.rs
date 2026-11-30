@@ -14,6 +14,9 @@ use std::os::unix::net::UnixStream;
 #[path = "deliberate_repeat_use.rs"]
 mod reservation;
 
+#[path = "held_resolution.rs"]
+mod held_resolution;
+
 const HELD: &str = "repeat-still-held";
 const AUDIT_FIRST: &str = "repeat-audit-first";
 const RESULT_FIRST: &str = "repeat-result-first";
