@@ -1,0 +1,362 @@
+//! Bounded SQLite destination for protected consumption. The destination effect
+//! is an append of exact materialization IDs, not a copy of artifact bytes or
+//! an acknowledgement of work performed elsewhere.
+//!
+//! Trust the local database and its directory; use one authoritative file per
+//! pinned scope. Do not replace or roll back that file under the same scope. This
+//! module does not manage incarnation changes or authorize native dispatch.
+
+use flow_model::{
+    identity::blob_digest,
+    native_consumption::{ConsumptionConfirmation, ProtectedConsumptionIntent},
+    native_task::valid_digest,
+    protected_admission::{WriteScope, WriteSet},
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
+
+const APPLICATION_ID: i32 = 0x5246_4942; // RFIB
+const FORMAT_VERSION: i32 = 1;
+const SCHEMA: &str = "
+    CREATE TABLE inbox_config (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        scope_digest TEXT NOT NULL,
+        writes TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE inbox_terminal (
+        operation TEXT PRIMARY KEY,
+        intent TEXT NOT NULL,
+        confirmation TEXT NOT NULL
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE inbox_delivery (
+        operation TEXT NOT NULL REFERENCES inbox_terminal(operation),
+        ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+        materialization TEXT NOT NULL UNIQUE,
+        PRIMARY KEY (operation, ordinal)
+    ) STRICT, WITHOUT ROWID;
+";
+
+/// Errors expose categories only: never include paths, SQL, intent or receipt bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxError {
+    Io,
+    Sqlite,
+    Format,
+    BindingMismatch,
+    InvalidIntent,
+    ReadOnly,
+    OperationConflict,
+    ApplicationConflict,
+    InconsistentTerminal,
+}
+
+impl fmt::Display for InboxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Io => "destination inbox filesystem operation failed",
+            Self::Sqlite => "destination inbox SQLite operation failed",
+            Self::Format => "unsupported destination inbox format or journal mode",
+            Self::BindingMismatch => "destination inbox scope or write set mismatch",
+            Self::InvalidIntent => "invalid destination inbox intent",
+            Self::ReadOnly => "destination inbox opened read-only",
+            Self::OperationConflict => {
+                "destination inbox operation already bound to a different intent"
+            }
+            Self::ApplicationConflict => "destination inbox materialization already delivered",
+            Self::InconsistentTerminal => "destination inbox terminal evidence is inconsistent",
+        })
+    }
+}
+
+impl std::error::Error for InboxError {}
+
+impl From<rusqlite::Error> for InboxError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Sqlite
+    }
+}
+
+type Result<T> = std::result::Result<T, InboxError>;
+
+struct Binding {
+    scope_digest: String,
+    writes: WriteSet,
+    encoded_writes: String,
+}
+
+impl Binding {
+    fn new(scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+        if !valid_digest(scope_digest) || writes.scopes().is_empty() {
+            return Err(InboxError::BindingMismatch);
+        }
+        let scopes: Vec<_> = writes
+            .scopes()
+            .iter()
+            .map(|scope| match scope {
+                WriteScope::Asset { asset, partition } => (
+                    "asset",
+                    asset.as_str(),
+                    partition.as_ref().map(|p| p.as_str()),
+                ),
+                WriteScope::Resource(id) => ("resource", id.as_str(), None),
+            })
+            .collect();
+        Ok(Self {
+            scope_digest: scope_digest.into(),
+            writes: writes.clone(),
+            encoded_writes: serde_json::to_string(&(writes.namespace().as_str(), scopes))
+                .expect("bounded write set"),
+        })
+    }
+
+    fn check(&self, conn: &Connection) -> Result<()> {
+        let matches: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM inbox_config
+             WHERE singleton = 1 AND scope_digest = ?1 AND writes = ?2)",
+            params![self.scope_digest, self.encoded_writes],
+            |row| row.get(0),
+        )?;
+        if !matches {
+            return Err(InboxError::BindingMismatch);
+        }
+        Ok(())
+    }
+
+    fn intent_json(&self, intent: &ProtectedConsumptionIntent) -> Result<String> {
+        let raw = intent.canonical_json();
+        ProtectedConsumptionIntent::parse_retained(&raw, self.writes.namespace().as_str())
+            .map_err(|_| InboxError::InvalidIntent)?;
+        if intent.scope_digest() != self.scope_digest {
+            return Err(InboxError::BindingMismatch);
+        }
+        Ok(raw)
+    }
+
+    fn confirmation(
+        &self,
+        intent: &ProtectedConsumptionIntent,
+        raw_intent: &str,
+    ) -> Result<ConsumptionConfirmation> {
+        // The receipt binds the exact intent (including ordered deliveries),
+        // fixed destination scope and every configured write scope. It proves
+        // nothing by itself; lookup checks the terminal and the delivery rows.
+        let receipt = blob_digest(
+            &serde_json::to_vec(&(
+                "rustflow/destination-inbox/receipt/v1",
+                &self.scope_digest,
+                &self.encoded_writes,
+                raw_intent,
+            ))
+            .expect("bounded destination inbox receipt"),
+        );
+        ConsumptionConfirmation::for_intent(intent, &receipt, intent.inputs().len() as u64)
+            .map_err(|_| InboxError::InvalidIntent)
+    }
+}
+
+pub struct Inbox {
+    conn: Connection,
+    binding: Binding,
+    writable: bool,
+}
+
+impl Inbox {
+    /// Create a new inbox, never adopting or overwriting an existing file.
+    pub fn initialize(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+        let binding = Binding::new(scope_digest, writes)?;
+        if path == Path::new(":memory:") {
+            return Err(InboxError::Format);
+        }
+        let mut file = OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            file.mode(0o600);
+        }
+        file.open(path).map_err(|_| InboxError::Io)?;
+        let mut conn = connect(path, true)?;
+        check_wal(&conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        })?)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+        tx.execute(
+            "INSERT INTO inbox_config VALUES (1, ?1, ?2)",
+            params![binding.scope_digest, binding.encoded_writes],
+        )?;
+        tx.commit()?;
+        Ok(Self {
+            conn,
+            binding,
+            writable: true,
+        })
+    }
+
+    /// Open an existing, exactly configured inbox for appends and lookups.
+    pub fn open_writer(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+        Self::open(path, scope_digest, writes, true)
+    }
+
+    /// Open an existing, exactly configured inbox with SQLite read-only access.
+    /// SQLite can still manage WAL/SHM coordination sidecars.
+    pub fn open_reader(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+        Self::open(path, scope_digest, writes, false)
+    }
+
+    fn open(path: &Path, scope_digest: &str, writes: &WriteSet, writable: bool) -> Result<Self> {
+        let binding = Binding::new(scope_digest, writes)?;
+        let conn = connect(path, writable)?;
+        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
+            return Err(InboxError::Format);
+        }
+        check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
+        binding.check(&conn)?;
+        Ok(Self {
+            conn,
+            binding,
+            writable,
+        })
+    }
+
+    /// Arbitrate the stable operation, then append one delivery per exact input.
+    /// A duplicate with identical binding returns the original confirmation
+    /// without writes. Changes or any repeated input reject the entire append.
+    pub fn apply(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<ConsumptionConfirmation> {
+        if !self.writable {
+            return Err(InboxError::ReadOnly);
+        }
+        if *writes != self.binding.writes {
+            return Err(InboxError::BindingMismatch);
+        }
+        let raw = self.binding.intent_json(intent)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.binding.check(&tx)?;
+        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
+            tx.commit()?;
+            return Ok(original);
+        }
+
+        let confirmation = self.binding.confirmation(intent, &raw)?;
+        tx.execute(
+            "INSERT INTO inbox_terminal VALUES (?1, ?2, ?3)",
+            params![intent.operation(), raw, confirmation.canonical_json()],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO inbox_delivery VALUES (?1, ?2, ?3)
+                 ON CONFLICT (materialization) DO NOTHING",
+            )?;
+            for (ordinal, input) in intent.inputs().iter().enumerate() {
+                if insert.execute(params![intent.operation(), ordinal as i64, input])? != 1 {
+                    return Err(InboxError::ApplicationConflict);
+                }
+            }
+        }
+        let retained = lookup_terminal(&tx, &self.binding, intent, &raw)?
+            .filter(|value| *value == confirmation)
+            .ok_or(InboxError::InconsistentTerminal)?;
+        tx.commit()?;
+        Ok(retained)
+    }
+
+    /// Verify the exact terminal intent, canonical confirmation and actual
+    /// delivery rows in one snapshot. Absence is not a fence or permission to retry.
+    pub fn lookup(
+        &self,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<ConsumptionConfirmation>> {
+        let raw = self.binding.intent_json(intent)?;
+        let tx = self.conn.unchecked_transaction()?;
+        self.binding.check(&tx)?;
+        let found = lookup_terminal(&tx, &self.binding, intent, &raw)?;
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Count physical delivery rows for inspection, not as evidence of finality.
+    pub fn effect_count(&self) -> Result<u64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM inbox_delivery", [], |row| row.get(0))?;
+        u64::try_from(count).map_err(|_| InboxError::Sqlite)
+    }
+}
+
+fn connect(path: &Path, writable: bool) -> Result<Connection> {
+    let access = if writable {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let conn = Connection::open_with_flags(path, access)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")?;
+    if writable {
+        conn.pragma_update(None, "synchronous", "FULL")?;
+    }
+    Ok(conn)
+}
+
+fn check_wal(mode: &str) -> Result<()> {
+    if mode != "wal" {
+        return Err(InboxError::Format);
+    }
+    Ok(())
+}
+
+fn lookup_terminal(
+    conn: &Connection,
+    binding: &Binding,
+    intent: &ProtectedConsumptionIntent,
+    raw_intent: &str,
+) -> Result<Option<ConsumptionConfirmation>> {
+    let stored: Option<(String, String)> = conn
+        .query_row(
+            "SELECT intent, confirmation FROM inbox_terminal WHERE operation = ?1",
+            [intent.operation()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let mut delivery = conn.prepare(
+        "SELECT ordinal, materialization FROM inbox_delivery WHERE operation = ?1 ORDER BY ordinal",
+    )?;
+    let mut rows = delivery.query([intent.operation()])?;
+    let Some((stored_intent, stored_confirmation)) = stored else {
+        return if rows.next()?.is_some() {
+            Err(InboxError::InconsistentTerminal)
+        } else {
+            Ok(None)
+        };
+    };
+    if stored_intent != raw_intent {
+        return Err(InboxError::OperationConflict);
+    }
+    let expected = binding.confirmation(intent, raw_intent)?;
+    if stored_confirmation != expected.canonical_json() {
+        return Err(InboxError::InconsistentTerminal);
+    }
+    for (ordinal, input) in intent.inputs().iter().enumerate() {
+        let row = rows.next()?.ok_or(InboxError::InconsistentTerminal)?;
+        if row.get::<_, i64>(0)? != ordinal as i64 || row.get_ref(1)?.as_str().ok() != Some(input) {
+            return Err(InboxError::InconsistentTerminal);
+        }
+    }
+    if rows.next()?.is_some() {
+        return Err(InboxError::InconsistentTerminal);
+    }
+    Ok(Some(expected))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

@@ -3,6 +3,7 @@
 
 pub mod artifact_verification;
 mod ddl;
+pub mod destination_inbox;
 pub mod expansion_spool;
 #[cfg(target_os = "linux")]
 pub mod native_artifacts;
