@@ -91,7 +91,7 @@ GRANT USAGE ON SCHEMA flow_native_v1 TO recovery_reader;
 GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
     flow_native_v1.declared_write, flow_native_v1.held_resolution,
-    flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat_use,
+    flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat_use, flow_native_v1.once_recovery_use,
     flow_native_v1.write_exclusion_release, flow_native_v1.consumption_reconciliation TO recovery_reader;
 SQL
 admin once_history <<'SQL'
