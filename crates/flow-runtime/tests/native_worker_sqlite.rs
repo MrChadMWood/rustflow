@@ -351,6 +351,84 @@ fn native_cancellation_fences_a_worker_that_returns_late() {
 }
 
 #[test]
+fn assessed_release_does_not_restore_a_late_workers_completion_authority() {
+    use flow_model::{
+        native_hold::StoppedAndAssessed,
+        native_task::Cancellation,
+        protected_admission::{StableKey, WriteScope, WriteSet},
+    };
+
+    let (fixture, mut store) = Fixture::new("release-late");
+    let key = |value: &str| StableKey::new(value).unwrap();
+    let deployment = store.deployment().clone();
+    let writes = WriteSet::new(
+        key(&deployment.namespace),
+        &[WriteScope::Resource(key("target"))],
+    )
+    .unwrap();
+    let invocation = |task| Invocation {
+        id: id(task),
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: blob_digest(b"ordinary-return"),
+        loss_policy: LossPolicy::Hold,
+    };
+    let prior = invocation("prior");
+    let next = invocation("next");
+    store.submit_scoped(&prior, &writes).unwrap();
+    store.submit_scoped(&next, &writes).unwrap();
+    mark(&fixture.0, "go");
+    let mut worker = fixture.start("prior-worker", "prior", "stale", LONG_LEASE);
+    worker.wait_for("body-entered");
+    assert_eq!(
+        store.cancel(&prior.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let replacement = store.register_worker("replacement").unwrap();
+    assert!(
+        store
+            .claim(&next.id, &replacement, LONG_LEASE)
+            .unwrap()
+            .is_none()
+    );
+    let request = StoppedAndAssessed {
+        deployment,
+        hold: store.inspect_hold(&prior.id).unwrap().unwrap(),
+        actor: key("operator"),
+        reason: key("fixture-target-quiesced"),
+        evidence: blob_digest(b"fixture-only assessment"),
+    };
+    // This subprocess only waits and returns a boolean. The fixture verifier
+    // stands in for destination evidence, not a physical-stop assertion.
+    let mut peer = SqliteTaskStore::open(&fixture.db()).unwrap();
+    let receipt = store
+        .release_stopped_and_assessed(&request, |candidate| {
+            assert_eq!(candidate, &request);
+            // This independent write would block if assessment ran inside the
+            // release command's immediate write transaction.
+            peer.register_worker("assessment-fixture").unwrap();
+            true
+        })
+        .unwrap();
+    assert!(receipt.release_generation > receipt.hold_generation);
+    assert!(
+        store
+            .claim(&next.id, &replacement, LONG_LEASE)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store.recover_expired(&prior.id).unwrap(),
+        Recovery::ExclusionReleased
+    );
+    worker.release();
+    worker.finish();
+    let late = worker.completion();
+    assert!(store.lookup(&late.commit).unwrap().is_none());
+    assert!(store.pending_outcomes(1).unwrap().is_empty());
+}
+
+#[test]
 fn synchronized_same_task_race_and_receipt_replay() {
     let (fixture, mut store) = Fixture::new("race");
     submit(&mut store, "one", LossPolicy::Hold);
