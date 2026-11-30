@@ -9,8 +9,17 @@ use flow_model::{
 };
 
 fn declaration(operation: &str, inputs: &[&str], target: &str) -> ProtectedAdmission {
+    declaration_in("workspace", operation, inputs, target)
+}
+
+fn declaration_in(
+    namespace: &str,
+    operation: &str,
+    inputs: &[&str],
+    target: &str,
+) -> ProtectedAdmission {
     let key = |s| StableKey::new(s).unwrap();
-    let namespace = key("workspace");
+    let namespace = key(namespace);
     let apps: Vec<_> = inputs
         .iter()
         .map(|id| ApplicationBinding {
@@ -43,6 +52,26 @@ fn invocation(run: &str) -> Invocation {
         output_contract: blob_digest(b"result"),
         loss_policy: LossPolicy::Hold,
     }
+}
+
+#[test]
+fn full_size_protected_binding_can_be_admitted() {
+    let scratch = Scratch::new("protected-max");
+    let namespace = "n".repeat(128);
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("source"), &namespace).unwrap();
+    let inputs: Vec<_> = (0..MAX_APPLICATIONS).map(|i| i.to_string()).collect();
+    let inputs: Vec<_> = inputs.iter().map(String::as_str).collect();
+    let admission = declaration_in(&namespace, &"o".repeat(128), &inputs, "target");
+    let task = invocation("max");
+    store.submit_protected(&task, &admission).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    assert!(
+        store
+            .claim_protected(&task.id, &worker, 60_000, &admission)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

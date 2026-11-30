@@ -1,48 +1,33 @@
 //! Explicit native admission; no external dispatch or recovery resolution.
 use super::*;
-use flow_model::{
-    identity::blob_digest,
-    protected_admission::{
-        ApplicationBinding, InputVersionKind, MAX_APPLICATIONS, ProtectedAdmission,
-    },
-};
-
-// Keep identical to the shared ApplicationBinding::digest added at integration.
-fn application_digest(binding: &ApplicationBinding) -> String {
-    let kind = match binding.input.kind() {
-        InputVersionKind::AcceptedBatch => "batch",
-        InputVersionKind::Materialization => "materialization",
-    };
-    blob_digest(
-        format!(
-            "rustflow/protected-application/v1\0{}\0{}\0{}\0{kind}\0{}",
-            binding.namespace.as_str(),
-            binding.consumer.as_str(),
-            binding.processing_generation,
-            binding.input.id().as_str()
-        )
-        .as_bytes(),
-    )
-}
+use flow_model::protected_admission::{ApplicationBinding, MAX_APPLICATIONS, ProtectedAdmission};
 
 fn binding(admission: &ProtectedAdmission) -> Result<String, Error> {
     let mut applications: Vec<_> = admission
         .applications()
         .iter()
-        .map(application_digest)
+        .map(ApplicationBinding::digest)
         .collect();
     applications.sort_unstable();
-    serde_json::to_string(&(admission.operation().operation.as_str(), applications))
-        .map_err(|_| Error::Invariant)
+    serde_json::to_string(&(
+        admission.operation().namespace.as_str(),
+        admission.operation().operation.as_str(),
+        applications,
+    ))
+    .map_err(|_| Error::Invariant)
 }
 
-fn keys(raw: &str) -> Result<(String, Vec<String>), Error> {
-    let (operation, applications): (String, Vec<String>) =
+fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
+    let (bound_namespace, operation, applications): (String, String, Vec<String>) =
         serde_json::from_str(raw).map_err(|_| Error::Invariant)?;
-    if !valid_key(&operation)
+    if bound_namespace != namespace
+        || !valid_key(&operation)
         || applications.len() > MAX_APPLICATIONS
         || !applications.iter().all(|key| valid_digest(key))
         || applications.windows(2).any(|p| p[0] >= p[1])
+        || serde_json::to_string(&(&bound_namespace, &operation, &applications))
+            .map_err(|_| Error::Invariant)?
+            != raw
     {
         return Err(Error::Invariant);
     }
@@ -149,7 +134,7 @@ impl PostgresTasks {
                         || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
                         return Err(Rejection::Conflict.into());
                     }
-                    Some(keys(&raw)?)
+                    Some(keys(&raw, &self.deployment.namespace)?)
                 }
                 _ => return Ok(None),
             };
@@ -187,7 +172,7 @@ impl PostgresTasks {
     }
 }
 
-pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
+pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     let unexpected: bool = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
@@ -211,7 +196,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         }
         for row in rows {
             let epoch: i64 = row.try_get(3)?;
-            let (operation, applications) = keys(row.try_get(4)?)?;
+            let (operation, applications) = keys(row.try_get(4)?, namespace)?;
             if epoch == 0 {
                 continue;
             }

@@ -183,8 +183,9 @@ some of its keys. The winning attempt, keys, and write reservation commit
 together. Lease loss and failure retain the exclusion; fenced success releases
 the exclusion but not the keys. An application key contains no run, invocation,
 worker, or group identity, so regrouping an admitted input does not authorize
-another attempt. Restore validates that each admitted attempt has exactly its
-pinned keys and preserves them under a fresh incarnation.
+another attempt. Restore checks that every protected pin is canonical and bound
+to the deployment namespace, and that each admitted attempt has exactly its
+pinned keys. A fresh incarnation preserves those keys.
 
 The disposable PostgreSQL fixture exercises contention between different runs
 with disjoint write scopes, continued unrelated work, regrouping after success,

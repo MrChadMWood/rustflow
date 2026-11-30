@@ -33,7 +33,7 @@ CREATE TABLE invocation (
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
     capture_contract TEXT CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND length(capture_contract) = 71)),
-    protected_binding TEXT CHECK (protected_binding IS NULL OR (scope_count > 0 AND length(protected_binding) BETWEEN 1 AND 19200)),
+    protected_binding TEXT CHECK (protected_binding IS NULL OR (scope_count > 0 AND length(protected_binding) BETWEEN 1 AND 19209)),
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)

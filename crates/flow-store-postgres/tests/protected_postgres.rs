@@ -56,7 +56,7 @@ fn wait_for_lock(observer: &mut Client, blocked: i32, blocker: i32) {
 
 fn deployment() -> Deployment {
     Deployment {
-        namespace: "fixture".into(),
+        namespace: "n".repeat(128),
         incarnation: "original".into(),
     }
 }
@@ -80,10 +80,11 @@ fn invocation(run: &str, task: &str) -> Invocation {
 }
 
 fn binding(operation: &str, batches: &[&str], scopes: &[&str]) -> ProtectedAdmission {
+    let namespace = key(&deployment().namespace);
     let apps: Vec<_> = batches
         .iter()
         .map(|id| ApplicationBinding {
-            namespace: key("fixture"),
+            namespace: namespace.clone(),
             consumer: key("loader"),
             processing_generation: NonZeroU64::MIN,
             input: ExactInputVersion::new(InputVersionKind::AcceptedBatch, id).unwrap(),
@@ -95,11 +96,11 @@ fn binding(operation: &str, batches: &[&str], scopes: &[&str]) -> ProtectedAdmis
         .collect();
     ProtectedAdmission::new(
         OperationBinding {
-            namespace: key("fixture"),
+            namespace: namespace.clone(),
             operation: key(operation),
         },
         &apps,
-        WriteSet::new(key("fixture"), &writes).unwrap(),
+        WriteSet::new(namespace, &writes).unwrap(),
     )
     .unwrap()
 }
@@ -250,6 +251,18 @@ fn admission_race_regrouping_loss_and_rollback() {
     // The rejected group did not burn its operation key or B2. Test commit
     // failure before exercising the successful independent claim.
     assert_rollback_then_hold(&mut admin, &mut store, &next, &b2, &other_worker);
+    let inputs: Vec<_> = (0..flow_model::protected_admission::MAX_APPLICATIONS)
+        .map(|i| i.to_string())
+        .collect();
+    let inputs: Vec<_> = inputs.iter().map(String::as_str).collect();
+    let max = binding(&"o".repeat(128), &inputs, &["max-size"]);
+    let task = invocation("max-run", "max-keys");
+    store.submit_protected(&task, &max).unwrap();
+    let admitted = store
+        .claim_protected(&task.id, &worker, 60_000, &max)
+        .unwrap()
+        .unwrap();
+    complete(&mut store, admitted);
 }
 
 fn assert_rollback_then_hold(
@@ -338,6 +351,32 @@ fn restore_retains_admission_and_hold() {
     let mut admin = client();
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    // Even invocations that have not acquired keys must restore with a
+    // canonical binding for this namespace.
+    let raw: String = admin
+        .query_one(
+            "SELECT protected_binding FROM flow_native_v1.invocation WHERE task = 'regroup'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    for invalid in [
+        raw.replacen(&copied.namespace, "other", 1),
+        format!(" {raw}"),
+    ] {
+        assert_ne!(invalid, raw);
+        admin.execute("UPDATE flow_native_v1.invocation SET protected_binding = $1 WHERE task = 'regroup'", &[&invalid]).unwrap();
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &copied),
+            Err(Error::Invariant)
+        ));
+    }
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET protected_binding = $1 WHERE task = 'regroup'",
+            &[&raw],
+        )
+        .unwrap();
     // A valid key type and owner aren't enough: the exact retained set must
     // match the pinned applications of each admitted invocation.
     let deleted = admin.query_one("DELETE FROM flow_native_v1.protected_key WHERE task = 'first' AND kind = 'application' RETURNING key", &[]).unwrap().get::<_, String>(0);
@@ -378,6 +417,17 @@ fn restore_retains_admission_and_hold() {
     assert!(
         store
             .claim_protected(&b1.id, &worker, 60_000, &only_b1)
+            .unwrap()
+            .is_none()
+    );
+    let repeat = invocation("restored-run", "repeat-operation");
+    let retained_operation = binding("operation-1", &[], &["new-scope"]);
+    store
+        .submit_protected(&repeat, &retained_operation)
+        .unwrap();
+    assert!(
+        store
+            .claim_protected(&repeat.id, &worker, 60_000, &retained_operation)
             .unwrap()
             .is_none()
     );
