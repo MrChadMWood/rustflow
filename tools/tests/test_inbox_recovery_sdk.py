@@ -22,6 +22,7 @@ from flow_sdk import (
     NativeCommandError,
     ReconciliationUnknown,
     deliberate_repeat_history,
+    held_resolution_history,
     inbox_reconciliation_history,
     inbox_release_history,
     reconcile_inbox,
@@ -38,6 +39,115 @@ def reply(*, data=None, code=None, rc=0):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class HeldResolutionHistorySdk(unittest.TestCase):
+    invocation = {"run": "run", "revision": "rev", "task": "load"}
+
+    def record(self, action="keep_held", generation="9007199254740993"):
+        return {
+            "authority": {"namespace": "space", "incarnation": "live"},
+            "hold": {
+                "summary": {
+                    "invocation": dict(self.invocation), "attempt": "attempt", "epoch": 1,
+                    "generation": "9007199254740992", "reason": {"kind": "prior_dispatch_unresolved"},
+                },
+                "namespace": "space",
+                "scopes": [
+                    {"kind": "asset", "asset": "ledger", "partition": "2026-11-29"},
+                    {"kind": "asset", "asset": "manifest", "partition": None},
+                    {"kind": "resource", "name": "target"},
+                ],
+            },
+            "actor": "operator", "reason": "manual-review", "action": action,
+            "audit_generation": generation,
+        }
+
+    def test_preserves_audit_order_both_generations_and_exact_scopes(self):
+        keep = self.record()
+        abandon = self.record("abandon", "9007199254740994")
+        abandon["actor"] = "other-operator"
+        abandon["authority"]["incarnation"] = "restored"
+        abandon["hold"]["summary"]["reason"] = {"kind": "cancelled_after_admission"}
+        for records in ([keep], [abandon], [keep, abandon]):
+            with self.subTest(records=records), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+                "invocation": self.invocation, "records": records,
+            })) as native:
+                self.assertEqual(held_resolution_history(
+                    Path("/native/db with spaces"), "run", "rev", "load",
+                    native_executable=Path("/trusted/flow"),
+                ), records)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0], [
+                    "/trusted/flow", "recovery", "held-resolutions", "/native/db with spaces",
+                    "run", "rev", "load", "--json",
+                ])
+
+    def test_only_successful_exact_empty_history_returns_empty_list(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": self.invocation, "records": [],
+        })) as native:
+            self.assertEqual(held_resolution_history("/native/db", "run", "rev", "load"), [])
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0][0], "flow")
+
+    def test_fails_closed_on_malformed_history(self):
+        keep = self.record()
+        abandon = self.record("abandon", "9007199254740994")
+        wrong_hold = {**keep["hold"], "summary": {**keep["hold"]["summary"], "invocation": {
+            **self.invocation, "task": "wrong-task",
+        }}}
+        oversized_hold = {**keep["hold"], "scopes": [{"kind": "resource", "name": "x"}] * 257}
+        for data in (
+            None,
+            {"invocation": self.invocation},
+            {"invocation": {**self.invocation, "revision": "other"}, "records": []},
+            {"invocation": self.invocation, "records": [], "found": False},
+            *({"invocation": self.invocation, "records": malformed} for malformed in (
+                None, {}, [None], [keep, abandon, abandon], [abandon, keep], [keep, keep],
+                [{**keep, "audit_generation": "9007199254740995"}, abandon],
+                [keep, {**abandon, "audit_generation": keep["audit_generation"]}],
+                [{**keep, "action": "release"}], [{**keep, "actor": None}],
+                [{**keep, "audit_generation": "9007199254740992"}],
+                [{**keep, "audit_generation": "9223372036854775808"}],
+                [{**keep, "audit_generation": 9007199254740993}],
+                [{**keep, "hold": wrong_hold}], [{**keep, "hold": oversized_hold}],
+            )),
+        ):
+            with self.subTest(data=data), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(data=data)
+            ) as native:
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    held_resolution_history("/native/db", "run", "rev", "load")
+                native.assert_called_once()
+
+    def test_native_failures_are_not_absence(self):
+        for code in ("READ_FAILED", "CORRUPT_STORE"):
+            with self.subTest(code=code), patch("flow_sdk.client.subprocess.run", return_value=reply(
+                code=code, rc=1,
+            )) as native:
+                with self.assertRaisesRegex(NativeCommandError, code):
+                    held_resolution_history("/native/db", "run", "rev", "load")
+                native.assert_called_once()
+
+    def test_unusable_response_or_timeout_is_not_absence(self):
+        duplicated = reply(data={"invocation": self.invocation, "records": []})
+        duplicated.stdout = duplicated.stdout.replace(b'"records": []', b'"records": [null], "records": []')
+        for response in (
+            duplicated,
+            subprocess.CompletedProcess([], 0, b" " * (512 * 1024 + 1)),
+            subprocess.TimeoutExpired([], 30),
+        ):
+            with patch("flow_sdk.client.subprocess.run", side_effect=[response]) as native:
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    held_resolution_history("/native/db", "run", "rev", "load")
+                native.assert_called_once()
+
+    @patch("flow_sdk.client.subprocess.run")
+    def test_invalid_invocation_never_launches_native(self, native):
+        with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+            held_resolution_history("/native/db", "run", "rev", "load with spaces")
+        native.assert_not_called()
 
 
 class InboxRecoverySdk(unittest.TestCase):

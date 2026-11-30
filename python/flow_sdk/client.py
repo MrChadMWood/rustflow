@@ -105,13 +105,17 @@ class DeliberateRepeatSelector:
     replacement_task: str
 
 
+def _is_recovery_key(value: Any) -> bool:
+    return (
+        type(value) is str
+        and 1 <= len(value) <= 128
+        and value.isascii()
+        and all(char.isalnum() or char in "_-.:" for char in value)
+    )
+
+
 def _recovery_key(value: str) -> str:
-    if (
-        type(value) is not str
-        or not 1 <= len(value) <= 128
-        or not value.isascii()
-        or not all(char.isalnum() or char in "_-.:" for char in value)
-    ):
+    if not _is_recovery_key(value):
         raise ValueError("INVALID_ARGUMENTS")
     return value
 
@@ -121,6 +125,13 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
     if not isinstance(path, str) or not path or "\0" in path or path.startswith("-"):
         raise ValueError("INVALID_ARGUMENTS")
     return path
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("INVALID_NATIVE_RESPONSE")
+    return obj
 
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
@@ -151,7 +162,10 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if len(completed.stdout) > 512 * 1024:
         raise unknown()
     try:
-        result = json.loads(completed.stdout)
+        result = json.loads(
+            completed.stdout,
+            object_pairs_hook=_unique_json_object if action == "held-resolutions" else None,
+        )
     except (ValueError, RecursionError):
         raise unknown() from None
     if (
@@ -406,6 +420,105 @@ def deliberate_repeat_history(
     passive read does not report claimability or authorize dispatch.
     """
     return _inbox_history("deliberate-repeat", native_db, run, revision, task, native_executable)
+
+
+def held_resolution_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> list[dict[str, Any]]:
+    """Read keep-held and abandon audits for the original SQLite invocation.
+
+    An empty list means no audits were found, not a failed read. The history
+    neither authorizes execution nor proves that the original operation stopped.
+    """
+    invocation = {
+        "run": _recovery_key(run),
+        "revision": _recovery_key(revision),
+        "task": _recovery_key(task),
+    }
+    data = _recovery_response(
+        _recovery_path(native_executable),
+        "held-resolutions",
+        [_recovery_path(native_db), *invocation.values()],
+    )
+    invalid = ValueError("INVALID_NATIVE_RESPONSE")
+    if not _has_fields(data, "invocation", "records") or data["invocation"] != invocation:
+        raise invalid
+    records = data["records"]
+    if type(records) is not list or len(records) > 2:
+        raise invalid
+
+    previous = 0
+    for index, record in enumerate(records):
+        if not _has_fields(record, "authority", "hold", "action", "actor", "reason", "audit_generation"):
+            raise invalid
+        authority = record["authority"]
+        if (
+            not _has_fields(authority, "namespace", "incarnation")
+            or not all(_is_recovery_key(key) for key in authority.values())
+            or not _is_recovery_key(record["actor"])
+            or not _is_recovery_key(record["reason"])
+            or record["action"] not in ("keep_held", "abandon")
+            or (len(records) == 2 and record["action"] != ("keep_held", "abandon")[index])
+        ):
+            raise invalid
+        held = _held_resolution_hold_generation(record["hold"], invocation, authority["namespace"])
+        audit = _history_generation(record["audit_generation"])
+        if held == 0 or audit <= max(previous, held):
+            raise invalid
+        previous = audit
+    return records
+
+
+def _has_fields(value: Any, *fields: str) -> bool:
+    return type(value) is dict and value.keys() == set(fields)
+
+
+def _history_generation(value: Any) -> int:
+    if type(value) is str and 1 <= len(value) <= 19 and value.isascii() and value.isdecimal():
+        if value[0] != "0" and (number := int(value)) < 2**63:
+            return number
+    return 0
+
+
+def _held_resolution_hold_generation(hold: Any, invocation: dict[str, str], namespace: str) -> int:
+    if not _has_fields(hold, "summary", "namespace", "scopes") or hold["namespace"] != namespace:
+        return 0
+    summary, scopes = hold["summary"], hold["scopes"]
+    if (
+        not _has_fields(summary, "invocation", "attempt", "epoch", "generation", "reason")
+        or summary["invocation"] != invocation
+        or not _is_recovery_key(summary["attempt"])
+        or type(summary["epoch"]) is not int
+        or not 0 < summary["epoch"] < 2**63
+        or type(scopes) is not list
+        or not 1 <= len(scopes) <= 256  # Native MAX_WRITE_SCOPES.
+    ):
+        return 0
+    reason = summary["reason"]
+    if _has_fields(reason, "kind", "commit"):
+        if reason["kind"] != "accepted_failure" or not _is_recovery_key(reason["commit"]):
+            return 0
+    elif not _has_fields(reason, "kind") or reason["kind"] not in (
+        "prior_dispatch_unresolved", "cancelled_after_admission",
+    ):
+        return 0
+    for scope in scopes:
+        if _has_fields(scope, "kind", "name"):
+            if scope["kind"] != "resource" or not _is_recovery_key(scope["name"]):
+                return 0
+        elif (
+            not _has_fields(scope, "kind", "asset", "partition")
+            or scope["kind"] != "asset"
+            or not _is_recovery_key(scope["asset"])
+            or (scope["partition"] is not None and not _is_recovery_key(scope["partition"]))
+        ):
+            return 0
+    return _history_generation(summary["generation"])
 
 
 def _inbox_history(

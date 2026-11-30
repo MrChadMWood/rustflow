@@ -139,3 +139,26 @@ read failures are not reported as `None`.
 The record is historical, not a claimability check or proof that the original
 operation stopped. The read does not record a decision, release exclusion, or
 authorize or dispatch a replacement.
+
+### Inspecting keep-held and abandon history
+
+```python
+from flow_sdk import held_resolution_history
+
+audits = held_resolution_history(native_db, original_run, original_revision, original_task)
+```
+
+Supply an authorized SQLite database path and the **original** invocation.
+The SDK calls the trusted `flow recovery held-resolutions` read path; use
+`native_executable` to select a specific installation. It returns at most two
+records, in audit generation order: `keep_held`, `abandon`, or both. Neither
+action releases exclusion; `abandon` also blocks replacement for that hold.
+Each record includes the recorded authority, actor, reason, and hold details
+(original attempt and exact write scopes). `audit_generation` orders the decisions;
+`hold.summary.generation` identifies the original reservation. Both are strings.
+
+An empty list means no audits were found for that invocation. Read failures
+raise `NativeCommandError`; an unusable response raises `ValueError`. The SDK
+does not record either action or change exclusion. The history is not permission
+to execute or repeat, a check of current claimability, or proof that the prior
+operation physically stopped.
