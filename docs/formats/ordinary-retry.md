@@ -66,6 +66,11 @@ time, the normal authority, eligibility, lease and predecessor checks still
 apply; only one fresh claim may grant execution. Delayed work does not occupy a
 worker slot. Retry is not a path around a hold or protected admission.
 
+If the scheduling acknowledgement is lost, the first attempt's cleanup must
+not cancel the invocation: another worker may already have claimed its retry.
+Cleanup must either be fenced to the original attempt or leave loss handling to
+the native lease. An explicit operator cancellation is a separate action.
+
 ## Restart and bounded exit
 
 Before terminal acceptance, dependents cannot claim the failed attempt as a
