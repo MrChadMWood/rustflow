@@ -16,6 +16,7 @@ mod consumption;
 mod coverage;
 mod held_resolution;
 mod hold;
+mod local_preview;
 mod retention_gap;
 pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod materialization;
@@ -101,6 +102,12 @@ impl PostgresTasks {
     pub fn initialize(client: &mut Client, deployment: &Deployment) -> Result<(), Error> {
         validate(valid_deployment(deployment))?;
         let mut tx = transaction(client)?;
+        Self::initialize_schema(&mut tx, deployment)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn initialize_schema(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {
         tx.batch_execute(include_str!("task_v1.sql"))?;
         tx.batch_execute(include_str!("outbox.sql"))?;
         tx.batch_execute(include_str!("trigger.sql"))?;
@@ -118,7 +125,6 @@ impl PostgresTasks {
             "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
             &[&deployment.namespace, &deployment.incarnation],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -138,14 +144,7 @@ impl PostgresTasks {
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut client = self.client.borrow_mut();
-        // Verify the identity and read the data from the same snapshot without
-        // taking a deployment row lock or requiring a writable connection.
-        let mut tx = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()?;
-        tx.batch_execute("SET LOCAL search_path TO pg_catalog")?;
+        let mut tx = read_transaction(&mut client)?;
         if tx
             .query_opt(
                 "SELECT 1 FROM flow_native_v1.deployment
@@ -305,6 +304,18 @@ fn transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()?;
     tx.batch_execute("SET LOCAL search_path TO pg_catalog; SET LOCAL synchronous_commit TO on")?;
+    Ok(tx)
+}
+
+fn read_transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
+    // Verify identity and data from the same snapshot without taking a
+    // deployment row lock or requiring a writable connection.
+    let mut tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()?;
+    tx.batch_execute("SET LOCAL search_path TO pg_catalog")?;
     Ok(tx)
 }
 
