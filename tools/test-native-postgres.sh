@@ -85,6 +85,17 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_protected_restored /tmp/native-protected.dump
 run_case native_protected_restored protected_postgres restore_retains_admission_and_hold
 
+docker exec "$cid" createdb -U postgres native_protected_consumption
+run_case native_protected_consumption protected_consumption_postgres exact_protected_consumption_accepts_only_verified_success
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-protected-consumption.dump native_protected_consumption
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_protected_consumption ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_protected_consumption_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_protected_consumption_restored /tmp/native-protected-consumption.dump
+run_case native_protected_consumption_restored protected_consumption_postgres restore_binds_protected_consumption_to_confirmation
+
 docker exec "$cid" createdb -U postgres native_hold_inspection
 run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
 

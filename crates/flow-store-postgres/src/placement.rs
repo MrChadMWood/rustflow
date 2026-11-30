@@ -6,6 +6,10 @@ pub(super) enum CompletionPin<'a> {
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
+    ProtectedConsumption {
+        consumption: &'a str,
+        binding: &'a str,
+    },
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
@@ -79,6 +83,10 @@ impl PostgresTasks {
             Some(CompletionPin::Capture(pin)) => (Some(pin), None, None),
             Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None),
             Some(CompletionPin::Protected(pin)) => (None, None, Some(pin)),
+            Some(CompletionPin::ProtectedConsumption {
+                consumption,
+                binding,
+            }) => (None, Some(consumption), Some(binding)),
             None => (None, None, None),
         };
         self.command(|tx| {

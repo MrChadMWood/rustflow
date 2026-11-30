@@ -1,21 +1,6 @@
 //! Explicit native admission; no external dispatch or recovery resolution.
 use super::*;
-use flow_model::protected_admission::{ApplicationBinding, MAX_APPLICATIONS, ProtectedAdmission};
-
-fn binding(admission: &ProtectedAdmission) -> Result<String, Error> {
-    let mut applications: Vec<_> = admission
-        .applications()
-        .iter()
-        .map(ApplicationBinding::digest)
-        .collect();
-    applications.sort_unstable();
-    serde_json::to_string(&(
-        admission.operation().namespace.as_str(),
-        admission.operation().operation.as_str(),
-        applications,
-    ))
-    .map_err(|_| Error::Invariant)
-}
+use flow_model::protected_admission::{MAX_APPLICATIONS, ProtectedAdmission};
 
 fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
     let (bound_namespace, operation, applications): (String, String, Vec<String>) =
@@ -88,7 +73,9 @@ impl PostgresTasks {
             &[],
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::Protected(&binding(admission)?)),
+            Some(placement::CompletionPin::Protected(
+                &admission.binding_pin(),
+            )),
         )
     }
 
@@ -130,7 +117,7 @@ impl PostgresTasks {
                 (true, Some(admission)) => {
                     let raw = read_binding(tx, id)?.ok_or(Error::Invariant)?;
                     if admission.writes().namespace().as_str() != self.deployment.namespace
-                        || raw != binding(admission)?
+                        || raw != admission.binding_pin()
                         || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
                         return Err(Rejection::Conflict.into());
                     }

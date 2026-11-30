@@ -194,6 +194,32 @@ admission primitive only: no external adapter dispatch, repeat override, or
 operator resolution is provided, and it does not prove physical at-most-once
 execution.
 
+### Protected exact consumption
+
+`submit_protected_consumption` requires an explicit ordered `exact_inputs` list
+and reconstructs it from accepted capture history at the requested cut. The
+invocation must pin the resulting selection digest and the contract digest
+for that selection and destination operation. Submission atomically stores
+both the protected binding and the confirmation contract with the hold-on-loss
+write declaration. Claim with the returned declaration via `claim_protected`;
+plain submission cannot alter either pin, and ordinary discovery and claim
+exclude the invocation. A different run, regrouping, or target incarnation
+does not reset the logical consumer's exact-input application keys.
+
+Only `complete_consumption` can accept success for that invocation. A trusted
+verifier checks durable destination evidence outside SQL. Native acceptance
+checks the fence and confirms that the operation and input application keys
+reconstructed from the confirmation match the protected binding. Success
+records consumption even for a no-op, releases the write reservation, and
+retains the repeat keys. Restore checks the confirmation against the same
+binding without contacting the destination. The PostgreSQL fixture covers
+replay, repeat and regrouping refusal, rejection of plain success and mismatched
+bindings, and acceptance and replay through inactive dump/restore.
+
+`submit_consumption` remains a separate confirmation-only command. This API
+does not dispatch destination work or authorize the caller's choice of logical
+consumer, stable operation, processing generation, or write scope.
+
 ## Read-only hold inspection
 
 `list_holds(after, limit)` scans an indexed window of 1–256 unreleased write

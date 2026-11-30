@@ -3,9 +3,10 @@ use super::*;
 use flow_model::{
     native_consumption::{
         ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, contract_digest,
+        protected_admission,
     },
     native_selection::CaptureSelectionRequest,
-    protected_admission::WriteSet,
+    protected_admission::{ProtectedAdmission, WriteSet},
 };
 
 impl PostgresTasks {
@@ -92,6 +93,37 @@ impl PostgresTasks {
         )
     }
 
+    /// Pin protected admission and the required confirmation together, deriving
+    /// application keys from explicit exact inputs read from accepted history.
+    /// The caller must authorize the logical consumer, operation, generation and
+    /// complete write set. Submission does not claim or dispatch the operation.
+    pub fn submit_protected_consumption(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+    ) -> Result<ProtectedAdmission, Error> {
+        validate(request.exact_inputs.is_some())?;
+        let selection = self.plan_capture_inputs(request)?;
+        let pin = contract_digest(&selection, operation).map_err(Error::Selection)?;
+        validate(invocation.inputs == selection.digest() && invocation.output_contract == pin)?;
+        let admission =
+            protected_admission(&selection, operation, writes.clone()).map_err(Error::Selection)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(admission.writes()),
+            None,
+            Some(placement::CompletionPin::ProtectedConsumption {
+                consumption: &pin,
+                binding: &admission.binding_pin(),
+            }),
+        )?;
+        Ok(admission)
+    }
+
     /// Verify the original operation against durable destination state outside
     /// SQL. The trusted verifier must not dispatch or retry destination work.
     pub fn complete_consumption(
@@ -157,7 +189,21 @@ pub(super) fn validate_completion(
     {
         return Err(Rejection::Conflict.into());
     }
+    let binding = protected::read_binding(tx, &invocation.id)?;
+    if !binding_matches(confirmation, binding.as_deref()).map_err(Error::Selection)? {
+        return Err(Rejection::Conflict.into());
+    }
     Ok(())
+}
+
+fn binding_matches(
+    confirmation: &ConsumptionConfirmation,
+    pin: Option<&str>,
+) -> Result<bool, flow_model::Error> {
+    match pin {
+        Some(pin) => Ok(confirmation.protected_binding_pin()? == pin),
+        None => Ok(true), // Confirmation-only invocations do not reserve protected keys.
+    }
 }
 
 pub(super) fn record(
@@ -192,7 +238,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
     }
     tx.batch_execute(
         "DECLARE restored_consumption NO SCROLL CURSOR FOR
-        SELECT a.commit_id,a.consumption,a.outcome,i.inputs,i.consumption_contract
+        SELECT a.commit_id,a.consumption,a.outcome,i.inputs,i.consumption_contract,i.protected_binding
         FROM flow_native_v1.acceptance a JOIN flow_native_v1.invocation i USING (run,revision,task)
         WHERE a.consumption IS NOT NULL",
     )?;
@@ -208,6 +254,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             if confirmation.outcome_digest() != row.try_get::<_, &str>(2)?
                 || confirmation.selection_digest() != row.try_get::<_, &str>(3)?
                 || confirmation.contract_digest() != row.try_get::<_, &str>(4)?
+                || !binding_matches(&confirmation, row.try_get(5)?).map_err(|_| Error::Invariant)?
             {
                 return Err(Error::Invariant);
             }
