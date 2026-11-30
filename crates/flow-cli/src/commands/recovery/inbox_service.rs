@@ -47,7 +47,7 @@ use std::{
     path::PathBuf,
 };
 
-const CONFIG: Error = Error("INVALID_RECOVERY_CONFIG");
+pub(super) const CONFIG: Error = Error("INVALID_RECOVERY_CONFIG");
 const ENDPOINT: Error = Error("RECOVERY_ENDPOINT_UNAVAILABLE");
 const UNKNOWN: Error = Error("RECONCILIATION_UNKNOWN_CHECK_HISTORY");
 const ONCE_UNKNOWN: Error = Error("ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY");
@@ -465,9 +465,16 @@ fn config_key(value: &str) -> Result<StableKey, Error> {
 }
 
 fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
-    use config_key as key;
-
     let uid = rustix::process::geteuid().as_raw();
+    let config: Config = read_private_config(config_path, uid, MAX_CONFIG)?;
+    serve_config(config, mode, uid)
+}
+
+pub(super) fn read_private_config<T: serde::de::DeserializeOwned>(
+    config_path: &Path,
+    uid: u32,
+    limit: u64,
+) -> Result<T, Error> {
     trusted_parents(config_path, uid).map_err(|_| CONFIG)?;
     private_metadata(&fs::symlink_metadata(config_path).map_err(|_| CONFIG)?, uid)?;
     let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
@@ -478,14 +485,17 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         .map_err(|_| CONFIG)?;
     private_metadata(&file.metadata().map_err(|_| CONFIG)?, uid)?;
     let mut raw = Vec::new();
-    file.take(MAX_CONFIG + 1)
+    file.take(limit + 1)
         .read_to_end(&mut raw)
         .map_err(|_| CONFIG)?;
-    if raw.len() as u64 > MAX_CONFIG || raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
-    {
+    if raw.len() as u64 > limit || raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(CONFIG);
     }
-    let config: Config = serde_json::from_slice(&raw).map_err(|_| CONFIG)?;
+    serde_json::from_slice(&raw).map_err(|_| CONFIG)
+}
+
+fn serve_config(config: Config, mode: &str, uid: u32) -> Result<Value, Error> {
+    use config_key as key;
     let seal_mode = mode == "serve-seal-once";
     let eligibility_mode = mode == "serve-eligibility-once";
     let repeat_mode = mode == "serve-repeat-once";
@@ -540,14 +550,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     let actor = key(&config.actor)?;
     let reason = key(&config.reason)?;
     for path in std::iter::once(&config.native_db).chain(config.inbox_db.iter()) {
-        trusted_parents(path, uid).map_err(|_| CONFIG)?;
-        // SQLite opens sidecars by name. A shared sticky directory is not
-        // sufficient as the immediate database parent.
-        let parent = fs::symlink_metadata(path.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
-        if parent.uid() != uid || parent.mode() & 0o022 != 0 {
-            return Err(CONFIG);
-        }
-        private_metadata(&fs::symlink_metadata(path).map_err(|_| CONFIG)?, uid)?;
+        validate_private_database(path, uid)?;
     }
     let mut store = SqliteTaskStore::open(&config.native_db).map_err(|_| CONFIG)?;
     if store.deployment() != &deployment || store.check_reconciliation_authority().is_err() {
@@ -735,19 +738,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         .map_err(|_| CONFIG)?;
         ServeAction::Reconcile(Box::new((inbox, grant)))
     };
-    let mode = endpoint_mode(&config.socket, uid)?;
-    if config.peer_uid != uid && mode != 0o660 {
-        return Err(CONFIG);
-    }
-    // bind does not adopt or unlink a pre-existing entry.
-    let listener = UnixListener::bind(&config.socket).map_err(|_| ENDPOINT)?;
-    let created = fs::symlink_metadata(&config.socket).map_err(|_| ENDPOINT)?;
-    let socket = SocketEntry {
-        path: config.socket,
-        dev: created.dev(),
-        ino: created.ino(),
-    };
-    fs::set_permissions(&socket.path, fs::Permissions::from_mode(mode)).map_err(|_| ENDPOINT)?;
+    let (listener, _socket) = bind_private(config.socket, uid, config.peer_uid)?;
     let (mut stream, _) = listener.accept().map_err(|_| ENDPOINT)?;
     match action {
         ServeAction::Reconcile(mut endpoint) => {
@@ -770,6 +761,38 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         }
     }
     Ok(json!({"served":true}))
+}
+
+pub(super) fn validate_private_database(path: &Path, uid: u32) -> Result<(), Error> {
+    trusted_parents(path, uid).map_err(|_| CONFIG)?;
+    // SQLite opens sidecars by name. A shared sticky directory is not
+    // sufficient as the immediate database parent.
+    let parent = fs::symlink_metadata(path.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
+    if parent.uid() != uid || parent.mode() & 0o022 != 0 {
+        return Err(CONFIG);
+    }
+    private_metadata(&fs::symlink_metadata(path).map_err(|_| CONFIG)?, uid)
+}
+
+pub(super) fn bind_private(
+    path: PathBuf,
+    uid: u32,
+    peer_uid: u32,
+) -> Result<(UnixListener, SocketEntry), Error> {
+    let mode = endpoint_mode(&path, uid)?;
+    if peer_uid != uid && mode != 0o660 {
+        return Err(CONFIG);
+    }
+    // Bind does not adopt or unlink a pre-existing entry.
+    let listener = UnixListener::bind(&path).map_err(|_| ENDPOINT)?;
+    let created = fs::symlink_metadata(&path).map_err(|_| ENDPOINT)?;
+    let socket = SocketEntry {
+        path,
+        dev: created.dev(),
+        ino: created.ino(),
+    };
+    fs::set_permissions(&socket.path, fs::Permissions::from_mode(mode)).map_err(|_| ENDPOINT)?;
+    Ok((listener, socket))
 }
 
 enum ServeAction {
@@ -798,7 +821,7 @@ fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {
     Ok(())
 }
 
-struct SocketEntry {
+pub(super) struct SocketEntry {
     path: PathBuf,
     dev: u64,
     ino: u64,

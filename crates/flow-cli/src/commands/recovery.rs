@@ -1,5 +1,7 @@
 //! Native recovery inspection and explicit socket-based reconciliation.
 #[cfg(target_os = "linux")]
+mod combined_service;
+#[cfg(target_os = "linux")]
 mod inbox_service;
 use super::{Output, Success};
 use flow_model::{
@@ -148,6 +150,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
+    if action == "serve-combined-once" {
+        #[cfg(target_os = "linux")]
+        return combined_service::execute(rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_COMBINED_RECONCILIATION"));
+    }
     if action == "reconcile-combined" {
         #[cfg(target_os = "linux")]
         return reconcile_combined(rest);

@@ -71,12 +71,35 @@ The client checks the endpoint and server UID and sends only once. A missing or
 invalid reply is unconfirmed; inspect `flow recovery combined-reconciliation`
 instead of inferring non-commit or repeating dispatch.
 
-On Linux, the supported CLI client sends one request to that deployment-owned
-listener; it does not open a writable database or start a listener:
+On Linux, deployment code can launch the service, and the separate client
+sends one request without opening a writable database:
 
 ```text
+flow recovery serve-combined-once CONFIG --json
 flow recovery reconcile-combined SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
+
+`CONFIG` is a deployment-owned private regular JSON file (use mode `0600`),
+with these required fields and no others:
+
+- `version`: `1`; `socket`, `native_db`, `inbox_db`, and `artifact_root`:
+  absolute paths to the endpoint or existing resources; `peer_uid`: allowed
+  kernel UID.
+- `namespace`, `incarnation`, `run`, `revision`, `task`, `attempt`,
+  `hold_generation`, and `contract_digest`: exact native target and contract.
+- `actor`, `reason`, and `commit`: deployment-owned decision identifiers.
+- `intent` and `bundle`: canonical retained JSON **strings**;
+  `receipt_digest` and `changed_rows`: exact expected inbox result.
+- `byte_limit`: positive aggregate local-artifact verification budget.
+
+The launcher checks the config against native state before binding. The
+endpoint directory must be deployment-owned (`0700`, or `2710` for a
+group-accessible socket); existing entries are not adopted or replaced. It
+waits up to 30 seconds for one connection and uses a 15-second verification
+deadline starting after accept. Fresh decisions verify the actual read-only
+inbox receipt, native provenance, and local artifacts; configuration alone is
+not proof. The server's `served` flag reports transport completion, not
+reconciliation success.
 
 The success data is `{"schema":1,"confirmed":true}`. `OPERATOR_DENIED` is a
 refusal; `DECISION_UNCONFIRMED` is not proof that no commit occurred.
