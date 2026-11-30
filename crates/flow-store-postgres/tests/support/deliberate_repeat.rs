@@ -235,17 +235,20 @@ pub(super) fn check_runtime_dispatch(
                 store.cancel(&decision.replacement).unwrap(),
                 Cancellation::HeldForRecovery
             );
-            let held = store
+            let held = store.inspect_hold(&decision.replacement).unwrap().unwrap();
+            assert_eq!(&held.writes, writes);
+            let reconcilable = store
                 .inspect_held_consumption(&decision.replacement)
-                .unwrap()
                 .unwrap();
-            assert_eq!(&held.hold.writes, writes);
-            assert_eq!(held.intent, intent);
+            assert_eq!(
+                reconcilable.map(|record| record.intent),
+                (!lose_claim).then_some(intent)
+            );
             for input in exact.exact_inputs.unwrap() {
                 assert_eq!(store.consumed_input(plan.scope(), input).unwrap(), None);
             }
             (
-                held.hold.summary.attempt,
+                held.summary.attempt,
                 if lose_claim { "reserved" } else { "authorized" },
             )
         } else {
