@@ -140,6 +140,37 @@ The record is historical, not a claimability check or proof that the original
 operation stopped. The read does not record a decision, release exclusion, or
 authorize or dispatch a replacement.
 
+### Discovering live recovery holds
+
+Use `list_recovery_holds` to scan live SQLite reservations in generation order.
+`limit` bounds reservations scanned per call (1–256), not the number of holds.
+An active reservation counts toward `scanned` but does not appear in `holds`.
+Continue with the decimal-string `next`, even after an empty page, and stop
+only when `next` is `None`. Start without `after` for a fresh sweep: the cursor
+is neither a snapshot across calls nor a change watermark.
+
+```python
+from flow_sdk import inspect_recovery_hold, list_recovery_holds
+
+after = None
+while True:
+    page = list_recovery_holds(native_db, limit=64, after=after)
+    for summary in page["holds"]:
+        details = inspect_recovery_hold(native_db, **summary["invocation"])
+        if details is not None:
+            # Use the freshly inspected summary, namespace, and complete scopes.
+            print(details)
+    after = page["next"]
+    if after is None:
+        break
+```
+
+Inspection matches the exact run, revision, and task. It reads the current
+hold, which may have changed or disappeared since listing. `None` is a
+confirmed miss; read failures and invalid native responses raise instead.
+Both calls are read-only. Neither gives dispatch authority, proves a prior
+operation stopped, nor substitutes for historical audit reads.
+
 ### Recording and inspecting keep-held and abandon decisions
 
 On Linux with SQLite, use the separately provisioned

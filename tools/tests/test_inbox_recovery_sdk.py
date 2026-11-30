@@ -27,6 +27,8 @@ from flow_sdk import (
     record_held_resolution,
     inbox_reconciliation_history,
     inbox_release_history,
+    inspect_recovery_hold,
+    list_recovery_holds,
     reconcile_inbox,
     stop_and_release_inbox,
 )
@@ -41,6 +43,115 @@ def reply(*, data=None, code=None, rc=0):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class LiveHoldDiscoverySdk(unittest.TestCase):
+    invocation = {"run": "run", "revision": "rev", "task": "load"}
+    generation = "9007199254740993"
+
+    def summary(self, **overrides):
+        return {
+            "invocation": self.invocation, "attempt": "attempt", "epoch": 1,
+            "generation": self.generation, "reason": {"kind": "cancelled_after_admission"},
+        } | overrides
+
+    def test_empty_scan_page_can_continue_to_a_hold(self):
+        pages = [
+            {"holds": [], "scanned": 1, "next": "9007199254740992"},
+            {"holds": [self.summary()], "scanned": 1, "next": self.generation},
+            {"holds": [], "scanned": 0, "next": None},
+        ]
+        with patch("flow_sdk.client.subprocess.run", side_effect=[reply(data=p) for p in pages]) as native:
+            after = None
+            for page in pages:
+                self.assertEqual(list_recovery_holds(Path("native.db"), limit=1, after=after), page)
+                args = ["flow", "recovery", "list", "native.db", "--limit", "1"]
+                if after is not None:
+                    args.extend(("--after", after))
+                self.assertEqual(native.call_args.args[0], args + ["--json"])
+                after = page["next"]
+        self.assertEqual(native.call_count, 3)
+
+    def test_invalid_requests_do_not_launch_cli(self):
+        with patch("flow_sdk.client.subprocess.run") as native:
+            for kwargs in (
+                {"limit": True}, {"limit": 0}, {"limit": 257}, {"limit": "1"},
+                *({"limit": 1, "after": cursor} for cursor in
+                  (1, "0", "01", "+1", "١", "9223372036854775808")),
+            ):
+                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                    list_recovery_holds("native.db", **kwargs)
+            with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                inspect_recovery_hold("native.db", "run", "bad revision", "load")
+            native.assert_not_called()
+
+    def test_invalid_pages_fail_closed(self):
+        cursor = "9007199254740991"
+        for holds, scanned, continuation in (
+            ([], True, None), ([], 3, None), ([self.summary()], 0, None),
+            ([], 2, cursor), ([], 2, None), ([], 1, self.generation),
+            ([self.summary()], 2, "9007199254740992"),
+            ([self.summary(generation=cursor)], 1, None),
+            ([self.summary(epoch=True)], 1, None),
+            ([self.summary(), self.summary(generation="9007199254740994")], 2, "9007199254740994"),
+            ([self.summary(), self.summary(generation="9007199254740992",
+              invocation=self.invocation | {"task": "other"})], 2, self.generation),
+            ([self.summary(reason={"kind": "accepted_failure"})], 1, None),
+        ):
+            data = {"holds": holds, "scanned": scanned, "next": continuation}
+            with self.subTest(data=data), patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    list_recovery_holds("native.db", limit=2, after=cursor)
+
+    def test_exact_hit_and_confirmed_miss(self):
+        details = {"summary": self.summary(), "namespace": "space", "scopes": [
+            {"kind": "asset", "asset": "orders", "partition": "day-1"},
+            {"kind": "resource", "name": "warehouse"},
+        ]}
+        for record in (details, None):
+            data = {"invocation": self.invocation, "found": record is not None, "record": record}
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)) as native:
+                self.assertEqual(inspect_recovery_hold("native.db", "run", "rev", "load",
+                                 native_executable="/trusted/flow"), record)
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0], [
+                "/trusted/flow", "recovery", "hold", "native.db", "run", "rev", "load", "--json",
+            ])
+
+    def test_invalid_inspection_does_not_become_a_miss(self):
+        scope = {"kind": "resource", "name": "warehouse"}
+        details = {"summary": self.summary(), "namespace": "space", "scopes": [scope]}
+        hit = {"invocation": self.invocation, "found": True, "record": details}
+        for data in (
+            None, hit | {"found": 1}, hit | {"found": False}, hit | {"record": None},
+            hit | {"invocation": self.invocation | {"task": "other"}, "found": False, "record": None},
+            hit | {"record": details | {"summary": self.summary(invocation=self.invocation | {"task": "other"})}},
+            hit | {"record": details | {"namespace": "bad namespace"}},
+            *(hit | {"record": details | {"scopes": scopes}} for scopes in
+              ([], [scope, scope], [{"kind": "asset", "asset": "orders", "partition": 3}])),
+        ):
+            with self.subTest(data=data), patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    inspect_recovery_hold("native.db", "run", "rev", "load")
+
+    def test_read_errors_and_malformed_envelopes_are_not_absence(self):
+        for read in (
+            lambda: list_recovery_holds("native.db", limit=1),
+            lambda: inspect_recovery_hold("native.db", "run", "rev", "load"),
+        ):
+            for code in ("READ_FAILED", "CORRUPT_STORE"):
+                with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)) as native:
+                    with self.assertRaisesRegex(NativeCommandError, code):
+                        read()
+                native.assert_called_once()
+            for result in (OSError(), subprocess.TimeoutExpired([], 30), subprocess.CompletedProcess(
+                [], 0, b'{"schema_version":2,"schema_version":1,"operation":"recovery",'
+                b'"operation_status":"OK","error":null,"data":{"holds":[],"scanned":0,"next":null}}'
+            )):
+                with patch("flow_sdk.client.subprocess.run", side_effect=[result]) as native:
+                    with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                        read()
+                native.assert_called_once()
 
 
 class HeldResolutionHistorySdk(unittest.TestCase):

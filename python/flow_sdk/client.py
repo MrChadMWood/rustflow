@@ -174,7 +174,9 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
         result = json.loads(
             completed.stdout,
             object_pairs_hook=(
-                _unique_json_object if action in ("held-resolutions", "record-held-resolution") else None
+                _unique_json_object
+                if action in ("list", "hold", "held-resolutions", "record-held-resolution")
+                else None
             ),
         )
     except (ValueError, RecursionError):
@@ -457,6 +459,81 @@ def record_held_resolution(
         raise HeldResolutionUnknown()
 
 
+def list_recovery_holds(
+    native_db: str | os.PathLike[str],
+    *,
+    limit: int,
+    after: str | None = None,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any]:
+    """Scan a page of SQLite reservations and return its live holds.
+
+    Continue with the decimal-string ``next`` even if ``holds`` is empty.
+    A sweep is neither a snapshot nor a change watermark.
+    """
+    cursor = 0 if after is None else _history_generation(after)
+    if type(limit) is not int or not 1 <= limit <= 256 or (after is not None and not cursor):
+        raise ValueError("INVALID_ARGUMENTS")
+    args = [_recovery_path(native_db), "--limit", str(limit)]
+    if after is not None:
+        args.extend(("--after", after))
+    data = _recovery_response(_recovery_path(native_executable), "list", args)
+    invalid = ValueError("INVALID_NATIVE_RESPONSE")
+    if not _has_fields(data, "holds", "scanned", "next"):
+        raise invalid
+    holds, scanned, continuation = data["holds"], data["scanned"], data["next"]
+    if type(scanned) is not int or type(holds) is not list or not len(holds) <= scanned <= limit:
+        raise invalid
+    previous = cursor
+    seen = set()
+    for summary in holds:
+        generation = _hold_summary_generation(summary)
+        if generation <= previous:
+            raise invalid
+        identity = tuple(summary["invocation"][field] for field in ("run", "revision", "task"))
+        if identity in seen:
+            raise invalid
+        seen.add(identity)
+        previous = generation
+    if scanned == limit:
+        next_generation = _history_generation(continuation)
+        if (
+            next_generation <= cursor
+            or next_generation < previous
+            or (len(holds) == scanned and next_generation != previous)
+        ):
+            raise invalid
+    elif continuation is not None:
+        raise invalid
+    return data
+
+
+def inspect_recovery_hold(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the exact live SQLite hold and full write scopes, or a confirmed miss."""
+    invocation = {
+        "run": _recovery_key(run),
+        "revision": _recovery_key(revision),
+        "task": _recovery_key(task),
+    }
+    data = _recovery_response(
+        _recovery_path(native_executable), "hold", [_recovery_path(native_db), *invocation.values()]
+    )
+    if _has_fields(data, "invocation", "found", "record") and data["invocation"] == invocation:
+        record = data["record"]
+        if data["found"] is True and _hold_details_generation(record, invocation):
+            return record
+        if data["found"] is False and record is None:
+            return None
+    raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
 def held_resolution_history(
     native_db: str | os.PathLike[str],
     run: str,
@@ -501,7 +578,7 @@ def held_resolution_history(
             or (len(records) == 2 and record["action"] != ("keep_held", "abandon")[index])
         ):
             raise invalid
-        held = _held_resolution_hold_generation(record["hold"], invocation, authority["namespace"])
+        held = _hold_details_generation(record["hold"], invocation, authority["namespace"])
         audit = _history_generation(record["audit_generation"])
         if held == 0 or audit <= max(previous, held):
             raise invalid
@@ -520,18 +597,14 @@ def _history_generation(value: Any) -> int:
     return 0
 
 
-def _held_resolution_hold_generation(hold: Any, invocation: dict[str, str], namespace: str) -> int:
-    if not _has_fields(hold, "summary", "namespace", "scopes") or hold["namespace"] != namespace:
-        return 0
-    summary, scopes = hold["summary"], hold["scopes"]
+def _hold_summary_generation(summary: Any) -> int:
     if (
         not _has_fields(summary, "invocation", "attempt", "epoch", "generation", "reason")
-        or summary["invocation"] != invocation
+        or not _has_fields(summary["invocation"], "run", "revision", "task")
+        or not all(_is_recovery_key(value) for value in summary["invocation"].values())
         or not _is_recovery_key(summary["attempt"])
         or type(summary["epoch"]) is not int
         or not 0 < summary["epoch"] < 2**63
-        or type(scopes) is not list
-        or not 1 <= len(scopes) <= 256  # Native MAX_WRITE_SCOPES.
     ):
         return 0
     reason = summary["reason"]
@@ -542,6 +615,26 @@ def _held_resolution_hold_generation(hold: Any, invocation: dict[str, str], name
         "prior_dispatch_unresolved", "cancelled_after_admission",
     ):
         return 0
+    return _history_generation(summary["generation"])
+
+
+def _hold_details_generation(
+    hold: Any, invocation: dict[str, str], namespace: str | None = None
+) -> int:
+    if (
+        not _has_fields(hold, "summary", "namespace", "scopes")
+        or not _is_recovery_key(hold["namespace"])
+        or (namespace is not None and hold["namespace"] != namespace)
+    ):
+        return 0
+    summary, scopes = hold["summary"], hold["scopes"]
+    generation = _hold_summary_generation(summary)
+    if (
+        not generation or summary["invocation"] != invocation
+        or type(scopes) is not list or not 1 <= len(scopes) <= 256  # Native MAX_WRITE_SCOPES.
+    ):
+        return 0
+    seen = set()
     for scope in scopes:
         if _has_fields(scope, "kind", "name"):
             if scope["kind"] != "resource" or not _is_recovery_key(scope["name"]):
@@ -553,7 +646,11 @@ def _held_resolution_hold_generation(hold: Any, invocation: dict[str, str], name
             or (scope["partition"] is not None and not _is_recovery_key(scope["partition"]))
         ):
             return 0
-    return _history_generation(summary["generation"])
+        identity = (scope["kind"], scope.get("name", scope.get("asset")), scope.get("partition"))
+        if identity in seen:
+            return 0
+        seen.add(identity)
+    return generation
 
 
 def _inbox_history(
