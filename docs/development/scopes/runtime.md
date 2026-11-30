@@ -15,6 +15,19 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+For the native SQLite worker seam, a trusted planner can submit a declared
+operation via `native_worker::GatedTaskPlan::submit`. The store derives the
+input and completion pins from exact accepted materializations, requires
+`Hold` on loss, and persists the native predecessor set with the protected
+binding. The registered worker uses `GatedTaskPlan::run`, which goes through
+the existing reservation and one-shot grant. A protected task is never run
+as an ordinary task, and a ready predecessor alone grants no authority.
+
+This is an in-process handoff for a deployment-provided selection and
+destination adapter. It does not expose protected declarations in the public
+planner, reconstruct a plan after restart, or change ordinary worker polling.
+It does not add PostgreSQL planner wiring or protected placement metadata.
+
 `flow_runtime::protected_consumption::dispatch` is a trusted, preplanned
 library entry point. It reads the explicit exact accepted selection, checks
 artifact availability through a required caller-provided verifier, and obtains

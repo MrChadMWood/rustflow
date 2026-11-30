@@ -1,10 +1,89 @@
-//! Run prebound ordinary tasks through the native per-invocation command seam.
+//! Run ordinary and declared gated tasks through native per-invocation commands.
 
-use flow_model::identity::blob_digest;
-use flow_model::native_task::{
-    Admission, Completion, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+use crate::protected_consumption::{
+    Dispatch, DispatchError, DispatchResult, ProtectedDestination, dispatch_gated,
 };
+use flow_model::identity::blob_digest;
+use flow_model::native_selection::{CaptureSelection, CaptureSelectionRequest};
+use flow_model::native_task::{
+    Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+};
+use flow_model::protected_admission::WriteSet;
+use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fmt;
+
+/// In-process handoff from trusted SQLite submission to the native worker.
+/// The selection and destination declaration must come from the deploying
+/// planner, not a worker's request. This value does not grant dispatch authority.
+pub struct GatedTaskPlan<'a, 'inputs> {
+    deployment: Deployment,
+    id: InvocationId,
+    request: &'a CaptureSelectionRequest<'inputs>,
+    operation: &'a str,
+    writes: &'a WriteSet,
+}
+
+impl<'a, 'inputs> GatedTaskPlan<'a, 'inputs> {
+    /// Submit with immutable predecessor, exact input, intent and write pins.
+    /// A repeated submit must match those pins. Loss policy is always Hold.
+    pub fn submit(
+        store: &mut SqliteTaskStore,
+        id: InvocationId,
+        definition: String,
+        predecessors: &[String],
+        request: &'a CaptureSelectionRequest<'inputs>,
+        operation: &'a str,
+        writes: &'a WriteSet,
+    ) -> Result<Self, CommandError> {
+        store.submit_planned_gated_consumption(
+            id.clone(),
+            definition,
+            predecessors,
+            request,
+            operation,
+            writes,
+        )?;
+        Ok(Self {
+            deployment: store.deployment().clone(),
+            id,
+            request,
+            operation,
+            writes,
+        })
+    }
+
+    /// Use the registered native worker and common gated dispatch path.
+    /// Neither predecessor readiness nor this plan substitutes for a fresh,
+    /// acknowledged reservation and dispatch grant. No fallback to ordinary
+    /// execution or a replacement route is allowed.
+    pub fn run(
+        &self,
+        store: &mut SqliteTaskStore,
+        destination: &mut impl ProtectedDestination,
+        worker: &str,
+        lease_ms: u32,
+        inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+    ) -> Result<DispatchResult, DispatchError<CommandError>> {
+        if store.deployment() != &self.deployment {
+            return Err(DispatchError::InvalidIntent(flow_model::Error(
+                "PROTECTED_PLAN_DEPLOYMENT_MISMATCH",
+            )));
+        }
+        dispatch_gated(
+            store,
+            destination,
+            Dispatch {
+                id: &self.id,
+                worker,
+                lease_ms,
+                request: self.request,
+                operation: self.operation,
+                writes: self.writes,
+            },
+            inputs_available,
+        )
+    }
+}
 
 #[derive(Debug)]
 pub struct Accepted<T> {

@@ -258,6 +258,34 @@ impl SqliteTaskStore {
         self.submit_protected_consumption_route(invocation, request, operation, writes, true)
     }
 
+    /// Bind a declared operation to an exact accepted selection and to native
+    /// task predecessors. The planner supplies stable operation and scope
+    /// identities, not independently computed input or output contract pins.
+    pub fn submit_planned_gated_consumption(
+        &mut self,
+        id: InvocationId,
+        definition: String,
+        predecessors: &[String],
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+    ) -> Result<()> {
+        require(request.exact_inputs.is_some())?;
+        let selection = self.plan_capture_inputs(request)?;
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
+            .map_err(CommandError::Selection)?;
+        let admission = protected_admission(&selection, operation, writes.clone())
+            .map_err(CommandError::Selection)?;
+        let invocation = Invocation {
+            id,
+            definition,
+            inputs: selection.digest().into(),
+            output_contract: intent.contract_digest(),
+            loss_policy: LossPolicy::Hold,
+        };
+        self.pin_protected_consumption(&invocation, predecessors, &admission, &intent, true)
+    }
+
     fn submit_protected_consumption_route(
         &mut self,
         invocation: &Invocation,
@@ -268,27 +296,39 @@ impl SqliteTaskStore {
     ) -> Result<ProtectedAdmission> {
         require(request.exact_inputs.is_some())?;
         let selection = self.plan_capture_inputs(request)?;
-        let contract = contract_digest(&selection, operation).map_err(CommandError::Selection)?;
-        require(invocation.inputs == selection.digest() && invocation.output_contract == contract)?;
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
+            .map_err(CommandError::Selection)?;
+        require(
+            invocation.inputs == selection.digest()
+                && invocation.output_contract == intent.contract_digest(),
+        )?;
         let admission = protected_admission(&selection, operation, writes.clone())
             .map_err(CommandError::Selection)?;
-        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
-            .map_err(CommandError::Selection)?
-            .canonical_json();
+        self.pin_protected_consumption(invocation, &[], &admission, &intent, gated_dispatch)?;
+        Ok(admission)
+    }
+
+    fn pin_protected_consumption(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+        gated_dispatch: bool,
+    ) -> Result<()> {
         self.submit_bound(
             invocation,
             None,
-            &[],
-            Some(writes),
+            predecessors,
+            Some(admission.writes()),
             None,
             Some(placement::CompletionPin::ProtectedConsumption {
                 binding: &admission.binding_pin(),
-                contract: &contract,
-                intent: &intent,
+                contract: &invocation.output_contract,
+                intent: &intent.canonical_json(),
                 gated_dispatch,
             }),
-        )?;
-        Ok(admission)
+        )
     }
 
     /// `verify` is a trusted destination adapter: it must confirm the original
