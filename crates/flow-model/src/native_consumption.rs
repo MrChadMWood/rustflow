@@ -182,6 +182,86 @@ fn binding_digest(selection: &str, operation: &str) -> String {
     blob_digest(format!("rustflow/consumption-contract/v1\0{operation}\0{selection}").as_bytes())
 }
 
+/// Bounded claim-time evidence for a store-read exact protected selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedConsumptionIntent {
+    scope: ConsumptionScope,
+    operation: String,
+    selection: String,
+    inputs: Vec<String>,
+}
+
+impl ProtectedConsumptionIntent {
+    pub const MAX_BYTES: usize = 24 * 1024;
+
+    pub fn for_selection(selection: &CaptureSelection, operation: &str) -> Result<Self, Error> {
+        let inputs: Vec<_> = selection
+            .batches()
+            .iter()
+            .flat_map(|batch| &batch.batch.materializations)
+            .take(MAX_APPLICATIONS + 1)
+            .map(|item| item.id.clone())
+            .collect();
+        let intent = Self {
+            scope: selection.scope().clone(),
+            operation: operation.into(),
+            selection: selection.digest().into(),
+            inputs,
+        };
+        intent.binding_pin()?;
+        Ok(intent)
+    }
+
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(self).expect("bounded protected consumption intent")
+    }
+
+    pub fn parse_retained(raw: &str, namespace: &str) -> Result<Self, Error> {
+        if raw.len() > Self::MAX_BYTES {
+            return Err(INVALID);
+        }
+        let intent: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if intent.scope.namespace != namespace
+            || !valid_digest(&intent.selection)
+            || ![&intent.scope.target, &intent.scope.target_incarnation]
+                .into_iter()
+                .all(|v| valid_key(v))
+            || intent.canonical_json() != raw
+        {
+            return Err(INVALID);
+        }
+        intent.binding_pin()?;
+        Ok(intent)
+    }
+
+    pub fn scope_digest(&self) -> String {
+        self.scope.digest()
+    }
+    pub fn inputs(&self) -> &[String] {
+        &self.inputs
+    }
+    pub fn selection_digest(&self) -> &str {
+        &self.selection
+    }
+    pub fn contract_digest(&self) -> String {
+        binding_digest(&self.selection, &self.operation)
+    }
+
+    pub fn binding_pin(&self) -> Result<String, Error> {
+        let (operation, keys) = self
+            .scope
+            .protected_keys(&self.operation, self.inputs.iter().map(String::as_str))?;
+        Ok(binding_pin(&operation, &keys))
+    }
+
+    pub fn matches_confirmation(&self, confirmation: &ConsumptionConfirmation) -> bool {
+        self.scope == confirmation.scope
+            && self.operation == confirmation.operation
+            && self.selection == confirmation.selection_digest
+            && self.inputs == confirmation.applied
+    }
+}
+
 /// Evidence reported by a trusted destination adapter after apply/dedup or
 /// original-operation lookup. This is not by itself proof of a destination commit.
 /// Keep raw receipts and credentials out of this envelope.
@@ -208,6 +288,24 @@ pub struct ConsumptionConfirmation {
 }
 
 impl ConsumptionConfirmation {
+    /// Exact application keys, including for confirmation-only work. Unlike
+    /// protected admission, confirmation-only pages need not fit MAX_APPLICATIONS.
+    pub fn application_keys(&self) -> Result<Vec<String>, Error> {
+        let namespace = StableKey::new(&self.scope.namespace)?;
+        let consumer = StableKey::new(&self.scope.consumer)?;
+        self.applied
+            .iter()
+            .map(|id| {
+                Ok(ApplicationBinding {
+                    namespace: namespace.clone(),
+                    consumer: consumer.clone(),
+                    processing_generation: self.scope.generation,
+                    input: ExactInputVersion::new(InputVersionKind::Materialization, id)?,
+                }
+                .digest())
+            })
+            .collect()
+    }
     pub fn for_selection(
         selection: &CaptureSelection,
         evidence: &DestinationEvidence<'_>,
