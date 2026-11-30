@@ -220,7 +220,7 @@ fn seed_restore_source() {
         }
         let admission = store.claim(&inv.id, &worker, 60_000).unwrap().unwrap();
         if name == "done" {
-            let bundle = inline(ReturnValue::Bool(false));
+            let bundle = inline(ReturnValue::Integer(i64::MIN));
             let mut request = completion(&admission, "receipt");
             request.outcome = bundle.outcome_digest();
             let mut stale = request.clone();
@@ -378,7 +378,7 @@ fn stage_verify_and_activate_dump() {
         passive.lookup_bundle("coverage").unwrap(),
         Some(coverage.clone())
     );
-    let bundle = inline(ReturnValue::Bool(false));
+    let bundle = inline(ReturnValue::Integer(i64::MIN));
     assert_eq!(
         passive.lookup_bundle("receipt").unwrap(),
         Some(bundle.clone())

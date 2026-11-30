@@ -1,10 +1,13 @@
+use std::time::Duration;
+
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
     Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
     PredecessorEvidence, ReadyPage, Rejection, TaskCommands,
 };
+use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use flow_store_postgres::{Error, PostgresTasks};
-use postgres::{Client, NoTls};
+use postgres::{Client, Config, NoTls};
 
 fn invocation(task: &str, revision: &str) -> Invocation {
     Invocation {
@@ -167,6 +170,155 @@ fn required_success_uses_only_committed_same_revision_evidence() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+#[ignore = "disposable PostgreSQL database required; run tools/test-native-postgres.sh"]
+fn ordinary_scalar_bundles_feed_exact_predecessor_results() {
+    let profile: Config = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .expect("fresh disposable PostgreSQL database required")
+        .parse()
+        .unwrap();
+    let client = || {
+        let mut config = profile.clone();
+        config
+            .connect_timeout(Duration::from_secs(5))
+            .options("-c statement_timeout=15000")
+            .connect(NoTls)
+            .unwrap()
+    };
+    let deployment = Deployment {
+        namespace: "workspace:r128:0123456789abcdef0123456789abcdef".into(),
+        incarnation: "ordinary-scalar-test".into(),
+    };
+    let inline = |value| {
+        ResultBundle::new(
+            &deployment.namespace,
+            ProposedOutcome::Succeeded {
+                returned: Some(value),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    PostgresTasks::initialize(&mut client(), &deployment).unwrap();
+    let mut a = PostgresTasks::attach(client(), deployment.clone()).unwrap();
+    let mut b = PostgresTasks::attach(client(), deployment.clone()).unwrap();
+    let worker_a = a.register_worker("worker-a").unwrap();
+    let worker_b = b.register_worker("worker-b").unwrap();
+
+    let roots = [
+        ("false", ReturnValue::Bool(false)),
+        ("max", ReturnValue::Integer(i64::MAX)),
+        ("min", ReturnValue::Integer(i64::MIN)),
+        ("none", ReturnValue::Null),
+    ];
+    for (task, _) in &roots {
+        a.submit(&invocation(task, "first")).unwrap();
+    }
+    let child = invocation("sum", "first");
+    let edges = roots
+        .iter()
+        .map(|(name, _)| (*name).into())
+        .collect::<Vec<_>>();
+    a.submit_after(&child, None, &edges).unwrap();
+    let mut proposals = Vec::new();
+    // Both workers claim their work before either publishes a result. No run
+    // lock serializes these independent tasks, and the join is still blocked.
+    for (index, (task, value)) in roots.into_iter().enumerate() {
+        let (store, worker) = if index % 2 == 0 {
+            (&mut a, &worker_a)
+        } else {
+            (&mut b, &worker_b)
+        };
+        let id = invocation(task, "first").id;
+        let admission = store.claim(&id, worker, 60_000).unwrap().unwrap();
+        assert_eq!(&admission.fence.worker_incarnation, worker);
+        assert!(admission.predecessors.is_empty());
+        let bundle = inline(value);
+        proposals.push((
+            Completion {
+                fence: admission.fence,
+                commit: format!("commit-{task}"),
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            },
+            bundle,
+        ));
+    }
+    assert!(b.ready(None, 16).unwrap().ready.is_empty());
+    for (index, (request, bundle)) in proposals.iter().enumerate() {
+        assert!(b.claim(&child.id, &worker_b, 60_000).unwrap().is_none());
+        let store = if index % 2 == 0 { &mut a } else { &mut b };
+        let receipt = store.complete_bundle(request, bundle).unwrap();
+        assert_eq!(&receipt.completion, request);
+        assert_eq!(store.complete_bundle(request, bundle).unwrap(), receipt);
+    }
+    let (accepted, _) = &proposals[2];
+    let changed = inline(ReturnValue::Integer(i64::MIN + 1));
+    assert!(matches!(
+        a.complete_bundle(
+            &Completion {
+                outcome: changed.outcome_digest(),
+                ..accepted.clone()
+            },
+            &changed,
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    drop((a, b));
+
+    let mut resumed = PostgresTasks::attach(client(), deployment.clone()).unwrap();
+    let events = resumed.pending_outcomes(16).unwrap();
+    assert_eq!(events.len(), proposals.len());
+    for (event, (request, _)) in events.iter().zip(&proposals) {
+        assert_eq!(event, &request.commit);
+        assert_eq!(&resumed.lookup(event).unwrap().unwrap().completion, request);
+    }
+    assert_eq!(resumed.ready(None, 16).unwrap().ready, [child.id.clone()]);
+    let admission = resumed
+        .claim(&child.id, &worker_b, 60_000)
+        .unwrap()
+        .unwrap();
+    let mut values = Vec::new();
+    assert_eq!(admission.predecessors.len(), proposals.len());
+    for (pin, (request, bundle)) in admission.predecessors.iter().zip(&proposals) {
+        assert_eq!(pin.task, request.fence.invocation.task);
+        assert_eq!(pin.commit, request.commit);
+        assert_eq!(pin.outcome, request.outcome);
+        let stored = resumed.lookup_bundle(&pin.commit).unwrap().unwrap();
+        assert_eq!(stored.outcome_digest(), pin.outcome);
+        assert_eq!(stored.canonical_bytes(), bundle.canonical_bytes());
+        let ProposedOutcome::Succeeded {
+            returned: Some(value),
+            ..
+        } = stored.proposal()
+        else {
+            panic!("expected a persisted inline value");
+        };
+        values.push(value.clone());
+    }
+    let [
+        ReturnValue::Bool(false),
+        ReturnValue::Integer(max),
+        ReturnValue::Integer(min),
+        ReturnValue::Null,
+    ] = values.as_slice()
+    else {
+        panic!("dependent received wrong value types: {values:?}");
+    };
+    let joined = inline(ReturnValue::Integer(max.checked_add(*min).unwrap()));
+    assert_eq!(joined, inline(ReturnValue::Integer(-1)));
+    let completion = Completion {
+        fence: admission.fence,
+        commit: "joined".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: joined.outcome_digest(),
+    };
+    resumed.complete_bundle(&completion, &joined).unwrap();
+    let observer = PostgresTasks::attach(client(), deployment).unwrap();
+    assert_eq!(observer.lookup_bundle("joined").unwrap(), Some(joined));
 }
 
 #[test]

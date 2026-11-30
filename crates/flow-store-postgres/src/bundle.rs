@@ -22,7 +22,7 @@ fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
 }
 
 impl PostgresTasks {
-    /// Accept a successful inline null or false return for a prebound invocation.
+    /// Accept a successful inline null, Boolean or signed 64-bit integer return.
     pub fn complete_bundle(
         &mut self,
         completion: &Completion,
