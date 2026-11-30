@@ -46,7 +46,13 @@ unreleased hold, unchanged consumption pins, complete write scopes, and intact
 protected keys. It changes neither invocation nor reservation state. Exact
 replay reports no new decision; conflicting requests are rejected. The audit is
 readable through `lookup_non_start_eligibility`, including on inactive restore;
-it is not admission authority. No claim consumes the decision yet.
+it is not admission authority. The separate `reserve_non_start_replacement`
+command rechecks the exact decision under native locks, then atomically consumes
+it and transfers exclusion to the named replacement's `Reserved` attempt. The
+original keys still block unrelated and regrouped claims. A replay cannot
+reserve again, and a transferred reservation does not appear as an assessed
+release. The replacement needs fresh dispatch authorization. Ordinary runtime
+dispatch does not select this claim path, and no CLI/SDK mutation exposes it.
 
 ### Reconciled consumption history
 

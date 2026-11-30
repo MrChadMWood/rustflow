@@ -100,8 +100,8 @@ consumption intent, complete write declaration, and operation and per-input
 keys as the sealed attempt. A changed destination incarnation, regrouped batch,
 or partial write set is not eligible. The selection is not a worker grant.
 
-For the first backend slice, retain the original hold, gate, and repeat keys
-when recording the operator's eligibility decision. Admit only the named,
+Both stores retain the original hold, gate, and repeat keys when recording
+the operator's eligibility decision. The separate native claim admits only the named,
 unclaimed gated replacement. Under native locks, recheck the active authority,
 original seal and hold, replacement pins, pending inputs, and every other write
 exclusion. If all checks pass, consume the decision and transfer exclusion to a
@@ -114,6 +114,6 @@ replacement per original attempt and no chained replacement.
 Restore must preserve the decision, its consumption and the original seal.
 Activation must not turn a historical decision into admission authority for an
 unclaimed replacement; rebinding across incarnations is not part of this slice.
-The model validates pins only. Both stores can record and inspect an audited
-decision, but the claim exception and public eligibility command are not yet
-implemented. Recording a decision does not make the replacement claimable.
+The model validates pins only. Both stores implement the explicit reservation
+command; ordinary claims still cannot consume the decision. No public eligibility
+mutation or automatic runtime route is wired.
