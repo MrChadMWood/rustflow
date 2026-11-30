@@ -71,7 +71,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE --db PATH --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
@@ -94,7 +94,7 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
-            Self::Artifact => "local artifacts require an exact SQLite plan and available verified bytes in a trusted root",
+            Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
             Self::PlacementConfig => "invalid ordinary placement configuration",
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
@@ -129,7 +129,7 @@ enum Args {
     RestoreArtifact {
         task: String,
         file: PathBuf,
-        db: PathBuf,
+        backend: Backend,
         root: PathBuf,
     },
     Rerun {
@@ -149,6 +149,7 @@ enum Args {
         include_downstream: bool,
         include_upstream: bool,
         repair_task: Option<String>,
+        artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
     },
@@ -234,9 +235,6 @@ impl Args {
         }
         let backend = backend.ok_or(Error::Usage)?;
         if let Some(mode) = mode {
-            if artifact_root.is_some() && matches!(backend, Backend::Postgres) {
-                return Err(Error::Usage);
-            }
             Ok(Self::Execute {
                 mode,
                 backend,
@@ -262,7 +260,7 @@ impl Args {
             .filter(|value| !value.is_empty())
             .ok_or(Error::Usage)?
             .into();
-        let (mut db, mut root) = (None, None);
+        let (mut backend, mut root) = (None, None);
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -270,7 +268,14 @@ impl Args {
                     .ok_or(Error::Usage)
             };
             match flag.to_str() {
-                Some("--db") if db.is_none() => db = Some(value()?.into()),
+                Some("--db") if backend.is_none() => {
+                    let path = value()?;
+                    if path == "--postgres" {
+                        return Err(Error::Usage);
+                    }
+                    backend = Some(Backend::Sqlite(path.into()));
+                }
+                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
                 Some("--artifact-root") if root.is_none() => root = Some(absolute_path(value()?)?),
                 _ => return Err(Error::Usage),
             }
@@ -278,7 +283,7 @@ impl Args {
         Ok(Self::RestoreArtifact {
             task,
             file,
-            db: db.ok_or(Error::Usage)?,
+            backend: backend.ok_or(Error::Usage)?,
             root: root.ok_or(Error::Usage)?,
         })
     }
@@ -295,7 +300,7 @@ impl Args {
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
-                Some("--artifact-root") if !postgres && artifact_root.is_none() => {
+                Some("--artifact-root") if artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
                 }
                 Some("--from-db") if !postgres && from_db.is_none() => {
@@ -361,6 +366,7 @@ impl Args {
                 include_downstream,
                 include_upstream,
                 repair_task,
+                artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
             });
@@ -424,7 +430,7 @@ mod selection_args_tests {
             &["--dry-run", "--target-database", "fresh_1"][..],
             &["--target-database", "fresh_1", "--dry-run"],
             &["--target-database", "host=/tmp"],
-            &["--dry-run", "--artifact-root", "/tmp"],
+            &["--dry-run", "--artifact-root", "relative"],
             &["--dry-run", "--from-db", "source.sqlite"],
         ] {
             assert!(matches!(parse(options), Err(Error::Usage)));
@@ -491,13 +497,52 @@ mod selection_args_tests {
         ));
         assert!(matches!(
             args("resume-linked", &["--postgres", "--artifact-root", "/tmp"]),
-            Err(Error::Usage)
+            Ok(Args::Execute { artifact_root: Some(root), .. }) if root == Path::new("/tmp")
         ));
         for extra in ["--from-db", "--task", "--repair-task", "--include-upstream"] {
             assert!(matches!(
                 args("resume-linked", &["--db", "target.sqlite", extra, "A"]),
                 Err(Error::Usage)
             ));
+        }
+    }
+
+    #[test]
+    fn exact_artifact_restore_requires_one_backend_and_absolute_root() {
+        let parse = |options: &[&str]| {
+            Args::parse(
+                ["artifact-restore", "producer", "backup.bin"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert!(matches!(
+            parse(&["--postgres", "--artifact-root", "/cas"]),
+            Ok(Args::RestoreArtifact {
+                backend: Backend::Postgres,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["--db", "run.sqlite", "--artifact-root", "/cas"]),
+            Ok(Args::RestoreArtifact {
+                backend: Backend::Sqlite(_),
+                ..
+            })
+        ));
+        for options in [
+            &["--postgres", "--artifact-root", "relative"][..],
+            &[
+                "--postgres",
+                "--db",
+                "run.sqlite",
+                "--artifact-root",
+                "/cas",
+            ],
+            &["--db", "--postgres", "--artifact-root", "/cas"],
+        ] {
+            assert!(matches!(parse(options), Err(Error::Usage)));
         }
     }
 }
@@ -517,9 +562,9 @@ fn command() -> Result<u8> {
         Args::RestoreArtifact {
             task,
             file,
-            db,
+            backend,
             root,
-        } => restore_artifact(&task, &file, &db, &root),
+        } => restore_artifact(&task, &file, &backend, &root),
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
             report(view.tasks, view.link.as_ref(), view.placement_revision)?;
@@ -531,6 +576,7 @@ fn command() -> Result<u8> {
             include_downstream,
             include_upstream,
             repair_task,
+            artifact_root,
             python,
             workers,
         } => {
@@ -538,9 +584,7 @@ fn command() -> Result<u8> {
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            if plan.artifacts {
-                return Err(Error::Usage);
-            }
+            let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
             let original = Graph::new(&plan)?;
@@ -560,7 +604,7 @@ fn command() -> Result<u8> {
                 include_upstream,
             )?;
             pin_repair(&mut link, &python, &plan, repair)?;
-            let graph = original.selected(&link, repair, None)?;
+            let graph = original.selected(&link, repair, cas.as_ref())?;
             let Some(endpoint) = target_endpoint else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -575,7 +619,7 @@ fn command() -> Result<u8> {
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
-                None,
+                cas.as_ref(),
                 |deployment| endpoint.open_worker(deployment),
             )
         }
@@ -708,10 +752,9 @@ fn command() -> Result<u8> {
                     )
                 }
                 Backend::Postgres => {
-                    if plan.artifacts || artifact_root.is_some() {
-                        return Err(Error::Artifact);
-                    }
                     let endpoint = SocketEndpoint::from_env()?;
+                    let cas =
+                        artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
                     run(
                         match mode {
                             Mode::Run => endpoint.initialize()?,
@@ -729,7 +772,7 @@ fn command() -> Result<u8> {
                         &python,
                         Launch::new(workers, prepared),
                         &graph,
-                        None,
+                        cas.as_ref(),
                         |deployment| endpoint.open_worker(deployment),
                     )
                 }
@@ -738,8 +781,8 @@ fn command() -> Result<u8> {
     }
 }
 
-fn restore_artifact(task: &str, path: &Path, db: &Path, root: &Path) -> Result<u8> {
-    let view = Backend::Sqlite(db.into()).snapshot()?;
+fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> Result<u8> {
+    let view = backend.snapshot()?;
     if view.placement_revision.is_some() {
         return Err(Error::PlacementUnsupported);
     }
@@ -861,9 +904,6 @@ fn resume_linked(
     if plan.placement.is_some() {
         return Err(Error::PlacementUnsupported);
     }
-    if matches!(backend, Backend::Postgres) && (plan.artifacts || root.is_some()) {
-        return Err(Error::Artifact);
-    }
     let cas = artifact_store(&plan, root, false)?;
     let repaired = plan.repair_source.take();
     match backend {
@@ -884,7 +924,7 @@ fn resume_linked(
                 workers,
                 &plan,
                 repaired.as_deref(),
-                None,
+                cas.as_ref(),
                 |deployment| endpoint.open_worker(deployment),
             )
         }

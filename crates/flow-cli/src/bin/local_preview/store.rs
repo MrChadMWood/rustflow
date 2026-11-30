@@ -49,21 +49,18 @@ pub(super) trait PreviewStore: TaskCommands {
     ) -> Result<Receipt>;
     fn complete_artifact(
         &mut self,
-        _completion: &Completion,
-        _bundle: &ResultBundle,
-        _cas: &LocalArtifacts,
-        _deadline: Instant,
-    ) -> Result<Receipt> {
-        Err(Error::Artifact)
-    }
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt>;
     fn has_work(&self) -> Result<bool>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty $(, $extra:item)*) => {
+    ($store:ty) => {
         impl PreviewStore for $store {
-            $($extra)*
             fn configure_local_preview(
                 &mut self,
                 tasks: &[PreviewSubmission<'_>],
@@ -86,8 +83,12 @@ macro_rules! impl_preview_store {
                 <$store>::verify_local_preview_plan(self, tasks).map_err(Into::into)
             }
 
-            fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun> {
-                <$store>::verify_local_preview_linked_resume(self, parent_revision).map_err(Into::into)
+            fn verify_local_preview_linked_resume(
+                &self,
+                parent_revision: &str,
+            ) -> Result<PreviewRerun> {
+                <$store>::verify_local_preview_linked_resume(self, parent_revision)
+                    .map_err(Into::into)
             }
 
             fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool> {
@@ -110,6 +111,24 @@ macro_rules! impl_preview_store {
                 self.local_preview_has_work().map_err(Into::into)
             }
 
+            fn complete_artifact(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+                cas: &LocalArtifacts,
+                deadline: Instant,
+            ) -> Result<Receipt> {
+                <$store>::complete_local_bundle(
+                    self,
+                    completion,
+                    bundle,
+                    cas,
+                    MAX_ARTIFACT_BYTES,
+                    deadline,
+                )
+                .map_err(|_| Error::Artifact)
+            }
+
             fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
                 self.local_preview_snapshot().map_err(Into::into)
             }
@@ -117,19 +136,7 @@ macro_rules! impl_preview_store {
     };
 }
 
-impl_preview_store!(
-    SqliteTaskStore,
-    fn complete_artifact(
-        &mut self,
-        completion: &Completion,
-        bundle: &ResultBundle,
-        cas: &LocalArtifacts,
-        deadline: Instant,
-    ) -> Result<Receipt> {
-        self.complete_local_bundle(completion, bundle, cas, MAX_ARTIFACT_BYTES, deadline)
-            .map_err(|_| Error::Artifact)
-    }
-);
+impl_preview_store!(SqliteTaskStore);
 impl_preview_store!(PostgresTasks);
 
 impl From<CommandError> for Error {

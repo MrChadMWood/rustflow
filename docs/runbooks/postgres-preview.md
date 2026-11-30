@@ -91,12 +91,39 @@ is not needed. Exact sources and retained pins are checked before workers
 register. Accepted results and holds are not reset. Keep one authoritative
 target; restarting a runner does not establish that a previous task stopped.
 
-Artifacts, chaining, and linked-target restore are not supported on PostgreSQL.
+## Use bounded local byte artifacts
+
+On the same host, opt in with `--artifact-root /absolute/private/cas` on
+`run`, `resume`, `rerun` (including dry-run), and `resume-linked`. Create a
+private directory on persistent local storage and reuse the same trusted root
+for the source and linked target. The SDK takes `artifact_root=`. Task returns
+may be `bytes` up to 2 KiB; PostgreSQL stores the accepted reference, not the
+bytes. A worker reads and verifies exact bytes before calling a consumer.
+
+The [SQLite artifact walkthrough](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+also describes the PostgreSQL behavior: missing or corrupt required inputs
+block reuse without repeating the producer. For exact missing-object restoration,
+point the DSN at the database holding the accepted receipt and use:
+
+```sh
+flow artifact-restore A /private/backup/a.bin --postgres \
+  --artifact-root /absolute/private/cas
+```
+
+This does not change the database or overwrite a corrupt object. If there is no
+backup and repeating the producer is safe, explicitly select it for a fresh
+linked rerun with `--target-database`; the new revision records prior receipt
+provenance without using the old bytes. `inspect` reads metadata only and does
+not need the artifact root.
+
+Configured placement with artifacts, distributed or S3 storage on this path,
+linked chaining, and database restore of linked or artifact-backed previews are
+not supported. Restoring a blob is not restoring the database.
 
 ## Verify a composed wheel
 
 From a clean checkout containing the full PostgreSQL preview change, build the
-exact wheel and run both installed journeys. This example uses an existing
+exact wheel and run its installed journeys. This example uses an existing
 local Docker daemon (`/var/run/docker.sock`) and cached official `postgres:16.4`
 image, compatible CPython, and cached locked Cargo inputs:
 
@@ -109,6 +136,7 @@ python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
@@ -135,6 +163,7 @@ the credential check covers data handling, not password authentication.
 
 For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
 original task source. This preview does not support cross-host workers, TCP or
-TLS, general continuation, task group profiles, or protected operations. It does not qualify
+TLS, general continuation, or protected operations. For bounded scalar/control
+profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.

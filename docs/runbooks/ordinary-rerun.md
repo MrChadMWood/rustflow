@@ -172,7 +172,7 @@ flow artifact-restore A /private/backup/a.bin --db original.sqlite \
 
 The SDK equivalent is `local.restore_artifact("A", "/private/backup/a.bin",
 "original.sqlite", artifact_root="/absolute/private/cas")`. Name a task with
-its own accepted artifact result in the specified SQLite database. The command
+its own accepted artifact result in the specified database. The command
 does not run code, change SQL history, or need the DAG source. It compares the
 regular backup file against the retained length and SHA-256 before publishing
 the bytes in the existing local artifact namespace. It acknowledges the exact
@@ -183,7 +183,8 @@ Keep it for diagnosis and arrange an offline storage repair before restoring
 into that slot. No backup means no restoration: this command never reruns a
 producer or substitutes different bytes. A missing acknowledgement is not proof
 of non-installation; repeating the same exact restore is safe and does not run
-tasks. This command has no PostgreSQL or remote artifact path.
+tasks. The [local PostgreSQL variant](postgres-preview.md#use-bounded-local-byte-artifacts)
+uses the same local bytes. There is no remote artifact path.
 
 ### Recompute instead of restoring
 
@@ -214,7 +215,7 @@ sidecars. Do not replace it or run a raw copy of an active target. Exact source
 checks do not authenticate files against someone who can rewrite the database,
 or pin the interpreter, working directory, or external state.
 
-For the local PostgreSQL scalar/control variant, use the
+For the local PostgreSQL variant, use the
 [Unix-socket workflow](postgres-preview.md#rerun-named-tasks-in-a-separate-database)
 instead of mixing PostgreSQL and SQLite selectors.
 

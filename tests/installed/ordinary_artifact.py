@@ -77,14 +77,9 @@ try:
         source, root = args
         try:
             run(source, postgres=True, artifact_root=root)
-        except (ValueError, LocalCommandError) as exc:
-            diagnostic = str(exc).lower()
-            if "artifact" not in diagnostic or not (
-                "sqlite" in diagnostic or "postgres" in diagnostic
-            ):
-                raise
+        except LocalCommandError:
             sys.exit(2)
-        raise AssertionError("PostgreSQL accepted local artifact opt-in")
+        raise AssertionError("PostgreSQL ran without an endpoint")
 except LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(1)
@@ -252,27 +247,28 @@ def check_bounds(cwd, flow, python, env):
     cas = cwd / "cas"
     cas.mkdir(mode=0o700)
     cli = [flow, "run", source]
-    # No PostgreSQL server or DSN is needed: the SDK must refuse the combination
-    # specifically, not report a missing DSN or attempt to run the body.
+    # A missing endpoint must be rejected before initializing the CAS or
+    # running the body, even when artifacts were explicitly enabled.
+    no_dsn = {key: value for key, value in env.items() if key != "RUSTFLOW_POSTGRES_DSN"}
     require(
         not command(
-            "CLI PostgreSQL artifact opt-in refused",
+            "CLI PostgreSQL without endpoint refused",
             [*cli, "--postgres", "--artifact-root", cas],
             cwd,
-            env,
+            no_dsn,
             code=2,
         ),
-        "CLI PostgreSQL opt-in returned a report",
+        "CLI PostgreSQL without endpoint returned a report",
     )
     command(
-        "SDK PostgreSQL artifact opt-in refused",
+        "SDK PostgreSQL without endpoint refused",
         [python, "-I", "-c", SDK, "postgres", source, cas],
         cwd,
-        env,
+        no_dsn,
         code=2,
     )
     check_effects(cwd, {})
-    require(not list(cas.iterdir()), "PostgreSQL opt-in modified the CAS")
+    require(not list(cas.iterdir()), "missing PostgreSQL endpoint modified the CAS")
 
     expected = {
         **SCALARS,
