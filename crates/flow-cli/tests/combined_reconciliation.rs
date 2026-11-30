@@ -14,6 +14,13 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_runtime::{
+    destination_inbox::InboxRecovery,
+    operator_recovery::{
+        inbox_combined::{InboxCombinedVerifier, SqliteOutputProvenance, inbox_finality_digest},
+        unix_combined::{CombinedReconciliationVerifier, PeerCombinedReconciliationGrant, wire},
+    },
+};
 use flow_store::{
     destination_inbox::Inbox, native_artifacts::LocalArtifacts, native_task::SqliteTaskStore,
 };
@@ -21,10 +28,16 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs,
+    io::ErrorKind,
+    net::Shutdown,
     num::NonZeroU64,
-    os::unix::fs::DirBuilderExt,
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -185,19 +198,211 @@ assert not absent.exists()
     assert_eq!(record, expected["record"]);
 }
 
+#[derive(Clone, Copy)]
+enum Reply {
+    Confirmed,
+    Denied,
+    Lost,
+}
+
+impl Reply {
+    fn error(self) -> Option<&'static str> {
+        match self {
+            Self::Confirmed => None,
+            Self::Denied => Some("OPERATOR_DENIED"),
+            Self::Lost => Some("DECISION_UNCONFIRMED"),
+        }
+    }
+}
+
+fn client_command(
+    python: Option<&OsStr>,
+    socket: &Path,
+    uid: u32,
+    request: &ReconcileCombinedConsumption,
+    reply: Reply,
+) -> Command {
+    let hold = &request.hold.summary;
+    let invocation = &hold.invocation;
+    let generation = hold.generation + i64::from(matches!(reply, Reply::Denied));
+    let flow = env!("CARGO_BIN_EXE_flow");
+    if let Some(python) = python {
+        let mut cmd = Command::new(python);
+        cmd.args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import json
+from pathlib import Path
+import sys
+
+sdk, flow, socket, selector, expected = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import (
+    CombinedReconciliationUnknown, NativeCommandError, reconcile_combined_consumption,
+)
+
+try:
+    reconcile_combined_consumption(
+        Path(socket), **json.loads(selector), native_executable=Path(flow)
+    )
+except NativeCommandError as error:
+    assert str(error) == expected, error
+    assert isinstance(error, CombinedReconciliationUnknown) == (expected == "DECISION_UNCONFIRMED")
+else:
+    assert not expected, f"expected {expected}"
+"#,
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+        .arg(flow)
+        .arg(socket)
+        .arg(
+            json!({
+                "server_uid": uid,
+                "namespace": request.authority.namespace,
+                "incarnation": request.authority.incarnation,
+                "run": invocation.run,
+                "revision": invocation.revision,
+                "task": invocation.task,
+                "attempt": hold.attempt,
+                "hold_generation": generation,
+            })
+            .to_string(),
+        )
+        .arg(reply.error().unwrap_or(""));
+        cmd
+    } else {
+        let mut cmd = Command::new(flow);
+        cmd.args(["recovery", "reconcile-combined"])
+            .arg(socket)
+            .arg(uid.to_string())
+            .args([
+                &request.authority.namespace,
+                &request.authority.incarnation,
+                &invocation.run,
+                &invocation.revision,
+                &invocation.task,
+                &hold.attempt,
+            ])
+            .arg(generation.to_string())
+            .arg("--json");
+        cmd
+    }
+}
+
+fn exchange(
+    listener: &UnixListener,
+    mut command: Command,
+    serve: impl FnOnce(&mut UnixStream),
+) -> Output {
+    thread::scope(|scope| {
+        let client = scope.spawn(move || command.output().unwrap());
+        let until = deadline();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    if client.is_finished() {
+                        panic!(
+                            "client did not reach the private socket: {:?}",
+                            client.join().unwrap()
+                        );
+                    }
+                    assert!(Instant::now() < until, "client did not connect");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        serve(&mut stream);
+        drop(stream);
+        let output = client.join().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "client retried"
+        );
+        output
+    })
+}
+
+fn assert_client_reply(output: Output, python: Option<&OsStr>, expected: Reply) {
+    let error = expected.error();
+    assert_eq!(
+        output.status.success(),
+        python.is_some() || error.is_none(),
+        "stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+    if python.is_none() {
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if let Some(error) = error {
+            assert_eq!(reply["error"]["code"], error, "{reply}");
+            assert!(reply["data"].is_null(), "{reply}");
+        } else {
+            assert_eq!(
+                reply["data"],
+                json!({"schema":1,"confirmed":true}),
+                "{reply}"
+            );
+        }
+    }
+}
+
+struct ObserveReply<V> {
+    verifier: V,
+    lose_reply: Option<UnixStream>,
+    called: bool,
+}
+
+impl<V: CombinedReconciliationVerifier> CombinedReconciliationVerifier for ObserveReply<V> {
+    fn verify_original(
+        &mut self,
+        request: &ReconcileCombinedConsumption,
+    ) -> Result<(), flow_model::Error> {
+        assert!(!self.called);
+        self.called = true;
+        self.verifier.verify_original(request)?;
+        if let Some(stream) = &self.lose_reply {
+            // The selector was received and evidence verified. Only the reply
+            // is lost; the store must still be allowed to finish the decision.
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn combined_reconciliation_projects_exact_retained_history_without_live_evidence() {
-    history_journey("history", None);
+    reconciliation_journey("history", None, None);
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn sdk_reads_combined_reconciliation_history_through_native_cli() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    history_journey("sdk-history", Some(&python));
+    reconciliation_journey("sdk-history", Some(&python), None);
 }
 
-fn history_journey(case: &str, python: Option<&OsStr>) {
+#[test]
+fn cli_reconciles_combined_consumption_over_private_socket() {
+    reconciliation_journey("cli-confirmed", None, Some(Reply::Confirmed));
+    reconciliation_journey("cli-lost", None, Some(Reply::Lost));
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_reconciles_combined_consumption_over_private_socket() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    reconciliation_journey("sdk-confirmed", Some(&python), Some(Reply::Confirmed));
+    reconciliation_journey("sdk-lost", Some(&python), Some(Reply::Lost));
+}
+
+fn reconciliation_journey(case: &str, python: Option<&OsStr>, socket_reply: Option<Reply>) {
     let scratch = Scratch::new(case);
     let db = scratch.0.join("native store.sqlite");
     let inbox_path = scratch.0.join("destination.sqlite");
@@ -296,6 +501,11 @@ fn history_journey(case: &str, python: Option<&OsStr>) {
             (&counts, b"staged order count"),
         ],
     );
+    assert!(
+        store
+            .record_combined_output_provenance(&fence, &original_outputs)
+            .unwrap()
+    );
     // Keep both evidence halves but lose their original native completion.
     assert_eq!(
         store.cancel(&original).unwrap(),
@@ -304,40 +514,93 @@ fn history_journey(case: &str, python: Option<&OsStr>) {
     let hold = store.inspect_hold(&original).unwrap().unwrap();
     assert_miss(HISTORY, &db, &original);
     assert_eq!(store.inspect_hold(&original).unwrap(), Some(hold.clone()));
-    let finality_digest = blob_digest(
-        format!(
-            "terminal delivery for fixture: {}",
-            confirmation.receipt_digest()
-        )
-        .as_bytes(),
-    );
-    let request = ReconcileCombinedConsumption {
-        authority: store.deployment().clone(),
-        hold,
-        contract_digest: contract.digest(),
-        actor: key("operator"),
-        reason: key("verified-original-output"),
-        commit: key("accept-original"),
-        finality_digest,
-        confirmation,
-        bundle: original_outputs,
+    let finality_digest = inbox_finality_digest(intent, &confirmation);
+    let grant = PeerCombinedReconciliationGrant {
+        uid: rustix::process::geteuid().as_raw(),
+        decision: ReconcileCombinedConsumption {
+            authority: store.deployment().clone(),
+            hold,
+            contract_digest: contract.digest(),
+            actor: key("operator"),
+            reason: key("verified-original-output"),
+            commit: key("accept-original"),
+            finality_digest,
+            confirmation,
+            bundle: original_outputs,
+        },
     };
-    let accepted = store
-        .reconcile_combined_consumption(
-            &request,
-            |candidate| {
-                candidate.actor == request.actor
-                    && candidate.finality_digest == request.finality_digest
-                    && inbox.lookup(intent).unwrap().as_ref() == Some(&candidate.confirmation)
-                    && inbox.effect_count().unwrap() == 1
-            },
-            &artifacts,
-            BYTE_LIMIT,
-            deadline(),
+    let request = &grant.decision;
+    let verifier = || {
+        InboxCombinedVerifier::new(
+            InboxRecovery::open(&inbox_path, &intent.scope_digest(), writes.clone()).unwrap(),
+            intent.clone(),
+            SqliteOutputProvenance::new(SqliteTaskStore::open_read_only(&db).unwrap()),
         )
-        .unwrap();
+    };
+    let accepted = if let Some(reply) = socket_reply {
+        let socket = scratch.0.join("reconcile.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        for expected in [Reply::Denied, reply] {
+            let output = exchange(
+                &listener,
+                client_command(python, &socket, grant.uid, request, expected),
+                |stream| {
+                    let mut verifier = ObserveReply {
+                        verifier: verifier(),
+                        lose_reply: matches!(expected, Reply::Lost)
+                            .then(|| stream.try_clone().unwrap()),
+                        called: false,
+                    };
+                    let result = wire::serve_one(
+                        stream,
+                        &grant,
+                        &mut store,
+                        &mut verifier,
+                        &artifacts,
+                        BYTE_LIMIT,
+                        deadline(),
+                    );
+                    assert_eq!(verifier.called, !matches!(expected, Reply::Denied));
+                    if matches!(expected, Reply::Lost) {
+                        assert_eq!(result.unwrap_err().kind(), ErrorKind::BrokenPipe);
+                    } else {
+                        result.unwrap();
+                    }
+                },
+            );
+            assert_client_reply(output, python, expected);
+            if matches!(expected, Reply::Denied) {
+                assert_miss(HISTORY, &db, &original);
+                assert_eq!(
+                    store.inspect_hold(&original).unwrap().as_ref(),
+                    Some(&request.hold)
+                );
+            }
+        }
+        // After a missing reply, inspect passive history instead of submitting again.
+        store
+            .lookup_combined_reconciliation(&original)
+            .unwrap()
+            .unwrap()
+            .result
+    } else {
+        let mut verifier = verifier();
+        store
+            .reconcile_combined_consumption(
+                request,
+                |candidate| verifier.verify_original(candidate).is_ok(),
+                &artifacts,
+                BYTE_LIMIT,
+                deadline(),
+            )
+            .unwrap()
+    };
     assert!(accepted.resolution_generation > request.hold.summary.generation);
     assert_eq!(store.inspect_hold(&original).unwrap(), None);
+    assert!(store.lookup_hold_release(&original).unwrap().is_none());
+    assert_eq!(inbox.effect_count().unwrap(), 1);
 
     // History must work with neither the inbox nor any payload bytes available.
     drop(inbox);
