@@ -287,6 +287,7 @@ fn release_rolls_back_and_only_distinct_work_can_claim_the_scopes() {
         .query_row("SELECT count(*) FROM hold_release", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
+    assert!(peer.lookup_hold_release(&original.id).unwrap().is_none());
     assert!(peer.claim(&distinct, &worker, 60_000).unwrap().is_none());
 
     // A separate handle commits during the callback: no SQL transaction owns
@@ -300,6 +301,15 @@ fn release_rolls_back_and_only_distinct_work_can_claim_the_scopes() {
         .unwrap();
     assert_eq!(receipt.hold_generation, request.hold.summary.generation);
     assert_eq!(receipt.release_generation, receipt.hold_generation + 1);
+    let reopened = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(
+        reopened
+            .lookup_hold_release(&original.id)
+            .unwrap()
+            .unwrap()
+            .receipt,
+        receipt
+    );
     assert_eq!(
         store
             .release_stopped_and_assessed(&request, |_| panic!("replay"))
