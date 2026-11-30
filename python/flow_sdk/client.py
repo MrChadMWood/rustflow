@@ -67,6 +67,13 @@ class OnceRecoveryUnknown(NativeCommandError):
         super().__init__({"error": {"code": "ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY"}})
 
 
+class CombinedReconciliationUnknown(NativeCommandError):
+    """Combined reconciliation may have committed. Inspect passive history without retrying."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "DECISION_UNCONFIRMED"}})
+
+
 class HeldResolutionUnknown(NativeCommandError):
     """The decision may have committed; consult passive held-resolution history."""
 
@@ -163,7 +170,11 @@ def _reject_json_constant(_: str) -> Any:
 
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
+    strict_mutation = action in ("record-once-recovery", "reconcile-combined")
+
     def unknown() -> Exception:
+        if action == "reconcile-combined":
+            return CombinedReconciliationUnknown()
         if action == "record-once-recovery":
             return OnceRecoveryUnknown()
         if action == "record-held-resolution":
@@ -197,12 +208,12 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
         result = json.loads(
             completed.stdout,
             parse_constant=(
-                _reject_json_constant if action in ("record-once-recovery", "combined-reconciliation") else None
+                _reject_json_constant if strict_mutation or action == "combined-reconciliation" else None
             ),
             object_pairs_hook=(
                 _unique_json_object
-                if action in (
-                    "list", "hold", "held-resolutions", "record-held-resolution", "once-recovery", "record-once-recovery",
+                if strict_mutation or action in (
+                    "list", "hold", "held-resolutions", "record-held-resolution", "once-recovery",
                     "combined-reconciliation",
                 )
                 else None
@@ -228,7 +239,15 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
-        if action == "record-once-recovery":
+        if action == "reconcile-combined":
+            if (
+                (completed.returncode, result.get("operation_status")) != (2, "INVALID")
+                or "data" not in result
+                or result["data"] is not None
+            ):
+                raise unknown()
+            known.add("OPERATOR_DENIED")
+        elif action == "record-once-recovery":
             expected = (3, "UNSUPPORTED") if code == "UNSUPPORTED_ONCE_RECOVERY_RECORDING" else (2, "INVALID")
             if (
                 (completed.returncode, result.get("operation_status")) != expected
@@ -604,6 +623,44 @@ def inspect_recovery_hold(
         if data["found"] is False and record is None:
             return None
     raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
+def reconcile_combined_consumption(
+    socket: str | os.PathLike[str],
+    *,
+    server_uid: int,
+    namespace: str,
+    incarnation: str,
+    run: str,
+    revision: str,
+    task: str,
+    attempt: str,
+    hold_generation: int,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Submit one exact original hold to the deployment-owned Linux SQLite endpoint.
+
+    Use a trusted native executable. The service supplies authority and evidence;
+    success confirms reconciliation, not permission to repeat or dispatch.
+    A definitive operator refusal raises NativeCommandError. On
+    CombinedReconciliationUnknown, read combined_reconciliation_history with
+    an authorized SQLite path and the original run, revision, and task; compare
+    the retained namespace, incarnation, attempt, and hold generation. A miss
+    does not establish non-commit or permit retry. This call never resubmits or
+    looks up history automatically.
+    """
+    selector = InboxHoldSelector(namespace, incarnation, run, revision, task, attempt, hold_generation)
+    data = _recovery_response(
+        _recovery_path(native_executable), "reconcile-combined",
+        _inbox_selector_args(socket, server_uid, selector),
+    )
+    if (
+        not _has_fields(data, "schema", "confirmed")
+        or type(data["schema"]) is not int
+        or data["schema"] != 1
+        or data["confirmed"] is not True
+    ):
+        raise CombinedReconciliationUnknown()
 
 
 def combined_reconciliation_history(

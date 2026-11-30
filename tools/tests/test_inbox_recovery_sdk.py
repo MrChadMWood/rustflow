@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flow_sdk import (
+    CombinedReconciliationUnknown,
     DeliberateRepeatSelector,
     DeliberateRepeatUnknown,
     DispatchSealUnknown,
@@ -35,20 +36,91 @@ from flow_sdk import (
     OnceRecoverySelector,
     OnceRecoveryUnknown,
     record_once_recovery,
+    reconcile_combined_consumption,
     reconcile_inbox,
     stop_and_release_inbox,
 )
 
 
-def reply(*, data=None, code=None, rc=0):
+def reply(*, data=None, code=None, rc=0, status=None):
     envelope = {
         "schema_version": 1,
         "operation": "recovery",
-        "operation_status": "OK" if rc == 0 else "FAILED",
+        "operation_status": status if status is not None else ("OK" if rc == 0 else "FAILED"),
         "data": data,
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class CombinedReconciliationSdk(unittest.TestCase):
+    selector = {
+        "server_uid": 42, "namespace": "space", "incarnation": "live", "run": "original",
+        "revision": "rev", "task": "write", "attempt": "try", "hold_generation": 2**63 - 1,
+    }
+
+    def reconcile(self, socket=Path("/private/a socket"), **overrides):
+        return reconcile_combined_consumption(
+            socket, native_executable=Path("/trusted/flow"), **(self.selector | overrides),
+        )
+
+    def test_one_native_call_with_exact_original_selector(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={"schema": 1, "confirmed": True})) as native:
+            self.assertIsNone(self.reconcile())
+            native.assert_called_once_with(
+                ["/trusted/flow", "recovery", "reconcile-combined", "/private/a socket", "42", "space",
+                 "live", "original", "rev", "write", "try", str(2**63 - 1), "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False,
+            )
+
+    def test_invalid_selector_never_launches_native_client(self):
+        for overrides in (
+            {"socket": "relative/socket"}, {"socket": "/socket\0"},
+            {"server_uid": True}, {"server_uid": -1}, {"server_uid": 2**32},
+            {"hold_generation": True}, {"hold_generation": "1"},
+            {"hold_generation": 0}, {"hold_generation": 2**63},
+            {"namespace": ""}, {"incarnation": "not/a/key"}, {"run": "run name"},
+            {"revision": "é"}, {"task": "a" * 129}, {"attempt": "try; false"},
+        ):
+            with self.subTest(overrides=overrides), patch("flow_sdk.client.subprocess.run") as native:
+                with self.assertRaisesRegex(ValueError, "^INVALID_ARGUMENTS$"):
+                    self.reconcile(**overrides)
+                native.assert_not_called()
+
+    def test_definitive_operator_refusal_is_not_uncertainty(self):
+        denied = reply(code="OPERATOR_DENIED", rc=2, status="INVALID")
+        with patch("flow_sdk.client.subprocess.run", return_value=denied) as native:
+            with self.assertRaisesRegex(NativeCommandError, "^OPERATOR_DENIED$") as error:
+                self.reconcile()
+            self.assertNotIsInstance(error.exception, CombinedReconciliationUnknown)
+            native.assert_called_once()
+
+    def test_unusable_replies_never_confirm_or_retry(self):
+        good = {"schema": 1, "confirmed": True}
+        duplicate = reply(data=good)
+        duplicate.stdout = duplicate.stdout.replace(b'"confirmed": true', b'"confirmed": false, "confirmed": true')
+        nonfinite = reply(data=good)
+        nonfinite.stdout = nonfinite.stdout.replace(b'"error": null', b'"error": null, "extra": NaN')
+        for response in (
+            reply(data=good | {"schema": True}), reply(data=good | {"schema": 1.0}),
+            reply(data=good | {"schema": 2}), reply(data=good | {"confirmed": False}),
+            reply(data=good | {"confirmed": 1}), reply(data={"confirmed": True}),
+            reply(data=good | {"repeat_allowed": True}), duplicate, nonfinite,
+            reply(data=good, rc=2, status="OK"), reply(data=good, status="INVALID"),
+            reply(code="DECISION_UNCONFIRMED", rc=2, status="INVALID"),
+            reply(code="OPERATOR_DENIED", rc=2), reply(data=good, code="OPERATOR_DENIED", rc=2, status="INVALID"),
+            subprocess.CompletedProcess([], -9, b""), subprocess.CompletedProcess([], 0, b"{"),
+            subprocess.CompletedProcess([], 0, b"\xff"),
+        ):
+            with self.subTest(response=response), patch("flow_sdk.client.subprocess.run", return_value=response) as native:
+                with self.assertRaisesRegex(CombinedReconciliationUnknown, "^DECISION_UNCONFIRMED$"):
+                    self.reconcile()
+                native.assert_called_once()
+        for exc in (OSError(), subprocess.TimeoutExpired("flow", 30)):
+            with patch("flow_sdk.client.subprocess.run", side_effect=exc) as native:
+                with self.assertRaises(CombinedReconciliationUnknown):
+                    self.reconcile()
+                native.assert_called_once()
 
 
 class CombinedReconciliationHistorySdk(unittest.TestCase):

@@ -32,6 +32,7 @@ from .authoring import (
     provider_operation,
 )
 from .client import (
+    CombinedReconciliationUnknown,
     DefinitionRef,
     DeliberateRepeatSelector,
     DeliberateRepeatUnknown,
@@ -63,6 +64,7 @@ from .client import (
     record_held_resolution,
     record_non_start_eligibility,
     record_once_recovery,
+    reconcile_combined_consumption,
     reconcile_inbox,
     seal_non_start,
     stop_and_release_inbox,
@@ -98,6 +100,7 @@ __all__ = [
     "TaskContext",
     "ManagedFile",
     "ManagedInputFile",
+    "CombinedReconciliationUnknown",
     "DefinitionRef",
     "DeliberateRepeatSelector",
     "DeliberateRepeatUnknown",
@@ -129,6 +132,7 @@ __all__ = [
     "record_held_resolution",
     "record_non_start_eligibility",
     "record_once_recovery",
+    "reconcile_combined_consumption",
     "reconcile_inbox",
     "seal_non_start",
     "stop_and_release_inbox",
