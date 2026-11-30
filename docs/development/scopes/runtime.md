@@ -57,7 +57,10 @@ completion under the original live authorized fence. This is a bounded,
 immutable attribution record, not acceptance or a proof of finality. The
 store rejects a different completion once the record exists, and a read-only
 handle can recover the original completion for the exact unresolved hold.
-The runner does not yet record it automatically; no reconciliation writer or
+The registered SQLite runner records it after preparation and requires a
+fresh acknowledgment before acceptance. `ProvenanceUnconfirmed` means the
+body ran, the record may exist, and the runner did not send acceptance. Do
+not redispatch or retry the write automatically. No reconciliation writer or
 CLI/SDK completion command uses it yet. The inbox's finality guarantee does
 not apply to arbitrary write-once bodies.
 

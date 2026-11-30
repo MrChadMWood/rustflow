@@ -317,12 +317,23 @@ pub(crate) fn finish<S: TaskCommands, T, P>(
     prepare: impl FnOnce(&T) -> Result<Vec<u8>, P>,
 ) -> Result<Accepted<T>, RunError<S::Error, P>> {
     let outcome = prepare(&value).map_err(RunError::Prepare)?;
-    let request = Completion {
+    accept_prepared(store, prepared_completion(fence, &outcome), value)
+}
+
+pub(crate) fn prepared_completion(fence: Fence, outcome: &[u8]) -> Completion {
+    Completion {
         commit: ordinary_commit(&fence),
         fence,
         status: OutcomeStatus::Succeeded,
-        outcome: blob_digest(&outcome),
-    };
+        outcome: blob_digest(outcome),
+    }
+}
+
+pub(crate) fn accept_prepared<S: TaskCommands, T, P>(
+    store: &mut S,
+    request: Completion,
+    value: T,
+) -> Result<Accepted<T>, RunError<S::Error, P>> {
     let receipt = store
         .complete(&request)
         .map_err(|source| RunError::Complete {
