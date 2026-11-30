@@ -355,7 +355,8 @@ other recovery grants, the inbox database, and destination scope.
 
 The listener accepts one connection and refuses other modes.
 `held_resolution_recorded: true` acknowledges a new or exact retained audit.
-On `HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY`, use the passive history command;
-an absent audit is not permission to retry. Neither action releases write
-exclusion, stops an external process, or authorizes dispatch. PostgreSQL
+On `HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY`, use the passive history command
+and compare the recorded authority, action, attempt, hold generation, and
+scopes to the grant. An absent audit is not permission to retry. Neither
+action releases write exclusion, stops an external process, or authorizes dispatch. PostgreSQL
 listener provisioning and Python SDK recording are not provided.
