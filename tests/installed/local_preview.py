@@ -88,7 +88,7 @@ def case(root, fixture):
     return directory, source, directory / "run.sqlite"
 
 
-def db_snapshot(db):
+def db_snapshot(db, *, ignore_empty_wal=False):
     # Compare durable file contents, not rebuildable WAL shared-memory bookkeeping.
     contents = db.read_bytes()
     require(contents.startswith(b"SQLite format 3\0"), "not a SQLite database")
@@ -96,7 +96,11 @@ def db_snapshot(db):
     for suffix in ("-wal", "-journal"):
         sidecar = db.with_name(db.name + suffix)
         if sidecar.exists():
-            snapshot[sidecar.name] = sidecar.read_bytes()
+            data = sidecar.read_bytes()
+            # A read-only SQLite open can leave a zero-byte WAL file solely
+            # for locking. Any WAL bytes or rollback journal still count.
+            if data or suffix != "-wal" or not ignore_empty_wal:
+                snapshot[sidecar.name] = data
     require(
         not any(
             token.encode() in data for token in SENTINELS for data in snapshot.values()
@@ -126,11 +130,14 @@ def check_overlap(root, flow, env):
             "overlap reported the same worker twice",
         )
 
-    initial_db = db_snapshot(db)
+    initial_db = db_snapshot(db, ignore_empty_wal=True)
     source.unlink()
     stdout = command("source-free inspect", [flow, "inspect", "--db", db], root, env)
     check_report(stdout, expected)
-    require(db_snapshot(db) == initial_db, "inspect changed the existing database")
+    require(
+        db_snapshot(db, ignore_empty_wal=True) == initial_db,
+        "inspect changed durable database bytes",
+    )
 
 
 def check_failure(root, flow, env):
@@ -159,10 +166,14 @@ def check_failure(root, flow, env):
     require(not (cwd / "blocked.effect").exists(), "rerun executed the blocked task")
 
     # The run command has exited. Inspect from a fresh process without the DAG file.
+    durable_db = db_snapshot(db, ignore_empty_wal=True)
     source.unlink()
     stdout = command("failed-run inspect", [flow, "inspect", "--db", db], cwd, env)
     check_report(stdout, expected)
-    require(db_snapshot(db) == initial_db, "inspect changed the existing database")
+    require(
+        db_snapshot(db, ignore_empty_wal=True) == durable_db,
+        "inspect changed durable database bytes",
+    )
     require(effects.read_bytes() == initial_effects, "inspect executed a task body")
     require(not (cwd / "blocked.effect").exists(), "inspect executed the blocked task")
 

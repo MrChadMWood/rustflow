@@ -33,7 +33,12 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
+        "covers": "Clean Linux wheel installation; integer, False and None; static all-success dependency, durable read-only reopen, real failure and unsupported preflight.",
+        "limitations": "No tolerant join, retry, control-only edges, asset task, shared or portable platform qualification.",
+        "inputs": "A clean local wheel produced from the source commit under test."
+      }
     },
     {
       "acceptance_id": "R32-B",
@@ -1172,7 +1177,12 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
+        "covers": "Two default local workers overlap and commit ordinary tasks in a fresh SQLite run.",
+        "limitations": "No shared PostgreSQL, persistent registration lifecycle, task-group profile or scheduling policy verification.",
+        "inputs": "A clean local wheel produced from the source commit under test."
+      }
     },
     {
       "acceptance_id": "R32-WP02",
@@ -1243,7 +1253,12 @@
         "R32-M2-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
+        "covers": "Dependent ordinary task consumes exact retained False and None after two workers overlap.",
+        "limitations": "Local SQLite only; no group routes or cross-host execution.",
+        "inputs": "A clean local wheel produced from the source commit under test."
+      }
     },
     {
       "acceptance_id": "R32-WP06",

@@ -25,8 +25,8 @@ cp "$repo/examples/local_preview/scalars.py" ./scalars.py
 flow run scalars.py --db run.sqlite --workers 2
 ```
 
-Use a new database path for each run. The
-[example](../../examples/local_preview/scalars.py) defines `disabled`, `empty`,
+Use a new database path for each run. The example at
+`examples/local_preview/scalars.py` defines `disabled`, `empty`,
 and `total`. The first two succeed with `false` and `null` in JSON. `total`
 checks that its Python inputs are exactly `False` and `None`, then succeeds with
 `42`. Neither `False` nor `None` is a failure or missing result.
@@ -40,7 +40,9 @@ flow inspect --db run.sqlite
 ```
 
 Inspect reads retained state without loading the source, starting workers, or
-rerunning task bodies. An attempt to run again against `run.sqlite` is refused;
+rerunning task bodies. SQLite may create empty WAL and shared-memory sidecars
+for read coordination; inspection does not change the retained results. An
+attempt to run again against `run.sqlite` is refused;
 use `inspect` to read it, not `run` to reopen it.
 
 ## Authoring and SDK
