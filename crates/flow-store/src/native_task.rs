@@ -405,7 +405,7 @@ impl TaskCommands for SqliteTaskStore {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker_incarnation, lease_ms, None)
+        self.claim_inner(id, worker_incarnation, lease_ms, None, None)
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {

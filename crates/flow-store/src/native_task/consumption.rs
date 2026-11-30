@@ -2,12 +2,50 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
-        contract_digest, protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence,
+        ProtectedConsumptionCommands, ProtectedConsumptionIntent, contract_digest,
+        protected_admission,
     },
     native_selection::CaptureSelectionRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
 };
+
+impl ProtectedConsumptionCommands for SqliteTaskStore {
+    fn plan_protected_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<flow_model::native_selection::CaptureSelection> {
+        require(request.exact_inputs.is_some())?;
+        self.plan_capture_inputs(request)
+    }
+
+    fn claim_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<Admission>> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(admission),
+            Some(&intent.canonical_json()),
+        )
+    }
+
+    fn confirm_consumption(
+        &mut self,
+        completion: &Completion,
+        request: &CaptureSelectionRequest<'_>,
+        evidence: &DestinationEvidence<'_>,
+        verify: impl FnOnce(&ConsumptionConfirmation) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<Receipt> {
+        self.complete_consumption(completion, request, evidence, verify)
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub use crate::artifact_verification::{InputAvailability, PendingInputAvailability};

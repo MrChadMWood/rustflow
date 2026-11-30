@@ -1,0 +1,132 @@
+//! Trusted, preplanned protected dispatch. No automatic retry of destination writes.
+use flow_model::{
+    Error,
+    identity::blob_digest,
+    native_consumption::{
+        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
+        ProtectedConsumptionIntent, protected_admission,
+    },
+    native_selection::{CaptureSelection, CaptureSelectionRequest},
+    native_task::{Completion, InvocationId, OutcomeStatus, Receipt},
+    protected_admission::WriteSet,
+};
+
+/// Trusted destination implementation. `apply_once` must use the stable
+/// operation in the intent and must not hide ambiguous retries. Lookup and
+/// verification are read-only. No error details or destination secrets cross
+/// this interface; `None` means no usable receipt, not proof of non-start.
+pub trait ProtectedDestination {
+    fn apply_once(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        selection: &CaptureSelection,
+    ) -> Option<ConsumptionConfirmation>;
+    fn lookup_original(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Option<ConsumptionConfirmation>;
+    fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error>;
+}
+
+pub struct Dispatch<'a, 'selection> {
+    pub id: &'a InvocationId,
+    pub worker: &'a str,
+    pub lease_ms: u32,
+    pub request: &'a CaptureSelectionRequest<'selection>,
+    pub operation: &'a str,
+    pub writes: &'a WriteSet,
+}
+
+#[derive(Debug)]
+pub enum DispatchError<E> {
+    Preflight(E),
+    InvalidIntent(Error),
+    InputsUnavailable,
+    /// Even if committed, no acknowledged admission means no destination call.
+    Claim(E),
+    /// Destination may have acted. Do not retry dispatch on this error.
+    Acceptance(E),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DispatchResult {
+    NotAdmitted,
+    Accepted(Box<Receipt>),
+    /// No matching confirmation. The native write reservation is not released.
+    Uncertain,
+}
+
+/// Run one declared protected writer. The trusted planner authorizes the
+/// operation, consumer/generation and full scope set before calling; ordinary
+/// task APIs are not a dispatch path for this adapter. `inputs_available`
+/// verifies the exact accepted artifacts and must not act on the destination.
+/// Ambiguity triggers at most one original-operation lookup, never re-apply.
+pub fn dispatch<S: ProtectedConsumptionCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    let selection = store
+        .plan_protected_inputs(dispatch.request)
+        .map_err(DispatchError::Preflight)?;
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, dispatch.operation)
+        .map_err(DispatchError::InvalidIntent)?;
+    let declaration = protected_admission(&selection, dispatch.operation, dispatch.writes.clone())
+        .map_err(DispatchError::InvalidIntent)?;
+    if !inputs_available(&selection) {
+        return Err(DispatchError::InputsUnavailable);
+    }
+    let Some(admitted) = store
+        .claim_consumption(
+            dispatch.id,
+            dispatch.worker,
+            dispatch.lease_ms,
+            &declaration,
+            &intent,
+        )
+        .map_err(DispatchError::Claim)?
+    else {
+        return Ok(DispatchResult::NotAdmitted);
+    };
+
+    let confirmation = destination
+        .apply_once(&intent, &selection)
+        .filter(|candidate| intent.matches_confirmation(candidate))
+        .or_else(|| {
+            destination
+                .lookup_original(&intent)
+                .filter(|candidate| intent.matches_confirmation(candidate))
+        });
+    let Some(confirmation) = confirmation else {
+        return Ok(DispatchResult::Uncertain);
+    };
+    let evidence = DestinationEvidence {
+        scope: confirmation.scope(),
+        operation: confirmation.operation(),
+        selection_digest: confirmation.selection_digest(),
+        receipt_digest: confirmation.receipt_digest(),
+        applied: confirmation.applied(),
+        changed_rows: confirmation.changed_rows(),
+    };
+    let fence = admitted.fence;
+    let commit = blob_digest(
+        format!(
+            "rustflow/protected-consumption-commit/v1\0{}\0{}\0{}",
+            fence.deployment.namespace, fence.deployment.incarnation, fence.attempt
+        )
+        .as_bytes(),
+    );
+    let completion = Completion {
+        fence,
+        commit,
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmation.outcome_digest(),
+    };
+    let receipt = store
+        .confirm_consumption(&completion, dispatch.request, &evidence, |candidate| {
+            destination.verify_confirmation(candidate)
+        })
+        .map_err(DispatchError::Acceptance)?;
+    Ok(DispatchResult::Accepted(Box::new(receipt)))
+}

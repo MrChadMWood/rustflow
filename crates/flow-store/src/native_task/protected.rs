@@ -57,7 +57,7 @@ impl SqliteTaskStore {
         lease_ms: u32,
         admission: &ProtectedAdmission,
     ) -> Result<Option<Admission>> {
-        self.claim_inner(id, worker, lease_ms, Some(admission))
+        self.claim_inner(id, worker, lease_ms, Some(admission), None)
     }
 
     pub(super) fn claim_inner(
@@ -66,6 +66,7 @@ impl SqliteTaskStore {
         worker_incarnation: &str,
         lease_ms: u32,
         protected: Option<&ProtectedAdmission>,
+        expected_consumption: Option<&str>,
     ) -> Result<Option<Admission>> {
         require(
             id.is_valid()
@@ -76,6 +77,10 @@ impl SqliteTaskStore {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
             if state != "ready" { return Ok(None); }
+            if let Some(expected) = expected_consumption
+                && consumption::read_intent(tx, id)?.as_deref() != Some(expected) {
+                return Err(Rejection::Conflict.into());
+            }
             let stored = read_binding(tx, id)?;
             let retained = match (stored, protected) {
                 (None, None) => Vec::new(),

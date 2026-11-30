@@ -11,6 +11,7 @@ pub mod native_worker;
 pub mod observation;
 #[cfg(target_os = "linux")]
 pub mod output;
+pub mod protected_consumption;
 pub mod provider_registry;
 #[cfg(target_os = "linux")]
 pub mod python;

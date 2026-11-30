@@ -305,6 +305,12 @@ impl ProtectedConsumptionIntent {
     pub fn scope_digest(&self) -> String {
         self.scope.digest()
     }
+    pub fn scope(&self) -> &ConsumptionScope {
+        &self.scope
+    }
+    pub fn operation(&self) -> &str {
+        &self.operation
+    }
     pub fn inputs(&self) -> &[String] {
         &self.inputs
     }
