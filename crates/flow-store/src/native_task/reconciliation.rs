@@ -167,6 +167,9 @@ const AUDIT: &str = "SELECT q.hold_generation,q.resolution_generation,q.commit_i
     (r.released = 1 AND a.reconciled = 1 AND a.succeeded = 1 AND i.state = 'accepted' AND t.state = 'accepted'
         AND i.epoch = r.epoch AND (a.run,a.revision,a.task,a.epoch) = (r.run,r.revision,r.task,r.epoch)
         AND NOT EXISTS(SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)
+        AND EXISTS(SELECT 1 FROM outcome_outbox o WHERE o.commit_id = a.commit_id)
+        AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = q.resolution_generation)
+        AND NOT EXISTS(SELECT 1 FROM hold_release h WHERE h.release_generation = q.resolution_generation)
         AND EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= q.resolution_generation)
         AND EXISTS(SELECT 1 FROM deployment_history d LEFT JOIN deployment_history n ON n.sequence = d.sequence + 1
             WHERE d.incarnation = q.authority AND q.resolution_generation > d.generation_floor

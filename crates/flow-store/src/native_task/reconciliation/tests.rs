@@ -286,6 +286,18 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
             .is_none()
     );
     assert_eq!(peer.pending_outcomes(10).unwrap(), ["captured"]);
+    let capture = peer
+        .lookup("captured")
+        .unwrap()
+        .unwrap()
+        .completion
+        .fence
+        .invocation;
+    assert!(
+        peer.lookup_consumption_reconciliation(&capture)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         peer.consumed_input(f.confirmation.scope(), &f.ids[0])
             .unwrap(),
