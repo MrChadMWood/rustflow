@@ -427,6 +427,31 @@ fn capture_and_consume(protected: bool) {
     )
     .unwrap();
     tx.commit().unwrap();
+    if protected {
+        let altered = flow_model::native_consumption::protected_admission(
+            &plan,
+            "wrong-operation",
+            writes.clone(),
+        )
+        .unwrap();
+        peer.conn
+            .execute(
+                "UPDATE invocation SET protected_binding = ?1 WHERE task = 'load'",
+                [altered.binding_pin()],
+            )
+            .unwrap();
+        assert!(matches!(
+            peer.complete_consumption(&cmd, &request, &evidence, verify),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(store.lookup(&cmd.commit).unwrap().is_none());
+        peer.conn
+            .execute(
+                "UPDATE invocation SET protected_binding = ?1 WHERE task = 'load'",
+                [confirmed.protected_binding_pin().unwrap()],
+            )
+            .unwrap();
+    }
     peer.conn.execute_batch("CREATE TEMP TRIGGER fail_consume AFTER INSERT ON consumed_input BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(matches!(
         peer.complete_consumption(&cmd, &request, &evidence, verify),
