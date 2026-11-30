@@ -6,6 +6,7 @@ mod candidate_slot;
 pub mod combined_consumption;
 pub mod destination_inbox;
 pub mod driver_authority;
+pub mod gated_once_worker;
 #[cfg(unix)]
 pub mod ipc;
 pub mod metrics;

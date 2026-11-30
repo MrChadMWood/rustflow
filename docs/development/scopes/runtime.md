@@ -35,6 +35,19 @@ binding and cannot bypass an active placement policy. Deployment routing must
 not register the same protected body as ordinary unscoped work under another
 invocation ID.
 
+Trusted Rust workers can use `gated_once_worker::run_registered_once` with a
+deployment-owned `GatedOnceBinding` and its registered `GatedOnceBody`. The
+request selects an invocation ID only. The worker matches the configured
+deployment and exact plan (including predecessor and write pins) before
+loading inputs. The body receives the same verified immutable input handles
+or bytes loaded during preflight, and runs only after fresh reservation and
+dispatch-authorization acknowledgments. The registration must bind the actual
+implementation and output encoder to the planner's definition and contract;
+the Rust API is not a sandbox or a way to attest arbitrary code. A miss or
+ambiguous reply never falls back to ordinary or replacement execution. This
+is an embedding entry point, not a generic CLI worker or a combined
+destination-and-output runner.
+
 Linux SQLite's trusted `combined_consumption::dispatch_combined` checks exact
 input availability before reservation. Only a fresh acknowledged reservation
 and a separate fresh gate acknowledgment allow one destination apply. Output

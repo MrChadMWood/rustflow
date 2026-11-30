@@ -230,6 +230,23 @@ pub fn run_gated_once<S: GatedOnceCommands, T, P>(
     if !inputs_available(&plan.invocation) {
         return Ok(None);
     }
+    let Some(fence) = authorize_first_attempt(store, plan, worker_incarnation, lease_ms)? else {
+        return Ok(None);
+    };
+    let value = body(&fence);
+    finish(store, fence, value, prepare).map(Some)
+}
+
+/// Shared gate for both trusted first-attempt worker entry points.
+pub(crate) fn authorize_first_attempt<S: GatedOnceCommands, P>(
+    store: &mut S,
+    plan: &GatedOncePlan,
+    worker_incarnation: &str,
+    lease_ms: u32,
+) -> Result<Option<Fence>, RunError<S::Error, P>> {
+    if store.deployment() != &plan.deployment {
+        return Err(RunError::Claim(Rejection::Stale.into()));
+    }
     let Some(fence) = store
         .reserve_gated_once(&plan.invocation.id, worker_incarnation, lease_ms)
         .map_err(RunError::Claim)?
@@ -251,8 +268,7 @@ pub fn run_gated_once<S: GatedOnceCommands, T, P>(
     {
         return Ok(None);
     }
-    let value = body(&fence);
-    finish(store, fence, value, prepare).map(Some)
+    Ok(Some(fence))
 }
 
 /// Run one named write-once replacement through the trusted native worker seam.
@@ -294,7 +310,7 @@ pub fn run_once_replacement<S: OnceReplacementCommands, T, P>(
     finish(store, fence, value, prepare).map(Some)
 }
 
-fn finish<S: TaskCommands, T, P>(
+pub(crate) fn finish<S: TaskCommands, T, P>(
     store: &mut S,
     fence: Fence,
     value: T,
