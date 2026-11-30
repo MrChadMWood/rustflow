@@ -58,10 +58,15 @@ if task in {"root_false", "root_none"}:
         time.sleep(0.01)
     value = False if task == "root_false" else None
 elif task == "join":
+    assert os.path.exists("side.executed")
     assert request["inputs"].keys() == {"a", "b", "same"}
     assert request["inputs"]["a"] is False and request["inputs"]["same"] is False
     assert request["inputs"]["b"] is None
     value = -9223372036854775808
+elif task == "side":
+    assert request["inputs"] == {}
+    assert os.path.exists("root_none.executed")
+    value = 42
 elif task == "good":
     assert request["inputs"] == {"upstream": -9223372036854775808}
     value = True
@@ -158,7 +163,8 @@ fn workers_overlap_and_feed_exact_accepted_values_then_reopen() {
         "2",
         json!([
             {"name": "good", "inputs": {"upstream": "join"}},
-            {"name": "join", "inputs": {"a": "root_false", "b": "root_none", "same": "root_false"}},
+            {"name": "join", "inputs": {"a": "root_false", "b": "root_none", "same": "root_false"}, "after": ["side", "root_false"]},
+            {"name": "side", "inputs": {}, "after": ["root_none"]},
             {"name": "root_false", "inputs": {}},
             {"name": "root_none", "inputs": {}}
         ]),
@@ -169,11 +175,15 @@ fn workers_overlap_and_feed_exact_accepted_values_then_reopen() {
     assert_eq!(first["version"], 1);
     assert_eq!(tasks["root_false"]["value"], false);
     assert_eq!(tasks["root_none"]["value"], Value::Null);
+    assert_eq!(tasks["side"]["value"], 42);
     assert_eq!(tasks["join"]["value"], i64::MIN);
     assert_eq!(tasks["good"]["value"], true);
     assert_ne!(tasks["root_false"]["worker"], tasks["root_none"]["worker"]);
     let store = SqliteTaskStore::open_read_only(&fixture.db()).unwrap();
     for task in store.local_preview_snapshot().unwrap() {
+        if task.name == "join" {
+            assert_eq!(task.predecessors, ["root_false", "root_none", "side"]);
+        }
         let TaskState::Succeeded { worker, bundle } = task.state else {
             panic!()
         };
@@ -197,7 +207,7 @@ fn known_failure_blocks_descendants_without_claiming_them() {
         "1",
         json!([
             {"name": "fail", "inputs": {}},
-            {"name": "blocked", "inputs": {"upstream": "fail"}},
+            {"name": "blocked", "inputs": {}, "after": ["fail"]},
             {"name": "also_blocked", "inputs": {"upstream": "blocked"}}
         ]),
     );
@@ -218,7 +228,7 @@ fn unusable_reply_holds_once_and_does_not_leak() {
     let fixture = Fixture::new();
     let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
         {"name": "lost", "inputs": {}, "retry": {"delay_ms": 1}},
-        {"name": "blocked", "inputs": {"upstream": "lost"}},
+        {"name": "blocked", "inputs": {}, "after": ["lost"]},
         {"name": "fail", "inputs": {}, "retry": {"delay_ms": 1}},
     ]});
     let output = fixture.run("2", &serde_json::to_vec(&plan).unwrap());
@@ -252,13 +262,13 @@ if task == "root":
     assert not prior
     value = False
 elif task in {"retry", "exhaust"}:
-    assert request["inputs"]["x"] is False
+    assert request["inputs"].keys() == {"x"} and request["inputs"]["x"] is False
     if not prior or task == "exhaust":
         print('{"version":1,"status":"retryable"}')
         sys.exit(0)
     value = None
 elif task == "finish":
-    assert not prior and request["inputs"] == {"x": None}
+    assert not prior and request["inputs"] == {}
     value = -7
 else:
     raise AssertionError()
@@ -267,9 +277,9 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     );
     let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
         {"name": "root", "inputs": {}},
-        {"name": "retry", "inputs": {"x": "root"}, "retry": {"delay_ms": 3000}},
+        {"name": "retry", "inputs": {"x": "root"}, "after": ["root"], "retry": {"delay_ms": 3000}},
         {"name": "exhaust", "inputs": {"x": "root"}, "retry": {"delay_ms": 3000}},
-        {"name": "finish", "inputs": {"x": "retry"}},
+        {"name": "finish", "inputs": {}, "after": ["retry"]},
     ]});
     assert_eq!(fixture.resume("1", &plan).status.code(), Some(2));
     assert!(!fixture.db().exists());
@@ -278,6 +288,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     let tasks = &first["tasks"];
     assert_eq!(tasks["root"]["value"], false);
     assert_eq!(tasks["finish"], json!({"status": "pending"}));
+    assert!(!fixture.0.join("finish.first").exists());
     for name in ["retry", "exhaust"] {
         assert_eq!(tasks[name]["status"], "retry_waiting");
         assert!(tasks[name]["eligible_at_ms"].is_i64());
@@ -295,7 +306,14 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     let mut changed_binding = plan.clone();
     changed_binding["tasks"][1]["inputs"] = json!({"other": "root"});
     let mut changed_predecessor = plan.clone();
-    changed_predecessor["tasks"][3]["inputs"]["x"] = json!("root");
+    changed_predecessor["tasks"][3]["after"] = json!(["root"]);
+    // Even when the native predecessor union is unchanged, removing the
+    // author's redundant control edge changes the exact plan revision.
+    let mut removed_redundant_edge = plan.clone();
+    removed_redundant_edge["tasks"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("after");
     let mut changed_policy = plan.clone();
     changed_policy["tasks"][1]["retry"]["delay_ms"] = json!(3001);
     let mut missing_task = plan.clone();
@@ -304,6 +322,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         changed_source,
         changed_binding,
         changed_predecessor,
+        removed_redundant_edge,
         changed_policy,
         missing_task,
     ] {
@@ -468,6 +487,9 @@ fn rejects_invalid_graph_before_creating_database_or_executing() {
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"b","inputs":{"value":"fail","value":"fail"}}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"b","inputs":{"value":"missing"}}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"a","inputs":{"value":"b"}},{"name":"b","inputs":{"value":"a"}}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"b","inputs":{},"after":["missing"]}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"after":["fail"]}]}"#,
+        r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{}},{"name":"a","inputs":{"value":"b"}},{"name":"b","inputs":{},"after":["a"]}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"not-valid","inputs":{}}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":null}]}"#,
         r#"{"version":1,"source":"x","tasks":[{"name":"fail","inputs":{},"retry":[1]}]}"#,

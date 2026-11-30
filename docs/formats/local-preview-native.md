@@ -14,18 +14,23 @@ flow-local run (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
 Send one UTF-8 JSON object on stdin, terminated by EOF:
 
 ```json
-{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"join","inputs":{"value":"extract"},"retry":{"delay_ms":1000}}]}
+{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"prepare","inputs":{}},{"name":"join","inputs":{"value":"extract"},"after":["prepare"],"retry":{"delay_ms":1000}}]}
 ```
 
 The input is limited to 512 KiB, including at most 64 KiB of decoded UTF-8 source.
 Use 1–64 uniquely named tasks and at most 64 input bindings per task. Names and
 parameters match `[A-Za-z_][A-Za-z0-9_]{0,63}`. An input maps a keyword parameter
 to a required upstream task; multiple parameters may point to the same task.
+Optional `after` lists up to 64 distinct upstream task names that must succeed
+without supplying a keyword argument. Omit it or use `[]` for no control edges.
+A task named in both `after` and `inputs` is one required predecessor and
+supplies only the explicitly bound input parameters.
 Omit `retry` for no retry. When present, it must be an object with only
 `delay_ms`, an integer in `1..=60000`. It enables at most one retry for a
 classified failure, not for an ordinary failure or an ambiguous exchange.
-Unknown or duplicate fields, missing predecessors, and cyclic graphs are
-refused before opening a database connection or launching Python.
+Unknown or duplicate fields, missing predecessors, self-dependencies, and
+cycles across either edge kind are refused before opening a database connection
+or launching Python.
 
 Select exactly one database backend. With `--db`, each run requires a fresh
 SQLite filename in a trusted local directory. With `--postgres`, each run
@@ -34,13 +39,15 @@ requires a dedicated, precreated PostgreSQL database (tested with PostgreSQL
 once with the reserved preview namespace and a fresh deployment incarnation;
 it refuses an existing RustFlow schema without modifying it.
 
-The runner submits the validated graph in topological order and
-pins the exact code and normalized graph digest, keyword bindings digest,
-inline scalar result contract, and retry policy on native invocations. Each worker claims through
-its own connection bound to the run's deployment identity; a child starts
-only after an acknowledged native claim. Arguments come from immutable
-successful receipts and bundles identified in that claim, not from an in-memory
-results cache or a latest-value query.
+The runner submits the validated graph in topological order and pins the exact
+code and normalized graph digest, keyword bindings digest, inline scalar result
+contract, and retry policy on native invocations. Both backends use the same
+required-success predecessor union for native readiness and admission. Each
+worker claims through its own connection bound to the run's deployment identity;
+a child starts only after an acknowledged native claim and verification of the
+exact successful receipt for each predecessor in that claim. The runner reads
+result bundles to construct arguments only for `inputs`, not for control-only
+predecessors. It does not use an in-memory results cache or a latest-value query.
 
 ### PostgreSQL endpoint
 
@@ -101,8 +108,10 @@ Use the existing database and supply the same plan as for `run`, with at least
 one explicit retry policy. Before registering a worker or dispatching anything,
 the runner reads the existing deployment and checks the full task count and
 every invocation, dependency, and retry policy. Exact source bytes must match;
-JSON object field order and task array order do not affect identity. A mismatch
-or incomplete submission is refused; `resume` does not submit or alter the plan.
+JSON object field order, task array order, and `after` list order do not affect
+identity. Adding or removing a control edge changes plan identity even if that
+producer is already required by an input binding. A mismatch or incomplete
+submission is refused; `resume` does not submit or alter the plan.
 
 A valid `retryable` reply schedules one durable retry if the task's policy allows
 it. Without a policy, or after the retry was used, it becomes an ordinary final

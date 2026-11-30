@@ -276,6 +276,8 @@ impl<'a> Graph<'a> {
         let mut entries = Vec::new();
         let mut by_name = BTreeMap::new();
         for task in plan.topological()? {
+            // The full plan revision pins control edges; this pin is only for
+            // keyword bindings, with the same encoding for data-only plans.
             let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();
             serde_json::to_writer(&mut bytes, &task.inputs).map_err(|_| Error::Contract)?;
             let invocation = Invocation {
@@ -289,18 +291,11 @@ impl<'a> Graph<'a> {
                 output_contract: contract.clone(),
                 loss_policy: LossPolicy::Hold,
             };
-            let predecessors = task
-                .inputs
-                .values()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {
                 task,
                 invocation,
-                predecessors,
+                predecessors: task.predecessors(),
             });
         }
         Ok(Self {
@@ -394,6 +389,7 @@ where
     {
         return Err(Error::Native);
     }
+    let data_producers: BTreeSet<_> = entry.task.inputs.values().collect();
     let mut by_task = BTreeMap::new();
     for evidence in &claim.predecessors {
         let receipt = store
@@ -401,13 +397,21 @@ where
             .ok_or(Error::Native)?
             .completion;
         let id = &receipt.fence.invocation;
-        if receipt.status != OutcomeStatus::Succeeded
+        // Accepted history retains its original fence, even after restore;
+        // match the predecessor invocation, not the new claim's incarnation.
+        if receipt.commit != evidence.commit
+            || receipt.status != OutcomeStatus::Succeeded
             || receipt.outcome != evidence.outcome
+            || receipt.fence.deployment.namespace != claim.fence.deployment.namespace
             || id.run != claim.invocation.id.run
             || id.revision != claim.invocation.id.revision
             || id.task != evidence.task
         {
             return Err(Error::Native);
+        }
+        // A control-only edge requires accepted success, not result data.
+        if !data_producers.contains(&evidence.task) {
+            continue;
         }
         let bundle = store.lookup_bundle(&receipt.commit)?.ok_or(Error::Native)?;
         if bundle.outcome_digest() != evidence.outcome {
