@@ -339,6 +339,22 @@ def non_start_eligibility_history(
     return _inbox_history("eligibility", native_db, run, revision, task, native_executable)
 
 
+def deliberate_repeat_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the retained decision for the original invocation from SQLite.
+
+    The decision acknowledges possible overlap and duplicate effects. This
+    passive read does not report claimability or authorize dispatch.
+    """
+    return _inbox_history("deliberate-repeat", native_db, run, revision, task, native_executable)
+
+
 def _inbox_history(
     action: str,
     native_db: str | os.PathLike[str],

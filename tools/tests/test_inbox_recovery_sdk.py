@@ -2,6 +2,7 @@ import dataclasses
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from flow_sdk import (
@@ -17,6 +18,7 @@ from flow_sdk import (
     InboxReleaseUnknown,
     NativeCommandError,
     ReconciliationUnknown,
+    deliberate_repeat_history,
     inbox_reconciliation_history,
     inbox_release_history,
     reconcile_inbox,
@@ -38,6 +40,64 @@ def reply(*, data=None, code=None, rc=0):
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
     eligibility = NonStartEligibilitySelector(selector, "next-run", "next-rev", "next-load")
+
+    def test_deliberate_repeat_history_returns_retained_record_unchanged(self):
+        invocation = {"run": "run", "revision": "rev", "task": "load"}
+        record = {
+            "authority": {"namespace": "space", "incarnation": "live"},
+            "original": {
+                "summary": {
+                    "invocation": invocation, "attempt": "attempt", "epoch": 1,
+                    "generation": "1", "reason": {"kind": "prior_dispatch_unresolved"},
+                },
+                "namespace": "space", "scopes": [{"kind": "resource", "name": "target"}],
+            },
+            "actor": "operator", "reason": "acknowledged-risk",
+            "replacement": {"run": "next-run", "revision": "next-rev", "task": "next-load"},
+            "risk": "accept_possible_overlap_and_duplicate_effects",
+        }
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": invocation, "found": True, "record": record,
+        })) as native:
+            self.assertEqual(deliberate_repeat_history(
+                Path("/native/db with spaces"), "run", "rev", "load",
+                native_executable=Path("/trusted/flow"),
+            ), record)
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0], [
+            "/trusted/flow", "recovery", "deliberate-repeat", "/native/db with spaces",
+            "run", "rev", "load", "--json",
+        ])
+
+    def test_deliberate_repeat_history_returns_none_for_exact_miss(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": {"run": "run", "revision": "rev", "task": "load"},
+            "found": False, "record": None,
+        })) as native:
+            self.assertIsNone(deliberate_repeat_history("/native/db", "run", "rev", "load"))
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0][0], "flow")
+
+    def test_deliberate_repeat_history_rejects_wrong_selector_and_invalid_record(self):
+        invocation = {"run": "run", "revision": "rev", "task": "load"}
+        for data in (
+            {"invocation": {**invocation, "revision": "other"}, "found": False, "record": None},
+            {"invocation": invocation, "found": True, "record": None},
+        ):
+            with self.subTest(data=data), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(data=data)
+            ) as native:
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    deliberate_repeat_history("/native/db", "run", "rev", "load")
+                native.assert_called_once()
+
+    def test_deliberate_repeat_history_does_not_treat_read_failure_as_missing(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            code="READ_FAILED", rc=1
+        )) as native:
+            with self.assertRaisesRegex(NativeCommandError, "READ_FAILED"):
+                deliberate_repeat_history("/native/db", "run", "rev", "load")
+        native.assert_called_once()
 
     def test_eligibility_sends_only_exact_selector(self):
         with patch("flow_sdk.client.subprocess.run", return_value=reply(

@@ -93,3 +93,23 @@ Success acknowledges either a newly recorded decision or an exact retained
 decision. It does not transfer exclusion or grant dispatch authority. History
 requires a separate authorized read path and does not report claimability.
 The SDK never retries recording or reads history automatically.
+
+### Inspecting deliberate-repeat history
+
+```python
+from flow_sdk import deliberate_repeat_history
+
+record = deliberate_repeat_history(native_db, original_run, original_revision, original_task)
+```
+
+Supply an authorized SQLite database path and the **original** invocation, not
+the replacement. The SDK calls the trusted `flow recovery deliberate-repeat`
+read path (`native_executable` can select a specific installation). It returns
+the retained record, including the original hold, the operator and reason, the
+named replacement, and the explicit acknowledgment of possible overlap and
+duplicate effects. `None` means no retained decision was found for that selector;
+read failures are not reported as `None`.
+
+The record is historical, not a claimability check or proof that the original
+operation stopped. The read does not record a decision, release exclusion, or
+authorize or dispatch a replacement.
