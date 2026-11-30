@@ -5,8 +5,8 @@ use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionIntent, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionIntent,
+        ReconcileConsumption, contract_digest, protected_admission,
     },
     native_hold::HoldReason,
     native_selection::{CaptureSelection, CaptureSelectionRequest},
@@ -21,8 +21,8 @@ use flow_model::{
     },
 };
 use flow_runtime::protected_consumption::{
-    DestinationLookup, Dispatch, DispatchError, DispatchResult, HeldLookup, ProtectedDestination,
-    dispatch, lookup_held,
+    DestinationLookup, DestinationReconciliation, Dispatch, DispatchError, DispatchResult,
+    HeldLookup, ProtectedDestination, dispatch, lookup_held, reconcile_held,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -341,6 +341,13 @@ impl DestinationLookup for Destination {
     }
 }
 
+impl DestinationReconciliation for Destination {
+    fn verify_final_outcome(&mut self, request: &ReconcileConsumption) -> Result<(), Error> {
+        // Fixture writes are synchronous and the journal row is the entire effect.
+        self.verify_confirmation(&request.confirmation)
+    }
+}
+
 #[test]
 fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
     let (fixture, mut store) = Fixture::new();
@@ -453,6 +460,118 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
             ("verify", OPERATION.into())
         ]
     );
+}
+
+#[test]
+fn held_receipt_reconciles_after_restore_without_new_dispatch() {
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+    let selection = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap();
+    let declaration = protected_admission(&selection, OPERATION, fixture.writes.clone()).unwrap();
+    let historical = store
+        .claim_protected(&load, &fixture.worker, LEASE, &declaration)
+        .unwrap()
+        .unwrap()
+        .fence;
+    destination.apply_once(&intent, &selection);
+    store.cancel(&load).unwrap();
+    store.deactivate().unwrap();
+    let copy = fixture.root.join("reconciliation.sqlite");
+    SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy)
+        .unwrap()
+        .activate_restored()
+        .unwrap();
+    let mut live = SqliteTaskStore::open(&copy).unwrap();
+    let HeldLookup::Confirmed { held, confirmation } =
+        lookup_held(&live, &mut destination, &load).unwrap()
+    else {
+        panic!("missing original result");
+    };
+    let request = ReconcileConsumption {
+        authority: live.deployment().clone(),
+        held: *held,
+        confirmation: *confirmation,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("original-receipt").unwrap(),
+        commit: StableKey::new("reconciled-load").unwrap(),
+    };
+    let stale = ReconcileConsumption {
+        authority: historical.deployment.clone(),
+        ..request.clone()
+    };
+    assert!(
+        reconcile_held(&mut live, &mut destination, &stale, |_| panic!(
+            "old authority"
+        ))
+        .is_err()
+    );
+    assert!(reconcile_held(&mut live, &mut destination, &request, |_| false).is_err());
+    struct NotFinal;
+    impl DestinationReconciliation for NotFinal {
+        fn verify_final_outcome(&mut self, _: &ReconcileConsumption) -> Result<(), Error> {
+            Err(Error("FIXTURE_DESTINATION_MAY_STILL_WRITE"))
+        }
+    }
+    assert!(reconcile_held(&mut live, &mut NotFinal, &request, |_| true).is_err());
+    assert_eq!(
+        live.inspect_hold(&load).unwrap().as_ref(),
+        Some(&request.held.hold)
+    );
+    let resolved =
+        reconcile_held(&mut live, &mut destination, &request, |r| r == &request).unwrap();
+    assert_eq!(resolved.receipt.completion.fence, historical);
+    assert!(resolved.resolution_generation > request.held.hold.summary.generation);
+    assert_eq!(live.inspect_hold(&load).unwrap(), None);
+    assert_eq!(
+        live.consumed_input(request.confirmation.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_deref(),
+        Some("reconciled-load")
+    );
+    let callbacks = destination.calls.len();
+    assert_eq!(
+        reconcile_held(&mut live, &mut destination, &request, |_| panic!(
+            "exact replay must not reauthorize"
+        ))
+        .unwrap(),
+        resolved
+    );
+    assert_eq!(destination.calls.len(), callbacks);
+    assert_eq!(destination.effects().len(), 1);
+    let competing = invocation(
+        "repeat-after-reconcile",
+        selection.digest().into(),
+        contract_digest(&selection, "different-operation").unwrap(),
+    );
+    let repeated = live
+        .submit_protected_consumption(
+            &competing,
+            &fixture.request(),
+            "different-operation",
+            &fixture.writes,
+        )
+        .unwrap();
+    let worker = live.register_worker("new-worker").unwrap();
+    assert!(
+        live.claim_protected(&competing.id, &worker, LEASE, &repeated)
+            .unwrap()
+            .is_none()
+    );
+    let mut late = resolved.receipt.completion.clone();
+    late.commit = "late-worker".into();
+    assert!(live.complete(&late).is_err());
+    assert!(live.lookup(&late.commit).unwrap().is_none());
+    live.deactivate().unwrap();
+    let verified =
+        SqliteTaskStore::restore_inactive(&copy, &fixture.root.join("after-reconciliation.sqlite"))
+            .unwrap();
+    assert_eq!(
+        verified.lookup("reconciled-load").unwrap(),
+        Some(resolved.receipt)
+    );
+    assert_eq!(verified.inspect_hold(&load).unwrap(), None);
 }
 
 #[test]
