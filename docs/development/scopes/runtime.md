@@ -360,8 +360,8 @@ On `HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY`, use the passive history command
 and compare the recorded authority, action, attempt, hold generation, and
 scopes to the grant. An absent audit is not permission to retry. Neither
 action releases write exclusion, stops an external process, or authorizes
-dispatch. PostgreSQL listener provisioning and Python SDK recording are not
-provided.
+dispatch. PostgreSQL listener provisioning is not provided. See the
+[Python SDK equivalent](python.md#recording-and-inspecting-keep-held-and-abandon-decisions).
 
 The Linux `unix_inbox::serve_held_resolution_once` handler accepts only v6,
 with the same flat selector fields as sealing and a 1024-byte frame limit.

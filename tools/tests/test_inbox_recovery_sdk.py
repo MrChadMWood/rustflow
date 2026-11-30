@@ -10,6 +10,7 @@ from flow_sdk import (
     DeliberateRepeatUnknown,
     DispatchSealUnknown,
     EligibilityUnknown,
+    HeldResolutionUnknown,
     NonStartEligibilitySelector,
     non_start_eligibility_history,
     record_non_start_eligibility,
@@ -23,6 +24,7 @@ from flow_sdk import (
     ReconciliationUnknown,
     deliberate_repeat_history,
     held_resolution_history,
+    record_held_resolution,
     inbox_reconciliation_history,
     inbox_release_history,
     reconcile_inbox,
@@ -152,6 +154,57 @@ class HeldResolutionHistorySdk(unittest.TestCase):
 
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
+
+    def test_record_held_resolution_sends_only_exact_selector(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            data={"held_resolution_recorded": True}
+        )) as native:
+            self.assertIsNone(record_held_resolution(
+                "/private/socket", 123, self.selector, native_executable="/trusted/flow"
+            ))
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0], [
+            "/trusted/flow", "recovery", "record-held-resolution", "/private/socket", "123",
+            "space", "live", "run", "rev", "load", "attempt", "1", "--json",
+        ])
+
+    def test_record_held_resolution_does_not_retry_on_ambiguity(self):
+        for response in (
+            subprocess.TimeoutExpired([], 30),
+            subprocess.CompletedProcess([], -9, b""),
+            reply(code="HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY", rc=1),
+            reply(data={"held_resolution_recorded": 1}),
+            reply(data={"deliberate_repeat_recorded": True}),
+            subprocess.CompletedProcess([], 0, b'{"schema_version":1,"operation":"recovery",'
+                b'"operation_status":"OK","error":null,"data":'
+                b'{"held_resolution_recorded":false,"held_resolution_recorded":true}}'),
+        ):
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", side_effect=[response]
+            ) as native:
+                with self.assertRaisesRegex(HeldResolutionUnknown, "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY"):
+                    record_held_resolution("/private/socket", 123, self.selector)
+                native.assert_called_once()
+
+    def test_record_held_resolution_definite_refusal_is_distinct(self):
+        for code in ("HELD_RESOLUTION_DENIED", "STALE_RECOVERY_SELECTION", "RECOVERY_ENDPOINT_UNAVAILABLE"):
+            with self.subTest(code=code), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+            ) as native:
+                with self.assertRaisesRegex(NativeCommandError, code) as refused:
+                    record_held_resolution("/private/socket", 123, self.selector)
+                self.assertNotIsInstance(refused.exception, HeldResolutionUnknown)
+                native.assert_called_once()
+
+    def test_record_held_resolution_rejects_malformed_selector_before_launch(self):
+        with patch("flow_sdk.client.subprocess.run") as native:
+            for selector in (
+                dataclasses.replace(self.selector, generation=True),
+                dataclasses.replace(self.selector, attempt="invalid attempt"),
+            ):
+                with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                    record_held_resolution("/private/socket", 123, selector)
+            native.assert_not_called()
     eligibility = NonStartEligibilitySelector(selector, "next-run", "next-rev", "next-load")
     repeat = DeliberateRepeatSelector(selector, "next-run", "next-rev", "next-load")
 

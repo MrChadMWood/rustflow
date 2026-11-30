@@ -60,6 +60,13 @@ class DeliberateRepeatUnknown(NativeCommandError):
         super().__init__({"error": {"code": "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"}})
 
 
+class HeldResolutionUnknown(NativeCommandError):
+    """The decision may have committed; consult passive held-resolution history."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY"}})
+
+
 class InboxReleaseUnknown(NativeCommandError):
     """The stop or release may have committed. Check read-only release history."""
 
@@ -136,6 +143,8 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
+        if action == "record-held-resolution":
+            return HeldResolutionUnknown()
         if action == "record-deliberate-repeat":
             return DeliberateRepeatUnknown()
         if action == "record-eligibility":
@@ -164,7 +173,9 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     try:
         result = json.loads(
             completed.stdout,
-            object_pairs_hook=_unique_json_object if action == "held-resolutions" else None,
+            object_pairs_hook=(
+                _unique_json_object if action in ("held-resolutions", "record-held-resolution") else None
+            ),
         )
     except (ValueError, RecursionError):
         raise unknown() from None
@@ -192,6 +203,7 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
             "seal-non-start",
             "record-eligibility",
             "record-deliberate-repeat",
+            "record-held-resolution",
         ):
             known.update({
                 "RECOVERY_ENDPOINT_UNAVAILABLE",
@@ -208,8 +220,10 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
                 known.add("DISPATCH_SEAL_DENIED")
             elif action == "record-eligibility":
                 known.add("ELIGIBILITY_DENIED")
-            else:
+            elif action == "record-deliberate-repeat":
                 known.add("DELIBERATE_REPEAT_DENIED")
+            else:
+                known.add("HELD_RESOLUTION_DENIED")
         else:
             known.update({"READ_FAILED", "CORRUPT_STORE"})
         if code in known:
@@ -420,6 +434,27 @@ def deliberate_repeat_history(
     passive read does not report claimability or authorize dispatch.
     """
     return _inbox_history("deliberate-repeat", native_db, run, revision, task, native_executable)
+
+
+def record_held_resolution(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: InboxHoldSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Record or acknowledge the exact decision configured on the Linux endpoint.
+
+    The grant supplies the action and operator authority. On
+    HeldResolutionUnknown, inspect history separately; do not retry automatically.
+    """
+    data = _recovery_response(
+        _recovery_path(native_executable),
+        "record-held-resolution",
+        _inbox_selector_args(socket, server_uid, selector),
+    )
+    if not _confirmed(data, "held_resolution_recorded"):
+        raise HeldResolutionUnknown()
 
 
 def held_resolution_history(

@@ -140,7 +140,26 @@ The record is historical, not a claimability check or proof that the original
 operation stopped. The read does not record a decision, release exclusion, or
 authorize or dispatch a replacement.
 
-### Inspecting keep-held and abandon history
+### Recording and inspecting keep-held and abandon decisions
+
+On Linux with SQLite, use the separately provisioned
+[held-resolution endpoint](runtime.md#held-resolution-operator-grant).
+The SDK sends one exact `InboxHoldSelector`; the endpoint's grant, not the
+selector, chooses the action and supplies the actor, reason, and full scopes.
+
+```python
+from flow_sdk import HeldResolutionUnknown, held_resolution_history, record_held_resolution
+
+try:
+    record_held_resolution(socket_path, server_uid, selector)
+except HeldResolutionUnknown:
+    audits = held_resolution_history(native_db, selector.run, selector.revision, selector.task)
+    # Compare the retained decision to the grant; do not automatically retry.
+```
+
+Success acknowledges a new or exact retained audit. Neither action releases
+exclusion or grants dispatch authority. The SDK does not automatically retry
+or read history, and a missing audit is not permission to retry.
 
 ```python
 from flow_sdk import held_resolution_history
@@ -159,6 +178,6 @@ Each record includes the recorded authority, actor, reason, and hold details
 
 An empty list means no audits were found for that invocation. Read failures
 raise `NativeCommandError`; an unusable response raises `ValueError`. The SDK
-does not record either action or change exclusion. The history is not permission
+history call does not record either action or change exclusion. History is not permission
 to execute or repeat, a check of current claimability, or proof that the prior
 operation physically stopped.
