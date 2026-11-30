@@ -337,4 +337,25 @@ checks active authority and the full hold for a fresh decision, or acknowledges
 an exact retained decision without changing it. The audit generation is not a
 reservation or dispatch grant. After an uncertain result, read passive
 `flow recovery held-resolutions` history instead of retrying automatically.
-No listener or public mutation is wired.
+On Linux with SQLite, use a separately provisioned one-shot listener:
+
+```text
+flow recovery serve-held-resolution-once CONFIG --json
+flow recovery record-held-resolution SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+flow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json
+```
+
+The owner-only version-1 config uses the common identity, socket, native
+database, peer UID, actor, reason, and full `writes` fields. Set
+`held_resolution` to an object with `attempt`, integer `hold_generation`,
+`epoch`, `hold_reason`, and `action` (`keep_held` or `abandon`). Include
+`failure_commit` only when the hold reason is `accepted_failure`; other reasons
+are `prior_dispatch_unresolved` and `cancelled_after_admission`. Omit all
+other recovery grants, the inbox database, and destination scope.
+
+The listener accepts one connection and refuses other modes.
+`held_resolution_recorded: true` acknowledges a new or exact retained audit.
+On `HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY`, use the passive history command;
+an absent audit is not permission to retry. Neither action releases write
+exclusion, stops an external process, or authorizes dispatch. PostgreSQL
+listener provisioning and Python SDK recording are not provided.

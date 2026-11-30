@@ -280,7 +280,7 @@ Abandon blocks new non-start and deliberate-repeat decisions and use of
 existing decisions under the same native locks. It does not prove physical
 stop or block independently justified reconciliation or release. If exclusion
 is transferred first, a new abandon against the original hold is stale.
-Public recording is not wired in this slice.
+Linux SQLite recording uses the [separate held-resolution endpoint](runtime.md#held-resolution-operator-grant).
 
 `flow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json` reads up
 to two records for the original invocation, in audit order. PostgreSQL on Unix

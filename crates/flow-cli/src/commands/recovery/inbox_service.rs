@@ -2,7 +2,9 @@ use super::{Error, INVALID, Path, number, stable};
 use flow_model::{
     native_consumption::ProtectedConsumptionReconciliation,
     native_dispatch_gate::{DispatchGateSealRecord, SealDispatchGate},
-    native_hold::{HoldDetails, HoldReason, HoldSummary},
+    native_hold::{
+        HeldResolutionAction, HeldResolutionRequest, HoldDetails, HoldReason, HoldSummary,
+    },
     native_non_start::NonStartEligibilityRequest,
     native_repeat::{DeliberateRepeatRequest, RepeatRisk},
     native_task::{Deployment, InvocationId, TaskCommands, valid_digest},
@@ -12,10 +14,12 @@ use flow_runtime::{
     destination_inbox::InboxRecovery,
     operator_recovery::{
         unix_eligibility::{EligibilitySelection, PeerEligibilityGrant},
+        unix_held_resolution::{HeldResolutionSelection, PeerHeldResolutionGrant},
         unix_inbox::{
-            InboxHoldSelector, endpoint_mode, serve_eligibility_once, serve_once,
-            serve_repeat_once, serve_seal_once, serve_stop_once, submit, submit_eligibility,
-            submit_repeat, submit_seal, submit_stop, trusted_parents,
+            InboxHoldSelector, endpoint_mode, serve_eligibility_once, serve_held_resolution_once,
+            serve_once, serve_repeat_once, serve_seal_once, serve_stop_once, submit,
+            submit_eligibility, submit_held_resolution, submit_repeat, submit_seal, submit_stop,
+            trusted_parents,
         },
         unix_inbox_stop::{InboxStop, InboxStopGrant},
         unix_peer::PeerReconciliationGrant,
@@ -63,6 +67,25 @@ struct Config {
     seal: Option<SealSelection>,
     eligibility: Option<EligibilityConfig>,
     repeat: Option<RepeatConfig>,
+    held_resolution: Option<HeldResolutionConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeldResolutionConfig {
+    attempt: String,
+    hold_generation: i64,
+    epoch: i64,
+    hold_reason: AuditHoldReason,
+    failure_commit: Option<String>,
+    action: HeldActionConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HeldActionConfig {
+    KeepHeld,
+    Abandon,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +94,7 @@ struct RepeatConfig {
     attempt: String,
     hold_generation: i64,
     epoch: i64,
-    hold_reason: RepeatHoldReason,
+    hold_reason: AuditHoldReason,
     failure_commit: Option<String>,
     replacement_run: String,
     replacement_revision: String,
@@ -81,10 +104,23 @@ struct RepeatConfig {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RepeatHoldReason {
+enum AuditHoldReason {
     PriorDispatchUnresolved,
     CancelledAfterAdmission,
     AcceptedFailure,
+}
+
+impl AuditHoldReason {
+    fn bind(self, failure: Option<String>) -> Result<HoldReason, Error> {
+        match (self, failure) {
+            (Self::PriorDispatchUnresolved, None) => Ok(HoldReason::PriorDispatchUnresolved),
+            (Self::CancelledAfterAdmission, None) => Ok(HoldReason::CancelledAfterAdmission),
+            (Self::AcceptedFailure, Some(commit)) if StableKey::new(&commit).is_ok() => {
+                Ok(HoldReason::AcceptedFailure { commit })
+            }
+            _ => Err(CONFIG),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -149,7 +185,8 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
             | "serve-inbox-stop-once"
             | "serve-seal-once"
             | "serve-eligibility-once"
-            | "serve-repeat-once",
+            | "serve-repeat-once"
+            | "serve-held-resolution-once",
             [config],
         ) => serve(Path::new(config), action),
         (
@@ -213,7 +250,10 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
             }
         }
         (
-            "reconcile-inbox" | "stop-and-release-inbox" | "seal-non-start",
+            "reconcile-inbox"
+            | "stop-and-release-inbox"
+            | "seal-non-start"
+            | "record-held-resolution",
             [
                 socket,
                 uid,
@@ -239,7 +279,19 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
                 attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
                 generation: number(generation)?,
             };
-            if action == "seal-non-start" {
+            if action == "record-held-resolution" {
+                submit_held_resolution(
+                    Path::new(socket),
+                    number(uid)?,
+                    HeldResolutionSelection {
+                        deployment: selector.deployment,
+                        invocation: selector.invocation,
+                        attempt: selector.attempt,
+                        hold_generation: selector.generation,
+                    },
+                )?;
+                Ok(json!({"held_resolution_recorded":true}))
+            } else if action == "seal-non-start" {
                 submit_seal(Path::new(socket), number(uid)?, selector)?;
                 Ok(json!({"sealed_without_authorization":true}))
             } else if action == "stop-and-release-inbox" {
@@ -277,11 +329,13 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     let seal_mode = mode == "serve-seal-once";
     let eligibility_mode = mode == "serve-eligibility-once";
     let repeat_mode = mode == "serve-repeat-once";
-    let inbox_mode = !seal_mode && !eligibility_mode && !repeat_mode;
+    let held_mode = mode == "serve-held-resolution-once";
+    let inbox_mode = !seal_mode && !eligibility_mode && !repeat_mode && !held_mode;
     if (mode == "serve-inbox-stop-once") != config.stop.is_some()
         || seal_mode != config.seal.is_some()
         || eligibility_mode != config.eligibility.is_some()
         || repeat_mode != config.repeat.is_some()
+        || held_mode != config.held_resolution.is_some()
         || inbox_mode != config.inbox_db.is_some()
         || inbox_mode != config.destination_scope.is_some()
     {
@@ -340,7 +394,34 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     if store.deployment() != &deployment || store.check_reconciliation_authority().is_err() {
         return Err(CONFIG);
     }
-    let action = if let Some(selection) = config.repeat {
+    let action = if let Some(selection) = config.held_resolution {
+        let decision = HeldResolutionRequest {
+            authority: deployment,
+            hold: HoldDetails {
+                summary: HoldSummary {
+                    invocation,
+                    attempt: key(&selection.attempt)?.as_str().into(),
+                    generation: selection.hold_generation,
+                    epoch: selection.epoch,
+                    reason: selection.hold_reason.bind(selection.failure_commit)?,
+                },
+                writes,
+            },
+            action: match selection.action {
+                HeldActionConfig::KeepHeld => HeldResolutionAction::KeepHeld,
+                HeldActionConfig::Abandon => HeldResolutionAction::Abandon,
+            },
+            actor,
+            reason,
+        };
+        if !decision.is_valid() {
+            return Err(CONFIG);
+        }
+        ServeAction::Held(Box::new(PeerHeldResolutionGrant {
+            uid: config.peer_uid,
+            decision,
+        }))
+    } else if let Some(selection) = config.repeat {
         let replacement = InvocationId {
             run: selection.replacement_run,
             revision: selection.replacement_revision,
@@ -353,18 +434,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         {
             return Err(CONFIG);
         }
-        let hold_reason = match (selection.hold_reason, selection.failure_commit) {
-            (RepeatHoldReason::PriorDispatchUnresolved, None) => {
-                HoldReason::PriorDispatchUnresolved
-            }
-            (RepeatHoldReason::CancelledAfterAdmission, None) => {
-                HoldReason::CancelledAfterAdmission
-            }
-            (RepeatHoldReason::AcceptedFailure, Some(commit)) => HoldReason::AcceptedFailure {
-                commit: key(&commit)?.as_str().into(),
-            },
-            _ => return Err(CONFIG),
-        };
+        let hold_reason = selection.hold_reason.bind(selection.failure_commit)?;
         let RepeatRiskConfig::PossibleOverlapAndDuplicateEffects = selection.risk;
         ServeAction::Repeat(Box::new(PeerRepeatGrant {
             uid: config.peer_uid,
@@ -529,6 +599,8 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
             .map_err(|_| Error("ELIGIBILITY_UNKNOWN_CHECK_HISTORY"))?,
         ServeAction::Repeat(grant) => serve_repeat_once(stream, &grant, &mut store)
             .map_err(|_| Error("DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"))?,
+        ServeAction::Held(grant) => serve_held_resolution_once(stream, &grant, &mut store)
+            .map_err(|_| Error("HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY"))?,
     }
     Ok(json!({"served":true}))
 }
@@ -539,6 +611,7 @@ enum ServeAction {
     Seal(Box<PeerSealGrant>),
     Eligibility(Box<PeerEligibilityGrant>),
     Repeat(Box<PeerRepeatGrant>),
+    Held(Box<PeerHeldResolutionGrant>),
 }
 
 impl From<SealHoldReason> for HoldReason {

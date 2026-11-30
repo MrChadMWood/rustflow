@@ -159,6 +159,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             | "record-eligibility"
             | "serve-repeat-once"
             | "record-deliberate-repeat"
+            | "serve-held-resolution-once"
+            | "record-held-resolution"
     ) {
         #[cfg(target_os = "linux")]
         return inbox_service::execute(action, rest).map(output);
