@@ -1,0 +1,519 @@
+#![cfg(target_os = "linux")]
+
+use flow_model::{
+    Error,
+    artifact_ref::ArtifactRef,
+    identity::blob_digest,
+    native_consumption::{
+        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionIntent, contract_digest,
+        protected_admission,
+    },
+    native_hold::HoldReason,
+    native_selection::{CaptureSelection, CaptureSelectionRequest},
+    native_task::{
+        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, Recovery,
+        Rejection, TaskCommands,
+    },
+    protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+use flow_runtime::protected_consumption::{
+    Dispatch, DispatchError, DispatchResult, ProtectedDestination, dispatch,
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{CommandError, SqliteTaskStore},
+};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    num::NonZeroU64,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
+
+const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+const OPERATION: &str = "original-load";
+const BATCH: &[u8] = b"accepted orders";
+const BYTES: u64 = BATCH.len() as u64;
+const LEASE: u32 = 60_000;
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+fn invocation(task: &str, inputs: String, output_contract: String) -> Invocation {
+    Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs,
+        output_contract,
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn writes(resource: &str) -> WriteSet {
+    WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new(resource).unwrap())],
+    )
+    .unwrap()
+}
+
+struct Fixture {
+    root: PathBuf,
+    artifacts: LocalArtifacts,
+    artifact: ArtifactRef,
+    exact: [String; 1],
+    worker: String,
+    policy: String,
+    readers: BTreeMap<String, String>,
+    writes: WriteSet,
+}
+
+impl Fixture {
+    fn new() -> (Self, SqliteTaskStore) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = PathBuf::from("/tmp/opencode");
+        let parent = if parent.is_dir() {
+            parent
+        } else {
+            std::env::temp_dir()
+        }
+        .canonicalize()
+        .unwrap();
+        let root = loop {
+            let candidate = parent.join(format!(
+                "rustflow-protected-dispatch-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => panic!("create fixture directory: {e}"),
+            }
+        };
+        let artifacts = LocalArtifacts::initialize(&root, WS).unwrap();
+        let artifact = artifacts.install(BATCH, BYTES, deadline()).unwrap();
+        let mut store = SqliteTaskStore::initialize(&root.join("coord.sqlite"), WS).unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let slot = EmptyOutputSlot {
+            coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
+            binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
+            asset: "orders".into(),
+        };
+        let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+        let bundle = ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                checks: vec![],
+                outputs: vec![OutputEvidence {
+                    coordinate: slot.coordinate,
+                    binding: slot.binding,
+                    coverage: Coverage::Materialized(artifact.clone()),
+                }],
+            },
+        )
+        .unwrap();
+        let capture = EmptyCapture {
+            source: "orders".into(),
+            expected_revision: 0,
+            next_cursor: blob_digest(b"cursor"),
+            window: blob_digest(b"window"),
+            schema: blob_digest(b"schema"),
+        };
+        let extract = invocation("extract", blob_digest(b"poll"), contract.digest());
+        store
+            .submit_capture_batch(&extract, &contract, "orders", 0)
+            .unwrap();
+        let admitted = store.claim(&extract.id, &worker, LEASE).unwrap().unwrap();
+        let command = Completion {
+            commit: "capture-commit".into(),
+            fence: admitted.fence,
+            status: OutcomeStatus::Succeeded,
+            outcome: capture
+                .batch_outcome_digest(&bundle.outcome_digest())
+                .unwrap(),
+        };
+        store
+            .complete_local_capture_batch(
+                &command,
+                &bundle,
+                &capture,
+                &artifacts,
+                BYTES,
+                deadline(),
+            )
+            .unwrap();
+        let [accepted] = store
+            .materializations(&command.commit)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(accepted.artifact, artifact);
+        let fixture = Self {
+            root,
+            artifacts,
+            artifact,
+            exact: [accepted.id],
+            worker,
+            policy: blob_digest(b"load policy"),
+            readers: [(capture.schema, blob_digest(b"orders reader"))].into(),
+            writes: writes("warehouse"),
+        };
+        (fixture, store)
+    }
+
+    fn request(&self) -> CaptureSelectionRequest<'_> {
+        CaptureSelectionRequest {
+            consumer: "loader",
+            target: "warehouse",
+            target_incarnation: "warehouse-v1",
+            generation: NonZeroU64::MIN,
+            policy: &self.policy,
+            source: "orders",
+            cut: 1,
+            after: 0,
+            limit: 1,
+            readers: &self.readers,
+            exact_inputs: Some(&self.exact),
+        }
+    }
+
+    fn submit(&self, store: &mut SqliteTaskStore) -> InvocationId {
+        let selection = store.plan_capture_inputs(&self.request()).unwrap();
+        let load = invocation(
+            "load",
+            selection.digest().into(),
+            contract_digest(&selection, OPERATION).unwrap(),
+        );
+        store
+            .submit_protected_consumption(&load, &self.request(), OPERATION, &self.writes)
+            .unwrap();
+        load.id
+    }
+
+    fn dispatch(
+        &self,
+        store: &mut SqliteTaskStore,
+        destination: &mut Destination,
+        id: &InvocationId,
+        lease_ms: u32,
+    ) -> Result<DispatchResult, DispatchError<CommandError>> {
+        dispatch(
+            store,
+            destination,
+            Dispatch {
+                id,
+                worker: &self.worker,
+                lease_ms,
+                request: &self.request(),
+                operation: OPERATION,
+                writes: &self.writes,
+            },
+            |selection| {
+                let [batch] = selection.batches() else {
+                    panic!("expected one selected batch");
+                };
+                let [input] = batch.batch.materializations.as_slice() else {
+                    panic!("expected one selected input");
+                };
+                assert_eq!(input.id, self.exact[0]);
+                assert_eq!(input.artifact, self.artifact);
+                self.artifacts
+                    .read_verified(&input.artifact, BYTES, deadline())
+                    .is_ok_and(|bytes| bytes == BATCH)
+            },
+        )
+    }
+
+    fn reopen(&self) -> SqliteTaskStore {
+        SqliteTaskStore::open(&self.root.join("coord.sqlite")).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+// One durable journal row models one external effect. Every apply appends a
+// row (no fixture dedup to hide retries). Lookup and verification read the
+// separate journal afresh; a destination may commit without indexing a receipt.
+struct Destination {
+    journal: PathBuf,
+    index_receipt: bool,
+    calls: Vec<(&'static str, String)>,
+}
+
+impl Destination {
+    fn new(fixture: &Fixture, index_receipt: bool) -> Self {
+        let journal = fixture.root.join("destination.jsonl");
+        File::create(&journal).unwrap().sync_all().unwrap();
+        File::open(&fixture.root).unwrap().sync_all().unwrap();
+        Self {
+            journal,
+            index_receipt,
+            calls: vec![],
+        }
+    }
+
+    fn effects(&self) -> Vec<(String, Option<String>)> {
+        fs::read_to_string(&self.journal)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect()
+    }
+
+    fn saved_receipt(&self, operation: &str) -> Option<ConsumptionConfirmation> {
+        self.effects()
+            .into_iter()
+            .find(|row| row.0 == operation)?
+            .1
+            .map(|raw| ConsumptionConfirmation::parse_retained(&raw, WS).unwrap())
+    }
+}
+
+impl ProtectedDestination for Destination {
+    fn apply_once(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        selection: &CaptureSelection,
+    ) -> Option<ConsumptionConfirmation> {
+        self.calls.push(("apply", intent.operation().into()));
+        // An independent reader can see the reservation before any effect.
+        let observer = SqliteTaskStore::open(&self.journal.with_file_name("coord.sqlite")).unwrap();
+        assert_eq!(observer.list_holds(None, 10).unwrap().scanned, 1);
+        let confirmation = ConsumptionConfirmation::for_selection(
+            selection,
+            &DestinationEvidence {
+                scope: intent.scope(),
+                operation: intent.operation(),
+                selection_digest: intent.selection_digest(),
+                receipt_digest: &blob_digest(b"committed destination receipt"),
+                applied: intent.inputs(),
+                changed_rows: 1,
+            },
+        )
+        .unwrap();
+        let row = (
+            intent.operation(),
+            self.index_receipt.then(|| confirmation.canonical_json()),
+        );
+        let mut journal = OpenOptions::new().append(true).open(&self.journal).unwrap();
+        writeln!(journal, "{}", serde_json::to_string(&row).unwrap()).unwrap();
+        journal.sync_all().unwrap();
+        None // The effect is durable, but its apply acknowledgement is lost.
+    }
+
+    fn lookup_original(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Option<ConsumptionConfirmation> {
+        self.calls.push(("lookup", intent.operation().into()));
+        self.saved_receipt(intent.operation())
+    }
+
+    fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error> {
+        self.calls.push(("verify", confirmation.operation().into()));
+        if self.saved_receipt(confirmation.operation()).as_ref() == Some(confirmation) {
+            Ok(())
+        } else {
+            Err(Error("FIXTURE_DESTINATION_UNCONFIRMED"))
+        }
+    }
+}
+
+#[test]
+fn lost_apply_ack_accepts_original_durable_receipt_once() {
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+
+    let DispatchResult::Accepted(accepted) = fixture
+        .dispatch(&mut store, &mut destination, &load, LEASE)
+        .unwrap()
+    else {
+        panic!("original destination receipt should be accepted");
+    };
+    let saved = destination.saved_receipt(OPERATION).unwrap();
+    assert_eq!(saved.applied(), fixture.exact);
+    assert_eq!(accepted.completion.fence.invocation, load);
+    assert_eq!(accepted.completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(accepted.completion.outcome, saved.outcome_digest());
+    drop(store);
+    let mut store = fixture.reopen();
+    let commit = &accepted.completion.commit;
+    assert_eq!(store.list_holds(None, 10).unwrap().scanned, 0);
+    assert_eq!(
+        store.lookup(commit).unwrap().as_ref(),
+        Some(accepted.as_ref())
+    );
+    assert_eq!(
+        store
+            .consumed_input(saved.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_ref(),
+        Some(commit)
+    );
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut destination, &load, LEASE)
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert_eq!(
+        destination.effects(),
+        [(OPERATION.into(), Some(saved.canonical_json()))]
+    );
+    assert_eq!(
+        destination.calls,
+        [
+            ("apply", OPERATION.into()),
+            ("lookup", OPERATION.into()),
+            ("verify", OPERATION.into())
+        ]
+    );
+}
+
+#[test]
+fn lost_apply_ack_without_lookup_retains_scope_and_never_reapplies() {
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, false);
+    let selection = store.plan_capture_inputs(&fixture.request()).unwrap();
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut destination, &load, 1)
+            .unwrap(),
+        DispatchResult::Uncertain
+    );
+    drop(store);
+
+    let mut store = fixture.reopen();
+    let until = deadline();
+    while !store.expired(10).unwrap().contains(&load) {
+        assert!(Instant::now() < until, "dispatch lease did not expire");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(store.recover_expired(&load).unwrap(), Recovery::Held);
+    let mut store = fixture.reopen();
+    let hold = store.inspect_hold(&load).unwrap().unwrap();
+    assert_eq!(hold.writes, fixture.writes);
+    assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+    assert_eq!(hold.summary.invocation, load);
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+    assert!(
+        store
+            .consumed_input(selection.scope(), &fixture.exact[0])
+            .unwrap()
+            .is_none()
+    );
+
+    // An independent writer has no repeated input/operation key; only the
+    // overlapping write reservation should block it.
+    for (resource, can_claim) in [("warehouse", false), ("unrelated", true)] {
+        let mut writer = invocation(
+            resource,
+            blob_digest(b"independent input"),
+            blob_digest(b"ordinary return"),
+        );
+        writer.id.run = "later-run".into();
+        store.submit_scoped(&writer, &writes(resource)).unwrap();
+        assert_eq!(
+            store
+                .claim(&writer.id, &fixture.worker, LEASE)
+                .unwrap()
+                .is_some(),
+            can_claim
+        );
+    }
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut destination, &load, LEASE)
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert_eq!(store.inspect_hold(&load).unwrap(), Some(hold));
+    assert_eq!(destination.effects(), [(OPERATION.into(), None)]);
+    assert_eq!(
+        destination.calls,
+        [("apply", OPERATION.into()), ("lookup", OPERATION.into())]
+    );
+}
+
+#[test]
+fn unavailable_accepted_artifact_prevents_dispatch() {
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+    fs::remove_file(
+        fixture
+            .root
+            .join(WS)
+            .join(fixture.artifact.local_blob_name().unwrap()),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        fixture.dispatch(&mut store, &mut destination, &load, LEASE),
+        Err(DispatchError::InputsUnavailable)
+    ));
+    assert!(destination.calls.is_empty());
+    assert!(destination.effects().is_empty());
+    assert_eq!(store.list_holds(None, 10).unwrap().scanned, 0);
+
+    // Restoring the exact object lets the same invocation proceed; the failed
+    // preflight did not consume its one admission.
+    assert_eq!(
+        fixture.artifacts.install(BATCH, BYTES, deadline()).unwrap(),
+        fixture.artifact
+    );
+    assert!(matches!(
+        fixture.dispatch(&mut store, &mut destination, &load, LEASE),
+        Ok(DispatchResult::Accepted(_))
+    ));
+}
+
+#[test]
+fn plain_protected_invocation_is_not_destination_dispatch_authority() {
+    let (fixture, mut store) = Fixture::new();
+    let selection = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let load = invocation(
+        "plain",
+        selection.digest().into(),
+        contract_digest(&selection, OPERATION).unwrap(),
+    );
+    let declaration = protected_admission(&selection, OPERATION, fixture.writes.clone()).unwrap();
+    store.submit_protected(&load, &declaration).unwrap();
+    let mut destination = Destination::new(&fixture, true);
+
+    assert!(matches!(
+        fixture.dispatch(&mut store, &mut destination, &load.id, LEASE),
+        Err(DispatchError::Claim(CommandError::Rejected(
+            Rejection::Conflict
+        )))
+    ));
+    assert!(destination.calls.is_empty());
+    assert!(destination.effects().is_empty());
+    assert!(
+        store
+            .claim_protected(&load.id, &fixture.worker, LEASE, &declaration)
+            .unwrap()
+            .is_some()
+    );
+}
