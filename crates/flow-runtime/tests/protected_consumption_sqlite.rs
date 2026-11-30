@@ -427,6 +427,215 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+#[test]
+fn non_start_replacement_claim_transfers_exclusion_once_without_a_dispatch_grant() {
+    use flow_model::native_dispatch_gate::SealDispatchGate;
+    use flow_model::native_non_start::NonStartEligibilityRequest;
+    use flow_runtime::destination_inbox::InboxWriter;
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let original = invocation(
+        "non-start-original",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let replacement = invocation(
+        "non-start-replacement",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let declaration = store
+        .submit_gated_consumption(&original, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    store
+        .submit_gated_consumption(&replacement, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let old_fence = store
+        .reserve_gated_consumption(&original.id, &fixture.worker, LEASE, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    store.cancel(&original.id).unwrap();
+    let hold = store.inspect_hold(&original.id).unwrap().unwrap();
+    let actor = StableKey::new("operator").unwrap();
+    let authority = store.deployment().clone();
+    let seal = SealDispatchGate {
+        authority: authority.clone(),
+        hold: hold.clone(),
+        actor: actor.clone(),
+        reason: StableKey::new("did-not-start").unwrap(),
+    };
+    assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
+    let history = store
+        .lookup_dispatch_gate_seal(&original.id)
+        .unwrap()
+        .unwrap();
+    let eligibility = NonStartEligibilityRequest {
+        authority,
+        original: original.id.clone(),
+        attempt: StableKey::new(&old_fence.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+        replacement: replacement.id.clone(),
+        actor,
+        reason: StableKey::new("admit-exact-replacement").unwrap(),
+    };
+    assert!(store.record_non_start_eligibility(&eligibility).unwrap());
+    let regrouped_operation = "regrouped-non-start";
+    let regrouped_intent =
+        ProtectedConsumptionIntent::for_selection(&plan, regrouped_operation).unwrap();
+    let regrouped = invocation(
+        "regrouped",
+        plan.digest().into(),
+        regrouped_intent.contract_digest(),
+    );
+    let regrouped_admission = store
+        .submit_gated_consumption(&regrouped, &request, regrouped_operation, &fixture.writes)
+        .unwrap();
+    let forged = NonStartEligibilityRequest {
+        reason: StableKey::new("different").unwrap(),
+        ..eligibility.clone()
+    };
+    assert!(!matches!(
+        store.reserve_non_start_replacement(&forged, &fixture.worker, LEASE),
+        Ok(Some(_))
+    ));
+    assert_eq!(
+        store.inspect_hold(&original.id).unwrap(),
+        Some(hold.clone())
+    );
+
+    let barrier = std::sync::Barrier::new(2);
+    let worker = &fixture.worker;
+    let decision = &eligibility;
+    let mut peer = fixture.reopen();
+    let [first, second] = std::thread::scope(|scope| {
+        let start = &barrier;
+        let rival = scope.spawn(move || {
+            start.wait();
+            peer.reserve_non_start_replacement(decision, worker, LEASE)
+        });
+        barrier.wait();
+        [
+            store.reserve_non_start_replacement(decision, worker, LEASE),
+            rival.join().unwrap(),
+        ]
+    });
+    let fence = match (first, second) {
+        (Ok(Some(fence)), Ok(None)) | (Ok(None), Ok(Some(fence))) => fence,
+        (first, second) => panic!("expected exactly one reservation, got {first:?}, {second:?}"),
+    };
+    assert_eq!(fence.invocation, replacement.id);
+    assert_ne!(fence.attempt, old_fence.attempt);
+    assert!(store.authorize_gated_dispatch(&old_fence).is_err());
+    assert!(store.inspect_hold(&original.id).unwrap().is_none());
+    assert!(store.lookup_hold_release(&original.id).unwrap().is_none());
+    assert_eq!(
+        store.lookup_dispatch_gate_seal(&original.id).unwrap(),
+        Some(history.clone())
+    );
+    assert_eq!(
+        store.lookup_non_start_eligibility(&original.id).unwrap(),
+        Some(eligibility.clone())
+    );
+    assert!(
+        store
+            .reserve_non_start_replacement(&eligibility, worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+
+    let competing = invocation(
+        "overlapping",
+        blob_digest(b"different"),
+        blob_digest(b"plain"),
+    );
+    store.submit_scoped(&competing, &fixture.writes).unwrap();
+    assert!(store.claim(&competing.id, worker, LEASE).unwrap().is_none());
+    let path = fixture.root.join("non-start-inbox.sqlite");
+    let scope = intent.scope_digest();
+    let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+    let mut destination = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+    let premature = Completion {
+        fence: fence.clone(),
+        commit: "premature".into(),
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"not executed"),
+    };
+    assert!(store.complete(&premature).is_err());
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    assert!(!store.authorize_gated_dispatch(&fence).unwrap());
+    let confirmation = destination
+        .apply_once(&intent, &plan, &fixture.writes)
+        .unwrap();
+    let completion = Completion {
+        fence,
+        commit: "replacement-commit".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmation.outcome_digest(),
+    };
+    store
+        .complete_consumption(
+            &completion,
+            &request,
+            &DestinationEvidence {
+                scope: confirmation.scope(),
+                operation: confirmation.operation(),
+                selection_digest: confirmation.selection_digest(),
+                receipt_digest: confirmation.receipt_digest(),
+                applied: confirmation.applied(),
+                changed_rows: confirmation.changed_rows(),
+            },
+            |candidate| destination.verify_confirmation(candidate),
+        )
+        .unwrap();
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    // The first reservation's application keys still block a regrouped claim.
+    assert!(
+        store
+            .reserve_gated_consumption(
+                &regrouped.id,
+                worker,
+                LEASE,
+                &regrouped_admission,
+                &regrouped_intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .consumed_input(plan.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_deref(),
+        Some("replacement-commit")
+    );
+    assert!(store.claim(&competing.id, worker, LEASE).unwrap().is_some());
+
+    store.deactivate().unwrap();
+    let copy = fixture.root.join("non-start-use-inactive.sqlite");
+    let restored =
+        SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
+    assert_eq!(
+        restored.lookup_dispatch_gate_seal(&original.id).unwrap(),
+        Some(history)
+    );
+    assert_eq!(
+        restored.lookup_non_start_eligibility(&original.id).unwrap(),
+        Some(eligibility)
+    );
+    assert_eq!(
+        restored
+            .lookup(&completion.commit)
+            .unwrap()
+            .unwrap()
+            .completion,
+        completion
+    );
+}
+
 fn invocation(task: &str, inputs: String, output_contract: String) -> Invocation {
     Invocation {
         id: InvocationId {
