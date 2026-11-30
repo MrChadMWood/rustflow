@@ -21,6 +21,7 @@ pub use flow_model::result_bundle::NativeMaterialization;
 mod outbox;
 mod placement;
 mod predecessors;
+mod protected;
 mod restore;
 mod trigger;
 mod trigger_delivery;
@@ -99,6 +100,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("catalog_task.sql"))?;
         tx.batch_execute(include_str!("checkpoint.sql"))?;
         tx.batch_execute(include_str!("write_scope.sql"))?;
+        tx.batch_execute(include_str!("protected.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -186,6 +188,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
+               AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
@@ -197,9 +200,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
                    AND conname = 'acceptance_bundle_v5' AND contype = 'c')
-               AND 5 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 6 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
@@ -261,6 +264,7 @@ struct LockedInvocation {
     epoch: i64,
     placement: Option<Vec<u8>>,
     predecessors: Vec<String>,
+    protected: bool,
 }
 
 fn lock_invocation(
@@ -268,7 +272,8 @@ fn lock_invocation(
     id: &InvocationId,
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
-        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors
+        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
+                protected_binding IS NOT NULL
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
         &params(id),
     )?;
@@ -288,6 +293,7 @@ fn lock_invocation(
         epoch: row.get(5),
         placement: row.get(6),
         predecessors: row.get(7),
+        protected: row.get(8),
     }))
 }
 
@@ -486,47 +492,7 @@ impl TaskCommands for PostgresTasks {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>, Error> {
-        validate(
-            id.is_valid()
-                && valid_key(worker_incarnation)
-                && (1..=MAX_LEASE_MS).contains(&lease_ms),
-        )?;
-        self.command(|tx| {
-            let policy = placement::lock_head(tx, false)?;
-            let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
-            let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready") else {
-                return Ok(None);
-            };
-            if !invocation.invocation.is_valid() {
-                return Err(Error::Invariant);
-            }
-            let Some(predecessors) = predecessors::successful(tx, id, &invocation.predecessors)? else {
-                return Ok(None);
-            };
-            if let Some(revision) = policy {
-                placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
-            }
-            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
-            coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
-            let [run, rev, task] = params(id);
-            let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
-            let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
-            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy])?.get(0);
-            if scoped {
-                write_scope::reserve(tx, id, epoch)?;
-            }
-            tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
-                &[run, rev, task, &epoch])?;
-            Ok(Some(Admission {
-                fence: Fence { deployment: self.deployment.clone(), invocation: id.clone(),
-                    worker_incarnation: worker_incarnation.to_owned(), attempt, epoch },
-                invocation: invocation.invocation,
-                lease_until_ms,
-                predecessors,
-            }))
-        })
+        self.claim_inner(id, worker_incarnation, lease_ms, None)
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Error> {

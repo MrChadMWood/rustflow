@@ -165,6 +165,34 @@ injects an error at commit, and verifies retained holds on the dump/restore
 path. Scoped declarations require the current schema and do not provide
 external fencing, protected operation deduplication, or operator resolution.
 
+## Bounded protected admission
+
+`submit_protected` pins a prebound root invocation's canonical operation,
+exact-input application keys, and complete declared write set. It requires
+hold-on-loss and the deployment's stable namespace. The trusted planner must
+validate that the input references are accepted, correspond to the actual
+pinned inputs, and use an authorized processing generation. The store does not
+derive those facts from an opaque input pin. Ordinary READY discovery and
+`claim` exclude these invocations. `claim_protected` rejects a changed pin;
+there can be up to 256 application keys and 256 declared write scopes.
+
+The protected claim locks the same scope anchors as a scoped claim and inserts
+the unique operation and application keys in binary order. A retained key or a
+held overlapping scope returns no permit. A losing claim cannot retain only
+some of its keys. The winning attempt, keys, and write reservation commit
+together. Lease loss and failure retain the exclusion; fenced success releases
+the exclusion but not the keys. An application key contains no run, invocation,
+worker, or group identity, so regrouping an admitted input does not authorize
+another attempt. Restore validates that each admitted attempt has exactly its
+pinned keys and preserves them under a fresh incarnation.
+
+The disposable PostgreSQL fixture exercises contention between different runs
+with disjoint write scopes, continued unrelated work, regrouping after success,
+lease loss, rollback at commit, and inactive dump/restore validation. This is an
+admission primitive only: no external adapter dispatch, repeat override, or
+operator resolution is provided, and it does not prove physical at-most-once
+execution.
+
 ## Task cancellation
 
 `cancel` takes the same invocation row lock as claim, renewal, recovery, and

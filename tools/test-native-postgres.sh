@@ -74,6 +74,17 @@ run_case native_checkpoint checkpoint_postgres checkpoint_races_rollback_and_exa
 docker exec "$cid" createdb -U postgres native_write_scope
 run_case native_write_scope write_scope_postgres declared_overlap_arbitrates_without_blocking_other_assets
 
+docker exec "$cid" createdb -U postgres native_protected_source
+run_case native_protected_source protected_postgres admission_race_regrouping_loss_and_rollback
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-protected.dump native_protected_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_protected_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_protected_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_protected_restored /tmp/native-protected.dump
+run_case native_protected_restored protected_postgres restore_retains_admission_and_hold
+
 # The seed process exits before the cut (no source workers or other writers).
 # Only this fixture owns the credentials; do not route anything to the clone.
 docker exec "$cid" createdb -U postgres native_restore_source

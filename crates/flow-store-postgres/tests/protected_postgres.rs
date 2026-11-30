@@ -1,0 +1,393 @@
+use std::{
+    num::NonZeroU64,
+    thread,
+    time::{Duration, Instant},
+};
+
+use flow_model::{
+    identity::blob_digest,
+    native_task::{
+        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+        Recovery, Rejection, TaskCommands,
+    },
+    protected_admission::{
+        ApplicationBinding, ExactInputVersion, InputVersionKind, OperationBinding,
+        ProtectedAdmission, StableKey, WriteScope, WriteSet,
+    },
+};
+use flow_store_postgres::{Error, PostgresTasks};
+use postgres::{Client, Config, NoTls, error::SqlState};
+
+fn client() -> Client {
+    std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .expect("disposable fixture only; use tools/test-native-postgres.sh")
+        .parse::<Config>()
+        .unwrap()
+        .connect_timeout(Duration::from_secs(5))
+        .options("-c statement_timeout=12000")
+        .connect(NoTls)
+        .unwrap()
+}
+
+fn pid(client: &mut Client) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn wait_for_lock(observer: &mut Client, blocked: i32, blocker: i32) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !observer
+        .query_one(
+            "SELECT $1 = ANY(pg_blocking_pids($2))",
+            &[&blocker, &blocked],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "expected {blocked} to wait for {blocker}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn deployment() -> Deployment {
+    Deployment {
+        namespace: "fixture".into(),
+        incarnation: "original".into(),
+    }
+}
+
+fn key(s: &str) -> StableKey {
+    StableKey::new(s).unwrap()
+}
+
+fn invocation(run: &str, task: &str) -> Invocation {
+    Invocation {
+        id: InvocationId {
+            run: run.into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"trusted input pin"),
+        output_contract: blob_digest(b"output"),
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn binding(operation: &str, batches: &[&str], scopes: &[&str]) -> ProtectedAdmission {
+    let apps: Vec<_> = batches
+        .iter()
+        .map(|id| ApplicationBinding {
+            namespace: key("fixture"),
+            consumer: key("loader"),
+            processing_generation: NonZeroU64::MIN,
+            input: ExactInputVersion::new(InputVersionKind::AcceptedBatch, id).unwrap(),
+        })
+        .collect();
+    let writes: Vec<_> = scopes
+        .iter()
+        .map(|scope| WriteScope::Resource(key(scope)))
+        .collect();
+    ProtectedAdmission::new(
+        OperationBinding {
+            namespace: key("fixture"),
+            operation: key(operation),
+        },
+        &apps,
+        WriteSet::new(key("fixture"), &writes).unwrap(),
+    )
+    .unwrap()
+}
+
+fn complete(store: &mut PostgresTasks, admission: Admission) {
+    store
+        .complete(&Completion {
+            commit: admission.invocation.id.task,
+            fence: admission.fence,
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"result"),
+        })
+        .unwrap();
+}
+
+#[test]
+#[ignore = "run through tools/test-native-postgres.sh"]
+fn admission_race_regrouping_loss_and_rollback() {
+    let dep = deployment();
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &dep).unwrap();
+    let admin_pid = pid(&mut admin);
+    let mut observer = client();
+    let mut store = PostgresTasks::attach(client(), dep.clone()).unwrap();
+    let worker = store.register_worker("first-worker").unwrap();
+    let other_worker = store.register_worker("other-worker").unwrap();
+    let first = invocation("original-run", "first");
+    let regroup = invocation("regrouped-run", "regroup");
+    let ordinary = invocation("original-run", "ordinary");
+    let initial = binding("operation-1", &["B1"], &["orders", "auxiliary"]);
+    let group = binding("operation-2", &["B2", "B1"], &["spread"]);
+    store.submit_protected(&first, &initial).unwrap();
+    store.submit_protected(&regroup, &group).unwrap();
+    store
+        .submit_protected(
+            &regroup,
+            &binding("operation-2", &["B1", "B2"], &["spread"]),
+        )
+        .unwrap();
+    store.submit(&ordinary).unwrap();
+    assert_eq!(
+        store.ready(None, 1).unwrap().ready.as_slice(),
+        std::slice::from_ref(&ordinary.id)
+    );
+    assert!(store.claim(&first.id, &worker, 60_000).unwrap().is_none());
+    assert!(
+        store
+            .claim_protected(&ordinary.id, &worker, 60_000, &initial)
+            .unwrap()
+            .is_none()
+    );
+    let mut retry_safe = invocation("original-run", "invalid-retry");
+    retry_safe.loss_policy = LossPolicy::RetrySafe;
+    assert!(matches!(
+        store.submit_protected(&retry_safe, &initial),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        store.submit_scoped(&first, initial.writes()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    for changed in [
+        binding("operation-3", &["B1"], &["orders", "auxiliary"]),
+        binding("operation-1", &["B2"], &["orders", "auxiliary"]),
+        binding("operation-1", &["B1"], &["orders"]),
+    ] {
+        assert!(matches!(
+            store.submit_protected(&first, &changed),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.claim_protected(&first.id, &worker, 60_000, &changed),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+
+    // Wait after key insertion; the regroup's disjoint scope means it must
+    // contend on the uncommitted application key, not on a scope anchor.
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_hold_claim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        PERFORM pg_advisory_xact_lock(324401); RETURN NEW; END $$;
+        CREATE TRIGGER fixture_hold_claim BEFORE INSERT ON flow_native_v1.write_reservation
+        FOR EACH ROW WHEN (NEW.task = 'first') EXECUTE FUNCTION flow_native_v1.fixture_hold_claim();
+        SELECT pg_advisory_lock(324401)").unwrap();
+    let mut c1 = client();
+    let mut c2 = client();
+    let first_pid = pid(&mut c1);
+    let second_pid = pid(&mut c2);
+    let mut a = PostgresTasks::attach(c1, dep.clone()).unwrap();
+    let mut b = PostgresTasks::attach(c2, dep).unwrap();
+    let winner = thread::scope(|scope| {
+        let left = scope.spawn(|| {
+            a.claim_protected(&first.id, &worker, 60_000, &initial)
+                .unwrap()
+                .unwrap()
+        });
+        wait_for_lock(&mut observer, first_pid, admin_pid);
+        let right = scope.spawn(|| {
+            b.claim_protected(&regroup.id, &other_worker, 60_000, &group)
+                .unwrap()
+        });
+        wait_for_lock(&mut observer, second_pid, first_pid);
+        assert!(
+            store
+                .claim(&ordinary.id, &worker, 60_000)
+                .unwrap()
+                .is_some()
+        );
+        admin
+            .batch_execute("SELECT pg_advisory_unlock(324401)")
+            .unwrap();
+        assert!(right.join().unwrap().is_none());
+        left.join().unwrap()
+    });
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_hold_claim ON flow_native_v1.write_reservation;
+        DROP FUNCTION flow_native_v1.fixture_hold_claim()",
+        )
+        .unwrap();
+
+    // Both declared scopes were reserved. Success releases them without
+    // releasing the operation key or the independent B1 application key.
+    let next = invocation("next-run", "next");
+    let b2 = binding("operation-2", &["B2"], &["auxiliary"]);
+    store.submit_protected(&next, &b2).unwrap();
+    assert!(
+        store
+            .claim_protected(&next.id, &other_worker, 60_000, &b2)
+            .unwrap()
+            .is_none()
+    );
+    complete(&mut store, winner);
+    assert!(
+        store
+            .claim_protected(&regroup.id, &other_worker, 60_000, &group)
+            .unwrap()
+            .is_none()
+    );
+    let repeat = invocation("backfill", "repeat-op");
+    let same_operation = binding("operation-1", &[], &["orders"]);
+    store.submit_protected(&repeat, &same_operation).unwrap();
+    assert!(
+        store
+            .claim_protected(&repeat.id, &other_worker, 60_000, &same_operation)
+            .unwrap()
+            .is_none()
+    );
+    // The rejected group did not burn its operation key or B2. Test commit
+    // failure before exercising the successful independent claim.
+    assert_rollback_then_hold(&mut admin, &mut store, &next, &b2, &other_worker);
+}
+
+fn assert_rollback_then_hold(
+    admin: &mut Client,
+    store: &mut PostgresTasks,
+    next: &Invocation,
+    b2: &ProtectedAdmission,
+    worker: &str,
+) {
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_protected_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF (SELECT count(*) FROM flow_native_v1.protected_key WHERE task = NEW.task) <> 2
+           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE task = NEW.task AND NOT released)
+           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE task = NEW.task AND state = 'active')
+        THEN RAISE EXCEPTION 'missing staged protected writes'; END IF;
+        RAISE EXCEPTION 'fixture rollback after admission' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_protected_fault AFTER INSERT ON flow_native_v1.attempt
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.task = 'next')
+        EXECUTE FUNCTION flow_native_v1.fixture_protected_fault()").unwrap();
+    let Err(Error::Database(error)) = store.claim_protected(&next.id, worker, 60_000, b2) else {
+        panic!("expected deferred failure");
+    };
+    assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+    assert!(
+        admin
+            .query_one(
+                "SELECT state = 'ready' AND epoch = 0
+        AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE task = 'next')
+        AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE task = 'next')
+        AND NOT EXISTS (SELECT 1 FROM flow_native_v1.protected_key WHERE task IN ('next','regroup'))
+        FROM flow_native_v1.invocation WHERE task = 'next'",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_protected_fault ON flow_native_v1.attempt;
+        DROP FUNCTION flow_native_v1.fixture_protected_fault()",
+        )
+        .unwrap();
+    let admitted = store
+        .claim_protected(&next.id, worker, 60_000, b2)
+        .unwrap()
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+            &[&admitted.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(store.recover_expired(&next.id).unwrap(), Recovery::Held);
+    assert!(
+        store
+            .claim_protected(&next.id, worker, 60_000, b2)
+            .unwrap()
+            .is_none()
+    );
+
+    let held_scope = invocation("backfill", "held-scope");
+    let only_scope = binding("fresh-operation", &[], &["auxiliary"]);
+    store
+        .submit_scoped(&held_scope, only_scope.writes())
+        .unwrap();
+    assert!(
+        store
+            .claim(&held_scope.id, worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let repeat_b2 = invocation("new-batch", "repeat-b2");
+    let disjoint = binding("fresh-operation", &["B2"], &["disjoint"]);
+    store.submit_protected(&repeat_b2, &disjoint).unwrap();
+    assert!(
+        store
+            .claim_protected(&repeat_b2.id, worker, 60_000, &disjoint)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "run only via the disposable pg_dump/pg_restore fixture"]
+fn restore_retains_admission_and_hold() {
+    let copied = deployment();
+    let mut admin = client();
+    PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
+    PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    // A valid key type and owner aren't enough: the exact retained set must
+    // match the pinned applications of each admitted invocation.
+    let deleted = admin.query_one("DELETE FROM flow_native_v1.protected_key WHERE task = 'first' AND kind = 'application' RETURNING key", &[]).unwrap().get::<_, String>(0);
+    let fresh = Deployment {
+        incarnation: "restored".into(),
+        ..copied.clone()
+    };
+    assert!(matches!(
+        PostgresTasks::activate_restore(&mut admin, &copied, &fresh),
+        Err(Error::Invariant)
+    ));
+    admin.execute("INSERT INTO flow_native_v1.protected_key VALUES ('application',$1,'original-run','rev','first',1)", &[&deleted]).unwrap();
+    PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
+    let mut store = PostgresTasks::attach(client(), fresh).unwrap();
+    let worker = store.register_worker("restored-worker").unwrap();
+
+    let group = binding("operation-2", &["B1", "B2"], &["spread"]);
+    assert!(
+        store
+            .claim_protected(
+                &invocation("regrouped-run", "regroup").id,
+                &worker,
+                60_000,
+                &group
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim(&invocation("backfill", "held-scope").id, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let b1 = invocation("restored-run", "repeat-b1");
+    let only_b1 = binding("restored-operation", &["B1"], &["new-scope"]);
+    store.submit_protected(&b1, &only_b1).unwrap();
+    assert!(
+        store
+            .claim_protected(&b1.id, &worker, 60_000, &only_b1)
+            .unwrap()
+            .is_none()
+    );
+    let fresh_work = invocation("restored-run", "fresh-task");
+    let only_fresh = binding("restored-operation", &["B3"], &["orders"]);
+    store.submit_protected(&fresh_work, &only_fresh).unwrap();
+    assert!(
+        store
+            .claim_protected(&fresh_work.id, &worker, 60_000, &only_fresh)
+            .unwrap()
+            .is_some()
+    );
+}

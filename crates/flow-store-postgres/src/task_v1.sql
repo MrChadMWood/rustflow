@@ -44,6 +44,7 @@ CREATE TABLE flow_native_v1.invocation (
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
+    protected_binding text CHECK (protected_binding IS NULL OR (scope_count > 0 AND octet_length(protected_binding) BETWEEN 1 AND 19200)),
     required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
     capture_contract text CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND capture_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     consumption_contract text CHECK (consumption_contract IS NULL OR (required_outputs IS NULL AND NOT retry_safe AND scope_count > 0 AND consumption_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
@@ -55,7 +56,7 @@ CREATE TABLE flow_native_v1.invocation (
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
-    WHERE state = 'ready';
+    WHERE state = 'ready' AND protected_binding IS NULL;
 
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.
