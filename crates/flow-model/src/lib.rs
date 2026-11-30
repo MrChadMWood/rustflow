@@ -41,6 +41,7 @@ pub mod native_selection;
 pub mod native_task;
 pub mod native_trigger;
 pub mod observation;
+pub mod once_admission;
 pub mod partition;
 pub mod plan;
 pub mod plan_request;

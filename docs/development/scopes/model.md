@@ -12,6 +12,30 @@ unknown, failed and successful meanings. Revise old wire shapes as needed for th
 initial release; update real producers/consumers/tests together. No old-reader
 compatibility or frozen-golden requirement overrides the adopted semantics.
 
+### Write-once admission identities
+
+`once_admission` derives stable identities from the coordination namespace and
+the logical asset or partition in a trusted write declaration. Run, task,
+attempt, deployment incarnation, definition, operation and policy revision do
+not enter the key. A partition key must identify the same logical partition
+through replanning and policy edits. Preserve the exact partition-space
+revision for provenance, but do not use that revision as the write coordinate.
+A reused display label is also insufficient: the planner must establish
+coordinate equivalence or refuse admission.
+
+A once declaration covers every asset scope of an indivisible invocation.
+Ancillary resource scopes still participate in write exclusion but are not
+write-once asset identities. Resource-only declarations and redundant whole
+and partition declarations for the same asset are refused.
+
+The retained guard is checked against candidate writes, not the candidate's
+preferred policy: a whole-asset guard blocks all partitions of that asset;
+a partition guard blocks that partition and a later whole-asset write. A
+different partition is not blocked by that partition's retained guard. This
+comparison is separate from the write reservation, which may cover other
+scopes and can remain held indefinitely. The model does not persist the guard
+or authorize dispatch, release, policy activation or override.
+
 ### Keep-held and abandon decisions
 
 `native_hold::decide_held_resolution` distinguishes an explicit keep-held

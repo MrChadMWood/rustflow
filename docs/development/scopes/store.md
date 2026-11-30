@@ -18,6 +18,26 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Write-once enforcement boundary
+
+The pure [write-once identity model](model.md#write-once-admission-identities)
+is not yet enforced by either store. Native enforcement must compare retained
+guards with all declared candidate writes, even if the new submission uses
+operation-scoped or ordinary admission. Looking up only equal digests is
+insufficient because whole-asset and partition identities overlap. The check
+and any fresh guard insertion must share the reservation transaction and its
+per-asset arbitration, including competing whole-asset and slice claims.
+Use structured scope coordinates for overlap, with the original admitted
+attempt as the owner, rather than treating an opaque identity digest as an
+overlap index.
+Completion, assessed exclusion release and fresh-incarnation restore must not
+delete or rekey a guard. Validate retained identities against historical
+admission pins on restore, not against current policy. An exclusion transfer
+is not permission to reuse the guard. A trusted planner must bind the actual
+complete write set; changing a policy label cannot stand in for a separately
+authorized replacement. The model does not infer prior once-only admission
+from historical ordinary writes.
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and
