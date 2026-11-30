@@ -241,6 +241,11 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         reason: StableKey::new("sealed").unwrap(),
     };
     assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
+    let retained = store.lookup_dispatch_gate_seal(&load.id).unwrap().unwrap();
+    assert_eq!(retained.original, hold);
+    assert_eq!(retained.authority, seal.authority);
+    assert_eq!(retained.actor, seal.actor);
+    assert_eq!(retained.reason, seal.reason);
     assert!(
         !fixture
             .reopen()
@@ -267,6 +272,10 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     let restored =
         SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
     assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
+    assert_eq!(
+        restored.lookup_dispatch_gate_seal(&load.id).unwrap(),
+        Some(retained)
+    );
 }
 
 #[test]

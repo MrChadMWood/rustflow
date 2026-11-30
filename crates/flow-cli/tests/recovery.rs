@@ -105,6 +105,10 @@ fn native_recovery_reads_do_not_resolve_holds() {
     let (ok, missing) = read(&db, "reconciliation", &exact);
     assert!(ok, "{missing}");
     assert_eq!(missing["data"]["found"], false);
+    let (ok, seal) = read(&db, "seal", &exact);
+    assert!(ok, "{seal}");
+    assert_eq!(seal["data"]["found"], false);
+    assert!(seal["data"]["record"].is_null());
     let hold = store.inspect_hold(&id).unwrap().unwrap();
     store
         .release_stopped_and_assessed(

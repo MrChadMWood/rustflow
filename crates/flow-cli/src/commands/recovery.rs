@@ -93,6 +93,7 @@ reader_methods! {
     fn list_holds(after: Option<i64>, limit: u32) -> HoldPage;
     fn inspect_hold(id: &InvocationId) -> Option<HoldDetails>;
     fn lookup_hold_release(id: &InvocationId) -> Option<HoldReleaseRecord>;
+    fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
     fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
 }
 
@@ -165,7 +166,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
-        "hold" | "release" | "reconciliation" => {
+        "hold" | "release" | "reconciliation" | "seal" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -180,6 +181,10 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let store = connection.open()?;
             let record = match action {
                 "hold" => store.inspect_hold(&id)?.map(|record| details(&record)),
+                "seal" => store.lookup_dispatch_gate_seal(&id)?.map(|record| json!({
+                    "authority":record.authority,"original":details(&record.original),"actor":record.actor.as_str(),
+                    "reason":record.reason.as_str(),"decision":"sealed_without_authorization",
+                })),
                 "release" => store.lookup_hold_release(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.hold),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"assessment_digest":record.evidence,

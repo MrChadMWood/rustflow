@@ -89,6 +89,11 @@ docker exec "$cid" createdb -U postgres native_protected_consumption
 run_case native_protected_consumption protected_consumption_postgres exact_protected_consumption_accepts_only_verified_success
 docker exec "$cid" createdb -U postgres native_gated_reservation
 run_case native_gated_reservation protected_consumption_postgres gated_route_reservation_is_atomic_and_does_not_grant_dispatch
+docker exec "$cid" pg_dump -U postgres --format=custom --file=/tmp/native-gate.dump native_gated_reservation
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE native_gated_reservation ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_gated_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error --no-owner --no-privileges --dbname=native_gated_restored /tmp/native-gate.dump
+run_case native_gated_restored protected_consumption_postgres seal_history_survives_postgres_restore
 docker exec "$cid" createdb -U postgres native_gated_runtime
 run_case native_gated_runtime protected_consumption_postgres gated_runtime_requires_fresh_postgres_acknowledgement
 docker exec "$cid" createdb -U postgres native_pending_protected_claim

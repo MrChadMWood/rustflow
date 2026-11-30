@@ -112,7 +112,8 @@ CREATE TABLE dispatch_gate_seal (
     hold_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),
     authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
     actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128 AND actor NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
-    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128 AND reason NOT GLOB '*[^a-zA-Z0-9_.:-]*')
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128 AND reason NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
+    original_hold_reason TEXT NOT NULL CHECK (original_hold_reason IN ('prior_dispatch_unresolved', 'cancelled_after_admission'))
 ) STRICT, WITHOUT ROWID;
 
 -- The reservation references the exact attempt and its immutable declaration.

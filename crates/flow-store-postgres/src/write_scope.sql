@@ -34,7 +34,8 @@ CREATE TABLE flow_native_v1.dispatch_gate_seal (
     hold_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,
     authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
     actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
-    reason text COLLATE "C" NOT NULL CHECK (reason ~ '^[a-zA-Z0-9_.:-]{1,128}$')
+    reason text COLLATE "C" NOT NULL CHECK (reason ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    original_hold_reason text NOT NULL CHECK (original_hold_reason IN ('prior_dispatch_unresolved', 'cancelled_after_admission'))
 );
 
 -- An append-only native decision, not a destination fence or repeat permit.

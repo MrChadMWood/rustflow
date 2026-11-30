@@ -1,7 +1,8 @@
 //! Exact fenced gate decisions. Neither command releases a reservation.
 use super::*;
 use flow_model::native_dispatch_gate::{
-    DispatchGate, GateCommand, GateDecision, SealDispatchGate, decide,
+    DispatchGate, DispatchGateSealRecord, GateCommand, GateDecision, SealDispatchGate, decide,
+    retained_seal_hold_reason, seal_hold_reason_label,
 };
 
 pub(super) fn gate(conn: &Connection, attempt: &str) -> Result<Option<DispatchGate>> {
@@ -28,6 +29,22 @@ fn advance(tx: &Connection, attempt: &str, next: DispatchGate) -> Result<()> {
 }
 
 impl SqliteTaskStore {
+    /// Read the exact retained seal, including while the deployment is inactive.
+    pub fn lookup_dispatch_gate_seal(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<DispatchGateSealRecord>> {
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)", params![self.deployment.namespace, self.deployment.incarnation], |r| r.get(0))?;
+        if !current {
+            return Err(Rejection::Inactive.into());
+        }
+        let result = read_seal(&tx, &self.deployment.namespace, id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// True only for a fresh, committed authorization. Never dispatch after
     /// false or an error (including an ambiguous commit response).
     pub fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool> {
@@ -60,18 +77,65 @@ impl SqliteTaskStore {
                 return Err(Rejection::Stale.into());
             }
             if !protected::gated_route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
-            let args = params![hold.attempt, hold.generation, deployment.incarnation, request.actor.as_str(), request.reason.as_str()];
+            let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
+            let args = params![hold.attempt, hold.generation, deployment.incarnation, request.actor.as_str(), request.reason.as_str(), original_reason];
             match decide(gate(tx, &hold.attempt)?, GateCommand::SealWithoutAuthorization) {
                 GateDecision::Advance(next) => {
                     advance(tx, &hold.attempt, next)?;
-                    if tx.execute("INSERT INTO dispatch_gate_seal VALUES (?1,?2,?3,?4,?5)", args)? != 1 { return Err(CommandError::Format); }
+                    if tx.execute("INSERT INTO dispatch_gate_seal VALUES (?1,?2,?3,?4,?5,?6)", args)? != 1 { return Err(CommandError::Format); }
                     Ok(true)
                 }
-                GateDecision::Retained if tx.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_gate_seal WHERE (attempt,hold_generation,authority,actor,reason) = (?1,?2,?3,?4,?5))", args, |row| row.get::<_, bool>(0))? => Ok(false),
+                GateDecision::Retained if tx.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_gate_seal WHERE (attempt,hold_generation,authority,actor,reason,original_hold_reason) = (?1,?2,?3,?4,?5,?6))", args, |row| row.get::<_, bool>(0))? => Ok(false),
                 _ => Err(Rejection::Conflict.into()),
             }
         })
     }
+}
+
+fn read_seal(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+) -> Result<Option<DispatchGateSealRecord>> {
+    let mut stmt = conn.prepare("SELECT a.id, a.dispatch_gate, s.hold_generation, s.authority, s.actor, s.reason, s.original_hold_reason
+      FROM attempt a LEFT JOIN dispatch_gate_seal s ON s.attempt = a.id
+      WHERE (a.run,a.revision,a.task) = (?1,?2,?3) AND (a.dispatch_gate = 'sealed_without_authorization' OR s.attempt IS NOT NULL) LIMIT 2")?;
+    let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let attempt: String = row.get(0)?;
+    let state: Option<String> = row.get(1)?;
+    let generation: i64 = row.get(2)?;
+    let incarnation: String = row.get(3)?;
+    let actor: String = row.get(4)?;
+    let reason: String = row.get(5)?;
+    let original_reason: String = row.get(6)?;
+    if rows.next()?.is_some()
+        || state.as_deref() != Some(DispatchGate::SealedWithoutAuthorization.label())
+        || !valid_key(&incarnation)
+        || !protected::gated_route(conn, id)?
+    {
+        return Err(CommandError::Format);
+    }
+    let mut original =
+        hold::read_details(conn, id, namespace, false)?.ok_or(CommandError::Format)?;
+    if original.summary.attempt != attempt || original.summary.generation != generation {
+        return Err(CommandError::Format);
+    }
+    original.summary.reason = retained_seal_hold_reason(&original_reason, &original.summary.reason)
+        .ok_or(CommandError::Format)?;
+    Ok(Some(DispatchGateSealRecord {
+        authority: Deployment {
+            namespace: namespace.into(),
+            incarnation,
+        },
+        original,
+        actor: flow_model::protected_admission::StableKey::new(&actor)
+            .map_err(|_| CommandError::Format)?,
+        reason: flow_model::protected_admission::StableKey::new(&reason)
+            .map_err(|_| CommandError::Format)?,
+    }))
 }
 
 impl flow_model::native_consumption::GatedConsumptionCommands for SqliteTaskStore {

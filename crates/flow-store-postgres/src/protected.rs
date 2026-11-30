@@ -266,6 +266,8 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             OR (i.gated_dispatch AND a.state = 'complete' AND a.dispatch_gate IS DISTINCT FROM 'authorized')
             OR (a.dispatch_gate IS NOT DISTINCT FROM 'sealed_without_authorization') <> (s.attempt IS NOT NULL)
             OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released
+                OR i.state NOT IN ('held', 'cancel_held')
+                OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))", &[])?.try_get(0)?;
     if invalid_gate {
         return Err(Error::Invariant);

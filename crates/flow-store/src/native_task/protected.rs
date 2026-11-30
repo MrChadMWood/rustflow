@@ -195,6 +195,8 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             OR (i.gated_dispatch AND a.state = 'accepted' AND a.dispatch_gate IS NOT 'authorized')
             OR coalesce(a.dispatch_gate = 'sealed_without_authorization', 0) <> (s.attempt IS NOT NULL)
             OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> 0
+                OR i.state NOT IN ('held', 'cancel_held')
+                OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))",
         [],
         |row| row.get(0),

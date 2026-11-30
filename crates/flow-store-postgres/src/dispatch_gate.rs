@@ -1,7 +1,8 @@
 //! Exact fenced gate decisions using native invocation/attempt locking.
 use super::*;
 use flow_model::native_dispatch_gate::{
-    DispatchGate, GateCommand, GateDecision, SealDispatchGate, decide,
+    DispatchGate, DispatchGateSealRecord, GateCommand, GateDecision, SealDispatchGate, decide,
+    retained_seal_hold_reason, seal_hold_reason_label,
 };
 
 pub(super) fn gate(tx: &mut Transaction<'_>, attempt: &str) -> Result<Option<DispatchGate>, Error> {
@@ -25,6 +26,37 @@ fn advance(tx: &mut Transaction<'_>, attempt: &str, next: DispatchGate) -> Resul
 }
 
 impl PostgresTasks {
+    /// Read the exact retained seal, including while the deployment is inactive.
+    pub fn lookup_dispatch_gate_seal(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<DispatchGateSealRecord>, Error> {
+        validate(id.is_valid())?;
+        self.inspect(|tx| {
+            let namespace = &self.deployment.namespace;
+            let row = tx.query_opt("SELECT a.id, a.dispatch_gate, s.hold_generation, s.authority, s.actor, s.reason, s.original_hold_reason, i.gated_dispatch
+              FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
+              LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
+              WHERE (a.run,a.revision,a.task) = ($1,$2,$3) AND (a.dispatch_gate = 'sealed_without_authorization' OR s.attempt IS NOT NULL) LIMIT 2", &params(id))?;
+            let Some(row) = row else { return Ok(None); };
+            let incarnation: String = row.try_get(3)?;
+            if !valid_key(&incarnation) || !row.try_get::<_, bool>(7)?
+                || row.try_get::<_, Option<&str>>(1)? != Some(DispatchGate::SealedWithoutAuthorization.label()) {
+                return Err(Error::Invariant);
+            }
+            let mut original = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
+            if original.summary.attempt != row.try_get::<_, &str>(0)? || original.summary.generation != row.try_get::<_, i64>(2)? {
+                return Err(Error::Invariant);
+            }
+            original.summary.reason = retained_seal_hold_reason(row.try_get(6)?, &original.summary.reason).ok_or(Error::Invariant)?;
+            Ok(Some(DispatchGateSealRecord {
+                authority: Deployment { namespace: namespace.clone(), incarnation }, original,
+                actor: flow_model::protected_admission::StableKey::new(row.try_get(4)?).map_err(|_| Error::Invariant)?,
+                reason: flow_model::protected_admission::StableKey::new(row.try_get(5)?).map_err(|_| Error::Invariant)?,
+            }))
+        })
+    }
+
     /// True only for fresh committed authorization. Never dispatch after false
     /// or an error, including an ambiguous commit response.
     pub fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Error> {
@@ -63,14 +95,15 @@ impl PostgresTasks {
                 return Err(Rejection::Stale.into());
             }
             if !invocation.gated_dispatch { return Err(Rejection::Conflict.into()); }
-            let args: &[&(dyn postgres::types::ToSql + Sync)] = &[&hold.attempt, &hold.generation, &request.authority.incarnation, &request.actor.as_str(), &request.reason.as_str()];
+            let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
+            let args: &[&(dyn postgres::types::ToSql + Sync)] = &[&hold.attempt, &hold.generation, &request.authority.incarnation, &request.actor.as_str(), &request.reason.as_str(), &original_reason];
             match decide(gate(tx, &hold.attempt)?, GateCommand::SealWithoutAuthorization) {
                 GateDecision::Advance(next) => {
                     advance(tx, &hold.attempt, next)?;
-                    if tx.execute("INSERT INTO flow_native_v1.dispatch_gate_seal VALUES ($1,$2,$3,$4,$5)", args)? != 1 { return Err(Error::Invariant); }
+                    if tx.execute("INSERT INTO flow_native_v1.dispatch_gate_seal VALUES ($1,$2,$3,$4,$5,$6)", args)? != 1 { return Err(Error::Invariant); }
                     Ok(true)
                 }
-                GateDecision::Retained if tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.dispatch_gate_seal WHERE (attempt,hold_generation,authority,actor,reason) = ($1,$2,$3,$4,$5))", args)?.try_get::<_, bool>(0)? => Ok(false),
+                GateDecision::Retained if tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.dispatch_gate_seal WHERE (attempt,hold_generation,authority,actor,reason,original_hold_reason) = ($1,$2,$3,$4,$5,$6))", args)?.try_get::<_, bool>(0)? => Ok(false),
                 _ => Err(Rejection::Conflict.into()),
             }
         })

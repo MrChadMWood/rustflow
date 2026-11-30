@@ -20,6 +20,38 @@ pub struct SealDispatchGate {
     pub reason: StableKey,
 }
 
+/// Passive history, not a grant, release, or permit for another attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchGateSealRecord {
+    pub authority: Deployment,
+    pub original: HoldDetails,
+    pub actor: StableKey,
+    pub reason: StableKey,
+}
+
+pub fn seal_hold_reason_label(reason: &HoldReason) -> Option<&'static str> {
+    match reason {
+        HoldReason::PriorDispatchUnresolved => Some("prior_dispatch_unresolved"),
+        HoldReason::CancelledAfterAdmission => Some("cancelled_after_admission"),
+        HoldReason::AcceptedFailure { .. } => None,
+    }
+}
+
+/// Decode the original reason against the current held lifecycle. Native
+/// cancellation may change unresolved to cancelled, not the reverse.
+pub fn retained_seal_hold_reason(label: &str, current: &HoldReason) -> Option<HoldReason> {
+    match (label, current) {
+        (
+            "prior_dispatch_unresolved",
+            HoldReason::PriorDispatchUnresolved | HoldReason::CancelledAfterAdmission,
+        ) => Some(HoldReason::PriorDispatchUnresolved),
+        ("cancelled_after_admission", HoldReason::CancelledAfterAdmission) => {
+            Some(HoldReason::CancelledAfterAdmission)
+        }
+        _ => None,
+    }
+}
+
 impl SealDispatchGate {
     pub fn is_valid(&self) -> bool {
         let hold = &self.hold.summary;

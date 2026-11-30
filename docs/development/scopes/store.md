@@ -50,7 +50,12 @@ flow recovery list native.sqlite --limit 32 --after 128 --json
 flow recovery hold native.sqlite RUN REVISION TASK --json
 flow recovery release native.sqlite RUN REVISION TASK --json
 flow recovery reconciliation native.sqlite RUN REVISION TASK --json
+flow recovery seal native.sqlite RUN REVISION TASK --json
 ```
+
+`seal` reports a durable non-start seal with its original hold and operator
+decision, even after cancellation or restore. It neither releases exclusion
+nor grants permission to dispatch. No CLI seal mutation is exposed.
 
 Continue with `next` even when a full page reports no holds: active reservations
 can fill the scan. A missing point record has `found: false`. Each command reads

@@ -406,7 +406,13 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             })
             .is_err()
     );
-    store.cancel(&inv.id).unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+            &[&fence.attempt],
+        )
+        .unwrap();
+    store.recover_expired(&inv.id).unwrap();
     let hold = store.inspect_hold(&inv.id).unwrap().unwrap();
     assert_eq!(hold.summary.attempt, fence.attempt);
     assert_eq!(hold.writes, writes);
@@ -428,6 +434,16 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
         .unwrap()
         .get(0);
     assert_eq!(audit, hold.summary.generation);
+    assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+    store.cancel(&inv.id).unwrap();
+    assert_eq!(
+        store.inspect_hold(&inv.id).unwrap().unwrap().summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    let retained = store.lookup_dispatch_gate_seal(&inv.id).unwrap().unwrap();
+    assert_eq!(retained.original, hold);
+    assert_eq!(retained.authority, seal.authority);
+    assert_eq!(retained.actor, seal.actor);
 
     let other_inputs = [store.materializations("capture-accepted").unwrap()[1]
         .id
@@ -488,7 +504,7 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     }
     let release = StoppedAndAssessed {
         deployment: store.deployment().clone(),
-        hold,
+        hold: store.inspect_hold(&inv.id).unwrap().unwrap(),
         actor: StableKey::new("operator").unwrap(),
         reason: StableKey::new("unverified").unwrap(),
         evidence: blob_digest(b"not a gate seal"),
@@ -500,6 +516,30 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             ))
             .is_err()
     );
+}
+
+#[test]
+#[ignore = "requires the isolated PostgreSQL gated reservation dump"]
+fn seal_history_survives_postgres_restore() {
+    let mut admin = client();
+    let source = deployment("source-incarnation");
+    let id = invocation("gated", "unused", String::new()).id;
+    PostgresTasks::stage_restore(&mut admin, &source).unwrap();
+    PostgresTasks::validate_restore(&mut admin, &source).unwrap();
+    let staged = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let seal = staged.lookup_dispatch_gate_seal(&id).unwrap().unwrap();
+    assert_eq!(seal.authority, source);
+    assert_eq!(seal.actor.as_str(), "operator");
+    assert_eq!(seal.reason.as_str(), "sealed");
+    assert_eq!(
+        seal.original.summary.reason,
+        HoldReason::PriorDispatchUnresolved
+    );
+    let fresh = deployment("gated-restored-incarnation");
+    PostgresTasks::activate_restore(&mut admin, &source, &fresh).unwrap();
+    assert!(staged.lookup_dispatch_gate_seal(&id).is_err());
+    let active = PostgresTasks::attach(client(), fresh).unwrap();
+    assert_eq!(active.lookup_dispatch_gate_seal(&id).unwrap(), Some(seal));
 }
 
 #[test]
