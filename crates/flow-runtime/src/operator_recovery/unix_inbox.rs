@@ -23,10 +23,14 @@ const MAX_REQUEST: usize = 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 mod client;
-pub use client::{InboxHoldSelector, endpoint_mode, submit, submit_stop, trusted_parents};
+pub use client::{
+    InboxHoldSelector, endpoint_mode, submit, submit_seal, submit_stop, trusted_parents,
+};
 
 const RECONCILE: u8 = 1;
 const STOP: u8 = 2;
+const SEAL: u8 = 3;
+const SEALED: u8 = 8;
 const RELEASED: u8 = 6;
 const DELIVERY_WON: u8 = 7;
 
@@ -134,6 +138,39 @@ pub fn serve_stop_once(
                 | InboxStopError::StopUnconfirmed
                 | InboxStopError::ReleaseUnconfirmed,
             ) => 5,
+        }
+    } else {
+        2
+    };
+    stream.write_all(&[reply])
+}
+
+/// Handle only the bounded seal request on an accepted private connection.
+pub fn serve_seal_once(
+    mut stream: UnixStream,
+    grant: &super::unix_seal::PeerSealGrant,
+    store: &mut impl flow_model::native_dispatch_gate::DispatchGateSealing,
+) -> io::Result<()> {
+    use super::unix_seal::{SealGateError, SealGateSelection, seal_selected};
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let allowed = rustix::net::sockopt::socket_peercred(&stream)
+        .is_ok_and(|peer| peer.uid.as_raw() == grant.uid);
+    let mut buffer = [0; MAX_REQUEST + 1];
+    let frame = read_frame(&stream, &mut buffer);
+    let reply = if !allowed {
+        1
+    } else if let Ok(selector) = frame.and_then(|bytes| parse_frame(bytes, SEAL)) {
+        let selection = SealGateSelection {
+            deployment: selector.deployment,
+            invocation: selector.invocation,
+            attempt: selector.attempt,
+            hold_generation: selector.generation,
+        };
+        match seal_selected(&stream, grant, store, &selection) {
+            Ok(_) => SEALED,
+            Err(SealGateError::Denied) => 1,
+            Err(SealGateError::StaleSelection) => 3,
+            Err(SealGateError::ReadRejected | SealGateError::SealUnconfirmed) => 5,
         }
     } else {
         2

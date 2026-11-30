@@ -55,7 +55,9 @@ flow recovery seal native.sqlite RUN REVISION TASK --json
 
 `seal` reports a durable non-start seal with its original hold and operator
 decision, even after cancellation or restore. It neither releases exclusion
-nor grants permission to dispatch. No CLI seal mutation is exposed.
+nor grants permission to dispatch. The separate Linux SQLite
+[`seal-non-start` command](runtime.md#non-start-seal-authorization) requires a
+deployment-owned operator grant.
 
 Continue with `next` even when a full page reports no holds: active reservations
 can fill the scan. A missing point record has `found: false`. Each command reads

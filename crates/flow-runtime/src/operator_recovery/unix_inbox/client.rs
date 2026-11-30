@@ -1,4 +1,6 @@
-use super::{DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, STOP, Selection};
+use super::{
+    DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, SEAL, SEALED, STOP, Selection,
+};
 use flow_model::{
     Error,
     native_task::{Deployment, InvocationId, valid_key},
@@ -55,6 +57,18 @@ pub fn submit_stop(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result
         2 => Err(INVALID),
         3 => Err(Error("STALE_RECOVERY_SELECTION")),
         DELIVERY_WON => Err(Error("INBOX_DELIVERY_WON_RECONCILE_SEPARATELY")),
+        _ => Err(unknown),
+    }
+}
+
+/// Submit once to the non-start seal endpoint. On ambiguity, inspect seal history.
+pub fn submit_seal(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result<(), Error> {
+    let unknown = Error("DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY");
+    match request(path, uid, selector, SEAL, unknown)? {
+        SEALED => Ok(()),
+        1 => Err(Error("DISPATCH_SEAL_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
         _ => Err(unknown),
     }
 }

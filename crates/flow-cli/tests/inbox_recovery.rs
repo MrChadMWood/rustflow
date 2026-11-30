@@ -95,6 +95,18 @@ enum StopCase {
     Released,
     LostReply,
     DeliveryWon,
+    Seal,
+    SealLostReply,
+}
+
+#[test]
+fn cli_seals_exact_hold_without_releasing_it() {
+    journey(false, None, Some(StopCase::Seal));
+}
+
+#[test]
+fn lost_seal_reply_is_recoverable_from_passive_history() {
+    journey(false, None, Some(StopCase::SealLostReply));
 }
 
 fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<StopCase>) {
@@ -210,18 +222,29 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
-    store
-        .submit_protected_consumption(&load, &request, operation, &writes)
-        .unwrap();
-    store
-        .claim_protected(
-            &load.id,
-            &worker,
-            LEASE,
-            &protected_admission(&plan, operation, writes.clone()).unwrap(),
-        )
-        .unwrap()
-        .unwrap();
+    let sealing = matches!(stop, Some(StopCase::Seal | StopCase::SealLostReply));
+    if sealing {
+        let declaration = store
+            .submit_gated_consumption(&load, &request, operation, &writes)
+            .unwrap();
+        store
+            .reserve_gated_consumption(&load.id, &worker, LEASE, &declaration, &intent)
+            .unwrap()
+            .unwrap();
+    } else {
+        store
+            .submit_protected_consumption(&load, &request, operation, &writes)
+            .unwrap();
+        store
+            .claim_protected(
+                &load.id,
+                &worker,
+                LEASE,
+                &protected_admission(&plan, operation, writes.clone()).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+    }
     let scope = intent.scope_digest();
     let mut inbox = Inbox::initialize(&inbox_path, &scope, &writes).unwrap();
     let confirmation = (stop.is_none() || matches!(stop, Some(StopCase::DeliveryWon)))
@@ -261,6 +284,77 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
             .unwrap()
     };
     let client = |generation| call("reconcile-inbox", generation);
+    if sealing {
+        let mut document = document;
+        let config_fields = document.as_object_mut().unwrap();
+        config_fields.remove("inbox_db");
+        config_fields.remove("destination_scope");
+        let generation = hold.summary.generation;
+        document["seal"] = json!({"attempt":hold.summary.attempt,"hold_generation":generation,
+            "epoch":hold.summary.epoch,"hold_reason":"cancelled_after_admission"});
+        let history = || {
+            result(
+                flow()
+                    .arg("seal")
+                    .arg(&db)
+                    .args(["run", "rev", "load", "--json"])
+                    .output()
+                    .unwrap(),
+                true,
+            )
+        };
+        let mut stale = document.clone();
+        stale["seal"]["epoch"] = json!(hold.summary.epoch + 1);
+        fs::write(&config, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let mut server = start_action(&config, &socket, 0o600, "serve-seal-once");
+        assert_eq!(
+            result(call("seal-non-start", generation), false)["error"]["code"],
+            "STALE_RECOVERY_SELECTION"
+        );
+        assert!(server.0.wait().unwrap().success());
+        fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+        let mut server = start_action(&config, &socket, 0o600, "serve-seal-once");
+        assert_eq!(
+            result(client(generation), false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(server.0.wait().unwrap().success());
+        assert_eq!(history()["data"]["found"], false);
+        let mut server = start_action(&config, &socket, 0o600, "serve-seal-once");
+        if matches!(stop, Some(StopCase::SealLostReply)) {
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            let frame = json!({"version":3,"namespace":NS,"incarnation":deployment.incarnation,
+                "run":"run","revision":"rev","task":"load","attempt":hold.summary.attempt,"hold_generation":generation});
+            stream
+                .write_all(&serde_json::to_vec(&frame).unwrap())
+                .unwrap();
+            stream.shutdown(Shutdown::Both).unwrap();
+            assert!(!server.0.wait().unwrap().success());
+            let response: Value = serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
+            assert_eq!(
+                response["error"]["code"],
+                "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"
+            );
+        } else {
+            assert_eq!(
+                result(call("seal-non-start", generation), true)["data"]["sealed_without_authorization"],
+                true
+            );
+            assert!(server.0.wait().unwrap().success());
+        }
+        assert!(!socket.exists());
+        let audit = history();
+        assert_eq!(audit["data"]["record"]["actor"], "operator");
+        assert_eq!(
+            audit["data"]["record"]["original"]["summary"]["attempt"],
+            hold.summary.attempt
+        );
+        let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+        assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
+        assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
+        assert_eq!(inbox.effect_count().unwrap(), 0);
+        return;
+    }
     if let Some(stop) = stop {
         let stop_service = "serve-inbox-stop-once";
         let stop_client = "stop-and-release-inbox";
@@ -339,6 +433,7 @@ else:
             assert!(server.0.wait().unwrap().success());
         } else {
             match stop {
+                StopCase::Seal | StopCase::SealLostReply => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
                         result(call(stop_client, generation), true)["data"]["exclusion_released"],

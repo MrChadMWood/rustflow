@@ -1,6 +1,8 @@
 use super::{Error, INVALID, Path, number, stable};
 use flow_model::{
     native_consumption::ProtectedConsumptionReconciliation,
+    native_dispatch_gate::SealDispatchGate,
+    native_hold::{HoldDetails, HoldReason, HoldSummary},
     native_task::{Deployment, InvocationId, TaskCommands, valid_digest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
@@ -8,11 +10,12 @@ use flow_runtime::{
     destination_inbox::InboxRecovery,
     operator_recovery::{
         unix_inbox::{
-            InboxHoldSelector, endpoint_mode, serve_once, serve_stop_once, submit, submit_stop,
-            trusted_parents,
+            InboxHoldSelector, endpoint_mode, serve_once, serve_seal_once, serve_stop_once, submit,
+            submit_seal, submit_stop, trusted_parents,
         },
         unix_inbox_stop::{InboxStop, InboxStopGrant},
         unix_peer::PeerReconciliationGrant,
+        unix_seal::PeerSealGrant,
     },
 };
 use flow_store::native_task::SqliteTaskStore;
@@ -40,7 +43,7 @@ struct Config {
     version: u8,
     socket: PathBuf,
     native_db: PathBuf,
-    inbox_db: PathBuf,
+    inbox_db: Option<PathBuf>,
     peer_uid: u32,
     actor: String,
     reason: String,
@@ -49,9 +52,26 @@ struct Config {
     run: String,
     revision: String,
     task: String,
-    destination_scope: String,
+    destination_scope: Option<String>,
     writes: Vec<Scope>,
     stop: Option<StopSelection>,
+    seal: Option<SealSelection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealSelection {
+    attempt: String,
+    hold_generation: i64,
+    epoch: i64,
+    hold_reason: SealHoldReason,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SealHoldReason {
+    PriorDispatchUnresolved,
+    CancelledAfterAdmission,
 }
 
 #[derive(Deserialize)]
@@ -75,11 +95,11 @@ enum Scope {
 
 pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
     match (action, args) {
-        ("serve-inbox-once" | "serve-inbox-stop-once", [config]) => {
-            serve(Path::new(config), action == "serve-inbox-stop-once")
+        ("serve-inbox-once" | "serve-inbox-stop-once" | "serve-seal-once", [config]) => {
+            serve(Path::new(config), action)
         }
         (
-            "reconcile-inbox" | "stop-and-release-inbox",
+            "reconcile-inbox" | "stop-and-release-inbox" | "seal-non-start",
             [
                 socket,
                 uid,
@@ -105,7 +125,10 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
                 attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
                 generation: number(generation)?,
             };
-            if action == "stop-and-release-inbox" {
+            if action == "seal-non-start" {
+                submit_seal(Path::new(socket), number(uid)?, selector)?;
+                Ok(json!({"sealed_without_authorization":true}))
+            } else if action == "stop-and-release-inbox" {
                 submit_stop(Path::new(socket), number(uid)?, selector)?;
                 Ok(json!({"exclusion_released":true}))
             } else {
@@ -117,7 +140,7 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
     }
 }
 
-fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
+fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     trusted_parents(config_path, uid).map_err(|_| CONFIG)?;
     private_metadata(&fs::symlink_metadata(config_path).map_err(|_| CONFIG)?, uid)?;
@@ -137,7 +160,12 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     let config: Config = serde_json::from_slice(&raw).map_err(|_| CONFIG)?;
-    if stop_mode != config.stop.is_some() {
+    let seal_mode = mode == "serve-seal-once";
+    if (mode == "serve-inbox-stop-once") != config.stop.is_some()
+        || seal_mode != config.seal.is_some()
+        || seal_mode == config.inbox_db.is_some()
+        || seal_mode == config.destination_scope.is_some()
+    {
         return Err(CONFIG);
     }
     fn key(value: &str) -> Result<StableKey, Error> {
@@ -148,7 +176,13 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
         revision: config.revision,
         task: config.task,
     };
-    if config.version != 1 || !invocation.is_valid() || !valid_digest(&config.destination_scope) {
+    if config.version != 1
+        || !invocation.is_valid()
+        || config
+            .destination_scope
+            .as_ref()
+            .is_some_and(|scope| !valid_digest(scope))
+    {
         return Err(CONFIG);
     }
     let scopes = config
@@ -167,19 +201,13 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     key(&config.incarnation)?;
-    let grant = PeerReconciliationGrant {
-        uid: config.peer_uid,
-        actor: key(&config.actor)?,
-        reason: key(&config.reason)?,
-        deployment: Deployment {
-            namespace: config.namespace,
-            incarnation: config.incarnation,
-        },
-        invocation,
-        writes,
-        destination_scope: config.destination_scope,
+    let deployment = Deployment {
+        namespace: config.namespace,
+        incarnation: config.incarnation,
     };
-    for path in [&config.native_db, &config.inbox_db] {
+    let actor = key(&config.actor)?;
+    let reason = key(&config.reason)?;
+    for path in std::iter::once(&config.native_db).chain(config.inbox_db.iter()) {
         trusted_parents(path, uid).map_err(|_| CONFIG)?;
         // SQLite opens sidecars by name. A shared sticky directory is not
         // sufficient as the immediate database parent.
@@ -190,39 +218,79 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
         private_metadata(&fs::symlink_metadata(path).map_err(|_| CONFIG)?, uid)?;
     }
     let mut store = SqliteTaskStore::open(&config.native_db).map_err(|_| CONFIG)?;
-    if store.deployment() != &grant.deployment || store.check_reconciliation_authority().is_err() {
+    if store.deployment() != &deployment || store.check_reconciliation_authority().is_err() {
         return Err(CONFIG);
     }
-    let action = if let Some(selection) = config.stop {
+    let action = if let Some(selection) = config.seal {
+        let decision = SealDispatchGate {
+            authority: deployment,
+            actor,
+            reason,
+            hold: HoldDetails {
+                summary: HoldSummary {
+                    invocation,
+                    attempt: key(&selection.attempt)?.as_str().into(),
+                    generation: selection.hold_generation,
+                    epoch: selection.epoch,
+                    reason: match selection.hold_reason {
+                        SealHoldReason::PriorDispatchUnresolved => {
+                            HoldReason::PriorDispatchUnresolved
+                        }
+                        SealHoldReason::CancelledAfterAdmission => {
+                            HoldReason::CancelledAfterAdmission
+                        }
+                    },
+                },
+                writes,
+            },
+        };
+        if !decision.is_valid() {
+            return Err(CONFIG);
+        }
+        ServeAction::Seal(Box::new(PeerSealGrant {
+            uid: config.peer_uid,
+            decision,
+        }))
+    } else if let Some(selection) = config.stop {
         if selection.hold_generation <= 0 {
             return Err(CONFIG);
         }
         let hold = InboxHoldSelector {
-            deployment: grant.deployment.clone(),
-            invocation: grant.invocation.clone(),
+            deployment,
+            invocation,
             attempt: key(&selection.attempt)?,
             generation: selection.hold_generation,
         };
+        let destination_scope = config.destination_scope.ok_or(CONFIG)?;
         let inbox = InboxStop::open(
-            &config.inbox_db,
-            &grant.destination_scope,
-            grant.writes.clone(),
+            config.inbox_db.as_deref().ok_or(CONFIG)?,
+            &destination_scope,
+            writes.clone(),
         )
         .map_err(|_| CONFIG)?;
         ServeAction::Stop(Box::new((
             inbox,
             InboxStopGrant {
-                uid: grant.uid,
-                actor: grant.actor,
-                reason: grant.reason,
+                uid: config.peer_uid,
+                actor,
+                reason,
                 hold,
-                destination_scope: grant.destination_scope,
-                writes: grant.writes,
+                destination_scope,
+                writes,
             },
         )))
     } else {
+        let grant = PeerReconciliationGrant {
+            uid: config.peer_uid,
+            actor,
+            reason,
+            deployment,
+            invocation,
+            writes,
+            destination_scope: config.destination_scope.ok_or(CONFIG)?,
+        };
         let inbox = InboxRecovery::open(
-            &config.inbox_db,
+            config.inbox_db.as_deref().ok_or(CONFIG)?,
             &grant.destination_scope,
             grant.writes.clone(),
         )
@@ -251,6 +319,8 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
             serve_stop_once(stream, &endpoint.1, &mut store, &mut endpoint.0)
                 .map_err(|_| Error("INBOX_RELEASE_UNKNOWN_CHECK_HISTORY"))?
         }
+        ServeAction::Seal(grant) => serve_seal_once(stream, &grant, &mut store)
+            .map_err(|_| Error("DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"))?,
     }
     Ok(json!({"served":true}))
 }
@@ -258,6 +328,7 @@ fn serve(config_path: &Path, stop_mode: bool) -> Result<Value, Error> {
 enum ServeAction {
     Reconcile(Box<(InboxRecovery, PeerReconciliationGrant)>),
     Stop(Box<(InboxStop, InboxStopGrant)>),
+    Seal(Box<PeerSealGrant>),
 }
 
 fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {

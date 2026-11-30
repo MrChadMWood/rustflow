@@ -142,7 +142,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
     let action = action.to_str().ok_or(INVALID)?;
     if matches!(
         action,
-        "serve-inbox-once" | "reconcile-inbox" | "serve-inbox-stop-once" | "stop-and-release-inbox"
+        "serve-inbox-once"
+            | "reconcile-inbox"
+            | "serve-inbox-stop-once"
+            | "stop-and-release-inbox"
+            | "serve-seal-once"
+            | "seal-non-start"
     ) {
         #[cfg(target_os = "linux")]
         return inbox_service::execute(action, rest).map(output);

@@ -221,5 +221,20 @@ and generation, and compares all retained hold details with the grant. The
 native command rechecks active authority and the full hold before mutating.
 No inbox or destination credentials are involved. If the result is unclear,
 inspect `flow recovery seal` rather than inferring that no seal committed.
-This adapter does not expose a socket listener or public mutation, release
-exclusion, or permit another attempt.
+On Linux, provision a separate private configuration and endpoint for SQLite:
+
+```sh
+flow recovery serve-seal-once CONFIG --json
+flow recovery seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+```
+
+Use the same owner, socket and native database requirements as above. Omit
+`inbox_db`, `destination_scope`, and `stop`. Include the exact hold's complete
+`writes` and a `seal` object such as `{"attempt":"ATTEMPT","hold_generation":42,
+"epoch":1,"hold_reason":"cancelled_after_admission"}`. The other accepted hold
+reason is `prior_dispatch_unresolved`. The wire selector contains neither the
+grant nor evidence. Other action frames are rejected. A lost reply or
+`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` calls for a passive `flow recovery seal`
+read, not an automatic retry. Neither sealing nor reading its audit releases
+exclusion or permits another attempt. PostgreSQL listener provisioning and a
+Python seal client are not included.
