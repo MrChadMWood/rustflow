@@ -23,21 +23,7 @@ impl SqliteTaskStore {
         require(bytes.len() <= MAX_LINK_BYTES)?;
 
         self.write(|tx, deployment| {
-            let occupied: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM invocation)
-                     OR EXISTS (SELECT 1 FROM preview_rerun_link)
-                     OR EXISTS (SELECT 1 FROM placement_policy)
-                     OR EXISTS (SELECT 1 FROM worker)
-                     OR EXISTS (SELECT 1 FROM trigger_evaluation)
-                     OR EXISTS (SELECT 1 FROM trigger_request_intent)
-                     OR EXISTS (SELECT 1 FROM catalog_task_cut)
-                     OR EXISTS (SELECT 1 FROM deployment_history WHERE sequence != 1)",
-                [],
-                |row| row.get(0),
-            )?;
-            if occupied {
-                return Err(Rejection::Conflict.into());
-            }
+            super::local_preview::require_fresh(tx)?;
             for task in tasks {
                 Self::prepare_bound_submission(
                     task.invocation,
@@ -183,7 +169,7 @@ fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
         return Err(CommandError::Format);
     }
     for task in tasks {
-        verify_pins(tx, task.invocation, task.predecessors, task.retry)
+        verify_pins(tx, task.invocation, task.predecessors, task.retry, None)
             .map_err(|_| CommandError::Format)?;
     }
     Ok(Some(link))

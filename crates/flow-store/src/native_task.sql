@@ -23,6 +23,14 @@ CREATE TABLE placement_policy (
     snapshot BLOB NOT NULL CHECK (length(snapshot) BETWEEN 1 AND 262144)
 ) STRICT;
 
+-- Installed configured preview, distinct from generic prebound placement.
+CREATE TABLE preview_placement (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    first_policy INTEGER NOT NULL REFERENCES placement_policy (revision) CHECK (first_policy = 1),
+    graph_revision TEXT NOT NULL CHECK (length(graph_revision) = 71),
+    task_count INTEGER NOT NULL CHECK (task_count BETWEEN 1 AND 64)
+) STRICT;
+
 CREATE TABLE invocation (
     run TEXT NOT NULL,
     revision TEXT NOT NULL,
@@ -54,7 +62,7 @@ CREATE TABLE invocation (
     )),
     retry_delay_ms INTEGER CHECK (retry_delay_ms IS NULL OR (
         retry_delay_ms BETWEEN 1 AND 60000 AND retry_safe = 0 AND epoch <= 2
-        AND scope_count = 0 AND placement IS NULL AND gated_dispatch = 0
+        AND scope_count = 0 AND gated_dispatch = 0
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)

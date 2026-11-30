@@ -11,6 +11,8 @@ use std::{
     thread,
 };
 
+mod placement;
+
 fn task(name: &str) -> Invocation {
     let revision = blob_digest(b"named cancellation test graph");
     Invocation {

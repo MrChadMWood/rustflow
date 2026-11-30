@@ -35,28 +35,8 @@ impl SqliteTaskStore {
         snapshot: &PolicySnapshot,
     ) -> Result<i64> {
         require(expected_revision.is_none_or(|revision| revision > 0))?;
-        let bytes = snapshot.encode_for_activation()?;
-
         self.write(|tx, deployment| {
-            let head: Option<i64> =
-                tx.query_row("SELECT max(revision) FROM placement_policy", [], |r| {
-                    r.get(0)
-                })?;
-            if head != expected_revision {
-                return Err(Rejection::Conflict.into());
-            }
-            for (incarnation, worker) in &snapshot.workers {
-                require(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
-            }
-            let revision = head
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or(CommandError::Format)?;
-            tx.execute(
-                "INSERT INTO placement_policy (revision, snapshot) VALUES (?1, ?2)",
-                params![revision, bytes],
-            )?;
-            Ok(revision)
+            activate_in_transaction(tx, deployment, expected_revision, snapshot)
         })
     }
 
@@ -206,6 +186,38 @@ impl SqliteTaskStore {
             Ok(())
         })
     }
+}
+
+pub(super) fn head(tx: &Connection) -> Result<Option<i64>> {
+    Ok(
+        tx.query_row("SELECT max(revision) FROM placement_policy", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+pub(super) fn activate_in_transaction(
+    tx: &Connection,
+    deployment: &Deployment,
+    expected: Option<i64>,
+    snapshot: &PolicySnapshot,
+) -> Result<i64> {
+    let bytes = snapshot.encode_for_activation()?;
+    if head(tx)? != expected {
+        return Err(Rejection::Conflict.into());
+    }
+    for (incarnation, worker) in &snapshot.workers {
+        require(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
+    }
+    let revision = expected
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(CommandError::Format)?;
+    tx.execute(
+        "INSERT INTO placement_policy (revision, snapshot) VALUES (?1, ?2)",
+        params![revision, bytes],
+    )?;
+    Ok(revision)
 }
 
 pub(super) fn registered_slot(

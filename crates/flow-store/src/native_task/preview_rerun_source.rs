@@ -72,14 +72,14 @@ impl SqliteTaskStore {
             return Err(PreviewRerunError::Mismatch);
         }
         for task in source {
-            verify_pins(&tx, task.invocation, task.predecessors, task.retry).map_err(|error| {
-                match error {
+            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None).map_err(
+                |error| match error {
                     CommandError::Rejected(Rejection::Stale | Rejection::Conflict) => {
                         PreviewRerunError::Mismatch
                     }
                     error => error.into(),
-                }
-            })?;
+                },
+            )?;
         }
         let (revision, snapshots) = Self::read_local_preview(&tx)?;
         let parent_revision = revision.ok_or(CommandError::Format)?;

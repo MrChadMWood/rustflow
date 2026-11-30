@@ -1,0 +1,296 @@
+use super::*;
+use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
+use std::collections::BTreeMap;
+
+fn submission(invocation: &Invocation) -> PreviewSubmission<'_> {
+    PreviewSubmission {
+        invocation,
+        predecessors: &[],
+        retry: None,
+    }
+}
+
+fn policy(tasks: &[PreviewSubmission<'_>]) -> (BTreeMap<String, TaskPlacement>, PolicySnapshot) {
+    let bindings: BTreeMap<_, _> = tasks
+        .iter()
+        .map(|task| {
+            let name = task.invocation.id.task.clone();
+            (
+                name.clone(),
+                TaskPlacement {
+                    task: name,
+                    capabilities: ["python".into()].into(),
+                },
+            )
+        })
+        .collect();
+    let worker = WorkerFacts {
+        slot: "runner".into(),
+        capabilities: ["python".into()].into(),
+        supported: tasks
+            .iter()
+            .map(|task| DefinitionRevision {
+                task: task.invocation.id.task.clone(),
+                revision: task.invocation.definition.clone(),
+            })
+            .collect(),
+        ..WorkerFacts::default()
+    };
+    (
+        bindings.clone(),
+        PolicySnapshot {
+            tasks: bindings.into_keys().collect(),
+            workers: BTreeMap::from([(worker.slot.clone(), worker)]),
+            ..PolicySnapshot::default()
+        },
+    )
+}
+
+fn worker_count(store: &SqliteTaskStore) -> u32 {
+    store
+        .conn
+        .query_row("SELECT count(*) FROM worker", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn configured_preview_rolls_back_invalid_publication_and_requires_exact_cas_pins() {
+    let scratch = Scratch::new("preview-configure-rollback");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
+    let a = task("a");
+    let b = task("b");
+    let predecessors = [a.id.task.clone()];
+    let plan = [
+        submission(&a),
+        PreviewSubmission {
+            predecessors: &predecessors,
+            ..submission(&b)
+        },
+    ];
+    let (bindings, policy) = policy(&plan);
+    let mut invalid = policy.clone();
+    invalid
+        .workers
+        .get_mut("runner")
+        .unwrap()
+        .capabilities
+        .insert("bad label".into());
+    assert!(matches!(
+        store.configure_local_preview(&plan, &bindings, None, &invalid),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(store.local_preview_placement_revision().unwrap(), None);
+    assert_eq!(worker_count(&store), 0);
+    assert_eq!(store.ready(None, MAX_TASKS).unwrap().scanned, 0);
+
+    let (v1, _) = store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    assert!(matches!(
+        store.configure_local_preview(&plan, &bindings, Some(v1), &invalid),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let mut different = bindings.clone();
+    different.get_mut("a").unwrap().capabilities.clear();
+    let different_graph = [submission(&a), submission(&b)];
+    for (graph, bound, expected) in [
+        (&plan, &different, Some(v1)),
+        (&different_graph, &bindings, Some(v1)),
+        (&plan, &bindings, Some(v1 + 1)),
+        (&plan, &bindings, None),
+    ] {
+        assert!(matches!(
+            store.configure_local_preview(graph, bound, expected, &policy),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert_eq!(store.local_preview_placement_revision().unwrap(), Some(v1));
+    assert_eq!(worker_count(&store), 1);
+    assert_eq!(
+        store.local_preview_snapshot().unwrap()[1].predecessors,
+        predecessors
+    );
+    assert!(store.verify_local_preview_plan(&plan).is_err());
+    assert!(
+        store
+            .prepare_local_preview_rerun(&plan, &["a".into()])
+            .is_err()
+    );
+    assert!(
+        store
+            .verify_local_preview_linked_resume(&a.id.revision)
+            .is_err()
+    );
+
+    store.deactivate().unwrap();
+    let copy = scratch.path().join("copy.db");
+    assert!(SqliteTaskStore::restore_inactive(&scratch.path().join("tasks.db"), &copy).is_err());
+    assert!(!copy.exists());
+    assert!(store.activate_restored().is_err());
+}
+
+#[test]
+fn configured_preview_denies_incompatible_claims_and_keeps_old_fences_and_retry() {
+    let scratch = Scratch::new("preview-configure-claim");
+    let path = scratch.path().join("tasks.db");
+    let mut control = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut worker = SqliteTaskStore::open(&path).unwrap();
+    let a = task("a");
+    let b = task("b");
+    let c = task("c");
+    let plan = [
+        submission(&a),
+        PreviewSubmission {
+            retry: Some(RetryPolicy { delay_ms: 1 }),
+            ..submission(&b)
+        },
+        submission(&c),
+    ];
+    let (bindings, policy) = policy(&plan);
+    let mut restricted = policy.clone();
+    restricted
+        .workers
+        .get_mut("runner")
+        .unwrap()
+        .supported
+        .retain(|pin| pin.task != "c");
+    let (v1, old) = control
+        .configure_local_preview(&plan, &bindings, None, &restricted)
+        .unwrap();
+    assert!(control.local_preview_has_work().unwrap());
+    assert!(matches!(
+        worker.claim(&c.id, &old["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::Incompatible(_)
+        ))
+    ));
+    assert!(matches!(state(&control, "c"), TaskState::Queued));
+    let prior_a = worker
+        .claim(&a.id, &old["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    let prior_b = worker
+        .claim(&b.id, &old["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+
+    let (v2, new) = control
+        .configure_local_preview(&plan, &bindings, Some(v1), &policy)
+        .unwrap();
+    assert_eq!(v2, v1 + 1);
+    assert_ne!(new, old);
+    assert!(matches!(
+        worker.claim(&c.id, &old["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert_eq!(
+        control.cancel_local_preview_task("c").unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    let (completion, bundle) = success(prior_a.fence);
+    worker.complete_bundle(&completion, &bundle).unwrap();
+    assert!(
+        matches!(state(&control, "a"), TaskState::Succeeded { worker, .. } if worker == old["runner"])
+    );
+    assert!(worker.record_preview_retry(&prior_b.fence).unwrap());
+    let TaskState::RetryWaiting { eligible_at_ms } = state(&control, "b") else {
+        panic!("missing retry schedule")
+    };
+    // Explicitly wait for the store's wall-clock schedule, not an assumed fixed delay.
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while now(&worker.conn).unwrap() < eligible_at_ms {
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let next = worker
+        .claim(&b.id, &new["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.fence.epoch, 2);
+    let accepted: Vec<i64> = {
+        let mut stmt = worker
+            .conn
+            .prepare("SELECT placement_revision FROM attempt ORDER BY task, epoch")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(accepted, [v1, v1, v2]);
+}
+
+#[test]
+fn configured_preview_serializes_replacement_heads_and_winner_controls_claim() {
+    let scratch = Scratch::new("preview-configure-head");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let a = task("a");
+    let plan = [submission(&a)];
+    let (bindings, policy) = policy(&plan);
+    let (v1, old) = store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    let started = Barrier::new(2);
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let (left, right) = thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            started.wait();
+            store.configure_local_preview(&plan, &bindings, Some(v1), &policy)
+        });
+        started.wait();
+        let b = peer.configure_local_preview(&plan, &bindings, Some(v1), &policy);
+        (a.join().unwrap(), b)
+    });
+    let ((v2, winner), loser) = match (left, right) {
+        (Ok(result), bad) | (bad, Ok(result)) => (result, bad),
+        _ => panic!("no placement replacement won"),
+    };
+    assert!(matches!(
+        loser,
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(peer.local_preview_placement_revision().unwrap(), Some(v2));
+    assert_eq!(v2, v1 + 1);
+    assert_eq!(worker_count(&peer), 2);
+    assert!(matches!(
+        peer.claim(&a.id, &old["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert!(
+        peer.claim(&a.id, &winner["runner"], 60_000)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn generic_native_placement_is_not_an_installed_preview() {
+    let scratch = Scratch::new("preview-configure-generic");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
+    let a = task("a");
+    let plan = [submission(&a)];
+    let (bindings, policy) = policy(&plan);
+    store.submit_placed(&a, &bindings["a"]).unwrap();
+    let incarnation = store.register_worker("runner").unwrap();
+    let mut native = policy.clone();
+    let facts = native.workers.remove("runner").unwrap();
+    native.workers.insert(incarnation.clone(), facts);
+    let revision = store.activate_placement(None, &native).unwrap();
+    assert!(
+        store
+            .configure_local_preview(&plan, &bindings, Some(revision), &policy)
+            .is_err()
+    );
+    assert!(store.local_preview_snapshot().is_err());
+    assert!(store.local_preview_has_work().is_err());
+    assert!(store.cancel_local_preview_task("a").is_err());
+    let admitted = store.claim(&a.id, &incarnation, 60_000).unwrap().unwrap();
+    assert!(store.record_preview_retry(&admitted.fence).is_err());
+}

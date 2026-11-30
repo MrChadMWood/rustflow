@@ -23,7 +23,7 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         for task in tasks {
-            verify_pins(&tx, task.invocation, task.predecessors, task.retry)?;
+            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None)?;
         }
         tx.commit()?;
         Ok(())
@@ -90,7 +90,7 @@ impl SqliteTaskStore {
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        verify_pins(&tx, invocation, &keys, retry)?;
+        verify_pins(&tx, invocation, &keys, retry, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -106,6 +106,12 @@ impl SqliteTaskStore {
             validate_request(deployment, &stored.invocation, stored.retry)?;
             if !ordinary_route(tx, id)? {
                 return Err(Rejection::Conflict.into());
+            }
+            if stored.placement.is_some() {
+                if super::preview_placement::installed(tx)?.is_none() {
+                    return Err(Rejection::Conflict.into());
+                }
+                Self::read_local_preview(tx)?;
             }
             if fence.epoch == 1 && fence.deployment.namespace == deployment.namespace {
                 let historical = tx.query_row(
@@ -150,12 +156,14 @@ pub(super) fn verify_pins(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
+    placement: Option<&[u8]>,
 ) -> Result<()> {
     let keys = serde_json::to_string(predecessors).map_err(|_| Rejection::Invalid)?;
     let stored = read_invocation(tx, &invocation.id)?.ok_or(Rejection::Stale)?;
     if &stored.invocation != invocation
         || stored.predecessors != keys
         || stored.retry != retry
+        || stored.placement.as_deref() != placement
         || !ordinary_route(tx, &invocation.id)?
     {
         return Err(Rejection::Conflict.into());
@@ -182,7 +190,7 @@ pub(super) fn validate_request(
 
 fn ordinary_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(tx.query_row(
-        "SELECT scope_count = 0 AND placement IS NULL AND gated_dispatch = 0
+        "SELECT scope_count = 0 AND gated_dispatch = 0
          FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
         params![id.run, id.revision, id.task],
         |r| r.get(0),
@@ -197,7 +205,9 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
              WHERE (a.state = 'retry_failed') != (f.epoch IS NOT NULL)
                OR (f.epoch IS NOT NULL AND (
                    i.retry_delay_ms IS NULL OR a.deadline <= f.failed_at_ms
-                   OR a.dispatch_gate IS NOT NULL OR a.placement_revision IS NOT NULL
+                   OR a.dispatch_gate IS NOT NULL
+                   OR (a.placement_revision IS NOT NULL) != (i.placement IS NOT NULL)
+                   OR (i.placement IS NOT NULL AND NOT EXISTS (SELECT 1 FROM preview_placement))
                    OR EXISTS (SELECT 1 FROM accepted c WHERE
                        (c.run, c.revision, c.task, c.epoch) = (a.run, a.revision, a.task, a.epoch))
                    OR (i.epoch = 1 AND i.state NOT IN ('ready', 'cancel_held'))))

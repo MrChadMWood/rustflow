@@ -88,12 +88,13 @@ pub enum TaskState {
 }
 
 impl SqliteTaskStore {
-    /// Ready work, a scheduled retry (even if not yet due), or a dispatch
+    /// Ready work (including a due retry), or a dispatch
     /// that may finish or still needs expiry recovery, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        Self::read_local_preview(&tx)?;
         let page = ready_page(&tx, include_str!("ready.sql"), None, MAX_TASKS)?;
         let active = !page.ready.is_empty()
             || tx.query_row(
@@ -145,6 +146,7 @@ impl SqliteTaskStore {
         let at = now(tx)?;
         let contract = output_contract();
         let artifact_contract = artifact_output_contract();
+        let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let mut revision = None;
         let mut artifact_mode = None;
         let mut tasks = Vec::new();
@@ -156,8 +158,11 @@ impl SqliteTaskStore {
                         i.definition = i.revision AND i.output_contract IN (?2, ?3) AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
                         i.epoch <= CASE WHEN i.retry_delay_ms IS NULL THEN 1 ELSE 2 END AND
-                        i.placement IS NULL AND i.gated_dispatch = 0 AND
-                        t.placement_revision IS NULL AND t.dispatch_gate IS NULL AND
+                        (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
+                        t.dispatch_gate IS NULL AND
+                        NOT EXISTS (SELECT 1 FROM attempt x WHERE
+                            (x.run, x.revision, x.task) = (i.run, i.revision, i.task)
+                            AND (x.placement_revision IS NOT NULL) != ?4) AND
                         NOT EXISTS (SELECT 1 FROM declared_write d
                             WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
                         NOT EXISTS (SELECT 1 FROM write_reservation w
@@ -165,13 +170,18 @@ impl SqliteTaskStore {
                         i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
-                        i.output_contract = ?3
+                        i.output_contract = ?3, i.placement
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task)
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
-            let mut rows = stmt.query(params![MAX_TASKS + 1, contract, artifact_contract])?;
+            let mut rows = stmt.query(params![
+                MAX_TASKS + 1,
+                contract,
+                artifact_contract,
+                configured.is_some()
+            ])?;
             while let Some(row) = rows.next()? {
                 let id = read_id(row)?;
                 if tasks.len() >= MAX_TASKS as usize
@@ -190,6 +200,21 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 let artifacts: bool = row.get(16)?;
+                if let Some(installed) = &configured {
+                    if artifacts || id.revision != installed.graph_revision {
+                        return Err(CommandError::Format);
+                    }
+                    let bytes: Vec<u8> = row.get(17)?;
+                    let binding: TaskPlacement =
+                        serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
+                    if binding
+                        .encode_for_submit()
+                        .map_err(|_| CommandError::Format)?
+                        != bytes
+                    {
+                        return Err(CommandError::Format);
+                    }
+                }
                 if *artifact_mode.get_or_insert(artifacts) != artifacts {
                     return Err(CommandError::Format);
                 }
@@ -272,8 +297,31 @@ impl SqliteTaskStore {
                 });
             }
         }
+        if configured.is_some_and(|installed| tasks.len() != installed.task_count) {
+            return Err(CommandError::Format);
+        }
         Ok((revision, tasks))
     }
+}
+
+pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
+    let occupied: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM invocation)
+             OR EXISTS (SELECT 1 FROM preview_rerun_link)
+             OR EXISTS (SELECT 1 FROM preview_placement)
+             OR EXISTS (SELECT 1 FROM placement_policy)
+             OR EXISTS (SELECT 1 FROM worker)
+             OR EXISTS (SELECT 1 FROM trigger_evaluation)
+             OR EXISTS (SELECT 1 FROM trigger_request_intent)
+             OR EXISTS (SELECT 1 FROM catalog_task_cut)
+             OR EXISTS (SELECT 1 FROM deployment_history WHERE sequence != 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if occupied {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 pub fn failed_outcome() -> String {

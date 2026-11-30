@@ -36,6 +36,8 @@ mod outbox;
 mod placement;
 mod predecessors;
 #[cfg(target_os = "linux")]
+mod preview_placement;
+#[cfg(target_os = "linux")]
 mod preview_rerun_source;
 #[cfg(target_os = "linux")]
 mod preview_rerun_target;
@@ -59,7 +61,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 44;
+const FORMAT_VERSION: i32 = 45;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -457,12 +459,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn register_worker(&mut self, worker: &str) -> Result<String> {
-        require(valid_key(worker))?;
-        self.write(|tx, deployment| {
-            Ok(tx.query_row(
-            "INSERT INTO worker VALUES (lower(hex(randomblob(16))), ?1, ?2) RETURNING incarnation",
-            params![deployment.incarnation, worker], |r| r.get(0))?)
-        })
+        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
@@ -554,6 +551,19 @@ impl TaskCommands for SqliteTaskStore {
         require(valid_key(commit))?;
         lookup(&self.conn, &self.deployment.namespace, commit)
     }
+}
+
+fn register_worker_in_transaction(
+    tx: &Connection,
+    deployment: &Deployment,
+    worker: &str,
+) -> Result<String> {
+    require(valid_key(worker))?;
+    Ok(tx.query_row(
+        "INSERT INTO worker VALUES (lower(hex(randomblob(16))), ?1, ?2) RETURNING incarnation",
+        params![deployment.incarnation, worker],
+        |r| r.get(0),
+    )?)
 }
 
 fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellation> {
