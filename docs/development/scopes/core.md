@@ -36,3 +36,13 @@ membership update moves the same value to a different index, the retained
 guard still blocks both a new once claim and an ordinary scoped claim. A
 different value can be admitted independently. This demonstrates the trusted
 binding and native claim boundary, not automatic membership activation.
+
+Trusted callers can use `flow_runtime::partitioned_once::PartitionedOnceRequest`
+to derive both pins together for one partitioned asset plus optional resource
+scopes. The invocation input digest binds the exact space revision and member
+index to the digest of the other pinned inputs. The guard instead follows the
+axis and canonical typed value. The bound plan submits and matches these pins
+through the existing gated once routes on SQLite and PostgreSQL. On restart,
+rebind the original trusted request; a successor selection is not an exact
+replay. The caller still authenticates the lineage and output's non-TIME
+binding and supplies exact inputs and a body. No public planner is wired here.

@@ -149,6 +149,15 @@ impl flow_model::once_admission::GatedOnceCommands for PostgresTasks {
 }
 
 impl flow_model::once_admission::GatedOncePlanning for PostgresTasks {
+    fn submit_planned_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        PostgresTasks::submit_planned_gated_once(self, invocation, predecessors, writes)
+    }
+
     fn recover_planned_gated_once(
         &self,
         invocation: &Invocation,

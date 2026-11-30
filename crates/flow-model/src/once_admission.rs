@@ -23,8 +23,15 @@ pub trait GatedOnceCommands: TaskCommands {
     fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error>;
 }
 
-/// Match complete trusted pins in an active snapshot, without granting authority.
+/// Persist or match complete trusted pins without granting dispatch authority.
 pub trait GatedOncePlanning: GatedOnceCommands {
+    fn submit_planned_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<(), Self::Error>;
+
     fn recover_planned_gated_once(
         &self,
         invocation: &Invocation,

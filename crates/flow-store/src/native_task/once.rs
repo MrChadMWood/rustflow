@@ -139,6 +139,15 @@ impl flow_model::once_admission::GatedOnceCommands for SqliteTaskStore {
 }
 
 impl flow_model::once_admission::GatedOncePlanning for SqliteTaskStore {
+    fn submit_planned_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<()> {
+        SqliteTaskStore::submit_planned_gated_once(self, invocation, predecessors, writes)
+    }
+
     fn recover_planned_gated_once(
         &self,
         invocation: &Invocation,

@@ -1,19 +1,19 @@
 use std::time::Duration;
 
-use flow_core::partition::stable_write::bind_partition_write;
 use flow_model::{
     Limits,
     asset::AssetPayload,
     identity::blob_digest,
-    native_task::{
-        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        Receipt, TaskCommands,
-    },
+    native_task::{Deployment, Invocation, InvocationId, LossPolicy, TaskCommands},
     partition::{
         PartitionSelection, PinnedSpace,
         membership::{AxisValueType, MembershipRevision, PinnedMembership},
     },
-    protected_admission::{StableKey, WriteSet},
+    protected_admission::StableKey,
+};
+use flow_runtime::{
+    native_worker::run_gated_once,
+    partitioned_once::{PartitionedOncePlan, PartitionedOnceRequest},
 };
 use flow_store_postgres::PostgresTasks;
 use postgres::{Client, Config, NoTls};
@@ -78,21 +78,10 @@ fn plan(
     current: &PinnedMembership,
     space: &PinnedSpace,
     index: usize,
-) -> (Invocation, WriteSet, PartitionSelection) {
+) -> PartitionedOncePlan {
     let selection = PartitionSelection::parse(
         &json!({"space_revision_id":space.id(), "member_index":index}),
         LIMITS,
-    )
-    .unwrap();
-    let mut remaining_work = 100_000;
-    let scope = bind_partition_write(
-        &StableKey::new("customers").unwrap(),
-        trusted,
-        current,
-        space,
-        &selection,
-        LIMITS,
-        &mut remaining_work,
     )
     .unwrap();
     let invocation = Invocation {
@@ -103,24 +92,22 @@ fn plan(
         },
         definition: blob_digest(b"customer-writer"),
         inputs: blob_digest(b"inputs"),
-        // This fixture's output contract pins the versioned selection, not the write scope.
-        output_contract: blob_digest(selection.unit_key().as_bytes()),
+        output_contract: blob_digest(b"ordinary-result"),
         loss_policy: LossPolicy::Hold,
     };
-    let writes = WriteSet::new(StableKey::new(NAMESPACE).unwrap(), &[scope]).unwrap();
-    (invocation, writes, selection)
-}
-
-fn succeed(store: &mut PostgresTasks, admission: Admission) -> Receipt {
-    let completion = Completion {
-        fence: admission.fence,
-        commit: admission.invocation.id.run,
-        status: OutcomeStatus::Succeeded,
-        outcome: blob_digest(b"accepted-success"),
-    };
-    let receipt = store.complete(&completion).unwrap();
-    assert_eq!(receipt.completion, completion);
-    receipt
+    PartitionedOnceRequest {
+        namespace: &StableKey::new(NAMESPACE).unwrap(),
+        asset: &StableKey::new("customers").unwrap(),
+        trusted,
+        current,
+        space,
+        selection: &selection,
+        invocation,
+        predecessors: &[],
+        resources: &[],
+    }
+    .bind(LIMITS, &mut 100_000)
+    .unwrap()
 }
 
 #[test]
@@ -137,15 +124,23 @@ fn stable_partition_once_guard_survives_membership_successor() {
 
     let original = membership(&["b", "c"], &[], None);
     let old_space = space(&original, &["b", "c"]);
-    let (first, original_writes, old_selection) =
-        plan("original", &original, &original, &old_space, 0);
-    store.submit_once(&first, &original_writes).unwrap();
-    let admission = store
-        .claim_once(&first.id, &worker, LEASE_MS)
-        .unwrap()
-        .unwrap();
-    assert_eq!(admission.invocation, first);
-    let receipt = succeed(&mut store, admission);
+    let first = plan("original", &original, &original, &old_space, 0);
+    first.submit(&mut store).unwrap();
+    drop(store);
+    let mut store = PostgresTasks::attach(client(), deployment.clone()).unwrap();
+    let recovered = first.recover(&store).unwrap().unwrap();
+    let receipt = run_gated_once(
+        &mut store,
+        &recovered,
+        &worker,
+        LEASE_MS,
+        |invocation| invocation == first.invocation(),
+        |_| false,
+        |_| Ok::<_, std::convert::Infallible>(b"false".to_vec()),
+    )
+    .unwrap()
+    .unwrap()
+    .receipt;
     drop(store);
 
     // Exclusion has been released; the later refusal must come from retained admission.
@@ -153,7 +148,7 @@ fn stable_partition_once_guard_survives_membership_successor() {
         admin
             .query_one(
                 "SELECT released FROM flow_native_v1.write_reservation WHERE run = $1",
-                &[&first.id.run],
+                &[&first.invocation().id.run],
             )
             .unwrap()
             .get::<_, bool>(0)
@@ -162,8 +157,9 @@ fn stable_partition_once_guard_survives_membership_successor() {
     // The binder validates the direct successor against the original membership.
     let successor = membership(&["a", "b"], &["c"], Some(&original));
     let new_space = space(&successor, &["a", "b"]);
-    let (repeat, repeat_writes, new_selection) =
-        plan("repeat", &original, &successor, &new_space, 1);
+    let repeat = plan("repeat", &original, &successor, &new_space, 1);
+    let old_selection = first.selection();
+    let new_selection = repeat.selection();
     assert_ne!(original.id(), successor.id());
     assert_ne!(
         old_selection.space_revision_id(),
@@ -178,38 +174,68 @@ fn stable_partition_once_guard_survives_membership_successor() {
         new_selection.member(&new_space).unwrap()["tenant"],
         text("b")
     );
-    assert_ne!(first.output_contract, repeat.output_contract);
-    assert_eq!(original_writes, repeat_writes);
+    assert_ne!(first.invocation().inputs, repeat.invocation().inputs);
+    assert_eq!(first.writes(), repeat.writes());
 
     let mut store = PostgresTasks::attach(client(), deployment).unwrap();
     let worker = store.register_worker("successor-worker").unwrap();
-    store.submit_once(&repeat, &repeat_writes).unwrap();
+    let wrong_replay = plan("original", &original, &successor, &new_space, 1);
+    assert!(matches!(
+        wrong_replay.recover(&store),
+        Err(flow_store_postgres::Error::Rejected(
+            flow_model::native_task::Rejection::Conflict
+        ))
+    ));
+    repeat.submit(&mut store).unwrap();
+    let recovered = repeat.recover(&store).unwrap().unwrap();
     assert!(
-        store
-            .claim_once(&repeat.id, &worker, LEASE_MS)
-            .unwrap()
-            .is_none()
+        run_gated_once(
+            &mut store,
+            &recovered,
+            &worker,
+            LEASE_MS,
+            |_| true,
+            |_| panic!("stable guard bypass"),
+            |_: &()| -> Result<Vec<u8>, std::convert::Infallible> {
+                panic!("unexpected preparation")
+            },
+        )
+        .unwrap()
+        .is_none()
     );
 
-    let (ordinary, ordinary_writes, _) = plan("ordinary", &original, &successor, &new_space, 1);
-    assert_eq!(ordinary_writes, repeat_writes);
-    store.submit_scoped(&ordinary, &ordinary_writes).unwrap();
+    let ordinary = plan("ordinary", &original, &successor, &new_space, 1);
+    assert_eq!(ordinary.writes(), repeat.writes());
+    store
+        .submit_scoped(ordinary.invocation(), ordinary.writes())
+        .unwrap();
     assert!(
         store
-            .claim(&ordinary.id, &worker, LEASE_MS)
+            .claim(&ordinary.invocation().id, &worker, LEASE_MS)
             .unwrap()
             .is_none()
     );
 
     // The sibling now occupies the old index of "b" but has a different write key.
-    let (sibling, sibling_writes, _) = plan("sibling", &original, &successor, &new_space, 0);
-    assert_ne!(sibling_writes, original_writes);
-    store.submit_once(&sibling, &sibling_writes).unwrap();
-    let admission = store
-        .claim_once(&sibling.id, &worker, LEASE_MS)
+    let sibling = plan("sibling", &original, &successor, &new_space, 0);
+    assert_ne!(sibling.writes(), first.writes());
+    sibling.submit(&mut store).unwrap();
+    let recovered = sibling.recover(&store).unwrap().unwrap();
+    assert!(
+        run_gated_once(
+            &mut store,
+            &recovered,
+            &worker,
+            LEASE_MS,
+            |invocation| invocation == sibling.invocation(),
+            |_| (),
+            |_| Ok::<_, std::convert::Infallible>(b"null".to_vec()),
+        )
         .unwrap()
-        .unwrap();
-    assert_eq!(admission.invocation, sibling);
-    succeed(&mut store, admission);
-    assert_eq!(store.lookup(&first.id.run).unwrap(), Some(receipt));
+        .is_some()
+    );
+    assert_eq!(
+        store.lookup(&receipt.completion.commit).unwrap(),
+        Some(receipt)
+    );
 }
