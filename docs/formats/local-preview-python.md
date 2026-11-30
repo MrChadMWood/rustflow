@@ -14,7 +14,11 @@ def flag():
 def absent():
     return None
 
-@task(inputs={"flag": "flag", "absent": "absent"})
+@task
+def preflight():
+    return True
+
+@task(after=["preflight"], inputs={"flag": "flag", "absent": "absent"})
 def join(flag, *, absent):
     if flag is not False or absent is not None:
         raise ValueError("unexpected input")
@@ -22,21 +26,26 @@ def join(flag, *, absent):
 ```
 
 ```sh
+flow plan example.py
 flow run example.py --db example.sqlite --workers 2
 flow inspect --db example.sqlite
 ```
 
 For SQLite, use a new database path for `run`. The default is one worker; two
-workers can make independent progress. Every binding names a task whose persisted
-return is required for the dependent task to run. The source declarations can
-appear in any order. `None`, booleans and signed 64-bit integers are successful
-returns; `False` does not mean failure. By default an ordinary exception or an
-unsupported return type fails the attempt and blocks dependent work.
+workers can make independent progress. An `inputs` binding passes the named
+task's persisted return as a keyword argument. `after` requires the named task
+to succeed but does not pass its return: `join` takes `flag` and `absent`, not
+`preflight`. All upstream tasks must succeed. If the same upstream appears in
+both `inputs` and `after`, it is one prerequisite and still supplies its bound
+input. The source declarations can appear in any order. `None`, booleans and
+signed 64-bit integers are successful returns; `False` does not mean failure.
+By default an ordinary exception or an unsupported return type fails the attempt
+and blocks dependent work.
 
-The commands report JSON on stdout with `version: 1` and a `tasks` object
-keyed by function name. A task has `status` (`succeeded`, `failed`, `blocked`,
-`pending`, `held`, or `retry_waiting`), a `value` on success (including JSON
-`null`), and worker identity where available. Only `retry_waiting` has
+`run`, `resume`, and `inspect` report JSON on stdout with `version: 1` and a
+`tasks` object keyed by function name. A task has `status` (`succeeded`, `failed`,
+`blocked`, `pending`, `held`, or `retry_waiting`), a `value` on success (including
+JSON `null`), and worker identity where available. Only `retry_waiting` has
 `eligible_at_ms`, a positive signed 64-bit Unix timestamp in milliseconds, and
 it has no `value`. `run` and `resume` exit `0` for all-success, `1` for a
 reported incomplete run (including a future retry), and `2` for usage or
@@ -63,12 +72,39 @@ A refused declaration or invalid backend selection raises `ValueError`. A native
 command that cannot provide a usable result raises `LocalCommandError`. Neither
 case causes an automatic retry.
 
+## Static plan inspection
+
+`flow plan SOURCE` and `flow_sdk.local.plan(source)` take a source file path
+and validate the whole DAG. Neither runs the source or its imports, launches
+the native engine, opens a database, nor requires backend configuration. The
+CLI writes the plan as JSON; the SDK returns the same JSON-serializable object:
+
+```json
+{
+  "version": 1,
+  "tasks": [
+    {"name": "absent", "inputs": {}},
+    {"name": "flag", "inputs": {}},
+    {"name": "join", "inputs": {"flag": "flag", "absent": "absent"}, "after": ["preflight"]},
+    {"name": "preflight", "inputs": {}}
+  ]
+}
+```
+
+Tasks are listed lexically by name, not in execution order. Each declaration
+has `name` and `inputs`, with `after` omitted when empty and otherwise sorted
+lexically. An opted-in task also has `retry: {"delay_ms": ...}`. The plan
+contains no source code or source path and does not report runtime state. Use
+`inspect` to see stored outcomes. Do not pass database or worker options to
+`plan`. The CLI exits `0` on success or `2` if it cannot read or validate the
+source or the command arguments are invalid.
+
 ## Opt-in retry and resume
 
 `@task(retry={"delay_ms": 250})` allows one retry after a fixed delay. The
 delay must be an integer from 1 through 60000 milliseconds. The decorator also
-accepts `inputs={...}` alongside `retry`. For example, this read-only task can
-try again if its input file is not yet present:
+accepts `inputs={...}` and `after=[...]` alongside `retry`. For example, this
+read-only task can try again if its input file is not yet present:
 
 ```python
 from pathlib import Path
@@ -134,11 +170,11 @@ flow run example.py --postgres --workers 2
 flow inspect --postgres
 ```
 
-`--postgres` takes no value. On every command, choose exactly one of `--db PATH`
-and `--postgres`. Do not pass the DSN as a command argument, put it in source,
-or print it in logs; connection failures are reported without the DSN. If your
-DSN contains a credential, provide it through a trusted environment setup, not
-by typing it into shell history.
+`--postgres` takes no value. On `run`, `resume`, and `inspect`, choose exactly
+one of `--db PATH` and `--postgres`. Do not pass the DSN as a command argument,
+put it in source, or print it in logs; connection failures are reported without
+the DSN. If your DSN contains a credential, provide it through a trusted
+environment setup, not by typing it into shell history.
 
 In the SDK, use `run("example.py", workers=2, postgres=True)`,
 `resume("example.py", workers=2, postgres=True)`, and `inspect(postgres=True)`
@@ -161,14 +197,16 @@ needs the database server, but not the source or an active RustFlow process.
   the planner. The planner does not test that a standard library import is
   available.
 - Use `@task` or `@task(...)` on module-level functions, after the `task`
-  import. The only supported keyword arguments are `inputs` and `retry`, with
-  literal dictionaries and no unpacking. `inputs` is a literal
-  dictionary of parameter names to upstream function names. Each task parameter
-  has exactly one binding. Tasks cannot have positional-only or variadic
+  import. The only supported keyword arguments are `inputs`, `after`, and
+  `retry`, with no unpacking. `inputs` is a literal dictionary of parameter
+  names to upstream task names. Each task parameter has exactly one binding.
+  `after` is a literal list of unique ASCII task names and may be empty.
+  The combined graph rejects unknown tasks, self-dependencies, and cycles.
+  `retry` is a literal dictionary. Tasks cannot have positional-only or variadic
   parameters or be generators. Module-level functions (including undecorated
   helpers) cannot have defaults, annotations or type parameters. Nested
-  decorators are unsupported. Use bindings, not direct calls, to depend on
-  another task.
+  decorators are unsupported. Use `inputs` or `after`, not direct calls, to
+  depend on another task.
 - Source declares 1–64 tasks and at most 64 bindings per task. Module bindings
   and function parameters use ASCII identifiers of at most 64 characters. The
   local JSON request limit is 512 KiB.
@@ -186,6 +224,7 @@ place secrets in source or returned values.
 
 This preview excludes protected operations, arbitrary exception retry, additional
 retry controls (jitter, backoff, deadlines), and general continuation, selection
-and reprocessing. It also excludes task groups, assets and artifact publication,
+and reprocessing. It does not support tolerant joins, other trigger rules, or
+dynamic expansion. It also excludes task groups, assets and artifact publication,
 partitions, checks, scheduling and automation, cross-host PostgreSQL, TLS, remote
 workers, and non-Linux operation. It is not the full r3.2 Python API.

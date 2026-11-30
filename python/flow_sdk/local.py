@@ -17,6 +17,7 @@ __all__ = [
     "LocalRunIncomplete",
     "RetryTask",
     "inspect",
+    "plan",
     "resume",
     "run",
     "task",
@@ -50,8 +51,8 @@ class RetryTask(Exception):
     """Explicitly classify a task failure as safe to retry if it opted in."""
 
 
-def task(function=None, *, inputs=None, retry=None):
-    """Mark a function for static planning with optional inputs and fixed-delay retry."""
+def task(function=None, *, inputs=None, retry=None, after=None):
+    """Mark a task with optional data inputs, retry policy and control dependencies."""
     if function is None:
         return lambda function: function
     return function
@@ -79,21 +80,36 @@ def _task_options(node):
     seen = set()
     for keyword in node.keywords:
         option = keyword.arg
-        if (
-            option not in ("inputs", "retry")
-            or option in seen
-            or not isinstance(keyword.value, ast.Dict)
-        ):
+        value = keyword.value
+        if option not in ("inputs", "retry", "after") or option in seen:
             raise _declaration_error(
-                node, "@task accepts only literal inputs and retry dictionaries"
+                node, "@task accepts only inputs, retry and after, each at most once"
             )
         seen.add(option)
+        if option == "after":
+            after = _task_after(value)
+            if after:
+                options["after"] = after
+            continue
+        if not isinstance(value, ast.Dict):
+            raise _declaration_error(value, f"{option} must be a literal dictionary")
         options[option] = (
-            _task_inputs(keyword.value)
-            if option == "inputs"
-            else _task_retry(keyword.value)
+            _task_inputs(value) if option == "inputs" else _task_retry(value)
         )
     return options
+
+
+def _task_after(value):
+    if not isinstance(value, ast.List):
+        raise _declaration_error(value, "after must be a literal list of task names")
+    names = set()
+    for item in value.elts:
+        if not isinstance(item, ast.Constant) or not _identifier(item.value):
+            raise _declaration_error(item, "after entries must be literal task names")
+        if item.value in names:
+            raise _declaration_error(item, "duplicate upstream task in after")
+        names.add(item.value)
+    return sorted(names)
 
 
 def _task_inputs(mapping):
@@ -291,17 +307,22 @@ def _plan(source):
                             child, "refer to tasks only through input bindings"
                         )
 
-    dependencies = {
-        name: set(options["inputs"].values()) for name, options in tasks.items()
-    }
+    dependencies = {}
     for function in functions:
-        if (
-            function.name in dependencies
-            and not dependencies[function.name] <= tasks.keys()
-        ):
+        options = tasks.get(function.name)
+        if options is None:
+            continue
+        data = set(options["inputs"].values())
+        control = set(options.get("after", ()))
+        if not data <= tasks.keys():
             raise _declaration_error(
                 function, "input refers to an unknown upstream task"
             )
+        if not control <= tasks.keys():
+            raise _declaration_error(
+                function, "after refers to an unknown upstream task"
+            )
+        dependencies[function.name] = data | control
     ready = {name for name, upstream in dependencies.items() if not upstream}
     while ready:
         dependencies = {
@@ -372,6 +393,23 @@ def _read_source(path):
         raise ValueError("local source must be UTF-8") from None
 
 
+def _task_entries(tasks):
+    return [{"name": name, **options} for name, options in tasks.items()]
+
+
+def plan(source):
+    """Return the static plan for a UTF-8 source file without running it.
+
+    The version 1 result contains only task declarations, sorted by name.
+    No source imports run and no engine or database is needed.
+    """
+    _, tasks = _plan(_read_source(source))
+    return {
+        "version": 1,
+        "tasks": sorted(_task_entries(tasks), key=lambda entry: entry["name"]),
+    }
+
+
 def _db_path(db):
     path = os.fspath(db)
     if type(path) is not str or not path or "\0" in path:
@@ -400,7 +438,7 @@ def _run_request(source, db, workers, *, postgres=False, command="run"):
         {
             "version": 1,
             "source": source,
-            "tasks": [{"name": name, **options} for name, options in tasks.items()],
+            "tasks": _task_entries(tasks),
         }
     )
     if not sys.executable:

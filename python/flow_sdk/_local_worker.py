@@ -33,9 +33,11 @@ def _request(raw):
     ):
         raise ValueError("invalid worker task or inputs")
     code, tasks = _plan(message["source"])
-    if name not in tasks or inputs.keys() != tasks[name]["inputs"].keys():
+    options = tasks.get(name)
+    # Control edges are validated in the plan, not passed as function arguments.
+    if options is None or inputs.keys() != options["inputs"].keys():
         raise ValueError("worker request does not match local plan")
-    return code, name, inputs, "retry" in tasks[name]
+    return code, name, inputs, "retry" in options
 
 
 def _execute(code, name, inputs, retry_enabled):
