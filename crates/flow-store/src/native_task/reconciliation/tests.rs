@@ -6,7 +6,8 @@ use flow_model::{
         DestinationEvidence, ProtectedConsumptionCommands, ProtectedConsumptionHistory,
         ProtectedConsumptionIntent,
     },
-    native_hold::StoppedAndAssessed,
+    native_hold::{HeldResolutionAction, HeldResolutionRequest, StoppedAndAssessed},
+    native_non_start::NonStartEligibilityRequest,
     native_repeat::{DeliberateRepeatRequest, RepeatRisk},
     native_selection::CaptureSelectionRequest,
     native_task::EmptyCapture,
@@ -187,7 +188,7 @@ fn fixture_route(gated: bool) -> Fixture {
     }
 }
 
-fn select_replacement(f: &mut Fixture) -> flow_model::native_non_start::NonStartEligibilityRequest {
+fn prepare_non_start_replacement(f: &mut Fixture) -> NonStartEligibilityRequest {
     let original = &f.admission.fence.invocation;
     f.store.cancel(original).unwrap();
     let hold = f.store.inspect_hold(original).unwrap().unwrap();
@@ -207,7 +208,7 @@ fn select_replacement(f: &mut Fixture) -> flow_model::native_non_start::NonStart
     f.store
         .submit_gated_consumption(&replacement, &request, "load", &f.writes)
         .unwrap();
-    let decision = flow_model::native_non_start::NonStartEligibilityRequest {
+    NonStartEligibilityRequest {
         authority,
         original: original.clone(),
         attempt: key(&hold.summary.attempt),
@@ -215,7 +216,11 @@ fn select_replacement(f: &mut Fixture) -> flow_model::native_non_start::NonStart
         replacement: replacement.id,
         actor: key("operator"),
         reason: key("exact-replacement"),
-    };
+    }
+}
+
+fn select_replacement(f: &mut Fixture) -> NonStartEligibilityRequest {
+    let decision = prepare_non_start_replacement(f);
     assert!(f.store.record_non_start_eligibility(&decision).unwrap());
     decision
 }
@@ -723,6 +728,317 @@ fn repeat_use_count(store: &SqliteTaskStore) -> i64 {
             row.get(0)
         })
         .unwrap()
+}
+
+fn held_resolution(store: &SqliteTaskStore, id: &InvocationId) -> HeldResolutionRequest {
+    HeldResolutionRequest {
+        authority: store.deployment().clone(),
+        hold: store.inspect_hold(id).unwrap().unwrap(),
+        action: HeldResolutionAction::Abandon,
+        actor: key("resolution-operator"),
+        reason: key("do-not-replace"),
+    }
+}
+
+fn retained_keys(store: &SqliteTaskStore, attempt: &str) -> Vec<(String, String)> {
+    store
+        .conn
+        .prepare("SELECT kind, key FROM protected_key WHERE attempt = ?1 ORDER BY kind, key")
+        .unwrap()
+        .query_map([attempt], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn held_resolution_insert_rolls_back_and_ordered_history_survives_inactive_restore() {
+    let mut f = fixture();
+    let id = &f.admission.invocation.id;
+    let failed = Completion {
+        commit: "held-failure".into(),
+        fence: f.admission.fence.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"accepted failure"),
+    };
+    f.store.complete(&failed).unwrap();
+    let abandon = held_resolution(&f.store, id);
+    assert_eq!(
+        abandon.hold.summary.reason,
+        HoldReason::AcceptedFailure {
+            commit: failed.commit.clone()
+        }
+    );
+    let keep = HeldResolutionRequest {
+        action: HeldResolutionAction::KeepHeld,
+        reason: key("await-evidence"),
+        ..abandon.clone()
+    };
+    let source = f.scratch.path().join("source");
+    let peer = SqliteTaskStore::open_read_only(&source).unwrap();
+    let keys = retained_keys(&peer, &failed.fence.attempt);
+    assert!(!keys.is_empty());
+    let receipt = peer.lookup(&failed.commit).unwrap().unwrap();
+
+    let mut wrong = keep.clone();
+    wrong.hold.writes = WriteSet::new(key(WS), &f.writes.scopes()[..1]).unwrap();
+    assert!(matches!(
+        f.store.record_held_resolution(&wrong),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let kept_at = f.store.record_held_resolution(&keep).unwrap();
+    assert!(kept_at > keep.hold.summary.generation);
+    f.store.conn.execute_batch("CREATE TEMP TRIGGER fail_held_resolution AFTER INSERT ON held_resolution BEGIN SELECT RAISE(ABORT, 'held resolution fixture'); END;").unwrap();
+    assert!(matches!(
+        f.store.record_held_resolution(&abandon),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(
+        peer.lookup_held_resolutions(id).unwrap(),
+        [(keep.clone(), kept_at)]
+    );
+    assert_eq!(peer.inspect_hold(id).unwrap().as_ref(), Some(&keep.hold));
+    assert_eq!(retained_keys(&peer, &failed.fence.attempt), keys);
+    assert_eq!(
+        peer.lookup(&failed.commit).unwrap().as_ref(),
+        Some(&receipt)
+    );
+    f.store
+        .conn
+        .execute_batch("DROP TRIGGER fail_held_resolution")
+        .unwrap();
+
+    let abandoned_at = f.store.record_held_resolution(&abandon).unwrap();
+    // Nothing else allocated between the keep and abandon commands: the
+    // failed insertion must also roll back the audit generation allocation.
+    assert_eq!(abandoned_at, kept_at + 1);
+    assert_eq!(f.store.record_held_resolution(&keep).unwrap(), kept_at);
+    assert_eq!(
+        f.store.record_held_resolution(&abandon).unwrap(),
+        abandoned_at
+    );
+    assert!(matches!(
+        f.store.record_held_resolution(&HeldResolutionRequest {
+            reason: key("changed-reason"),
+            ..abandon.clone()
+        }),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let history = [(keep, kept_at), (abandon.clone(), abandoned_at)];
+    assert_eq!(peer.lookup_held_resolutions(id).unwrap(), history);
+    assert_eq!(peer.lookup_hold_release(id).unwrap(), None);
+    assert_eq!(peer.lookup_consumption_reconciliation(id).unwrap(), None);
+    assert_eq!(
+        peer.pending_outcomes(10).unwrap(),
+        ["captured", "held-failure"]
+    );
+
+    f.store.deactivate().unwrap();
+    let dest = f.scratch.path().join("restored");
+    let mut restored = SqliteTaskStore::restore_inactive(&source, &dest).unwrap();
+    assert_eq!(restored.lookup_held_resolutions(id).unwrap(), history);
+    assert_eq!(
+        restored.inspect_hold(id).unwrap().as_ref(),
+        Some(&abandon.hold)
+    );
+    assert!(matches!(
+        restored.record_held_resolution(&abandon),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert_ne!(restored.activate_restored().unwrap(), abandon.authority);
+    let mut active = SqliteTaskStore::open(&dest).unwrap();
+    assert!(matches!(
+        active.record_held_resolution(&abandon),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(active.lookup_held_resolutions(id).unwrap(), history);
+    assert_eq!(active.inspect_hold(id).unwrap(), Some(abandon.hold));
+    assert_eq!(retained_keys(&active, &failed.fence.attempt), keys);
+    assert_eq!(active.lookup(&failed.commit).unwrap(), Some(receipt));
+}
+
+enum HeldReplacement {
+    NonStart(NonStartEligibilityRequest),
+    Repeat(DeliberateRepeatRequest),
+}
+
+impl HeldReplacement {
+    fn fixture(non_start: bool) -> (Fixture, Self) {
+        if non_start {
+            let mut f = fixture_route(true);
+            let request = prepare_non_start_replacement(&mut f);
+            (f, Self::NonStart(request))
+        } else {
+            let (f, request) = deliberate_repeat_fixture();
+            (f, Self::Repeat(request))
+        }
+    }
+
+    fn record(&self, store: &mut SqliteTaskStore) -> Result<bool> {
+        match self {
+            Self::NonStart(request) => store.record_non_start_eligibility(request),
+            Self::Repeat(request) => store.record_deliberate_repeat(request),
+        }
+    }
+
+    fn replacement_id(&self) -> &InvocationId {
+        match self {
+            Self::NonStart(request) => &request.replacement,
+            Self::Repeat(request) => &request.replacement,
+        }
+    }
+
+    fn reserve(&self, store: &mut SqliteTaskStore, f: &Fixture) -> Result<Option<Fence>> {
+        let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+        let request = selection_request(&f.ids, &f.policy, &readers);
+        let plan = store.plan_capture_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
+        match self {
+            Self::NonStart(request) => store.reserve_non_start_replacement_exact(
+                request, &f.worker, 60_000, &intent, &f.writes,
+            ),
+            Self::Repeat(request) => store
+                .reserve_deliberate_repeat_exact(request, &f.worker, 60_000, &intent, &f.writes),
+        }
+    }
+
+    fn assert_retained(&self, store: &SqliteTaskStore, id: &InvocationId, retained: bool) {
+        match self {
+            Self::NonStart(request) => assert_eq!(
+                store.lookup_non_start_eligibility(id).unwrap().as_ref(),
+                retained.then_some(request)
+            ),
+            Self::Repeat(request) => assert_eq!(
+                store.lookup_deliberate_repeat(id).unwrap().as_ref(),
+                retained.then_some(request)
+            ),
+        }
+    }
+}
+
+#[test]
+fn held_resolution_abandon_vetoes_both_new_and_pre_recorded_replacements() {
+    for non_start in [true, false] {
+        for pre_recorded in [true, false] {
+            let (mut f, replacement) = HeldReplacement::fixture(non_start);
+            let id = &f.admission.invocation.id;
+            let abandon = held_resolution(&f.store, id);
+            let mut peer = SqliteTaskStore::open(&f.scratch.path().join("source")).unwrap();
+            let keys = retained_keys(&peer, &abandon.hold.summary.attempt);
+            assert!(!keys.is_empty());
+            if pre_recorded {
+                assert!(replacement.record(&mut peer).unwrap());
+            }
+            let generation = f.store.record_held_resolution(&abandon).unwrap();
+            if pre_recorded {
+                assert!(matches!(
+                    replacement.reserve(&mut peer, &f),
+                    Ok(None) | Err(CommandError::Rejected(_))
+                ));
+            } else {
+                assert!(matches!(
+                    replacement.record(&mut peer),
+                    Ok(false) | Err(CommandError::Rejected(_))
+                ));
+            }
+            replacement.assert_retained(&peer, id, pre_recorded);
+            let candidate = read_invocation(&peer.conn, replacement.replacement_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!((candidate.epoch, candidate.state.as_str()), (0, "ready"));
+            assert_eq!(peer.inspect_hold(id).unwrap().as_ref(), Some(&abandon.hold));
+            assert_eq!(retained_keys(&peer, &abandon.hold.summary.attempt), keys);
+            assert_eq!(peer.lookup_hold_release(id).unwrap(), None);
+            assert_eq!(
+                peer.lookup_held_resolutions(id).unwrap(),
+                [(abandon, generation)]
+            );
+
+            let scoped = invocation("overlapping-writer", blob_digest(b"scoped"));
+            peer.submit_scoped(&scoped, &f.writes).unwrap();
+            assert!(peer.claim(&scoped.id, &f.worker, 60_000).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn held_resolution_keep_held_allows_both_transfers_and_fresh_abandon_then_is_stale() {
+    for non_start in [true, false] {
+        let (mut f, replacement) = HeldReplacement::fixture(non_start);
+        let id = &f.admission.invocation.id;
+        let abandon = held_resolution(&f.store, id);
+        let keep = HeldResolutionRequest {
+            action: HeldResolutionAction::KeepHeld,
+            ..abandon.clone()
+        };
+        let generation = f.store.record_held_resolution(&keep).unwrap();
+        let mut peer = SqliteTaskStore::open(&f.scratch.path().join("source")).unwrap();
+        assert!(replacement.record(&mut peer).unwrap());
+        let fence = replacement.reserve(&mut peer, &f).unwrap().unwrap();
+        assert_eq!(&fence.invocation, replacement.replacement_id());
+        assert_eq!(f.store.inspect_hold(id).unwrap(), None);
+        assert!(matches!(
+            f.store.record_held_resolution(&abandon),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(f.store.record_held_resolution(&keep).unwrap(), generation);
+        assert_eq!(
+            peer.lookup_held_resolutions(id).unwrap(),
+            [(keep, generation)]
+        );
+    }
+}
+
+#[test]
+fn held_resolution_abandon_and_reconciliation_preserve_independent_history() {
+    for abandon_first in [true, false] {
+        let (mut f, _) = deliberate_repeat_fixture();
+        let id = &f.admission.invocation.id;
+        let abandon = held_resolution(&f.store, id);
+        let reconcile = f.request(&f.store);
+        let source = f.scratch.path().join("source");
+        let mut peer = SqliteTaskStore::open(&source).unwrap();
+        let mut history = vec![];
+        let accepted = f
+            .store
+            .reconcile_consumption(&reconcile, |_| {
+                if abandon_first {
+                    // Commit after reconciliation's read validation, before its
+                    // write transaction rechecks the original hold.
+                    let generation = peer.record_held_resolution(&abandon).unwrap();
+                    history.push((abandon.clone(), generation));
+                }
+                true
+            })
+            .unwrap();
+        if abandon_first {
+            assert_eq!(peer.record_held_resolution(&abandon).unwrap(), history[0].1);
+        } else {
+            assert!(matches!(
+                peer.record_held_resolution(&abandon),
+                Err(CommandError::Rejected(Rejection::Stale))
+            ));
+        }
+        assert_eq!(peer.lookup_held_resolutions(id).unwrap(), history);
+        assert_eq!(peer.inspect_hold(id).unwrap(), None);
+        assert_eq!(
+            peer.lookup(reconcile.commit.as_str()).unwrap(),
+            Some(accepted.receipt)
+        );
+        assert_eq!(
+            peer.consumed_input(f.confirmation.scope(), &f.ids[0])
+                .unwrap()
+                .as_deref(),
+            Some(reconcile.commit.as_str())
+        );
+
+        f.store.deactivate().unwrap();
+        let restored =
+            SqliteTaskStore::restore_inactive(&source, &f.scratch.path().join("reconciled"))
+                .unwrap();
+        assert_eq!(restored.lookup_held_resolutions(id).unwrap(), history);
+        assert_eq!(restored.inspect_hold(id).unwrap(), None);
+    }
 }
 
 #[test]
