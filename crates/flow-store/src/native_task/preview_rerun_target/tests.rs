@@ -47,6 +47,7 @@ fn linked_plan() -> PreviewRerun {
             },
         ],
         repair: None,
+        artifacts: false,
     }
 }
 

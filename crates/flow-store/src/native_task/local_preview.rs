@@ -4,15 +4,63 @@ pub use super::preview_revision::{
     PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
 };
 use super::*;
-use flow_model::result_bundle::ResultBundle;
+use flow_model::{
+    artifact_ref::ArtifactRef,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
+use serde_json::Value;
 
 // Reserved per-file namespace; each fresh database has its own incarnation.
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
 pub const RUN: &str = "local-preview-v1";
 pub const MAX_TASKS: u32 = 64;
+/// Maximum size of a returned byte value (not its encoded reference).
+pub const MAX_ARTIFACT_BYTES: u64 = 2048;
 
 pub fn output_contract() -> String {
     flow_model::identity::blob_digest(b"rustflow/local-preview/v1/inline-scalar")
+}
+
+/// Opt-in SQLite contract for inline scalars or one bounded local bytes return.
+pub fn artifact_output_contract() -> String {
+    flow_model::identity::blob_digest(b"rustflow/local-preview/v1/inline-scalar-or-local-bytes")
+}
+
+/// Recognize an exact preview artifact return by metadata alone. Does not
+/// establish acceptance, object availability, or permission to read the CAS.
+pub fn preview_artifact(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+    match bundle.proposal() {
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs,
+            checks,
+        } if bundle.workspace() == NAMESPACE
+            && reference.workspace_id() == NAMESPACE
+            && reference.s3_object().is_none()
+            && reference.byte_count() <= MAX_ARTIFACT_BYTES
+            && outputs.is_empty()
+            && checks.is_empty() =>
+        {
+            Some(reference)
+        }
+        _ => None,
+    }
+}
+
+/// Recognize the exact canonical local artifact-ref object in a retained value.
+/// This checks metadata only; callers must separately verify and read the bytes.
+pub fn preview_value_artifact(value: &Value) -> Option<ArtifactRef> {
+    let object = value.as_object()?;
+    if object.len() != 5 || object.get("workspace_id")?.as_str()? != NAMESPACE {
+        return None;
+    }
+    let count: u64 = object.get("byte_count")?.as_str()?.parse().ok()?;
+    if count > MAX_ARTIFACT_BYTES {
+        return None;
+    }
+    let reference =
+        ArtifactRef::local(NAMESPACE, object.get("blob_digest")?.as_str()?, count).ok()?;
+    (reference.to_value() == *value).then_some(reference)
 }
 
 pub struct TaskSnapshot {
@@ -95,14 +143,16 @@ impl SqliteTaskStore {
     ) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
         let at = now(tx)?;
         let contract = output_contract();
+        let artifact_contract = artifact_output_contract();
         let mut revision = None;
+        let mut artifact_mode = None;
         let mut tasks = Vec::new();
         {
             let mut stmt = tx.prepare(
                 "SELECT i.run, i.revision, i.task, i.predecessors, i.state, t.state,
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
-                        i.definition = i.revision AND i.output_contract = ?2 AND
+                        i.definition = i.revision AND i.output_contract IN (?2, ?3) AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
                         i.epoch <= CASE WHEN i.retry_delay_ms IS NULL THEN 1 ELSE 2 END AND
                         i.placement IS NULL AND i.gated_dispatch = 0 AND
@@ -113,13 +163,14 @@ impl SqliteTaskStore {
                             WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)),
                         i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
-                            WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task))
+                            WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
+                        i.output_contract = ?3
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task)
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
-            let mut rows = stmt.query(params![MAX_TASKS + 1, contract])?;
+            let mut rows = stmt.query(params![MAX_TASKS + 1, contract, artifact_contract])?;
             while let Some(row) = rows.next()? {
                 let id = read_id(row)?;
                 if tasks.len() >= MAX_TASKS as usize
@@ -135,6 +186,10 @@ impl SqliteTaskStore {
                     || !row.get::<_, bool>(9)?
                     || row.get::<_, bool>(15)?
                 {
+                    return Err(CommandError::Format);
+                }
+                let artifacts: bool = row.get(16)?;
+                if *artifact_mode.get_or_insert(artifacts) != artifacts {
                     return Err(CommandError::Format);
                 }
                 let keys: String = row.get(3)?;
@@ -197,7 +252,9 @@ impl SqliteTaskStore {
                                     &receipt.outcome,
                                     NAMESPACE,
                                 )?;
-                                if !bundle.is_inline_ordinary() {
+                                if !(bundle.is_inline_ordinary()
+                                    || artifacts && preview_artifact(&bundle).is_some())
+                                {
                                     return Err(CommandError::Format);
                                 }
                                 TaskState::Succeeded { worker, bundle }

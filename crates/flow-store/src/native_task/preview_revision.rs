@@ -1,7 +1,10 @@
-//! Content-addressed SQLite preview selection, retained scalars, and repair pins.
+//! Content-addressed SQLite preview selection, retained results, and repair pins.
 
 use super::{
-    local_preview::{MAX_TASKS, NAMESPACE, RUN, output_contract},
+    local_preview::{
+        MAX_TASKS, NAMESPACE, RUN, artifact_output_contract, output_contract,
+        preview_value_artifact,
+    },
     *,
 };
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
@@ -17,6 +20,13 @@ pub struct PreviewRerun {
     pub tasks: Vec<PreviewRerunTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair: Option<PreviewRepair>,
+    /// Bind the opt-in scalar-or-local-bytes contract for this linked revision.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub artifacts: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Source identity for one selected task whose body was verified by the caller.
@@ -43,6 +53,7 @@ pub struct PreviewRerunTask {
 pub struct PreviewRetained {
     pub commit: String,
     pub outcome: String,
+    /// Inline scalar or, in artifact mode, the canonical `ArtifactRef::to_value()` object.
     pub value: Value,
 }
 
@@ -123,6 +134,9 @@ impl PreviewRerun {
                         Value::Number(value) => {
                             ReturnValue::Integer(value.as_i64().ok_or(Rejection::Invalid)?)
                         }
+                        Value::Object(_) if self.artifacts => ReturnValue::Artifact(
+                            preview_value_artifact(&result.value).ok_or(Rejection::Invalid)?,
+                        ),
                         _ => return Err(Rejection::Invalid.into()),
                     };
                     let bundle = ResultBundle::new(
@@ -149,6 +163,11 @@ impl PreviewRerun {
 
     pub fn invocations(&self) -> Result<Vec<Invocation>> {
         let revision = self.revision()?;
+        let output_contract = if self.artifacts {
+            artifact_output_contract()
+        } else {
+            output_contract()
+        };
         self.tasks
             .iter()
             .map(|task| {
@@ -160,7 +179,7 @@ impl PreviewRerun {
                     },
                     definition: revision.clone(),
                     inputs: digest(b"rustflow/local-preview/rerun/bindings/v1\0", task)?,
-                    output_contract: output_contract(),
+                    output_contract: output_contract.clone(),
                     loss_policy: LossPolicy::Hold,
                 })
             })
@@ -177,7 +196,8 @@ fn digest(domain: &[u8], value: &impl Serialize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_model::identity::blob_digest;
+    use crate::native_task::local_preview::MAX_ARTIFACT_BYTES;
+    use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 
     // Canonical bytes of an ordinary rerun before repair was added.
     const UNREPAIRED_MANIFEST: &str = concat!(
@@ -191,6 +211,7 @@ mod tests {
     fn unrepaired_rerun_keeps_exact_manifest_and_revision() {
         let plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
         assert_eq!(plan.repair, None);
+        assert!(!plan.artifacts);
         assert_eq!(serde_json::to_string(&plan).unwrap(), UNREPAIRED_MANIFEST);
         assert_eq!(
             plan.revision().unwrap(),
@@ -220,6 +241,71 @@ mod tests {
             plan.revision(),
             Err(CommandError::Rejected(Rejection::Invalid)),
         ));
+    }
+
+    #[test]
+    fn artifact_mode_binds_only_canonical_bounded_references_and_exact_outcomes() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        let old_revision = plan.revision().unwrap();
+        plan.artifacts = true;
+        assert_ne!(plan.revision().unwrap(), old_revision);
+        let hash = blob_digest(b"retained bytes");
+        let bundle_for = |reference: &ArtifactRef| {
+            ResultBundle::new(
+                reference.workspace_id(),
+                ProposedOutcome::Succeeded {
+                    returned: Some(ReturnValue::Artifact(reference.clone())),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .unwrap()
+        };
+        let reference = ArtifactRef::local(NAMESPACE, &hash, MAX_ARTIFACT_BYTES).unwrap();
+        let result = PreviewRetained {
+            commit: "accepted-artifact".into(),
+            outcome: bundle_for(&reference).outcome_digest(),
+            value: reference.to_value(),
+        };
+        plan.tasks[0]
+            .retained
+            .insert("producer".into(), result.clone());
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PreviewRerun>(&bytes).unwrap(),
+            plan
+        );
+        assert!(plan.validate().is_ok());
+        plan.artifacts = false;
+        assert!(plan.validate().is_err());
+        plan.artifacts = true;
+
+        let mut wrong_outcome = result.clone();
+        wrong_outcome.outcome = blob_digest(b"other outcome");
+        let mut extra = result.clone();
+        extra.value["unexpected"] = Value::Null;
+        let mut padded = result.clone();
+        padded.value["byte_count"] = Value::from(format!("0{MAX_ARTIFACT_BYTES}"));
+        let mut numeric = result.clone();
+        numeric.value["byte_count"] = Value::from(MAX_ARTIFACT_BYTES);
+        let rejected_refs = [
+            ArtifactRef::local(NAMESPACE, &hash, MAX_ARTIFACT_BYTES + 1).unwrap(),
+            ArtifactRef::local("workspace:r128:0123456789abcdef0123456789abcdef", &hash, 1)
+                .unwrap(),
+            ArtifactRef::s3(NAMESPACE, &hash, 1, "preview-bucket", "version").unwrap(),
+        ];
+        for invalid in
+            [wrong_outcome, extra, padded, numeric]
+                .into_iter()
+                .chain(rejected_refs.iter().map(|reference| PreviewRetained {
+                    commit: result.commit.clone(),
+                    outcome: bundle_for(reference).outcome_digest(),
+                    value: reference.to_value(),
+                }))
+        {
+            plan.tasks[0].retained.insert("producer".into(), invalid);
+            assert!(plan.validate().is_err());
+        }
     }
 
     #[test]
@@ -254,6 +340,7 @@ mod tests {
                 )]),
             }],
             repair: None,
+            artifacts: false,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

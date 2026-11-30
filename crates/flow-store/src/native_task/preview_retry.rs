@@ -173,7 +173,8 @@ pub(super) fn validate_request(
             && invocation.is_valid()
             && invocation.id.run == RUN
             && invocation.definition == invocation.id.revision
-            && invocation.output_contract == output_contract()
+            && (invocation.output_contract == output_contract()
+                || invocation.output_contract == artifact_output_contract())
             && invocation.loss_policy == LossPolicy::Hold
             && retry.is_none_or(|policy| policy.is_valid()),
     )

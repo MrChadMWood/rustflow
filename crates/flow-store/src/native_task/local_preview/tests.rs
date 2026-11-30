@@ -56,6 +56,60 @@ fn success(fence: Fence) -> (Completion, ResultBundle) {
 }
 
 #[test]
+fn preview_artifact_is_only_a_bounded_local_return_without_evidence() {
+    use flow_model::{
+        check::{CheckSubject, Verdict},
+        result_bundle::{Coverage, OutputEvidence, ProposedCheck},
+    };
+
+    let hash = blob_digest(b"");
+    let reference = ArtifactRef::local(NAMESPACE, &hash, 0).unwrap();
+    let bundle = |reference: &ArtifactRef, outputs, checks| {
+        ResultBundle::new(
+            reference.workspace_id(),
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference.clone())),
+                outputs,
+                checks,
+            },
+        )
+        .unwrap()
+    };
+    assert_ne!(artifact_output_contract(), output_contract());
+    assert_eq!(
+        preview_artifact(&bundle(&reference, vec![], vec![])),
+        Some(&reference)
+    );
+    let id = |domain| format!("{domain}:sha256:{:064x}", 1);
+    let output = OutputEvidence {
+        binding: id("asset_binding"),
+        coordinate: id("asset_coordinate"),
+        coverage: Coverage::CompletedEmpty,
+    };
+    let check = ProposedCheck {
+        contract: id("contract"),
+        subject: CheckSubject {
+            materialization_id: id("materialization"),
+            result_id: id("result"),
+        },
+        verdict: Verdict::Fail,
+    };
+    let oversized = ArtifactRef::local(NAMESPACE, &hash, MAX_ARTIFACT_BYTES + 1).unwrap();
+    let foreign =
+        ArtifactRef::local("workspace:r128:0123456789abcdef0123456789abcdef", &hash, 0).unwrap();
+    let s3 = ArtifactRef::s3(NAMESPACE, &hash, 0, "preview-bucket", "version").unwrap();
+    for invalid in [
+        bundle(&oversized, vec![], vec![]),
+        bundle(&foreign, vec![], vec![]),
+        bundle(&s3, vec![], vec![]),
+        bundle(&reference, vec![output], vec![]),
+        bundle(&reference, vec![], vec![check]),
+    ] {
+        assert!(preview_artifact(&invalid).is_none());
+    }
+}
+
+#[test]
 fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
     let scratch = Scratch::new("preview-plan-rollback");
     let path = scratch.path().join("tasks.db");

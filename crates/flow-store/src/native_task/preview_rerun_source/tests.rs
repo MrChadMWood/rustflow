@@ -79,6 +79,90 @@ fn accept_failure(store: &mut SqliteTaskStore, original: &Invocation, worker: &s
 }
 
 #[test]
+fn selected_rerun_pins_an_exact_local_artifact_without_reading_its_bytes() {
+    use crate::native_artifacts::LocalArtifacts;
+    use crate::native_task::local_preview::{MAX_ARTIFACT_BYTES, preview_value_artifact};
+    use std::time::{Duration, Instant};
+
+    let scratch = Scratch::new("preview-rerun-local-artifact");
+    let path = scratch.path().join("source.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let cas = LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
+    let invocations = ["producer", "consumer"].map(|name| Invocation {
+        output_contract: artifact_output_contract(),
+        ..invocation(name)
+    });
+    let predecessors = [keys(&[]), keys(&["producer"])];
+    let source = read_plan(&invocations, &predecessors, &[None; 2]);
+    store.submit_local_preview_plan(&source).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reference = cas
+        .install(
+            &[0xAB; MAX_ARTIFACT_BYTES as usize][..],
+            MAX_ARTIFACT_BYTES,
+            deadline,
+        )
+        .unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference.clone())),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let request = Completion {
+        fence: admit(&mut store, &invocations[0], &worker),
+        commit: "accepted-artifact".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store
+        .complete_local_bundle(&request, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline)
+        .unwrap();
+    accept_success(&mut store, &invocations[1], &worker);
+    drop(cas);
+    std::fs::remove_file(
+        scratch
+            .path()
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap()),
+    )
+    .unwrap();
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    reader.verify_local_preview_plan(&source).unwrap();
+    let linked = reader
+        .prepare_local_preview_rerun(&source, &keys(&["consumer"]))
+        .unwrap();
+    assert!(linked.artifacts);
+    let retained = &linked.tasks[0].retained["producer"];
+    assert_eq!(retained.commit, request.commit);
+    assert_eq!(retained.outcome, request.outcome);
+    assert_eq!(retained.value, reference.to_value());
+    assert_eq!(preview_value_artifact(&retained.value), Some(reference));
+    let invocations = linked.invocations().unwrap();
+    assert_eq!(invocations.len(), 1);
+    assert_eq!(invocations[0].id.task, "consumer");
+    assert_eq!(invocations[0].output_contract, artifact_output_contract());
+
+    // The same canonical receipt and bundle are not eligible under the scalar contract.
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET output_contract = ?1",
+            [output_contract()],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.local_preview_snapshot(),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
 fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
     let scratch = Scratch::new("preview-rerun-snapshot");
     let path = scratch.path().join("tasks.db");

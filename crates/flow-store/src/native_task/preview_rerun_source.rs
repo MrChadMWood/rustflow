@@ -3,6 +3,7 @@
 use super::{
     local_preview::{
         MAX_TASKS, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained, TaskState,
+        artifact_output_contract, preview_artifact,
     },
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
@@ -34,7 +35,8 @@ impl SqliteTaskStore {
     /// do not seed another downstream pass. The result lists tasks in source
     /// topological order and rejects any selected task that is neither accepted
     /// nor permanently failure-blocked and never attempted. The source remains
-    /// unchanged. The returned plan has no repair pin.
+    /// unchanged. The returned plan has no repair pin. Retained artifacts pin
+    /// metadata only: the caller must verify required bytes before target creation.
     pub fn prepare_local_preview_rerun_with_selection(
         &self,
         source: &[PreviewSubmission<'_>],
@@ -43,6 +45,8 @@ impl SqliteTaskStore {
         include_upstream: bool,
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
+        // The validated source is nonempty and shares a single output contract.
+        let artifacts = source[0].invocation.output_contract == artifact_output_contract();
         for task in source {
             validate_request(&self.deployment, task.invocation, task.retry)
                 .map_err(|_| PreviewRerunError::Mismatch)?;
@@ -184,6 +188,7 @@ impl SqliteTaskStore {
             parent_revision,
             tasks,
             repair: None,
+            artifacts,
         })
     }
 }
@@ -194,7 +199,7 @@ fn pin_success(
     bundle: &ResultBundle,
 ) -> Result<PreviewRetained> {
     // The preview snapshot already validated the native receipt, including the
-    // full invocation ID, and matched the canonical inline bundle to its digest.
+    // full invocation ID, and matched the canonical bundle to its digest.
     // Read the exact same accepted epoch here to retain the receipt identity.
     let (commit, outcome): (String, String) = tx
         .query_row(
@@ -214,6 +219,9 @@ fn pin_success(
         Some(ReturnValue::Null) => Value::Null,
         Some(ReturnValue::Bool(value)) => Value::Bool(*value),
         Some(ReturnValue::Integer(value)) => Value::from(*value),
+        Some(ReturnValue::Artifact(_)) => preview_artifact(bundle)
+            .ok_or(CommandError::Format)?
+            .to_value(),
         _ => return Err(CommandError::Format),
     };
     Ok(PreviewRetained {
