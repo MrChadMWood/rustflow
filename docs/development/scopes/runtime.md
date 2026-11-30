@@ -15,6 +15,17 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+Linux SQLite's trusted `combined_consumption::dispatch_combined` checks exact
+input availability before reservation. Only a fresh acknowledged reservation
+and a separate fresh gate acknowledgment allow one destination apply. Output
+preparation runs only after matching confirmation; it may stage immutable local
+artifacts, not perform another destination write. An ambiguous apply or invalid
+output bundle leaves exclusion in place, with no fallback lookup or reapply.
+Native acceptance verifies the confirmation and all required artifacts. If the
+acceptance reply is unconfirmed, the runner returns the commit ID. Inspect the
+exact native receipt separately; the runner does not read it or resubmit.
+This is not a general worker or operator recovery route.
+
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input
