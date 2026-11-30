@@ -1,4 +1,4 @@
-//! Passive ordinary-preview projection over native invocations and acceptance.
+//! Ordinary-preview projection and exact-name cancellation over native invocations.
 
 use super::*;
 use flow_model::result_bundle::ResultBundle;
@@ -20,6 +20,7 @@ pub struct TaskSnapshot {
 
 pub enum TaskState {
     Queued,
+    Cancelled,
     RetryWaiting {
         eligible_at_ms: i64,
     },
@@ -57,7 +58,35 @@ impl SqliteTaskStore {
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
-        let at = now(&tx)?;
+        let (_, tasks) = Self::read_local_preview(&tx)?;
+        if tasks.is_empty() {
+            return Err(CommandError::Format);
+        }
+        tx.commit()?;
+        Ok(tasks)
+    }
+
+    /// Cancel exactly one named ordinary preview task. The native writer owns
+    /// both identity validation and arbitration against claim and acceptance.
+    /// A hold only fences native completion; it does not attest physical stop.
+    pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation> {
+        require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
+        self.write(|tx, _| {
+            let (revision, tasks) = Self::read_local_preview(tx)?;
+            if !tasks.iter().any(|row| row.name == task) {
+                return Ok(Cancellation::NotFound);
+            }
+            let id = InvocationId {
+                run: RUN.into(),
+                revision: revision.ok_or(CommandError::Format)?,
+                task: task.into(),
+            };
+            cancel_in_transaction(tx, &id)
+        })
+    }
+
+    fn read_local_preview(tx: &Connection) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
+        let at = now(tx)?;
         let contract = output_contract();
         let mut revision = None;
         let mut tasks = Vec::new();
@@ -69,8 +98,15 @@ impl SqliteTaskStore {
                         i.definition = i.revision AND i.output_contract = ?2 AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
                         i.epoch <= CASE WHEN i.retry_delay_ms IS NULL THEN 1 ELSE 2 END AND
-                        i.placement IS NULL AND i.gated_dispatch = 0,
-                        i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms
+                        i.placement IS NULL AND i.gated_dispatch = 0 AND
+                        t.placement_revision IS NULL AND t.dispatch_gate IS NULL AND
+                        NOT EXISTS (SELECT 1 FROM declared_write d
+                            WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
+                        NOT EXISTS (SELECT 1 FROM write_reservation w
+                            WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)),
+                        i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms, i.inputs,
+                        i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
+                            WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task))
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task)
@@ -83,8 +119,14 @@ impl SqliteTaskStore {
                     || !id.is_valid()
                     || id.run != RUN
                     || !valid_digest(&id.revision)
+                    || !valid_digest(
+                        row.get_ref(14)?
+                            .as_str()
+                            .map_err(|_| CommandError::Format)?,
+                    )
                     || *revision.get_or_insert_with(|| id.revision.clone()) != id.revision
                     || !row.get::<_, bool>(9)?
+                    || row.get::<_, bool>(15)?
                 {
                     return Err(CommandError::Format);
                 }
@@ -105,6 +147,7 @@ impl SqliteTaskStore {
                 let failed_at: Option<i64> = row.get(12)?;
                 let eligible_at: Option<i64> = row.get(13)?;
                 if retry.is_some_and(|policy| !policy.is_valid())
+                    || (epoch == 0 && eligible_at.is_some())
                     || (epoch == 2 && eligible_at.is_none())
                     || failed_at.is_some_and(|failed_at| {
                         eligible_at.is_none()
@@ -116,6 +159,7 @@ impl SqliteTaskStore {
                 }
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
                     ("ready", None, None, None) if epoch == 0 => TaskState::Queued,
+                    ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
                     ("ready", Some("retry_failed"), None, None) => TaskState::RetryWaiting {
                         eligible_at_ms: eligible_at.ok_or(CommandError::Format)?,
                     },
@@ -126,7 +170,7 @@ impl SqliteTaskStore {
                     | ("held" | "cancel_held", Some("held"), None, None)
                     | ("cancel_held", Some("retry_failed"), None, None) => TaskState::Held,
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
-                        let receipt = lookup(&tx, NAMESPACE, &commit)?
+                        let receipt = lookup(tx, NAMESPACE, &commit)?
                             .ok_or(CommandError::Format)?
                             .completion;
                         if receipt.fence.invocation != id {
@@ -163,14 +207,13 @@ impl SqliteTaskStore {
                 });
             }
         }
-        if tasks.is_empty() {
-            return Err(CommandError::Format);
-        }
-        tx.commit()?;
-        Ok(tasks)
+        Ok((revision, tasks))
     }
 }
 
 pub fn failed_outcome() -> String {
     flow_model::identity::blob_digest(b"rustflow/local-preview/v1/redacted-failure")
 }
+
+#[cfg(test)]
+mod tests;

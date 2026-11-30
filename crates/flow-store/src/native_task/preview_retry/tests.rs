@@ -213,7 +213,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
     );
     assert_eq!(
         store.ready(None, MAX_TASKS).unwrap().ready,
-        [child.id.clone()]
+        std::slice::from_ref(&child.id)
     );
     let mut peer = SqliteTaskStore::open(&path).unwrap();
     let peer_worker = peer.register_worker("second").unwrap();

@@ -1,7 +1,7 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+    Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
@@ -535,42 +535,9 @@ impl TaskCommands for SqliteTaskStore {
         })
     }
 
-    fn cancel(&mut self, id: &InvocationId) -> Result<flow_model::native_task::Cancellation> {
-        use flow_model::native_task::Cancellation;
+    fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation> {
         require(id.is_valid())?;
-        self.write(|tx, _| {
-            let Some(StoredInvocation { epoch, state, .. }) = read_invocation(tx, id)? else {
-                return Ok(Cancellation::NotFound);
-            };
-            if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)?
-            {
-                return Ok(Cancellation::ExclusionReleased);
-            }
-            let (next, outcome) = match state.as_str() {
-                "accepted" => return Ok(Cancellation::AlreadyAccepted),
-                "cancelled" => return Ok(Cancellation::CancelledBeforeDispatch),
-                "cancel_held" => return Ok(Cancellation::HeldForRecovery),
-                "ready" if epoch == 0 => ("cancelled", Cancellation::CancelledBeforeDispatch),
-                "ready" | "held" => ("cancel_held", Cancellation::HeldForRecovery),
-                "claimed" => {
-                    let ended = tx.execute(
-                        "UPDATE attempt SET state = 'held' WHERE
-                        (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
-                        params![id.run, id.revision, id.task, epoch],
-                    )?;
-                    if ended != 1 {
-                        return Err(CommandError::Format);
-                    }
-                    ("cancel_held", Cancellation::HeldForRecovery)
-                }
-                _ => return Err(CommandError::Format),
-            };
-            tx.execute(
-                "UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, next],
-            )?;
-            Ok(outcome)
-        })
+        self.write(|tx, _| cancel_in_transaction(tx, id))
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt> {
@@ -581,6 +548,39 @@ impl TaskCommands for SqliteTaskStore {
         require(valid_key(commit))?;
         lookup(&self.conn, &self.deployment.namespace, commit)
     }
+}
+
+fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellation> {
+    let Some(StoredInvocation { epoch, state, .. }) = read_invocation(tx, id)? else {
+        return Ok(Cancellation::NotFound);
+    };
+    if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)? {
+        return Ok(Cancellation::ExclusionReleased);
+    }
+    let (next, outcome) = match state.as_str() {
+        "accepted" => return Ok(Cancellation::AlreadyAccepted),
+        "cancelled" => return Ok(Cancellation::CancelledBeforeDispatch),
+        "cancel_held" => return Ok(Cancellation::HeldForRecovery),
+        "ready" if epoch == 0 => ("cancelled", Cancellation::CancelledBeforeDispatch),
+        "ready" | "held" => ("cancel_held", Cancellation::HeldForRecovery),
+        "claimed" => {
+            let ended = tx.execute(
+                "UPDATE attempt SET state = 'held' WHERE
+                (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
+                params![id.run, id.revision, id.task, epoch],
+            )?;
+            if ended != 1 {
+                return Err(CommandError::Format);
+            }
+            ("cancel_held", Cancellation::HeldForRecovery)
+        }
+        _ => return Err(CommandError::Format),
+    };
+    tx.execute(
+        "UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task, next],
+    )?;
+    Ok(outcome)
 }
 
 #[cfg(all(test, target_os = "linux"))]
