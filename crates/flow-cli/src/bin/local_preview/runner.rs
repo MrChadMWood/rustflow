@@ -945,14 +945,26 @@ where
 {
     let tasks = graph.submissions();
     let workers = match launch {
-        Launch::Configured(placement) => {
+        Launch::Configured(mut placement) => {
             let (revision, incarnations) = store.configure_local_preview(
                 &tasks,
                 &placement.bindings,
                 placement.expected,
                 &placement.snapshot,
             )?;
-            Workers::Configured(revision, incarnations.into_values().collect())
+            if incarnations.keys().ne(placement.eligible.keys())
+                || incarnations.values().collect::<BTreeSet<_>>().len() != incarnations.len()
+            {
+                return Err(Error::PlacementConflict);
+            }
+            let cohort = incarnations
+                .into_iter()
+                .map(|(slot, id)| CohortMember {
+                    id,
+                    eligible: placement.eligible.remove(&slot).expect("checked slot"),
+                })
+                .collect();
+            Workers::Configured(revision, cohort)
         }
         Launch::Unconfigured(workers) => {
             match mode {
@@ -989,12 +1001,27 @@ impl Launch {
 
 enum Workers {
     Unconfigured(usize),
-    Configured(i64, Vec<String>),
+    Configured(i64, Vec<CohortMember>),
+}
+
+struct CohortMember {
+    id: String,
+    eligible: BTreeSet<String>,
 }
 
 enum Worker<'a> {
     Unconfigured(usize),
-    Configured(i64, &'a str),
+    Configured(i64, &'a CohortMember),
+}
+
+struct StopOnUnwind<'a>(&'a AtomicBool);
+
+impl Drop for StopOnUnwind<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn run_workers<S: PreviewStore>(
@@ -1010,6 +1037,7 @@ where
     Error: From<S::Error>,
 {
     let deployment = store.deployment();
+    let configured = matches!(workers, Workers::Configured(..));
     let workers = match &workers {
         Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
         Workers::Configured(revision, ids) => ids
@@ -1025,9 +1053,10 @@ where
         let stop = &stop;
         for worker in workers {
             match thread::Builder::new().spawn_scoped(scope, move || {
+                let _guard = StopOnUnwind(stop);
                 let result = open_worker(deployment)
                     .and_then(|store| work(store, python, graph, worker, cas, stop));
-                if result.is_err() {
+                if !matches!(result, Ok(None)) {
                     stop.store(true, Ordering::Relaxed);
                 }
                 result
@@ -1048,6 +1077,11 @@ where
         }
         error
     });
+    if configured && let Some(cause) = worker_error {
+        // The cohort stopped on an uncertain exchange or authority failure.
+        // Exit without a success/incomplete report; inspect durable state.
+        return Err(cause);
+    }
     let all_succeeded = report(
         store.snapshot()?,
         link,
@@ -1254,12 +1288,15 @@ fn work<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    let (revision, worker) = match worker {
+    let (revision, worker, eligible) = match worker {
         Worker::Unconfigured(index) => (
             None,
             store.register_worker(&format!("local-worker-{index}"))?,
+            None,
         ),
-        Worker::Configured(revision, id) => (Some(revision), id.to_owned()),
+        Worker::Configured(revision, member) => {
+            (Some(revision), member.id.clone(), Some(&member.eligible))
+        }
     };
     let mut exchange_error = None;
     loop {
@@ -1274,6 +1311,9 @@ where
         }
         let mut ran = false;
         for id in store.ready(None, MAX_TASKS)?.ready {
+            if revision.is_some() && stop.load(Ordering::Relaxed) {
+                return Ok(exchange_error);
+            }
             let entry = graph
                 .by_name
                 .get(id.task.as_str())
@@ -1282,6 +1322,11 @@ where
             if id != entry.invocation.id {
                 return Err(Error::Native);
             }
+            // Advisory filtering keeps idle workers from attempting hard-denied
+            // pairs. The native transaction still checks current authority.
+            if eligible.is_some_and(|tasks| !tasks.contains(&id.task)) {
+                continue;
+            }
             let started = Instant::now();
             let claim = match store
                 .claim(&id, &worker, child::LEASE_MS)
@@ -1289,11 +1334,6 @@ where
             {
                 Ok(Some(claim)) => claim,
                 Ok(None) => continue,
-                Err(Error::PlacementDenied(PlacementDenial::Incompatible(_)))
-                    if revision.is_some() =>
-                {
-                    continue;
-                }
                 Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
                     if revision.is_some()
                         && store.local_preview_placement_revision()? != revision =>
@@ -1323,7 +1363,13 @@ where
                 // No more authority is granted after an uncertain exchange or
                 // acceptance error. Cancellation of a claim preserves the hold;
                 // if acceptance already committed, its receipt stays unchanged.
+                if revision.is_some() {
+                    stop.store(true, Ordering::Relaxed);
+                }
                 store.cancel(&id)?;
+                if revision.is_some() {
+                    return Ok(Some(error));
+                }
                 exchange_error = Some(error);
             }
             break; // consult native readiness again after every attempt

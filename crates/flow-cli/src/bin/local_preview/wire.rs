@@ -26,7 +26,7 @@ fn is_false(value: &bool) -> bool {
 
 /// Serde's derived struct visitor also accepts positional arrays by default.
 /// The wire requires JSON objects at every struct boundary.
-struct Object<T>(T);
+pub(super) struct Object<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {

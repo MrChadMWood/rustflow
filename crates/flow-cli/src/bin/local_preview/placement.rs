@@ -1,26 +1,68 @@
 //! Local profile configuration. Executable support is derived from the exact
 //! graph; neither user-supplied support digests nor claim-time facts are accepted.
 
-use super::{Error, Graph, Mode, Result};
+use super::{Error, Graph, Mode, Result, wire::Object};
 use flow_core::worker_policy::{
     DefinitionRevision, GroupScope, GroupSelector, Route, TaskGroup, TaskRequirements, WorkerFacts,
     prebound::{PolicySnapshot, TaskPlacement},
 };
-use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, Visitor},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    marker::PhantomData,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     #[serde(default, deserialize_with = "positive_revision")]
     expected_revision: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object_map")]
     groups: BTreeMap<String, Group>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_map")]
     group_routes: BTreeMap<String, BTreeSet<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_map")]
     requires: BTreeMap<String, BTreeSet<String>>,
+    #[serde(deserialize_with = "object_map")]
     profiles: BTreeMap<String, Profile>,
+}
+
+fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    struct Unique<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Unique<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object with unique keys")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut input: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = input.next_entry()? {
+                if result.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate placement key"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Unique(PhantomData))
+}
+
+fn object_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    Ok(unique_map::<D, Object<T>>(d)?
+        .into_iter()
+        .map(|(key, Object(value))| (key, value))
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -59,6 +101,7 @@ pub(super) struct Prepared {
     pub expected: Option<i64>,
     pub bindings: BTreeMap<String, TaskPlacement>,
     pub snapshot: PolicySnapshot,
+    pub eligible: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Config {
@@ -148,7 +191,7 @@ impl Config {
             .iter()
             .map(|(slot, facts)| {
                 Ok((
-                    self.profiles[slot].online,
+                    slot,
                     policy
                         .for_worker(facts)
                         .map_err(|_| Error::PlacementConfig)?,
@@ -156,6 +199,12 @@ impl Config {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut bindings = BTreeMap::new();
+        let mut eligible = self
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.online)
+            .map(|(slot, _)| (slot.clone(), BTreeSet::new()))
+            .collect::<BTreeMap<_, _>>();
         let mut offline = None;
         for definition in supported {
             let name = definition.task.clone();
@@ -176,9 +225,12 @@ impl Config {
                 .filter(|(_, worker)| worker.reasons(&required).is_empty());
             let mut any = false;
             let mut live = false;
-            for (online, _) in compatible {
+            for (slot, _) in compatible {
                 any = true;
-                live |= online;
+                if let Some(tasks) = eligible.get_mut(*slot) {
+                    tasks.insert(name.clone());
+                    live = true;
+                }
             }
             if !any {
                 return Err(Error::PlacementImpossible(name));
@@ -198,6 +250,7 @@ impl Config {
             expected: self.expected_revision,
             bindings,
             snapshot,
+            eligible,
         })
     }
 }
@@ -221,6 +274,22 @@ mod tests {
         let plan = plan(json);
         let graph = Graph::new(&plan)?;
         plan.placement.as_ref().unwrap().prepare(&graph, mode)
+    }
+
+    #[test]
+    fn native_wire_refuses_duplicate_keys_and_nested_positional_structs() {
+        for placement in [
+            r#"{"profiles":{"local":{},"local":{}}}"#,
+            r#"{"profiles":{"local":[[],true]}}"#,
+            r#"{"profiles":{"local":{}},"groups":{"all":[["a"],[]]}}"#,
+            r#"{"profiles":{"local":{}},"requires":{"a":[],"a":[]}}"#,
+            r#"{"profiles":{"local":{}},"group_routes":{"all":[],"all":[]}}"#,
+        ] {
+            let request = format!(
+                r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}}],"placement":{placement}}}"#
+            );
+            assert!(Plan::read(request.as_bytes()).is_err(), "{placement}");
+        }
     }
 
     #[test]

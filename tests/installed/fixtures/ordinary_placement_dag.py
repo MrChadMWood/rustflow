@@ -1,6 +1,7 @@
 """Installed selected-rerun fixture: import probe 86d71120."""
 
 from pathlib import Path
+from os import _exit
 from time import monotonic, sleep
 
 from flow_sdk.local import task
@@ -19,6 +20,8 @@ def a_held():
         if monotonic() >= deadline:
             raise RuntimeError("fixture barrier timed out")
         sleep(0.01)
+    if Path("lose-child").is_file():
+        _exit(9)
     return 17
 
 

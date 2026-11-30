@@ -370,6 +370,23 @@ def check_sdk(case):
     require(retained == initial, "SDK resume changed accepted claims")
 
 
+def check_worker_loss(case):
+    (case.cwd / "lose-child").touch()
+    case.set_policy(policy())
+    with case.live(case.cli("run")) as runner:
+        wait_for(case.cwd / "a_held.effect", runner)
+        wait_for(case.cwd / "d_peer.effect", runner)
+        case.release.touch()
+        case.result("configured child exchange loss", runner, (2,))
+    report = json.loads(case.inspect())
+    require(report["tasks"]["a_held"]["status"] == "held", "loss was not held")
+    require(
+        {row[0] for row in case.attempts()} == {"a_held", "d_peer"},
+        "loss consumed another claim",
+    )
+    case.effects(("a_held", "d_peer"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -407,9 +424,11 @@ def main():
                     backend = f"PostgreSQL {version}"
                     check_cli(Case(journey, "placement_cli", True))
                     check_sdk(Case(journey, "placement_sdk", True))
+                    check_worker_loss(Case(journey, "placement_loss", True))
             else:
                 check_cli(Case(journey, "placement_cli", False))
                 check_sdk(Case(journey, "placement_sdk", False))
+                check_worker_loss(Case(journey, "placement_loss", False))
     except (
         AssertionError,
         KeyError,
