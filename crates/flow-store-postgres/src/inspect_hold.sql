@@ -11,4 +11,4 @@ LEFT JOIN LATERAL (
     ORDER BY kind, name, slice LIMIT $4
 ) d ON true
 WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND NOT r.released
-  AND (i.state IN ('held', 'cancel_held') OR (i.state = 'complete' AND a.commit_id IS NOT NULL))
+  AND i.state IN ('held', 'cancel_held', 'complete')

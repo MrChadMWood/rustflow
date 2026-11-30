@@ -197,7 +197,7 @@ execution.
 ## Read-only hold inspection
 
 `list_holds(after, limit)` scans an indexed window of 1–256 unreleased write
-reservations in ascending generation order, then reports lease-loss holds,
+reservations in ascending generation order, then reports unresolved prior dispatch holds,
 cancellation holds after admission, and accepted failures (with their commit
 IDs). Active reservations, including expired leases not yet processed by
 recovery, count against `scanned` but are not holds in this view. Successful

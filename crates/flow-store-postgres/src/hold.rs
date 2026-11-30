@@ -63,12 +63,12 @@ impl PostgresTasks {
 
 fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {
     let reason = match row.try_get::<_, Option<&str>>("state")? {
-        Some("held") => HoldReason::LeaseLoss,
+        Some("held") => HoldReason::PriorDispatchUnresolved,
         Some("cancel_held") => HoldReason::CancelledAfterAdmission,
         Some("complete") => match row.try_get::<_, Option<String>>("failed_commit")? {
             Some(commit) if valid_key(&commit) => HoldReason::AcceptedFailure { commit },
             Some(_) => return Err(Error::Invariant),
-            None => return Ok(None),
+            None => return Err(Error::Invariant),
         },
         Some("active") => return Ok(None),
         _ => return Err(Error::Invariant),
@@ -77,7 +77,7 @@ fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {
     let attempt: String = row.try_get("attempt")?;
     let epoch = row.try_get("epoch")?;
     let generation = row.try_get("generation")?;
-    if !invocation.is_valid() || !valid_key(&attempt) || epoch <= 0 || generation <= 0 {
+    if !invocation.is_valid() || !valid_key(&attempt) || epoch != 1 || generation <= 0 {
         return Err(Error::Invariant);
     }
     Ok(Some(HoldSummary {

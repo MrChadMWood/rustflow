@@ -264,6 +264,15 @@ fn admission_race_regrouping_loss_and_rollback() {
         .unwrap()
         .unwrap();
     complete(&mut store, admitted);
+    let cutover = invocation("original-run", "active-at-cut");
+    let cutover_pin = binding("operation-at-cut", &[], &["cutover"]);
+    store.submit_protected(&cutover, &cutover_pin).unwrap();
+    assert!(
+        store
+            .claim_protected(&cutover.id, &worker, 60_000, &cutover_pin)
+            .unwrap()
+            .is_some()
+    );
 }
 
 fn assert_rollback_then_hold(
@@ -480,7 +489,7 @@ fn hold_inspection_pages_reservations_without_resolving() {
     let [lost] = last.holds.as_slice() else {
         panic!("expected loss hold");
     };
-    assert_eq!(lost.reason, HoldReason::LeaseLoss);
+    assert_eq!(lost.reason, HoldReason::PriorDispatchUnresolved);
     assert!(cancelled.generation < lost.generation);
     for (hold, claim) in [
         (failed, failed_claim),
@@ -534,7 +543,7 @@ fn hold_inspection_pages_reservations_without_resolving() {
     assert_eq!(fresh.holds.len(), 4);
     assert_eq!(fresh.holds[0].invocation, active.id);
     assert_eq!(fresh.holds[0].generation, active_generation);
-    assert_eq!(fresh.holds[0].reason, HoldReason::LeaseLoss);
+    assert_eq!(fresh.holds[0].reason, HoldReason::PriorDispatchUnresolved);
 
     // Verify that a bounded continuation can use the unreleased-only index.
     admin.batch_execute("SET enable_seqscan = off").unwrap();
@@ -564,7 +573,7 @@ fn restore_retains_admission_and_hold() {
         .inspect_hold(&invocation("next-run", "next").id)
         .unwrap()
         .unwrap();
-    assert_eq!(retained.summary.reason, HoldReason::LeaseLoss);
+    assert_eq!(retained.summary.reason, HoldReason::PriorDispatchUnresolved);
     assert_eq!(
         retained.writes,
         *binding("operation-2", &["B2"], &["auxiliary"]).writes()
@@ -573,6 +582,8 @@ fn restore_retains_admission_and_hold() {
         inactive.list_holds(None, 10).unwrap().holds.as_slice(),
         std::slice::from_ref(&retained.summary)
     );
+    let cutover = invocation("original-run", "active-at-cut");
+    assert!(inactive.inspect_hold(&cutover.id).unwrap().is_none());
     assert!(
         inactive
             .inspect_hold(&invocation("original-run", "first").id)
@@ -619,6 +630,15 @@ fn restore_retains_admission_and_hold() {
     admin.execute("INSERT INTO flow_native_v1.protected_key VALUES ('application',$1,'original-run','rev','first',1)", &[&deleted]).unwrap();
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
     let mut store = PostgresTasks::attach(client(), fresh).unwrap();
+    let cutover_hold = store.inspect_hold(&cutover.id).unwrap().unwrap();
+    assert_eq!(
+        cutover_hold.summary.reason,
+        HoldReason::PriorDispatchUnresolved
+    );
+    assert_eq!(
+        cutover_hold.writes,
+        *binding("operation-at-cut", &[], &["cutover"]).writes()
+    );
     assert!(matches!(
         inactive.list_holds(None, 10),
         Err(Error::Rejected(Rejection::Inactive))
