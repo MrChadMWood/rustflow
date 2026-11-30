@@ -190,7 +190,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation_unreleased') IS NOT NULL
-               AND to_regclass('flow_native_v1.write_reservation_unreleased') IS NOT NULL
+               AND to_regclass('flow_native_v1.write_exclusion_release') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
@@ -522,7 +522,13 @@ impl TaskCommands for PostgresTasks {
                 return Ok(Recovery::NotExpired);
             };
             match invocation.state.as_str() {
-                "held" | "cancel_held" => return Ok(Recovery::Held),
+                "held" | "cancel_held" => {
+                    return Ok(if hold::exclusion_released(tx, id)? {
+                        Recovery::ExclusionReleased
+                    } else {
+                        Recovery::Held
+                    });
+                }
                 "active" => (),
                 _ => return Ok(Recovery::NotExpired),
             }
@@ -545,6 +551,11 @@ impl TaskCommands for PostgresTasks {
             let Some(invocation) = lock_invocation(tx, id)? else {
                 return Ok(Cancellation::NotFound);
             };
+            if matches!(invocation.state.as_str(), "held" | "cancel_held")
+                && hold::exclusion_released(tx, id)?
+            {
+                return Ok(Cancellation::ExclusionReleased);
+            }
             match invocation.state.as_str() {
                 "complete" => Ok(Cancellation::AlreadyAccepted),
                 "cancelled" => Ok(Cancellation::CancelledBeforeDispatch),

@@ -155,11 +155,13 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         SELECT 1 FROM flow_native_v1.invocation i
         LEFT JOIN flow_native_v1.write_reservation r USING (run,revision,task)
         LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
+        LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
         WHERE i.scope_count != (SELECT count(*) FROM flow_native_v1.declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR r.released != coalesce(a.succeeded, false)))
+               OR (coalesce(a.succeeded, false) AND x.hold_generation IS NOT NULL)
+               OR r.released != (coalesce(a.succeeded, false) <> (x.hold_generation IS NOT NULL))))
         UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
         JOIN flow_native_v1.declared_write d USING (run,revision,task)
         LEFT JOIN flow_native_v1.write_anchor k USING (kind,name)
@@ -170,7 +172,12 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
         JOIN flow_native_v1.write_reservation s ON (s.run,s.revision,s.task) = (p.run,p.revision,p.task)
         WHERE NOT r.released AND NOT s.released AND r.generation < s.generation
-        UNION ALL SELECT 1 FROM flow_native_v1.write_reservation
+        UNION ALL SELECT 1 FROM flow_native_v1.write_exclusion_release x
+        JOIN flow_native_v1.write_reservation r ON r.generation = x.release_generation
+        UNION ALL SELECT 1 FROM (
+            SELECT generation FROM flow_native_v1.write_reservation
+            UNION ALL SELECT release_generation FROM flow_native_v1.write_exclusion_release
+        ) generations
         WHERE generation > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
             FROM flow_native_v1.write_reservation_generation_seq)
     )", &[])?.try_get(0)?;

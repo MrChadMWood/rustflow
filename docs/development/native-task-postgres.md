@@ -434,3 +434,29 @@ and cannot start other work through the broken session. A healthy worker finds
 no receipt or event for the uncertain outcome, retains the hold after expiry,
 and completes unrelated work. This covers session loss before publication; it
 does not simulate a network partition or data loss at the commit boundary.
+
+### Stopped-and-assessed write exclusion release
+
+`PostgresTasks::release_stopped_and_assessed` requires a trusted adapter to
+authenticate the actor, verify that the old operation and any delayed requests
+can no longer affect any pinned scope, and assess partial effects. The adapter
+verifies the exact hold and retained evidence digest outside SQL. The commit
+rechecks the active incarnation and full hold under the invocation lock; for
+example, cancellation during verification changes the hold reason and makes
+the old request stale. Exact replay under the same still-active authority
+returns the original receipt, even if verification is now unavailable or denies.
+
+The release atomically marks the reservation released and appends a decision
+bound to the historical reservation, attempt, reason, and complete write set.
+Its generation comes from the reservation sequence and is neither a destination
+fence nor repeat permission. The attempt remains fenced, operation/application
+keys and accepted outcomes stay unchanged, and the invocation does not return to
+ready. A distinct operation can claim the cleared scopes. Restore verifies the
+audit associations and shared sequence highwater while inactive; a new
+incarnation cannot replay the old authority's request.
+
+The disposable PostgreSQL fixture checks verifier/cancellation interleaving,
+real invocation lock contention, denial, deferred commit rollback, exact replay,
+distinct versus repeated/regrouped claims, and dump/restore with inconsistent
+audit history rejected. It does not establish physical stop or test a production
+operator adapter.

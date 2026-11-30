@@ -88,6 +88,17 @@ run_case native_protected_restored protected_postgres restore_retains_admission_
 docker exec "$cid" createdb -U postgres native_hold_inspection
 run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
 
+docker exec "$cid" createdb -U postgres native_release_source
+run_case native_release_source protected_postgres assessed_release_races_and_rolls_back_without_enabling_repeat
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-release.dump native_release_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_release_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_release_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_release_restored /tmp/native-release.dump
+run_case native_release_restored protected_postgres restore_validates_assessed_release_history
+
 # The seed process exits before the cut (no source workers or other writers).
 # Only this fixture owns the credentials; do not route anything to the clone.
 docker exec "$cid" createdb -U postgres native_restore_source

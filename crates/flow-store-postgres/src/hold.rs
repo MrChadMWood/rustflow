@@ -1,7 +1,10 @@
-//! Passive views of unresolved declared write reservations.
+//! Inspection and trusted release of unresolved declared write reservations.
 use super::*;
 use flow_model::{
-    native_hold::{HoldDetails, HoldPage, HoldReason, HoldSummary},
+    identity::blob_digest,
+    native_hold::{
+        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldSummary, StoppedAndAssessed,
+    },
     protected_admission::{MAX_WRITE_SCOPES, StableKey, WriteScope, WriteSet},
 };
 
@@ -38,27 +41,247 @@ impl PostgresTasks {
     /// Read one hold and its complete canonical write set without resolving it.
     pub fn inspect_hold(&self, id: &InvocationId) -> Result<Option<HoldDetails>, Error> {
         validate(id.is_valid())?;
-        self.inspect(|tx| {
-            let [run, revision, task] = params(id);
-            // Read the hold and scopes together, with room to detect an excessive declaration.
-            let rows = tx.query(
-                include_str!("inspect_hold.sql"),
-                &[run, revision, task, &((MAX_WRITE_SCOPES + 1) as i64)],
-            )?;
-            let Some(first) = rows.first() else {
-                return Ok(None);
-            };
-            let summary = summary(first)?.ok_or(Error::Invariant)?;
-            let count: i32 = first.try_get("scope_count")?;
-            if !(1..=MAX_WRITE_SCOPES).contains(&rows.len()) || rows.len() as i32 != count {
+        self.inspect(|tx| details(tx, &self.deployment.namespace, id, false))
+    }
+
+    /// Release the exact hold only after the trusted adapter verifies stop and
+    /// assessment. Authorization runs outside SQL; it is not repeat permission.
+    /// The original authority can replay the exact committed envelope while active.
+    pub fn release_stopped_and_assessed(
+        &mut self,
+        request: &StoppedAndAssessed,
+        authorize: impl FnOnce(&StoppedAndAssessed) -> bool,
+    ) -> Result<HoldReleaseReceipt, Error> {
+        validate(request.is_valid())?;
+        if request.deployment != self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let fingerprint = fingerprint(request);
+        if let Some(receipt) = self.command(|tx| match_release(tx, request, &fingerprint))? {
+            return Ok(receipt);
+        }
+
+        let authorized = authorize(request);
+        self.command(|tx| {
+            // Even a denied call can have become an exact replay while the
+            // adapter ran. Recheck every predicate under the invocation lock.
+            if let Some(receipt) = match_release(tx, request, &fingerprint)? {
+                return Ok(receipt);
+            }
+            validate(authorized)?;
+            let hold = &request.hold.summary;
+            let release_generation = tx
+                .query_one(
+                    "INSERT INTO flow_native_v1.write_exclusion_release
+                 (hold_generation, attempt, authority, actor, reason, evidence, fingerprint)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING release_generation",
+                    &[
+                        &hold.generation,
+                        &hold.attempt,
+                        &request.deployment.incarnation,
+                        &request.actor.as_str(),
+                        &request.reason.as_str(),
+                        &request.evidence,
+                        &fingerprint,
+                    ],
+                )?
+                .try_get(0)?;
+            if tx.execute(
+                "UPDATE flow_native_v1.write_reservation SET released = true
+                 WHERE generation = $1 AND NOT released",
+                &[&hold.generation],
+            )? != 1
+            {
                 return Err(Error::Invariant);
             }
-            let namespace = scope_key(&self.deployment.namespace)?;
-            let scopes = rows.iter().map(scope).collect::<Result<Vec<_>, _>>()?;
-            let writes = WriteSet::new(namespace, &scopes).map_err(|_| Error::Invariant)?;
-            Ok(Some(HoldDetails { summary, writes }))
+            Ok(HoldReleaseReceipt {
+                hold_generation: hold.generation,
+                release_generation,
+            })
         })
     }
+}
+
+fn match_release(
+    tx: &mut Transaction<'_>,
+    request: &StoppedAndAssessed,
+    fingerprint: &str,
+) -> Result<Option<HoldReleaseReceipt>, Error> {
+    let id = &request.hold.summary.invocation;
+    if lock_invocation(tx, id)?.is_none()
+        || details(tx, &request.deployment.namespace, id, true)?.as_ref() != Some(&request.hold)
+    {
+        return Err(Rejection::Stale.into());
+    }
+    let hold_generation = request.hold.summary.generation;
+    let row = tx.query_one(
+        "SELECT r.released, x.release_generation,
+                (x.fingerprint, x.attempt, x.authority, x.actor, x.reason, x.evidence)
+                  = ($2, $3, $4, $5, $6, $7)
+         FROM flow_native_v1.write_reservation r
+         LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+         WHERE r.generation = $1",
+        &[
+            &hold_generation,
+            &fingerprint,
+            &request.hold.summary.attempt,
+            &request.deployment.incarnation,
+            &request.actor.as_str(),
+            &request.reason.as_str(),
+            &request.evidence,
+        ],
+    )?;
+    let release_generation: Option<i64> = row.try_get(1)?;
+    if row.try_get::<_, bool>(0)? != release_generation.is_some() {
+        return Err(Error::Invariant);
+    }
+    let Some(release_generation) = release_generation else {
+        return Ok(None);
+    };
+    if !row.try_get::<_, bool>(2)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(Some(HoldReleaseReceipt {
+        hold_generation,
+        release_generation,
+    }))
+}
+
+pub(super) fn exclusion_released(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation
+         JOIN flow_native_v1.write_exclusion_release ON hold_generation = generation
+         WHERE (run, revision, task) = ($1, $2, $3) AND released)",
+            &params(id),
+        )?
+        .try_get(0)?)
+}
+
+fn details(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    id: &InvocationId,
+    historical: bool,
+) -> Result<Option<HoldDetails>, Error> {
+    let [run, revision, task] = params(id);
+    // Read the hold and scopes together, with room to detect an excessive declaration.
+    let rows = tx.query(
+        include_str!("inspect_hold.sql"),
+        &[
+            run,
+            revision,
+            task,
+            &((MAX_WRITE_SCOPES + 1) as i64),
+            &historical,
+        ],
+    )?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let summary = summary(first)?.ok_or(Error::Invariant)?;
+    let count: i32 = first.try_get("scope_count")?;
+    if !(1..=MAX_WRITE_SCOPES).contains(&rows.len()) || rows.len() as i32 != count {
+        return Err(Error::Invariant);
+    }
+    let scopes = rows.iter().map(scope).collect::<Result<Vec<_>, _>>()?;
+    let writes = WriteSet::new(scope_key(namespace)?, &scopes).map_err(|_| Error::Invariant)?;
+    Ok(Some(HoldDetails { summary, writes }))
+}
+
+fn fingerprint(request: &StoppedAndAssessed) -> String {
+    // Versioned, unambiguous encoding: all keys/digests are ASCII without NUL;
+    // scope tuples and the reason variant have fixed arity.
+    let hold = &request.hold.summary;
+    let mut bytes = b"rustflow/postgres/stopped-and-assessed/v1\0".to_vec();
+    let mut field = |value: &str| {
+        bytes.extend_from_slice(value.as_bytes());
+        bytes.push(0);
+    };
+    for value in [
+        request.deployment.namespace.as_str(),
+        &request.deployment.incarnation,
+        &hold.invocation.run,
+        &hold.invocation.revision,
+        &hold.invocation.task,
+        &hold.attempt,
+        &hold.epoch.to_string(),
+        &hold.generation.to_string(),
+        request.actor.as_str(),
+        request.reason.as_str(),
+        &request.evidence,
+    ] {
+        field(value);
+    }
+    match &hold.reason {
+        HoldReason::PriorDispatchUnresolved => field("held"),
+        HoldReason::CancelledAfterAdmission => field("cancel_held"),
+        HoldReason::AcceptedFailure { commit } => {
+            field("failed");
+            field(commit);
+        }
+    }
+    for scope in request.hold.writes.scopes() {
+        match scope {
+            WriteScope::Asset { asset, partition } => {
+                field("asset");
+                field(asset.as_str());
+                field(partition.as_ref().map_or("", StableKey::as_str));
+            }
+            WriteScope::Resource(resource) => {
+                field("resource");
+                field(resource.as_str());
+                field("");
+            }
+        }
+    }
+    blob_digest(&bytes)
+}
+
+pub(super) fn validate_release_history(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+) -> Result<(), Error> {
+    tx.batch_execute(
+        "DECLARE restored_releases NO SCROLL CURSOR FOR
+         SELECT r.run, r.revision, r.task, x.* FROM flow_native_v1.write_exclusion_release x
+         JOIN flow_native_v1.write_reservation r ON r.generation = x.hold_generation",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM restored_releases", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let hold =
+                details(tx, namespace, &invocation_id(&row), true)?.ok_or(Error::Invariant)?;
+            if hold.summary.attempt != row.try_get::<_, &str>("attempt")?
+                || hold.summary.generation != row.try_get::<_, i64>("hold_generation")?
+            {
+                return Err(Error::Invariant);
+            }
+            let request = StoppedAndAssessed {
+                deployment: Deployment {
+                    namespace: namespace.into(),
+                    incarnation: row.try_get("authority")?,
+                },
+                hold,
+                actor: scope_key(row.try_get("actor")?)?,
+                reason: scope_key(row.try_get("reason")?)?,
+                evidence: row.try_get("evidence")?,
+            };
+            if !request.is_valid()
+                || fingerprint(&request) != row.try_get::<_, &str>("fingerprint")?
+            {
+                return Err(Error::Invariant);
+            }
+        }
+    }
+    tx.batch_execute("CLOSE restored_releases")?;
+    Ok(())
 }
 
 fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {

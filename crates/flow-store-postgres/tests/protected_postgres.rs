@@ -6,7 +6,7 @@ use std::{
 
 use flow_model::{
     identity::blob_digest,
-    native_hold::{HoldPage, HoldReason},
+    native_hold::{HoldPage, HoldReason, StoppedAndAssessed},
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
         MAX_DISCOVERY_PAGE, OutcomeStatus, Recovery, Rejection, TaskCommands,
@@ -699,5 +699,376 @@ fn restore_retains_admission_and_hold() {
             .claim_protected(&fresh_work.id, &worker, 60_000, &only_fresh)
             .unwrap()
             .is_some()
+    );
+}
+
+fn assessment(store: &PostgresTasks, id: &InvocationId) -> StoppedAndAssessed {
+    StoppedAndAssessed {
+        deployment: store.deployment().clone(),
+        hold: store.inspect_hold(id).unwrap().unwrap(),
+        actor: key("operator"),
+        reason: key("inspected"),
+        evidence: blob_digest(b"fixture assessment"),
+    }
+}
+
+#[test]
+#[ignore = "run through tools/test-native-postgres.sh"]
+fn assessed_release_races_and_rolls_back_without_enabling_repeat() {
+    let dep = deployment();
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &dep).unwrap();
+    let mut connection = client();
+    let release_pid = pid(&mut connection);
+    let mut store = PostgresTasks::attach(connection, dep.clone()).unwrap();
+    let mut rival = PostgresTasks::attach(client(), dep.clone()).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let old = invocation("run", "old");
+    let pinned = binding("operation", &["B1"], &["orders", "auxiliary"]);
+    store.submit_protected(&old, &pinned).unwrap();
+    let admitted = store
+        .claim_protected(&old.id, &worker, 60_000, &pinned)
+        .unwrap()
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+            &[&admitted.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(store.recover_expired(&old.id).unwrap(), Recovery::Held);
+    let before_cancel = assessment(&store, &old.id);
+    let result = store.release_stopped_and_assessed(&before_cancel, |_| {
+        // This would block if the authorizer ran while the invocation lock was held.
+        assert_eq!(
+            rival.cancel(&old.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        true
+    });
+    assert!(matches!(result, Err(Error::Rejected(Rejection::Stale))));
+    let request = assessment(&store, &old.id);
+    assert_eq!(
+        request.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    for changed in [
+        StoppedAndAssessed {
+            hold: flow_model::native_hold::HoldDetails {
+                writes: binding("operation", &[], &["orders"]).writes().clone(),
+                ..request.hold.clone()
+            },
+            ..request.clone()
+        },
+        before_cancel,
+    ] {
+        assert!(matches!(
+            store.release_stopped_and_assessed(&changed, |_| true),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    }
+    assert!(matches!(
+        store.release_stopped_and_assessed(&request, |_| false),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+
+    let distinct = invocation("other-run", "distinct");
+    let distinct_pin = binding("distinct", &["B2"], &["orders", "auxiliary"]);
+    rival.submit_protected(&distinct, &distinct_pin).unwrap();
+    assert!(
+        rival
+            .claim_protected(&distinct.id, &worker, 60_000, &distinct_pin)
+            .unwrap()
+            .is_none()
+    );
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_release_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE generation = NEW.hold_generation AND released)
+        THEN RAISE EXCEPTION 'missing planned release'; END IF;
+        RAISE EXCEPTION 'fixture rollback at commit' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_release_fault AFTER INSERT ON flow_native_v1.write_exclusion_release
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_release_fault()").unwrap();
+    let Err(Error::Database(error)) = store.release_stopped_and_assessed(&request, |_| true) else {
+        panic!("expected deferred release fault");
+    };
+    assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+    assert_eq!(
+        rival.inspect_hold(&old.id).unwrap(),
+        Some(request.hold.clone())
+    );
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT count(*) FROM flow_native_v1.write_exclusion_release",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_release_fault ON flow_native_v1.write_exclusion_release;
+        DROP FUNCTION flow_native_v1.fixture_release_fault();",
+        )
+        .unwrap();
+
+    // Stall between append and commit. An exact replay waits on the invocation;
+    // a distinct writer sees the still-committed exclusion and proceeds only on retry.
+    let admin_pid = pid(&mut admin);
+    let mut replay_connection = client();
+    let replay_pid = pid(&mut replay_connection);
+    let mut replay = PostgresTasks::attach(replay_connection, dep.clone()).unwrap();
+    let mut observer = client();
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_release_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        PERFORM pg_advisory_xact_lock(324402); RETURN NEW; END $$;
+        CREATE TRIGGER fixture_release_wait AFTER INSERT ON flow_native_v1.write_exclusion_release
+        FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_release_wait(); SELECT pg_advisory_lock(324402)").unwrap();
+    let receipt = thread::scope(|scope| {
+        let left = scope.spawn(|| {
+            store
+                .release_stopped_and_assessed(&request, |_| true)
+                .unwrap()
+        });
+        wait_for_lock(&mut observer, release_pid, admin_pid);
+        let right = scope.spawn(|| {
+            replay
+                .release_stopped_and_assessed(&request, |_| {
+                    panic!("committed replay needs no verifier")
+                })
+                .unwrap()
+        });
+        wait_for_lock(&mut observer, replay_pid, release_pid);
+        assert!(
+            rival
+                .claim_protected(&distinct.id, &worker, 60_000, &distinct_pin)
+                .unwrap()
+                .is_none()
+        );
+        admin
+            .batch_execute("SELECT pg_advisory_unlock(324402)")
+            .unwrap();
+        let receipt = left.join().unwrap();
+        assert_eq!(right.join().unwrap(), receipt);
+        receipt
+    });
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_release_wait ON flow_native_v1.write_exclusion_release;
+        DROP FUNCTION flow_native_v1.fixture_release_wait()",
+        )
+        .unwrap();
+    assert_eq!(receipt.hold_generation, request.hold.summary.generation);
+    assert!(receipt.release_generation > receipt.hold_generation);
+    assert!(rival.inspect_hold(&old.id).unwrap().is_none());
+    assert!(rival.list_holds(None, 10).unwrap().holds.is_empty());
+    assert_eq!(
+        store.cancel(&old.id).unwrap(),
+        Cancellation::ExclusionReleased
+    );
+    assert_eq!(
+        store.recover_expired(&old.id).unwrap(),
+        Recovery::ExclusionReleased
+    );
+    assert!(
+        store
+            .claim_protected(&old.id, &worker, 60_000, &pinned)
+            .unwrap()
+            .is_none()
+    );
+    let changed = StoppedAndAssessed {
+        evidence: blob_digest(b"other assessment"),
+        ..request.clone()
+    };
+    assert!(matches!(
+        store.release_stopped_and_assessed(&changed, |_| true),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    for (task, pin) in [
+        ("repeated", binding("operation", &[], &["orders"])),
+        (
+            "regrouped",
+            binding("regroup", &["B1", "B3"], &["auxiliary"]),
+        ),
+    ] {
+        let other = invocation("other-run", task);
+        store.submit_protected(&other, &pin).unwrap();
+        assert!(
+            store
+                .claim_protected(&other.id, &worker, 60_000, &pin)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let distinct_claim = store
+        .claim_protected(&distinct.id, &worker, 60_000, &distinct_pin)
+        .unwrap()
+        .unwrap();
+    let failed = Completion {
+        commit: "failure".into(),
+        fence: distinct_claim.fence,
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"failure"),
+    };
+    let accepted = store.complete(&failed).unwrap();
+    let failed_request = assessment(&store, &distinct.id);
+    assert!(failed_request.hold.summary.generation > receipt.release_generation);
+    let mut concurrently_released = None;
+    let replayed = store
+        .release_stopped_and_assessed(&failed_request, |exact| {
+            concurrently_released =
+                Some(rival.release_stopped_and_assessed(exact, |_| true).unwrap());
+            false
+        })
+        .unwrap();
+    assert_eq!(Some(replayed), concurrently_released);
+    assert_eq!(store.complete(&failed).unwrap(), accepted);
+    assert_eq!(store.lookup("failure").unwrap(), Some(accepted));
+    assert_eq!(
+        store.cancel(&distinct.id).unwrap(),
+        Cancellation::AlreadyAccepted
+    );
+    assert_eq!(
+        store.recover_expired(&distinct.id).unwrap(),
+        Recovery::NotExpired
+    );
+
+    // Leave a live attempt for restore to hold and resolve under new authority.
+    let cut = invocation("run", "cutover");
+    store.submit_scoped(&cut, pinned.writes()).unwrap();
+    store.claim(&cut.id, &worker, 60_000).unwrap().unwrap();
+}
+
+#[test]
+#[ignore = "run only via the disposable pg_dump/pg_restore fixture"]
+fn restore_validates_assessed_release_history() {
+    let mut admin = client();
+    let copied = deployment();
+    let mut old = PostgresTasks::attach(client(), copied.clone()).unwrap();
+    let original = invocation("run", "old");
+    let row = admin
+        .query_one(
+            "SELECT x.hold_generation, x.release_generation, x.attempt, r.epoch
+        FROM flow_native_v1.write_exclusion_release x JOIN flow_native_v1.write_reservation r
+        ON x.hold_generation = r.generation WHERE r.task = 'old'",
+            &[],
+        )
+        .unwrap();
+    let generation: i64 = row.get(0);
+    let release_generation: i64 = row.get(1);
+    let request = StoppedAndAssessed {
+        deployment: copied.clone(),
+        hold: flow_model::native_hold::HoldDetails {
+            summary: flow_model::native_hold::HoldSummary {
+                invocation: original.id.clone(),
+                attempt: row.get(2),
+                epoch: row.get(3),
+                generation,
+                reason: HoldReason::CancelledAfterAdmission,
+            },
+            writes: binding("operation", &["B1"], &["orders", "auxiliary"])
+                .writes()
+                .clone(),
+        },
+        actor: key("operator"),
+        reason: key("inspected"),
+        evidence: blob_digest(b"fixture assessment"),
+    };
+    PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
+    assert!(matches!(
+        old.release_stopped_and_assessed(&request, |_| panic!("inactive")),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    for (corrupt, undo) in [
+        (
+            "UPDATE flow_native_v1.write_reservation SET released = false WHERE task = 'old'",
+            "UPDATE flow_native_v1.write_reservation SET released = true WHERE task = 'old'",
+        ),
+        (
+            "UPDATE flow_native_v1.invocation SET state = 'held' WHERE task = 'old'",
+            "UPDATE flow_native_v1.invocation SET state = 'cancel_held' WHERE task = 'old'",
+        ),
+        (
+            "UPDATE flow_native_v1.write_exclusion_release SET attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'cutover') WHERE hold_generation = (SELECT generation FROM flow_native_v1.write_reservation WHERE task = 'old')",
+            "UPDATE flow_native_v1.write_exclusion_release SET attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'old') WHERE hold_generation = (SELECT generation FROM flow_native_v1.write_reservation WHERE task = 'old')",
+        ),
+        (
+            "INSERT INTO flow_native_v1.write_anchor VALUES ('resource','changed'); UPDATE flow_native_v1.declared_write SET name = 'changed' WHERE task = 'old' AND name = 'auxiliary'",
+            "UPDATE flow_native_v1.declared_write SET name = 'auxiliary' WHERE task = 'old' AND name = 'changed'; DELETE FROM flow_native_v1.write_anchor WHERE name = 'changed'",
+        ),
+    ] {
+        admin.batch_execute(corrupt).unwrap();
+        assert!(
+            matches!(
+                PostgresTasks::validate_restore(&mut admin, &copied),
+                Err(Error::Invariant)
+            ),
+            "corruption accepted: {corrupt}"
+        );
+        admin.batch_execute(undo).unwrap();
+    }
+
+    let highwater: i64 = admin
+        .query_one(
+            "SELECT last_value FROM flow_native_v1.write_reservation_generation_seq",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    // Simulate a release above the highwater while keeping every reservation valid.
+    assert!(highwater > release_generation);
+    admin.execute("UPDATE flow_native_v1.write_exclusion_release SET release_generation = $1 WHERE hold_generation = $2", &[&(highwater + 1), &generation]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute("UPDATE flow_native_v1.write_exclusion_release SET release_generation = $1 WHERE hold_generation = $2", &[&release_generation, &generation]).unwrap();
+
+    let fresh = Deployment {
+        incarnation: "restored".into(),
+        ..copied.clone()
+    };
+    PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
+    let mut store = PostgresTasks::attach(client(), fresh.clone()).unwrap();
+    assert!(matches!(
+        old.release_stopped_and_assessed(&request, |_| panic!("old authority")),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let rebound = StoppedAndAssessed {
+        deployment: fresh,
+        ..request
+    };
+    assert!(matches!(
+        store.release_stopped_and_assessed(&rebound, |_| panic!("existing different audit")),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        store.cancel(&original.id).unwrap(),
+        Cancellation::ExclusionReleased
+    );
+    let cutover = invocation("run", "cutover");
+    let after_cutover = assessment(&store, &cutover.id);
+    assert_eq!(
+        after_cutover.hold.summary.reason,
+        HoldReason::PriorDispatchUnresolved
+    );
+    assert!(
+        store
+            .release_stopped_and_assessed(&after_cutover, |_| true)
+            .unwrap()
+            .release_generation
+            > highwater
+    );
+    assert_eq!(
+        store.cancel(&cutover.id).unwrap(),
+        Cancellation::ExclusionReleased
+    );
+    assert_eq!(
+        store
+            .release_stopped_and_assessed(&after_cutover, |_| false)
+            .unwrap()
+            .hold_generation,
+        after_cutover.hold.summary.generation
     );
 }

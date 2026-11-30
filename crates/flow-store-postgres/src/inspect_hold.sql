@@ -10,5 +10,5 @@ LEFT JOIN LATERAL (
     WHERE (d.run, d.revision, d.task) = (r.run, r.revision, r.task)
     ORDER BY kind, name, slice LIMIT $4
 ) d ON true
-WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND NOT r.released
-  AND i.state IN ('held', 'cancel_held', 'complete')
+WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND (NOT r.released OR $5::boolean)
+  AND (i.state IN ('held', 'cancel_held') OR (i.state = 'complete' AND (NOT r.released OR a.commit_id IS NOT NULL)))
