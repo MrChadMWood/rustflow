@@ -297,26 +297,8 @@ pub(super) fn validate_completion(
         if !intent.matches_confirmation(confirmation) {
             return Err(Rejection::Conflict.into());
         }
-    } else {
-        let keys = serde_json::to_string(
-            &confirmation
-                .application_keys()
-                .map_err(CommandError::Selection)?,
-        )
-        .map_err(|_| CommandError::Format)?;
-        let scope =
-            serde_json::to_string(confirmation.scope()).map_err(|_| CommandError::Format)?;
-        let overlaps: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM json_each(?1) j
-            JOIN protected_key k ON k.kind = 'application' AND k.key = j.value
-            JOIN attempt a ON a.id = k.attempt JOIN invocation i USING (run,revision,task)
-            WHERE json_extract(i.protected_consumption,'$.scope') = ?2)",
-            params![keys, scope],
-            |row| row.get(0),
-        )?;
-        if overlaps {
-            return Err(Rejection::Conflict.into());
-        }
+    } else if protected_overlap(conn, confirmation)? {
+        return Err(Rejection::Conflict.into());
     }
     let scope = confirmation.scope().digest();
     for input in confirmation.applied() {
@@ -325,6 +307,24 @@ pub(super) fn validate_completion(
         }
     }
     Ok(())
+}
+
+fn protected_overlap(conn: &Connection, confirmation: &ConsumptionConfirmation) -> Result<bool> {
+    let keys = serde_json::to_string(
+        &confirmation
+            .application_keys()
+            .map_err(|_| CommandError::Format)?,
+    )
+    .map_err(|_| CommandError::Format)?;
+    let scope = serde_json::to_string(confirmation.scope()).map_err(|_| CommandError::Format)?;
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM json_each(?1) j
+         JOIN protected_key k ON k.kind = 'application' AND k.key = j.value
+         JOIN attempt a ON a.id = k.attempt JOIN invocation i USING (run,revision,task)
+         WHERE json_extract(i.protected_consumption,'$.scope') = ?2)",
+        params![keys, scope],
+        |row| row.get(0),
+    )?)
 }
 
 pub(super) fn record(
@@ -380,11 +380,13 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         {
             return Err(CommandError::Format);
         }
-        if let Some(raw) = row.get::<_, Option<String>>(7)?
-            && !ProtectedConsumptionIntent::parse_retained(&raw, namespace)
+        let inconsistent = match row.get::<_, Option<String>>(7)? {
+            Some(raw) => !ProtectedConsumptionIntent::parse_retained(&raw, namespace)
                 .map_err(|_| CommandError::Format)?
-                .matches_confirmation(&confirmation)
-        {
+                .matches_confirmation(&confirmation),
+            None => protected_overlap(conn, &confirmation)?,
+        };
+        if inconsistent {
             return Err(CommandError::Format);
         }
         let scope = confirmation.scope().digest();
