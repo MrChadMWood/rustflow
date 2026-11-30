@@ -49,7 +49,7 @@ original output provenance; a verified consumption receipt alone is not
 enough. The store verifies the local artifacts outside SQL, then rechecks
 the exact hold and native progress before committing both evidence halves,
 the audit, and full scope release together. Exact replay does not repeat
-external verification. There is no repeat route or public CLI/SDK mutation command.
+external verification. Reconciliation does not authorize repeat or dispatch.
 
 The trusted Linux `operator_recovery::unix_combined::reconcile_selected`
 adapter checks the accepted stream's kernel UID and exact hold selector
@@ -70,6 +70,16 @@ the decision (fresh or exact replay), 19 denies, and 20 means unconfirmed.
 The client checks the endpoint and server UID and sends only once. A missing or
 invalid reply is unconfirmed; inspect `flow recovery combined-reconciliation`
 instead of inferring non-commit or repeating dispatch.
+
+On Linux, the supported CLI client sends one request to that deployment-owned
+listener; it does not open a writable database or start a listener:
+
+```text
+flow recovery reconcile-combined SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+```
+
+The success data is `{"schema":1,"confirmed":true}`. `OPERATOR_DENIED` is a
+refusal; `DECISION_UNCONFIRMED` is not proof that no commit occurred.
 
 `InboxCombinedVerifier` implements this verification for the dedicated SQLite
 inbox only. It compares the exact configured intent, scopes and confirmation

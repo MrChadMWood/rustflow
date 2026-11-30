@@ -148,6 +148,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
+    if action == "reconcile-combined" {
+        #[cfg(target_os = "linux")]
+        return reconcile_combined(rest);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_COMBINED_RECONCILIATION"));
+    }
     if matches!(action, "serve-once-recovery-once" | "record-once-recovery") {
         #[cfg(target_os = "linux")]
         return inbox_service::execute(action, rest).map(output);
@@ -273,6 +279,53 @@ fn output(data: Value) -> Output {
         },
         output_limit: Some(OUTPUT_LIMIT),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn reconcile_combined(args: &[OsString]) -> Result<Output, Error> {
+    use flow_model::{native_task::Deployment, protected_admission::StableKey};
+    use flow_runtime::operator_recovery::unix_combined::{
+        CombinedOperatorError, CombinedReconciliationSelection, wire,
+    };
+    let [
+        socket,
+        uid,
+        namespace,
+        incarnation,
+        run,
+        revision,
+        task,
+        attempt,
+        generation,
+    ] = args
+    else {
+        return Err(INVALID);
+    };
+    let selection = CombinedReconciliationSelection {
+        deployment: Deployment {
+            namespace: stable(namespace)?.into(),
+            incarnation: stable(incarnation)?.into(),
+        },
+        invocation: InvocationId {
+            run: stable(run)?.into(),
+            revision: stable(revision)?.into(),
+            task: stable(task)?.into(),
+        },
+        attempt: StableKey::new(stable(attempt)?).map_err(|_| INVALID)?,
+        hold_generation: number(generation)?,
+    };
+    let socket = Path::new(socket);
+    if selection.hold_generation <= 0
+        || socket.as_os_str().is_empty()
+        || socket.as_os_str().as_encoded_bytes().starts_with(b"-")
+    {
+        return Err(INVALID);
+    }
+    wire::request(socket, number(uid)?, &selection).map_err(|error| match error {
+        CombinedOperatorError::Denied => Error("OPERATOR_DENIED"),
+        CombinedOperatorError::DecisionUnconfirmed => Error("DECISION_UNCONFIRMED"),
+    })?;
+    Ok(output(json!({"schema":1,"confirmed":true})))
 }
 
 fn combined_history(connection: Connection<'_>, id: InvocationId) -> Result<Output, Error> {
