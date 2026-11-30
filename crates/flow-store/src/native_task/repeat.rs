@@ -61,7 +61,9 @@ impl SqliteTaskStore {
             if authority != &decision.authority { return Err(Rejection::Stale.into()); }
             let Some(retained) = read_decision(tx, &authority.namespace, &hold.invocation)? else { return Ok(None); };
             if &retained != decision { return Err(Rejection::Conflict.into()); }
-            if use_link(tx, &hold.attempt)?.is_some() { return Ok(None); }
+            if use_link(tx, &hold.attempt)?.is_some()
+                || held_resolution::abandoned(tx, &authority.namespace, &hold.invocation, hold.generation)?
+            { return Ok(None); }
             let live = hold::read_details(tx, &hold.invocation, &authority.namespace, false)?;
             if live.as_ref() != Some(&decision.original) { return Ok(None); }
             let candidate = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
@@ -108,6 +110,12 @@ impl SqliteTaskStore {
             if is_selected_replacement(tx, replacement)?
                 || is_selected_replacement(tx, id)?
                 || non_start::is_selected_replacement(tx, replacement)?
+                || held_resolution::abandoned(
+                    tx,
+                    &authority.namespace,
+                    id,
+                    request.original.summary.generation,
+                )?
             {
                 return Err(Rejection::Conflict.into());
             }

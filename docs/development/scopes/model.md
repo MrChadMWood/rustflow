@@ -31,8 +31,8 @@ release and replacement: a resolved or transferred hold cannot accept a new
 decision, and a committed abandon must block both replacement routes under
 the same locks. Keep the reservation generation unchanged; order new audits
 with a separate decision generation. Restore preserves the abandon veto but
-does not grant old authority to write. No store command or public endpoint
-implements this model yet.
+does not grant old authority to write. SQLite implements trusted recording and
+passive history; PostgreSQL and public endpoints do not implement these actions yet.
 
 ### Deliberate repeat after possible execution
 

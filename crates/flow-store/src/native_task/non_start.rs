@@ -67,6 +67,7 @@ impl SqliteTaskStore {
             }
             if is_replacement(tx, request.attempt.as_str())?
                 || repeat::is_selected_replacement(tx, &request.replacement)?
+                || held_resolution::abandoned(tx, &authority.namespace, &request.original, request.hold_generation)?
             {
                 return Err(Rejection::Conflict.into());
             }
@@ -137,7 +138,9 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             let replacement = decision.replacement;
-            if decision.used || replacement.state != "ready" || replacement.epoch != 0 {
+            if decision.used || replacement.state != "ready" || replacement.epoch != 0
+                || held_resolution::abandoned(tx, &deployment.namespace, &request.original, request.hold_generation)?
+            {
                 return Ok(None);
             }
             let generation = request.hold_generation;

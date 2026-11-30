@@ -163,6 +163,19 @@ CREATE TABLE deliberate_repeat_use (
 -- The reservation references the exact attempt and its immutable declaration.
 -- The binding digest ties the receipt to the audit fields and exact hold,
 -- including the declaration and preserved historical hold reason.
+CREATE TABLE held_resolution (
+    hold_generation INTEGER NOT NULL REFERENCES write_reservation (generation),
+    action TEXT NOT NULL CHECK (action IN ('keep_held', 'abandon')),
+    audit_generation INTEGER NOT NULL UNIQUE CHECK (audit_generation > hold_generation),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    hold_reason TEXT NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    failure_commit TEXT CHECK ((hold_reason = 'failed') = (failure_commit IS NOT NULL)),
+    digest TEXT NOT NULL CHECK (length(digest) = 71),
+    PRIMARY KEY (hold_generation, action)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE hold_release (
     hold_generation INTEGER PRIMARY KEY REFERENCES write_reservation (generation),
     release_generation INTEGER NOT NULL UNIQUE CHECK (release_generation > hold_generation),

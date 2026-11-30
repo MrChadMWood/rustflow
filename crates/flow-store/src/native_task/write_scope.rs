@@ -155,6 +155,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         "SELECT EXISTS (SELECT 1 FROM write_generation g WHERE g.singleton = 1
              AND g.highwater = (SELECT count(*) FROM write_reservation) + (SELECT count(*) FROM hold_release)
                              + (SELECT count(*) FROM consumption_reconciliation)
+                             + (SELECT count(*) FROM held_resolution)
             AND g.highwater >= coalesce((SELECT max(generation) FROM write_reservation), 0)
             AND g.highwater >= coalesce((SELECT max(release_generation) FROM hold_release), 0)
              AND g.highwater >= coalesce((SELECT max(resolution_generation) FROM consumption_reconciliation), 0)
