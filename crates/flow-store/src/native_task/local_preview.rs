@@ -207,10 +207,11 @@ impl SqliteTaskStore {
                     let bytes: Vec<u8> = row.get(17)?;
                     let binding: TaskPlacement =
                         serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
-                    if binding
-                        .encode_for_submit()
-                        .map_err(|_| CommandError::Format)?
-                        != bytes
+                    if binding.task != id.task
+                        || binding
+                            .encode_for_submit()
+                            .map_err(|_| CommandError::Format)?
+                            != bytes
                     {
                         return Err(CommandError::Format);
                     }

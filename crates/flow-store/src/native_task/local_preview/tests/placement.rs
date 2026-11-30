@@ -205,6 +205,12 @@ fn configured_preview_denies_incompatible_claims_and_keeps_old_fences_and_retry(
         assert!(std::time::Instant::now() < until);
         thread::sleep(Duration::from_millis(1));
     }
+    assert!(matches!(
+        worker.claim(&b.id, &old["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
     let next = worker
         .claim(&b.id, &new["runner"], 60_000)
         .unwrap()
@@ -270,6 +276,102 @@ fn configured_preview_serializes_replacement_heads_and_winner_controls_claim() {
 }
 
 #[test]
+fn generic_activation_cannot_reapprove_an_installed_preview_worker() {
+    let scratch = Scratch::new("preview-configure-no-generic-replacement");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let a = task("a");
+    let plan = [submission(&a)];
+    let (bindings, policy) = policy(&plan);
+    let (v1, old) = store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    let mut generic = policy.clone();
+    let facts = generic.workers.remove("runner").unwrap();
+    generic.workers.insert(old["runner"].clone(), facts);
+
+    // A valid generic CAS with the correct head would retain the old process.
+    assert!(matches!(
+        peer.activate_placement(Some(v1), &generic),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(peer.local_preview_placement_revision().unwrap(), Some(v1));
+    assert_eq!(worker_count(&peer), 1);
+
+    let (v2, worker) = store
+        .configure_local_preview(&plan, &bindings, Some(v1), &policy)
+        .unwrap();
+    assert_ne!(worker, old);
+    assert_eq!(v2, v1 + 1);
+    assert!(matches!(
+        peer.activate_placement(Some(v2), &generic),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(peer.local_preview_placement_revision().unwrap(), Some(v2));
+    assert!(matches!(
+        peer.claim(&a.id, &old["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert!(
+        peer.claim(&a.id, &worker["runner"], 60_000)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn configured_preview_rejects_missing_or_mismatched_binding_for_retry() {
+    let scratch = Scratch::new("preview-configure-retry-binding");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
+    let a = task("a");
+    let plan = [PreviewSubmission {
+        retry: Some(RetryPolicy { delay_ms: 1 }),
+        ..submission(&a)
+    }];
+    let (bindings, policy) = policy(&plan);
+    let (_, worker) = store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    let admission = store
+        .claim(&a.id, &worker["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    let wrong = TaskPlacement {
+        task: "other".into(),
+        ..bindings["a"].clone()
+    };
+    for placement in [None, Some(wrong.encode_for_submit().unwrap())] {
+        let missing = placement.is_none();
+        store
+            .conn
+            .execute("UPDATE invocation SET placement = ?1", [placement])
+            .unwrap();
+        assert!(matches!(
+            store.local_preview_snapshot(),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            (missing, store.record_preview_retry(&admission.fence)),
+            (true, Err(CommandError::Rejected(Rejection::Conflict)))
+                | (false, Err(CommandError::Format))
+        ));
+    }
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET placement = ?1",
+            [bindings["a"].encode_for_submit().unwrap()],
+        )
+        .unwrap();
+    assert!(matches!(state(&store, "a"), TaskState::InFlight));
+    assert!(store.record_preview_retry(&admission.fence).unwrap());
+}
+
+#[test]
 fn generic_native_placement_is_not_an_installed_preview() {
     let scratch = Scratch::new("preview-configure-generic");
     let mut store =
@@ -283,6 +385,7 @@ fn generic_native_placement_is_not_an_installed_preview() {
     let facts = native.workers.remove("runner").unwrap();
     native.workers.insert(incarnation.clone(), facts);
     let revision = store.activate_placement(None, &native).unwrap();
+    let revision = store.activate_placement(Some(revision), &native).unwrap();
     assert!(
         store
             .configure_local_preview(&plan, &bindings, Some(revision), &policy)

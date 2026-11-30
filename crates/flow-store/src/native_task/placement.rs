@@ -27,8 +27,10 @@ use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
 impl SqliteTaskStore {
-    /// Activate a full replacement snapshot using compare-and-set on its head.
+    /// Activate a generic prebound snapshot using compare-and-set on its head.
     /// `None` is allowed only for first activation; no API restores unconfigured mode.
+    /// Installed preview placement must be replaced through `configure_local_preview`,
+    /// which verifies the retained graph and registers fresh worker incarnations.
     pub fn activate_placement(
         &mut self,
         expected_revision: Option<i64>,
@@ -36,6 +38,13 @@ impl SqliteTaskStore {
     ) -> Result<i64> {
         require(expected_revision.is_none_or(|revision| revision > 0))?;
         self.write(|tx, deployment| {
+            let installed: bool =
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM preview_placement)", [], |r| {
+                    r.get(0)
+                })?;
+            if installed {
+                return Err(Rejection::Conflict.into());
+            }
             activate_in_transaction(tx, deployment, expected_revision, snapshot)
         })
     }

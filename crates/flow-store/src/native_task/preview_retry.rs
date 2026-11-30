@@ -107,10 +107,11 @@ impl SqliteTaskStore {
             if !ordinary_route(tx, id)? {
                 return Err(Rejection::Conflict.into());
             }
-            if stored.placement.is_some() {
-                if super::preview_placement::installed(tx)?.is_none() {
-                    return Err(Rejection::Conflict.into());
-                }
+            let installed = super::preview_placement::installed(tx)?.is_some();
+            if stored.placement.is_some() != installed {
+                return Err(Rejection::Conflict.into());
+            }
+            if installed {
                 Self::read_local_preview(tx)?;
             }
             if fence.epoch == 1 && fence.deployment.namespace == deployment.namespace {
