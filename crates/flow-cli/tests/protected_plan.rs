@@ -195,8 +195,8 @@ fn submitted_plan_survives_reopen_and_runs_only_through_the_gated_once_worker() 
     // If submit/check had already reserved or dispatched, the plan would not
     // be discoverable as ready for its first attempt now.
     assert_eq!(
-        store.ready_gated_once(None, 16).unwrap().ready,
-        [task.id.clone()]
+        store.ready_gated_once(None, 16).unwrap().ready.as_slice(),
+        std::slice::from_ref(&task.id)
     );
     assert!(store.inspect_hold(&task.id).unwrap().is_none());
     assert!(store.ready(None, 16).unwrap().ready.is_empty());
@@ -270,8 +270,8 @@ fn tampered_configs_and_pins_do_not_change_a_submitted_plan() {
     // reservation, dispatch, or hold.
     let store = SqliteTaskStore::open(&db).unwrap();
     assert_eq!(
-        store.ready_gated_once(None, 16).unwrap().ready,
-        [task.id.clone()]
+        store.ready_gated_once(None, 16).unwrap().ready.as_slice(),
+        std::slice::from_ref(&task.id)
     );
     assert!(store.inspect_hold(&task.id).unwrap().is_none());
 
