@@ -404,6 +404,35 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
         lookup_held(&live, &mut destination, &load).unwrap(),
         expected
     );
+    struct WrongOperation(Option<ConsumptionConfirmation>);
+    impl DestinationLookup for WrongOperation {
+        fn lookup_original(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+        ) -> Option<ConsumptionConfirmation> {
+            self.0.take()
+        }
+
+        fn verify_confirmation(&mut self, _: &ConsumptionConfirmation) -> Result<(), Error> {
+            panic!("misbound receipt reached verifier")
+        }
+    }
+    let wrong = ConsumptionConfirmation::for_selection(
+        &selection,
+        &DestinationEvidence {
+            scope: intent.scope(),
+            operation: "not-original",
+            selection_digest: intent.selection_digest(),
+            receipt_digest: &blob_digest(b"wrong receipt"),
+            applied: intent.inputs(),
+            changed_rows: 0,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        lookup_held(&live, &mut WrongOperation(Some(wrong)), &load).unwrap(),
+        HeldLookup::Unresolved(_)
+    ));
     assert_eq!(destination.effects().len(), 1);
     assert_eq!(
         destination.calls,
