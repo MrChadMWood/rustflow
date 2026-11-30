@@ -1,8 +1,39 @@
-//! Explicit ordinary-preview failure classification; independent of loss recovery.
+//! Ordinary-preview binding and explicit failure classification, independent of loss recovery.
 
 use super::{local_preview::*, *};
+use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 
 impl SqliteTaskStore {
+    /// Register a complete ordinary preview graph in one native transaction.
+    /// This is creation only; resume verifies retained pins instead of submitting.
+    pub fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
+        validate_preview_plan(tasks)?;
+        for task in tasks {
+            validate_request(&self.deployment, task.invocation, task.retry)?;
+        }
+        self.write(|tx, deployment| {
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM invocation) OR EXISTS (SELECT 1 FROM placement_policy)",
+                [],
+                |r| r.get(0),
+            )?;
+            if occupied {
+                return Err(Rejection::Conflict.into());
+            }
+            for task in tasks {
+                Self::prepare_bound_submission(
+                    task.invocation,
+                    None,
+                    task.predecessors,
+                    None,
+                    None,
+                    task.retry.map(placement::CompletionPin::PreviewRetry),
+                )?(tx, deployment)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Bind the ordinary invocation, its predecessor set and optional retry
     /// policy atomically. An exact replay never installs or changes a policy.
     pub fn submit_preview_retry(

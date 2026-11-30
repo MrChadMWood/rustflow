@@ -2,10 +2,14 @@ use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::{
     identity::blob_digest,
+    preview_submission::PreviewSubmission,
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ReturnValue},
 };
-use std::{sync::Barrier, thread};
+use std::{
+    sync::{Barrier, mpsc},
+    thread,
+};
 
 fn task(name: &str) -> Invocation {
     let revision = blob_digest(b"named cancellation test graph");
@@ -49,6 +53,255 @@ fn success(fence: Fence) -> (Completion, ResultBundle) {
         outcome: bundle.outcome_digest(),
     };
     (request, bundle)
+}
+
+#[test]
+fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
+    let scratch = Scratch::new("preview-plan-rollback");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let root = task("root");
+    let child = task("child");
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: std::slice::from_ref(&root.id.task),
+            retry: Some(RetryPolicy { delay_ms: 100 }),
+        },
+    ];
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER abort_child BEFORE INSERT ON main.invocation
+         WHEN NEW.task = 'child' AND EXISTS (SELECT 1 FROM invocation WHERE task = 'root')
+         BEGIN SELECT RAISE(ABORT, 'later insert deliberately aborted'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.submit_local_preview_plan(&plan),
+        Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
+            if message == "later insert deliberately aborted"
+    ));
+    assert_eq!(reader.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert!(matches!(
+        reader.local_preview_snapshot(),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        reader.verify_preview_retry(&root, &[], None),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+
+    // Native callers can retry creation of a still-empty initialized database.
+    // This is not public resume, which only verifies retained rows.
+    store
+        .conn
+        .execute_batch("DROP TRIGGER abort_child")
+        .unwrap();
+    store.submit_local_preview_plan(&plan).unwrap();
+    for submission in &plan {
+        reader
+            .verify_preview_retry(
+                submission.invocation,
+                submission.predecessors,
+                submission.retry,
+            )
+            .unwrap();
+    }
+    assert_eq!(reader.local_preview_snapshot().unwrap().len(), 2);
+    assert_eq!(reader.ready(None, MAX_TASKS).unwrap().ready, [root.id]);
+}
+
+#[test]
+fn atomic_plan_hides_partial_graph_and_serializes_competing_writers() {
+    let scratch = Scratch::new("preview-plan-race");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let root = task("root");
+    let child = task("child");
+    let independent = task("independent");
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: std::slice::from_ref(&root.id.task),
+            retry: Some(RetryPolicy { delay_ms: 100 }),
+        },
+        PreviewSubmission {
+            invocation: &independent,
+            predecessors: &[],
+            retry: None,
+        },
+    ];
+    let intruder = task("intruder");
+    let competing = [PreviewSubmission {
+        invocation: &intruder,
+        predecessors: &[],
+        retry: None,
+    }];
+    let (inserted, observed) = mpsc::channel();
+    let (release, proceed) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    // invocation is WITHOUT ROWID; use a test-only rowid table for the hook.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TABLE staged_root (seen INTEGER);
+         CREATE TEMP TRIGGER signal_root AFTER INSERT ON main.invocation
+         WHEN NEW.task = 'root' BEGIN INSERT INTO staged_root VALUES (1); END;",
+        )
+        .unwrap();
+    store
+        .conn
+        .update_hook(Some(move |_, _db: &str, table: &str, _| {
+            if table == "staged_root" && inserted.send(()).is_ok() {
+                let _ = proceed.recv_timeout(timeout);
+            }
+        }))
+        .unwrap();
+    peer.conn.busy_timeout(Duration::ZERO).unwrap();
+    let is_busy = |result: CommandError| {
+        matches!(result,
+            CommandError::Sqlite(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+        )
+    };
+    thread::scope(|scope| {
+        let submit = scope.spawn(|| store.submit_local_preview_plan(&plan));
+        // Dropping the sender on unwind releases the hook before joining.
+        let unlock = release;
+        observed.recv_timeout(timeout).unwrap();
+        let ready = reader.ready(None, MAX_TASKS).unwrap();
+        assert_eq!(ready.scanned, 0);
+        assert!(ready.ready.is_empty());
+        assert!(matches!(
+            reader.local_preview_snapshot(),
+            Err(CommandError::Format)
+        ));
+        assert!(is_busy(
+            peer.submit_local_preview_plan(&competing).unwrap_err()
+        ));
+        assert!(is_busy(peer.cancel_local_preview_task("root").unwrap_err()));
+        unlock.send(()).unwrap();
+        submit.join().unwrap().unwrap();
+    });
+    for replay in [&plan[..], &competing[..]] {
+        assert!(matches!(
+            peer.submit_local_preview_plan(replay),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert_eq!(reader.local_preview_snapshot().unwrap().len(), 3);
+    assert_eq!(
+        reader.ready(None, MAX_TASKS).unwrap().ready,
+        [independent.id.clone(), root.id.clone()]
+    );
+    assert_eq!(
+        peer.cancel_local_preview_task("root").unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    assert_eq!(
+        reader.ready(None, MAX_TASKS).unwrap().ready,
+        std::slice::from_ref(&independent.id)
+    );
+
+    store.deactivate().unwrap();
+    let copy = scratch.path().join("restored.db");
+    let mut restored = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
+    assert!(matches!(
+        restored.submit_local_preview_plan(&plan),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(state(&restored, "root"), TaskState::Cancelled));
+    let active = restored.activate_restored().unwrap();
+    assert_ne!(restored.deployment(), &active);
+    assert!(matches!(
+        restored.submit_local_preview_plan(&plan),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let mut reopened = SqliteTaskStore::open(&copy).unwrap();
+    assert!(matches!(
+        reopened.submit_local_preview_plan(&plan),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    for submission in &plan {
+        reopened
+            .verify_preview_retry(
+                submission.invocation,
+                submission.predecessors,
+                submission.retry,
+            )
+            .unwrap();
+    }
+    assert!(matches!(state(&reopened, "root"), TaskState::Cancelled));
+    assert!(matches!(state(&reopened, "child"), TaskState::Queued));
+}
+
+#[test]
+fn atomic_plan_requires_preview_pins_and_unconfigured_empty_storage() {
+    let scratch = Scratch::new("preview-plan-authority");
+    let target = task("target");
+    let root = |invocation| PreviewSubmission {
+        invocation,
+        predecessors: &[],
+        retry: None,
+    };
+    let mut general =
+        SqliteTaskStore::initialize(&scratch.path().join("general.db"), "general").unwrap();
+    assert!(matches!(
+        general.submit_local_preview_plan(&[root(&target)]),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(general.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    general.submit(&target).unwrap();
+
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("preview.db"), NAMESPACE).unwrap();
+    let mut other_run = target.clone();
+    other_run.id.run = "other".into();
+    let mut other_output = target.clone();
+    other_output.output_contract = blob_digest(b"other contract");
+    for invalid in [&other_run, &other_output] {
+        assert!(matches!(
+            store.submit_local_preview_plan(&[root(invalid)]),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert_eq!(store.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    store.submit(&other_run).unwrap();
+    assert!(matches!(
+        store.submit_local_preview_plan(&[root(&target)]),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        store.ready(None, MAX_TASKS).unwrap().ready,
+        std::slice::from_ref(&other_run.id)
+    );
+
+    let mut placed =
+        SqliteTaskStore::initialize(&scratch.path().join("placed.db"), NAMESPACE).unwrap();
+    let policy = PolicySnapshot {
+        tasks: [target.id.task.clone()].into(),
+        ..PolicySnapshot::default()
+    };
+    placed.activate_placement(None, &policy).unwrap();
+    assert!(matches!(
+        placed.submit_local_preview_plan(&[root(&target)]),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(placed.ready(None, MAX_TASKS).unwrap().scanned, 0);
 }
 
 #[test]

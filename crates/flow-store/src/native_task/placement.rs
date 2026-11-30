@@ -80,6 +80,26 @@ impl SqliteTaskStore {
         output_contract: Option<&str>,
         pin: Option<CompletionPin<'_>>,
     ) -> Result<()> {
+        self.write(Self::prepare_bound_submission(
+            invocation,
+            placement,
+            predecessors,
+            writes,
+            output_contract,
+            pin,
+        )?)
+    }
+
+    /// Prepare the same row binding for a single submit or an enclosing batch.
+    /// The returned operation must run inside the active native write transaction.
+    pub(super) fn prepare_bound_submission<'a>(
+        invocation: &'a Invocation,
+        placement: Option<&'a [u8]>,
+        predecessors: &[String],
+        writes: Option<&'a flow_model::protected_admission::WriteSet>,
+        output_contract: Option<&'a str>,
+        pin: Option<CompletionPin<'a>>,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
                 && !invocation
@@ -135,14 +155,20 @@ impl SqliteTaskStore {
             Some(CompletionPin::PreviewRetry(_)) => (None, None, None, None, false, None),
             None => (None, None, None, None, false, None),
         };
-        self.write(|tx, deployment| {
+        Ok(move |tx: &Connection, deployment: &Deployment| {
             if let Some(writes) = writes {
-                require(writes.namespace().as_str() == deployment.namespace
-                    && !writes.scopes().is_empty() && invocation.loss_policy == LossPolicy::Hold)?;
+                require(
+                    writes.namespace().as_str() == deployment.namespace
+                        && !writes.scopes().is_empty()
+                        && invocation.loss_policy == LossPolicy::Hold,
+                )?;
             }
             let id = &invocation.id;
             if let Some(stored) = read_invocation(tx, id)? {
-                return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys && stored.retry == retry
+                return if &stored.invocation == invocation
+                    && stored.placement.as_deref() == placement
+                    && stored.predecessors == keys
+                    && stored.retry == retry
                     && write_scope::matches_declaration(tx, id, writes)?
                     && coverage::read_contract(tx, id)?.as_deref() == output_contract
                     && checkpoint::read_contract(tx, id)?.as_deref() == capture_contract
@@ -152,21 +178,28 @@ impl SqliteTaskStore {
                     && consumption::read_gated_recipe(tx, id)?.as_deref() == gated_recipe
                     && consumption::read_combined_plan(tx, id)?.as_deref() == combined_plan
                     && once::route(tx, id)? == once_only
-                    && protected::gated_route(tx, id)? == gated_dispatch {
+                    && protected::gated_route(tx, id)? == gated_dispatch
+                {
                     Ok(())
                 } else {
                     Err(Rejection::Conflict.into())
                 };
             }
             if !predecessors.is_empty() {
-                let found: i64 = tx.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2
-                    AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
+                let found: i64 = tx.query_row(
+                    "SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2
+                    AND task IN (SELECT value FROM json_each(?3))",
+                    params![id.run, id.revision, keys],
+                    |r| r.get(0),
+                )?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms)
+            if tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan, retry.map(|policy| policy.delay_ms)])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan, retry.map(|policy| policy.delay_ms)])? != 1 {
+                return Err(CommandError::Format);
+            }
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }
