@@ -131,13 +131,13 @@ enum StopCase {
     SealLostReply,
     Eligibility,
     EligibilityLostReply,
-    RepeatHistory,
+    Repeat,
     RepeatLostReply,
 }
 
 #[test]
 fn cli_records_and_replays_deliberate_repeat_without_authorizing_a_claim() {
-    journey(false, None, Some(StopCase::RepeatHistory));
+    journey(false, None, Some(StopCase::Repeat));
 }
 
 #[test]
@@ -147,9 +147,16 @@ fn lost_deliberate_repeat_reply_is_recoverable_from_passive_history_without_retr
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
-fn python_sdk_reads_deliberate_repeat_history() {
+fn python_sdk_records_deliberate_repeat_without_releasing_exclusion() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    journey(false, Some(&python), Some(StopCase::RepeatHistory));
+    journey(false, Some(&python), Some(StopCase::Repeat));
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_checks_passive_history_after_unknown_deliberate_repeat_without_retry() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    journey(false, Some(&python), Some(StopCase::RepeatLostReply));
 }
 
 #[test]
@@ -299,10 +306,7 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
-    if matches!(
-        stop,
-        Some(StopCase::RepeatHistory | StopCase::RepeatLostReply)
-    ) {
+    if matches!(stop, Some(StopCase::Repeat | StopCase::RepeatLostReply)) {
         let mut replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
         replacement.id.run = "replacement-run".into();
         replacement.id.revision = "replacement-rev".into();
@@ -326,6 +330,7 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
             &hold,
             &replacement.id,
             matches!(stop, Some(StopCase::RepeatLostReply)),
+            python,
         );
         assert_eq!(
             audit,
@@ -336,36 +341,6 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
             "reason":"repair","replacement":replacement.id,"risk":"possible_overlap_and_duplicate_effects"}})
         );
         assert_eq!(repeat_history(&db, &replacement.id)["found"], false);
-        if let Some(python) = python {
-            let output = Command::new(python)
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import json, sys
-sdk, flow, db = sys.argv[1:]
-sys.path.insert(0, sdk)
-from flow_sdk import deliberate_repeat_history
-assert deliberate_repeat_history(db, 'replacement-run', 'replacement-rev', 'repeat', native_executable=flow) is None
-print(json.dumps(deliberate_repeat_history(db, 'run', 'rev', 'load', native_executable=flow)))
-"#,
-                ])
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-                .arg(env!("CARGO_BIN_EXE_flow"))
-                .arg(&db)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-                audit["record"]
-            );
-        }
         assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
         assert!(
             store
@@ -736,7 +711,7 @@ else:
                 | StopCase::SealLostReply
                 | StopCase::Eligibility
                 | StopCase::EligibilityLostReply
-                | StopCase::RepeatHistory
+                | StopCase::Repeat
                 | StopCase::RepeatLostReply => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
@@ -968,6 +943,7 @@ fn repeat_journey(
     hold: &HoldDetails,
     replacement: &InvocationId,
     lost_reply: bool,
+    python: Option<&std::ffi::OsStr>,
 ) -> Value {
     const SERVICE: &str = "serve-repeat-once";
     const UNKNOWN: &str = "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY";
@@ -1000,6 +976,55 @@ fn repeat_journey(
             .output()
             .unwrap()
     };
+    let sdk_client = |python: &std::ffi::OsStr, endpoint: &Path| {
+        let mut command = Command::new(python);
+        command
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import json, sys
+(sdk, flow, db, socket, expected, uid, namespace, incarnation, run, revision,
+ task, attempt, generation, *replacement) = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import (
+    DeliberateRepeatSelector, DeliberateRepeatUnknown, InboxHoldSelector,
+    deliberate_repeat_history, record_deliberate_repeat,
+)
+
+hold = InboxHoldSelector(namespace, incarnation, run, revision, task, attempt, int(generation))
+selector = DeliberateRepeatSelector(hold, *replacement)
+
+def history(*invocation):
+    return deliberate_repeat_history(db, *invocation, native_executable=flow)
+
+assert history(run, revision, task) is None
+try:
+    assert record_deliberate_repeat(socket, int(uid), selector, native_executable=flow) is None
+except DeliberateRepeatUnknown:
+    assert expected == 'unknown'
+else:
+    assert expected == 'acknowledged'
+
+# This is a separate read: do not retry the mutation on ambiguity.
+assert history(*replacement) is None
+print(json.dumps(history(run, revision, task)))
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(db)
+            .arg(endpoint)
+            .arg(if lost_reply {
+                "unknown"
+            } else {
+                "acknowledged"
+            })
+            .args(exact);
+        command
+    };
     let seal = json!({"attempt":summary.attempt,"hold_generation":summary.generation,
         "epoch":summary.epoch,"hold_reason":"cancelled_after_admission"});
     let mut document = json!({"version":1,"socket":socket,"native_db":db,"peer_uid":uid,
@@ -1021,7 +1046,8 @@ fn repeat_journey(
     let write_config =
         |value: &Value| fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
 
-    if !lost_reply {
+    let native_replay = !lost_reply && python.is_none();
+    if native_replay {
         let mut eligibility_config = document.clone();
         let mut eligibility = eligibility_config
             .as_object_mut()
@@ -1113,7 +1139,7 @@ fn repeat_journey(
 
     assert_eq!(repeat_history(db, id)["found"], false);
     let mut server = start_action(config, socket, 0o600, SERVICE);
-    if lost_reply {
+    let sdk_audit: Option<Value> = if lost_reply {
         // Relay the actual CLI request to the real service, but shut down the
         // reply path before delivering EOF. The service commits to SQLite and
         // its subsequent reply fails; the CLI sees EOF with no answer.
@@ -1122,9 +1148,12 @@ fn repeat_journey(
         fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut client = Server(
-            request("record-deliberate-repeat", &proxy, &exact)
+            python
+                .map_or_else(
+                    || request("record-deliberate-repeat", &proxy, &exact),
+                    |python| sdk_client(python, &proxy),
+                )
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
         );
@@ -1164,23 +1193,41 @@ fn repeat_journey(
         let response: Value = serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
         assert_eq!(response["error"]["code"], UNKNOWN);
         drop(downstream);
-        assert!(!client.0.wait().unwrap().success());
+        assert_eq!(client.0.wait().unwrap().success(), python.is_some());
         let response: Value = serde_json::from_reader(client.0.stdout.take().unwrap()).unwrap();
-        assert_eq!(response["error"]["code"], UNKNOWN);
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+        if python.is_some() {
+            Some(response)
+        } else {
+            assert_eq!(response["error"]["code"], UNKNOWN);
+            None
+        }
+    } else if let Some(python) = python {
+        let output = sdk_client(python, socket).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(server.0.wait().unwrap().success());
+        Some(serde_json::from_slice(&output.stdout).unwrap())
     } else {
         assert_eq!(
             result(record(&exact), true)["data"],
             json!({"deliberate_repeat_recorded":true})
         );
         assert!(server.0.wait().unwrap().success());
-    }
+        None
+    };
     assert!(!socket.exists());
     let audit = repeat_history(db, id);
-    if !lost_reply {
+    if let Some(sdk_audit) = sdk_audit {
+        assert_eq!(sdk_audit, audit["record"]);
+    }
+    if native_replay {
         let mut replay = start_action(config, socket, 0o600, SERVICE);
         assert_eq!(
             result(record(&exact), true)["data"],
