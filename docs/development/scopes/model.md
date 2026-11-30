@@ -32,7 +32,8 @@ decision, and a committed abandon must block both replacement routes under
 the same locks. Keep the reservation generation unchanged; order new audits
 with a separate decision generation. Restore preserves the abandon veto but
 does not grant old authority to write. Both native stores implement trusted
-recording and passive history. Public endpoints are not wired yet.
+recording and passive history. The [Linux SQLite endpoint](runtime.md#held-resolution-operator-grant)
+uses a separate operator grant.
 
 ### Deliberate repeat after possible execution
 
