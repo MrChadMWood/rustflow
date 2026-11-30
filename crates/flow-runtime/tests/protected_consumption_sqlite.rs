@@ -162,6 +162,112 @@ fn gated_authorization_and_cancellation_serialize_on_sqlite() {
 }
 
 #[test]
+fn repeat_operator_grant_records_only_the_exact_held_replacement() {
+    use flow_model::native_repeat::{DeliberateRepeatRequest, RepeatRisk};
+    use flow_runtime::operator_recovery::unix_repeat::{
+        PeerRepeatGrant, RepeatError, RepeatResult, RepeatSelection, record_selected,
+    };
+    use std::os::unix::net::UnixStream;
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation(
+        "repeat-original",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let replacement = invocation(
+        "repeat-replacement",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let declaration = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let candidate = store
+        .submit_gated_consumption(&replacement, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    let decision = DeliberateRepeatRequest {
+        authority: store.deployment().clone(),
+        original: hold.clone(),
+        replacement: replacement.id.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("repeat-exact").unwrap(),
+        risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+    };
+    let (server, _client) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerRepeatGrant {
+        uid: uid ^ 1,
+        decision: decision.clone(),
+    };
+    let mut selection = RepeatSelection {
+        deployment: decision.authority.clone(),
+        original: load.id.clone(),
+        replacement: replacement.id.clone(),
+        attempt: StableKey::new(&fence.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+    };
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Err(RepeatError::Denied)
+    );
+    grant.uid = uid;
+    selection.replacement.run = "other".into();
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Err(RepeatError::Denied)
+    );
+    selection.replacement = replacement.id.clone();
+    selection.deployment.incarnation = "stale-selection".into();
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Err(RepeatError::Denied)
+    );
+    selection.deployment = decision.authority.clone();
+    grant.decision.original.writes = writes("wrong-target");
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Err(RepeatError::StaleSelection)
+    );
+    assert!(store.lookup_deliberate_repeat(&load.id).unwrap().is_none());
+    grant.decision = decision.clone();
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Ok(RepeatResult::Recorded)
+    );
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Ok(RepeatResult::Retained)
+    );
+    assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
+    assert!(
+        store
+            .reserve_gated_consumption(&replacement.id, &fixture.worker, LEASE, &candidate, &intent)
+            .unwrap()
+            .is_none()
+    );
+    store.deactivate().unwrap();
+    assert_eq!(
+        record_selected(&server, &grant, &mut store, &selection),
+        Err(RepeatError::DecisionUnconfirmed)
+    );
+    assert_eq!(
+        store.lookup_deliberate_repeat(&load.id).unwrap(),
+        Some(decision)
+    );
+}
+
+#[test]
 fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     use flow_model::native_consumption::ProtectedConsumptionCommands;
     let (fixture, mut store) = Fixture::new();

@@ -280,3 +280,17 @@ authorization to retry. This endpoint does not transfer exclusion, dispatch
 a replacement, or authorize repeat after possible execution. PostgreSQL
 listener provisioning is not exposed. See the
 [Python SDK equivalent](python.md#recording-non-start-replacement-eligibility).
+
+### Deliberate-repeat operator grant
+
+The trusted Linux `unix_repeat::record_selected` adapter records only an audit.
+Its own deployment-owned grant pins the full live hold, one named replacement,
+the operator and reason, and explicit acceptance of possible overlap and
+duplicate effects. The selector carries none of that policy or evidence. The
+adapter checks the Unix peer UID and the retained hold; the native transaction
+rechecks active authority and the exact hold and pins before a fresh record.
+
+Recording or acknowledging a prior record does not transfer exclusion, prove
+the original stopped, or authorize a claim. After an ambiguous response or a
+resolved hold, use passive `flow recovery deliberate-repeat` history without
+automatically retrying. There is no public recording endpoint or dispatch route.

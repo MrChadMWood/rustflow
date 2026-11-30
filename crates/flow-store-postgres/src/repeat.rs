@@ -12,6 +12,19 @@ use flow_model::{
 
 const RISK: &str = "possible_overlap_and_duplicate_effects";
 
+impl flow_model::native_repeat::RepeatRecording for PostgresTasks {
+    fn inspect_hold_for_repeat(&self, id: &InvocationId) -> Result<Option<HoldDetails>, Error> {
+        self.inspect_hold(id)
+    }
+
+    fn record_deliberate_repeat(
+        &mut self,
+        request: &DeliberateRepeatRequest,
+    ) -> Result<bool, Error> {
+        PostgresTasks::record_deliberate_repeat(self, request)
+    }
+}
+
 impl PostgresTasks {
     /// Trusted write; `false` acknowledges exact retained audit only.
     pub fn record_deliberate_repeat(

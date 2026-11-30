@@ -6,7 +6,7 @@ use crate::{
     native_dispatch_gate::DispatchGate,
     native_hold::{HoldDetails, HoldReason},
     native_non_start::{GatedConsumptionPins, validate_exact_replacement_pins},
-    native_task::{Deployment, InvocationId, valid_key},
+    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
     protected_admission::StableKey,
 };
 
@@ -29,6 +29,19 @@ pub struct DeliberateRepeatRequest {
     pub actor: StableKey,
     pub reason: StableKey,
     pub risk: RepeatRisk,
+}
+
+/// Trusted audit-only port. Recheck authority and the full expected live hold
+/// inside the recording transaction. Exact retained replay grants nothing.
+pub trait RepeatRecording: TaskCommands {
+    fn inspect_hold_for_repeat(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<HoldDetails>, Self::Error>;
+    fn record_deliberate_repeat(
+        &mut self,
+        request: &DeliberateRepeatRequest,
+    ) -> Result<bool, Self::Error>;
 }
 
 /// Evidence from the original attempt and its still-unresolved hold, read

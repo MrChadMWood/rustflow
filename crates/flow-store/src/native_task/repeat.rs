@@ -11,6 +11,16 @@ use flow_model::{
 
 const RISK: &str = "possible_overlap_and_duplicate_effects";
 
+impl flow_model::native_repeat::RepeatRecording for SqliteTaskStore {
+    fn inspect_hold_for_repeat(&self, id: &InvocationId) -> Result<Option<HoldDetails>> {
+        self.inspect_hold(id)
+    }
+
+    fn record_deliberate_repeat(&mut self, request: &DeliberateRepeatRequest) -> Result<bool> {
+        SqliteTaskStore::record_deliberate_repeat(self, request)
+    }
+}
+
 impl SqliteTaskStore {
     /// Trusted operator command. `false` acknowledges retained audit only.
     pub fn record_deliberate_repeat(&mut self, request: &DeliberateRepeatRequest) -> Result<bool> {
