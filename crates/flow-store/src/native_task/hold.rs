@@ -294,7 +294,7 @@ fn decode_release(conn: &Connection, row: &Row<'_>, namespace: &str) -> Result<H
     })
 }
 
-fn read_details(
+pub(super) fn read_details(
     conn: &Connection,
     id: &InvocationId,
     namespace: &str,

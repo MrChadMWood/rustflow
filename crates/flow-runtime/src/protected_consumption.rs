@@ -3,8 +3,9 @@ use flow_model::{
     Error,
     identity::blob_digest,
     native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
-        ProtectedConsumptionIntent, protected_admission,
+        ConsumptionConfirmation, DestinationEvidence, HeldConsumption,
+        ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        protected_admission,
     },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{Completion, InvocationId, LossPolicy, OutcomeStatus, Receipt},
@@ -16,17 +17,59 @@ use std::fmt;
 /// operation in the intent and must not hide ambiguous retries. Lookup and
 /// verification are read-only. No error details or destination secrets cross
 /// this interface; `None` means no usable receipt, not proof of non-start.
-pub trait ProtectedDestination {
-    fn apply_once(
-        &mut self,
-        intent: &ProtectedConsumptionIntent,
-        selection: &CaptureSelection,
-    ) -> Option<ConsumptionConfirmation>;
+pub trait DestinationLookup {
     fn lookup_original(
         &mut self,
         intent: &ProtectedConsumptionIntent,
     ) -> Option<ConsumptionConfirmation>;
     fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error>;
+}
+
+pub trait ProtectedDestination: DestinationLookup {
+    fn apply_once(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        selection: &CaptureSelection,
+    ) -> Option<ConsumptionConfirmation>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum HeldLookup {
+    NoHeldConsumption,
+    Unresolved(Box<HeldConsumption>),
+    /// Verified destination observation; nothing has been accepted or released.
+    Confirmed {
+        held: Box<HeldConsumption>,
+        confirmation: Box<ConsumptionConfirmation>,
+    },
+}
+
+/// Look up the exact original operation from retained native state. The
+/// read-only adapter must bind its credentials to the pinned destination.
+/// The result may race a resolution; any eventual write must compare the
+/// original hold again. Neither input artifact reads nor dispatch are needed.
+pub fn lookup_held<S: ProtectedConsumptionHistory>(
+    store: &S,
+    destination: &mut impl DestinationLookup,
+    id: &InvocationId,
+) -> Result<HeldLookup, S::Error> {
+    let Some(held) = store.inspect_held_consumption(id)? else {
+        return Ok(HeldLookup::NoHeldConsumption);
+    };
+    let confirmation = destination
+        .lookup_original(&held.intent)
+        .filter(|confirmation| {
+            held.intent.matches_confirmation(confirmation)
+                && destination.verify_confirmation(confirmation).is_ok()
+        });
+    let held = Box::new(held);
+    Ok(match confirmation {
+        Some(confirmation) => HeldLookup::Confirmed {
+            held,
+            confirmation: Box::new(confirmation),
+        },
+        None => HeldLookup::Unresolved(held),
+    })
 }
 
 pub struct Dispatch<'a, 'selection> {

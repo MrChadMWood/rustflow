@@ -40,3 +40,11 @@ not reconcile a held attempt after lease expiry, process loss or restore. It
 does not fence a destination that ignores the stable operation or can still
 accept a delayed write. Public planner wiring and production adapters are
 separate work.
+
+`lookup_held` reads a retained, unresolved protected consumption attempt and
+looks up its original destination operation using a read-only adapter. It
+checks the exact intent and verifies any returned confirmation. A missing,
+mismatched, or unverifiable receipt leaves the observation unresolved. This
+path does not need retained artifact bytes and does not apply, accept, or
+release anything. Even verified evidence is only an observation: a later
+reconciliation command must recheck the exact hold in its write transaction.

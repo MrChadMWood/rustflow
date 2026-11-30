@@ -2,13 +2,60 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence,
-        ProtectedConsumptionCommands, ProtectedConsumptionIntent, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, HeldConsumption,
+        ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        contract_digest, protected_admission,
     },
     native_selection::CaptureSelectionRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
 };
+
+impl ProtectedConsumptionHistory for SqliteTaskStore {
+    type Error = CommandError;
+
+    fn inspect_held_consumption(&self, id: &InvocationId) -> Result<Option<HeldConsumption>> {
+        use flow_model::native_hold::HoldReason;
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        let matching: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation], |row| row.get(0),
+        )?;
+        if !matching {
+            return Err(Rejection::Inactive.into());
+        }
+        let result = (|| -> Result<Option<HeldConsumption>> {
+            let Some(hold) = super::hold::read_details(&tx, id, &self.deployment.namespace, false)?
+            else {
+                return Ok(None);
+            };
+            if matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. }) {
+                return Ok(None);
+            }
+            let Some(raw) = read_intent(&tx, id)? else {
+                return Ok(None);
+            };
+            let invocation = read_invocation(&tx, id)?
+                .ok_or(CommandError::Format)?
+                .invocation;
+            let binding = protected::read_binding(&tx, id)?.ok_or(CommandError::Format)?;
+            let contract = read_contract(&tx, id)?.ok_or(CommandError::Format)?;
+            if invocation.output_contract != contract {
+                return Err(CommandError::Format);
+            }
+            let intent = checked_intent(
+                &raw,
+                &self.deployment.namespace,
+                &invocation.inputs,
+                &contract,
+                &binding,
+            )?;
+            Ok(Some(HeldConsumption { hold, intent }))
+        })()?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
 
 impl ProtectedConsumptionCommands for SqliteTaskStore {
     fn plan_protected_inputs(

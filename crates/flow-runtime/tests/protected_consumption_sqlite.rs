@@ -21,7 +21,8 @@ use flow_model::{
     },
 };
 use flow_runtime::protected_consumption::{
-    Dispatch, DispatchError, DispatchResult, ProtectedDestination, dispatch,
+    DestinationLookup, Dispatch, DispatchError, DispatchResult, HeldLookup, ProtectedDestination,
+    dispatch, lookup_held,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -319,7 +320,9 @@ impl ProtectedDestination for Destination {
         journal.sync_all().unwrap();
         None // The effect is durable, but its apply acknowledgement is lost.
     }
+}
 
+impl DestinationLookup for Destination {
     fn lookup_original(
         &mut self,
         intent: &ProtectedConsumptionIntent,
@@ -336,6 +339,60 @@ impl ProtectedDestination for Destination {
             Err(Error("FIXTURE_DESTINATION_UNCONFIRMED"))
         }
     }
+}
+
+#[test]
+fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+    let request = fixture.request();
+    let selection = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap();
+    let declaration = protected_admission(&selection, OPERATION, fixture.writes.clone()).unwrap();
+    assert_eq!(
+        lookup_held(&store, &mut destination, &load).unwrap(),
+        HeldLookup::NoHeldConsumption
+    );
+    store
+        .claim_protected(&load, &fixture.worker, LEASE, &declaration)
+        .unwrap()
+        .unwrap();
+    destination.apply_once(&intent, &selection);
+    assert_eq!(
+        lookup_held(&store, &mut destination, &load).unwrap(),
+        HeldLookup::NoHeldConsumption
+    );
+    store.cancel(&load).unwrap();
+    drop(store);
+    let store = fixture.reopen();
+    let HeldLookup::Confirmed { held, confirmation } =
+        lookup_held(&store, &mut destination, &load).unwrap()
+    else {
+        panic!("expected original durable receipt");
+    };
+    assert_eq!(held.intent, intent);
+    assert_eq!(
+        held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(store.inspect_hold(&load).unwrap(), Some(held.hold));
+    assert_eq!(
+        store
+            .consumed_input(confirmation.scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+    assert_eq!(destination.effects().len(), 1);
+    assert_eq!(
+        destination.calls,
+        [
+            ("apply", OPERATION.into()),
+            ("lookup", OPERATION.into()),
+            ("verify", OPERATION.into())
+        ]
+    );
 }
 
 #[test]
@@ -449,10 +506,18 @@ fn lost_apply_ack_without_lookup_retains_scope_and_never_reapplies() {
         DispatchResult::NotAdmitted
     );
     assert_eq!(store.inspect_hold(&load).unwrap(), Some(hold));
+    assert!(matches!(
+        lookup_held(&store, &mut destination, &load).unwrap(),
+        HeldLookup::Unresolved(_)
+    ));
     assert_eq!(destination.effects(), [(OPERATION.into(), None)]);
     assert_eq!(
         destination.calls,
-        [("apply", OPERATION.into()), ("lookup", OPERATION.into())]
+        [
+            ("apply", OPERATION.into()),
+            ("lookup", OPERATION.into()),
+            ("lookup", OPERATION.into())
+        ]
     );
 }
 
