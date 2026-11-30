@@ -25,6 +25,102 @@ pub struct HeldConsumption {
     pub intent: ProtectedConsumptionIntent,
 }
 
+/// Operator request to accept a verified original destination result. This
+/// request is not evidence of authenticity or permission to dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileConsumption {
+    pub authority: crate::native_task::Deployment,
+    pub held: HeldConsumption,
+    pub actor: StableKey,
+    pub reason: StableKey,
+    pub commit: StableKey,
+    pub confirmation: ConsumptionConfirmation,
+}
+
+impl ReconcileConsumption {
+    pub fn is_valid(&self) -> bool {
+        let hold = &self.held.hold.summary;
+        valid_key(&self.authority.incarnation)
+            && self.held.hold.writes.namespace().as_str() == self.authority.namespace
+            && self.held.intent.scope.namespace == self.authority.namespace
+            && !self.held.hold.writes.scopes().is_empty()
+            && hold.invocation.is_valid()
+            && valid_key(&hold.attempt)
+            && hold.epoch == 1
+            && hold.generation > 0
+            && !matches!(
+                hold.reason,
+                crate::native_hold::HoldReason::AcceptedFailure { .. }
+            )
+            && self.held.intent.matches_confirmation(&self.confirmation)
+            && ConsumptionConfirmation::parse_retained(
+                &self.confirmation.canonical_json(),
+                &self.authority.namespace,
+            )
+            .is_ok()
+    }
+
+    /// Integrity binding for the entire audited decision, not a signature.
+    pub fn audit_digest(&self, generation: i64) -> String {
+        use crate::{native_hold::HoldReason, protected_admission::WriteScope};
+        let hold = &self.held.hold.summary;
+        let scopes: Vec<_> = self
+            .held
+            .hold
+            .writes
+            .scopes()
+            .iter()
+            .map(|scope| match scope {
+                WriteScope::Asset { asset, partition } => (
+                    "asset",
+                    asset.as_str(),
+                    partition.as_ref().map(StableKey::as_str),
+                ),
+                WriteScope::Resource(key) => ("resource", key.as_str(), None),
+            })
+            .collect();
+        let prior = match hold.reason {
+            HoldReason::PriorDispatchUnresolved => "held",
+            HoldReason::CancelledAfterAdmission => "cancel_held",
+            HoldReason::AcceptedFailure { .. } => "accepted_failure",
+        };
+        let bytes = serde_json::to_vec(&(
+            "rustflow/reconciled-consumption/v1",
+            &self.authority,
+            &hold.invocation,
+            &hold.attempt,
+            hold.epoch,
+            hold.generation,
+            generation,
+            prior,
+            scopes,
+            self.actor.as_str(),
+            self.reason.as_str(),
+            self.commit.as_str(),
+            self.held.intent.canonical_json(),
+            self.confirmation.outcome_digest(),
+        ))
+        .expect("serializable reconciliation evidence");
+        blob_digest(&bytes)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconciledConsumption {
+    pub receipt: crate::native_task::Receipt,
+    pub resolution_generation: i64,
+}
+
+/// Trusted operator mutation. Verification runs outside the write transaction;
+/// implementations must recheck the exact held reservation before writing.
+pub trait ProtectedConsumptionReconciliation: ProtectedConsumptionHistory {
+    fn reconcile_consumption(
+        &mut self,
+        request: &ReconcileConsumption,
+        verify: impl FnOnce(&ReconcileConsumption) -> bool,
+    ) -> Result<ReconciledConsumption, Self::Error>;
+}
+
 /// Read-only recovery port, deliberately independent of worker commands.
 /// Only an unreleased held or cancel-held attempt with a protected consumption
 /// intent is eligible. An immutable accepted failure is not a candidate.
