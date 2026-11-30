@@ -34,14 +34,22 @@ def main(argv=None):
         "plan", help="show the static DAG without running it", allow_abbrev=False
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    for verb, help_text, db_help in (
-        ("run", "run a local Python DAG", "new SQLite database"),
-        ("resume", "continue an existing local Python DAG", "existing SQLite database"),
+    for verb, help_text, source_help, db_help in (
+        (
+            "run",
+            "run a local Python DAG",
+            "trusted UTF-8 Python file",
+            "new SQLite database",
+        ),
+        (
+            "resume",
+            "continue a submitted DAG, with or without a retry policy",
+            "exact original complete UTF-8 Python file",
+            "existing SQLite database",
+        ),
     ):
         command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        command.add_argument(
-            "source", metavar="SOURCE", help="trusted UTF-8 Python file"
-        )
+        command.add_argument("source", metavar="SOURCE", help=source_help)
         _add_backend(command, db_help=db_help)
         command.add_argument("--workers", type=int, choices=(1, 2), default=1)
     inspect = commands.add_parser(

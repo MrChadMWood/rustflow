@@ -583,11 +583,15 @@ def cancel(task, db=None, *, postgres=False):
 
 
 def resume(source, db=None, *, workers=1, postgres=False):
-    """Continue an existing retry-enabled run using exactly the original source.
+    """Continue a submitted DAG using exactly the original complete source.
 
-    Select the same backend and database as for run. Like run, return a report
-    on success or raise LocalRunIncomplete with .report on incomplete work;
-    this command does not wait for retry delays.
+    Select the same backend and database as for run. No retry policy is needed
+    to dispatch queued tasks whose prerequisites succeeded. Accepted results
+    are reused; held, failed, and cancelled tasks are not reset. Only a known,
+    still-eligible declared retry can repeat an invocation.
+
+    Like run, return a report on success or raise LocalRunIncomplete with
+    .report on incomplete work. This command does not wait for retry delays.
     """
     return _report(
         _native(

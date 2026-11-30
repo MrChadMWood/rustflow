@@ -179,6 +179,76 @@ class LocalPlanning(unittest.TestCase):
 
 
 class LocalCommands(unittest.TestCase):
+    def test_resume_without_retry_sends_the_complete_original_dag(self):
+        dag = (
+            _VALID
+            + "@task\ndef preflight(): return None\n"
+            + '@task(after=["preflight"], inputs={"flag": "source"})\n'
+            + "def join(flag): return 42 if flag is False else 0\n"
+        ).replace("\n", "\r\n")
+        frame = {
+            "version": 1,
+            "source": dag,
+            "tasks": [
+                {"name": "source", "inputs": {}},
+                {"name": "preflight", "inputs": {}},
+                {
+                    "name": "join",
+                    "after": ["preflight"],
+                    "inputs": {"flag": "source"},
+                },
+            ],
+        }
+        report = {
+            "version": 1,
+            "tasks": {
+                "source": {"status": "succeeded", "value": False},
+                "preflight": {"status": "succeeded", "value": None},
+                "join": {"status": "succeeded", "value": 42},
+            },
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "dag.py"
+            db = Path(folder) / "db"
+            source.write_bytes(dag.encode())
+            for selector, flags in (
+                ({"db": db}, ["--db", str(db)]),
+                ({"postgres": True}, ["--postgres"]),
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "flow_sdk.local.subprocess.run",
+                        return_value=subprocess.CompletedProcess(
+                            [], 0, json.dumps(report).encode()
+                        ),
+                    ) as native,
+                ):
+                    self.assertEqual(
+                        local.resume(source, workers=2, **selector), report
+                    )
+                    self.assertEqual(
+                        _local_cli.main(
+                            ["resume", str(source), *flags, "--workers", "2"]
+                        ),
+                        0,
+                    )
+                    sdk, cli = native.call_args_list
+                    for call in (sdk, cli):
+                        self.assertEqual(
+                            call.args[0],
+                            [
+                                local._NATIVE,
+                                "resume",
+                                *flags,
+                                "--python",
+                                os.path.abspath(sys.executable),
+                                "--workers",
+                                "2",
+                            ],
+                        )
+                        self.assertEqual(json.loads(call.kwargs["input"]), frame)
+
     def test_cli_requires_one_backend_and_does_not_echo_invalid_values(self):
         sentinel = "do-not-echo-this-dsn"
         invalid_selectors = [

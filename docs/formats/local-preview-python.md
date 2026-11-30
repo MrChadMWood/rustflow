@@ -73,6 +73,33 @@ A refused declaration or invalid backend selection raises `ValueError`. A native
 command that cannot provide a usable result raises `LocalCommandError`. Neither
 case causes an automatic retry.
 
+## Resume a submitted DAG
+
+The native engine submits the entire DAG atomically before dispatching tasks.
+Once submitted, a DAG can be resumed after the runner exits, even if no task
+declares a retry policy:
+
+```sh
+flow inspect --db example.sqlite
+flow resume example.py --db example.sqlite --workers 2
+```
+
+Use the same backend and database and **exactly the original complete source
+bytes**, including comments and line endings. The native engine refuses changed
+source or an incomplete retained graph. If initialization was interrupted
+before submission committed, an empty store may remain. It cannot be resumed or
+adopted; start a new run in a new store instead.
+
+Resume runs queued tasks whose prerequisites succeed, using exact stored values
+from accepted predecessors. It does not rerun accepted tasks or reset held,
+failed, exhausted, or cancelled tasks. Their dependents still need successful
+predecessors; unrelated queued tasks can proceed. Only an already scheduled
+[opt-in retry](#opt-in-retry) can repeat an invocation, once it becomes eligible.
+Resume is not code repair, task selection, or creation of a new revision.
+
+The SDK equivalent is `resume("example.py", "example.sqlite", workers=2)` from
+`flow_sdk.local`, with the same arguments and report handling as `run`.
+
 ## Static plan inspection
 
 `flow plan SOURCE` and `flow_sdk.local.plan(source)` take a source file path
@@ -100,7 +127,7 @@ contains no source code or source path and does not report runtime state. Use
 `plan`. The CLI exits `0` on success or `2` if it cannot read or validate the
 source or the command arguments are invalid.
 
-## Opt-in retry and resume
+## Opt-in retry
 
 `@task(retry={"delay_ms": 250})` allows one retry after a fixed delay. The
 delay must be an integer from 1 through 60000 milliseconds. The decorator also
@@ -142,13 +169,8 @@ flow inspect --db retry.sqlite
 flow resume retry.py --db retry.sqlite --workers 2
 ```
 
-Resume requires the same database and **exactly the original source bytes**,
-including comments and line endings. Changed source is refused. Resume does
-not rerun accepted tasks; it uses their exact stored values for dependent work.
-It does not reset failed, exhausted, held, or cancelled work. Before eligibility, a
-resume does not dispatch the waiting task. The SDK equivalent is
-`resume("retry.py", "retry.sqlite", workers=2)` from `flow_sdk.local`,
-with the same arguments and report handling as `run`.
+A resume before eligibility does not dispatch the waiting task, but can still
+run unrelated queued tasks whose prerequisites succeed.
 
 ## Cancel a named task
 
@@ -191,8 +213,8 @@ database for this one run. Use a trusted local server, socket directory, role,
 and database; the role must be able to create RustFlow's tables in that database.
 `run` does not create the database itself. It refuses a database with an existing
 run and does not adopt, replace, or resume that run. Use `inspect` to read the
-existing report, `resume` for the retry path, or precreate another dedicated
-database for a new run.
+existing report, `resume` to continue an existing submitted DAG, or precreate
+another dedicated database for a new run.
 
 Supply `RUSTFLOW_POSTGRES_DSN` in the trusted process environment. The native
 engine checks that the connection uses a single local Unix socket, specified by
@@ -259,8 +281,9 @@ ordinary failure and does not establish that external effects stopped. Do not
 place secrets in source or returned values.
 
 This preview excludes protected operations, arbitrary exception retry, additional
-retry controls (jitter, backoff, deadlines), and general continuation, selection
-and reprocessing. It does not support tolerant joins, other trigger rules, or
-dynamic expansion. It also excludes task groups, assets and artifact publication,
-partitions, checks, scheduling and automation, cross-host PostgreSQL, TLS, remote
-workers, and non-Linux operation. It is not the full r3.2 Python API.
+retry controls (jitter, backoff, deadlines), and continuation beyond the submitted
+DAG (such as selected reruns or reprocessing). It does not support tolerant joins,
+other trigger rules, or dynamic expansion. It also excludes task groups, assets
+and artifact publication, partitions, checks, scheduling and automation, cross-host
+PostgreSQL, TLS, remote workers, and non-Linux operation. It is not the full r3.2
+Python API.
