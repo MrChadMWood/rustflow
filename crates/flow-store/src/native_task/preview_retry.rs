@@ -16,7 +16,10 @@ impl SqliteTaskStore {
             tx.query_row("SELECT EXISTS (SELECT 1 FROM placement_policy)", [], |r| {
                 r.get(0)
             })?;
-        if placed || Self::read_local_preview(&tx)?.1.len() != tasks.len() {
+        if placed
+            || super::preview_rerun_target::read_link(&tx)?.is_some()
+            || Self::read_local_preview(&tx)?.1.len() != tasks.len()
+        {
             return Err(Rejection::Conflict.into());
         }
         for task in tasks {
@@ -142,7 +145,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn verify_pins(
+pub(super) fn verify_pins(
     tx: &Connection,
     invocation: &Invocation,
     predecessors: &[String],
@@ -160,7 +163,7 @@ fn verify_pins(
     Ok(())
 }
 
-fn validate_request(
+pub(super) fn validate_request(
     deployment: &Deployment,
     invocation: &Invocation,
     retry: Option<RetryPolicy>,

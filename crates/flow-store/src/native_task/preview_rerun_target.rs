@@ -86,7 +86,7 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
         "SELECT singleton, CASE WHEN typeof(plan) = 'blob' AND length(plan) BETWEEN 1 AND ?1
                            THEN plan END FROM main.preview_rerun_link LIMIT 2",
     )?;
-    let mut rows = stmt.query([MAX_LINK_BYTES])?;
+    let mut rows = stmt.query([MAX_LINK_BYTES as i64])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
@@ -133,12 +133,12 @@ fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     )?;
     let invocations = link.invocations().map_err(|_| CommandError::Format)?;
     let tasks = submissions(&link, &invocations, &deployment).map_err(|_| CommandError::Format)?;
-    let count: usize = tx.query_row(
+    let count: u32 = tx.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT ?1)",
-        [tasks.len() + 1],
+        [tasks.len() as u32 + 1],
         |row| row.get(0),
     )?;
-    if parent_is_target || count != tasks.len() {
+    if parent_is_target || count as usize != tasks.len() {
         return Err(CommandError::Format);
     }
     // Reject incompatible routes and bound fields before verify_pins reads them.

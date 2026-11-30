@@ -6,7 +6,7 @@ use flow_model::{
 };
 use flow_store::native_task::{
     CommandError, SqliteTaskStore,
-    local_preview::{NAMESPACE, TaskSnapshot},
+    local_preview::{NAMESPACE, PreviewRerun, TaskSnapshot},
 };
 use flow_store_postgres::PostgresTasks;
 use postgres::{
@@ -96,10 +96,16 @@ pub(super) enum Backend {
 }
 
 impl Backend {
-    pub(super) fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
+    pub(super) fn snapshot(&self) -> Result<(Vec<TaskSnapshot>, Option<PreviewRerun>)> {
         match self {
-            Self::Sqlite(db) => open_sqlite_read_only(db)?.snapshot(),
-            Self::Postgres => SocketEndpoint::from_env()?.open_read_only()?.snapshot(),
+            Self::Sqlite(db) => {
+                let store = open_sqlite_read_only(db)?;
+                Ok((store.snapshot()?, store.local_preview_rerun_link()?))
+            }
+            Self::Postgres => Ok((
+                SocketEndpoint::from_env()?.open_read_only()?.snapshot()?,
+                None,
+            )),
         }
     }
 
@@ -126,12 +132,39 @@ pub(super) fn open_sqlite_read_only(db: &Path) -> Result<SqliteTaskStore> {
     Ok(SqliteTaskStore::open_read_only(db)?)
 }
 
+const SQLITE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+
+fn sqlite_files(db: &Path) -> impl Iterator<Item = PathBuf> {
+    SQLITE_SUFFIXES.into_iter().map(move |suffix| {
+        let mut path = db.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    })
+}
+
+/// Resolve both file families before creating a target. An unused source
+/// sidecar path is not a fresh database path (even in WAL mode).
+pub(super) fn rerun_target(source: &Path, db: &Path) -> Result<PathBuf> {
+    let parent = db.parent().ok_or(Error::DatabasePath)?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let db = parent
+        .canonicalize()
+        .map_err(|_| Error::DatabasePath)?
+        .join(db.file_name().ok_or(Error::DatabasePath)?);
+    if sqlite_files(source).any(|from| sqlite_files(&db).any(|to| to == from)) {
+        return Err(Error::DatabasePath);
+    }
+    Ok(db)
+}
+
 pub(super) fn initialize_sqlite(db: &Path) -> Result<SqliteTaskStore> {
     // Ordinary SQLite WAL files are authoritative coordination files, never
     // reuse orphaned auxiliaries. The parent directory must be trusted.
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut path = db.as_os_str().to_owned();
-        path.push(suffix);
+    for path in sqlite_files(db) {
         match fs::symlink_metadata(path) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => (),
             _ => return Err(Error::DatabasePath),

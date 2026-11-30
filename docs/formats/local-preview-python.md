@@ -280,9 +280,16 @@ details are not returned. An interrupted worker or missing result is not an
 ordinary failure and does not establish that external effects stopped. Do not
 place secrets in source or returned values.
 
+SQLite supports an explicit [same-source selected rerun](../runbooks/ordinary-rerun.md)
+into a fresh database. The native runner checks the complete original plan in
+one read snapshot, then atomically records the selected graph and its link in
+the new database. The linked revision and task input pins bind the exact parent
+and omitted predecessor receipts; a control-only receipt is not a worker input.
+The worker request itself is still the v1 task and scalar argument envelope.
+
 This preview excludes protected operations, arbitrary exception retry, additional
-retry controls (jitter, backoff, deadlines), and continuation beyond the submitted
-DAG (such as selected reruns or reprocessing). It does not support tolerant joins,
+retry controls (jitter, backoff, deadlines), code repair, automatic selection
+expansion, and general reprocessing. It does not support tolerant joins,
 other trigger rules, or dynamic expansion. It also excludes task groups, assets
 and artifact publication, partitions, checks, scheduling and automation, cross-host
 PostgreSQL, TLS, remote workers, and non-Linux operation. It is not the full r3.2

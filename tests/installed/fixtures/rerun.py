@@ -20,7 +20,7 @@ def A():
     return json.loads(Path("value.json").read_text())
 
 
-@task(inputs={"a": "A"})
+@task(inputs={"a": "A"}, after=["Gate"])
 def B(a):
     record("B")
     expected = json.loads(Path("value.json").read_text())
@@ -45,3 +45,9 @@ def C(b):
 def D():
     record("D")
     return -9
+
+
+@task
+def Gate():
+    record("Gate")
+    return 17

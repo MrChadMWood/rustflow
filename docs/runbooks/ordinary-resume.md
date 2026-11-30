@@ -49,9 +49,10 @@ The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` on an incomplete
 run, and raises `LocalCommandError` on native refusal. A [classified retry](ordinary-retry.md)
-is a separate opt-in policy; this journey does not depend on it. Selected rerun,
-hold resolution, protected operations, and cross-host continuation are out of
-scope.
+is a separate opt-in policy; this journey does not depend on it. SQLite
+[selected rerun](ordinary-rerun.md) is a separate command that creates a linked
+revision rather than changing this one. Hold resolution, protected operations,
+and cross-host continuation are out of scope.
 
 ## Verify the exact wheel
 

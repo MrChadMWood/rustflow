@@ -1,5 +1,8 @@
 //! Ordinary-preview projection and exact-name cancellation over native invocations.
 
+pub use super::preview_revision::{
+    PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
+};
 use super::*;
 use flow_model::result_bundle::ResultBundle;
 

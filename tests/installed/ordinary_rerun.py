@@ -166,16 +166,17 @@ def check_selection(
             "A": ("succeeded", value),
             "B": ("failed", NO_VALUE),
             "D": ("succeeded", -9),
+            "Gate": ("succeeded", 17),
             **dict.fromkeys(selected[1:], ("blocked", NO_VALUE)),
         },
     )
-    initial_effects = dict.fromkeys(("A", "B", "D"), 1)
+    initial_effects = dict.fromkeys(("A", "B", "D", "Gate"), 1)
     check_effects(cwd, initial_effects)
     initial_imports = imports.read_bytes()
     require(initial_imports, "module import probe did not observe original execution")
     retained = db_snapshot(parent, ignore_empty_wal=True)
     identity, run, revision, receipts = facts(parent)
-    require(receipts.keys() == {"A", "D"}, "expected exactly two accepted successes")
+    require(receipts.keys() == {"A", "D", "Gate"}, "expected three accepted successes")
     (cwd / "ready").touch()
 
     # Run every refusal with the fixture repaired: accidental dispatch is observable.
@@ -184,6 +185,22 @@ def check_selection(
     invoke("source-byte drift", [*cli(selected), "--db", target], code=2)
     source.write_bytes(exact)
     invoke("original is not a fresh target", [*cli(selected), "--db", parent], code=2)
+    alias = cwd / "parent-alias.sqlite"
+    alias.symlink_to(parent)
+    journal = cwd / "original.sqlite-journal"
+    invoke(
+        "source journal collision",
+        [flow, "rerun", source, "--from-db", alias, "--task", "B", "--db", journal],
+        code=2,
+    )
+    require(not journal.exists(), "rerun occupied the source journal path")
+    require(
+        json.loads(
+            invoke("inspect after collision refusal", [flow, "inspect", "--db", parent])
+        )
+        == json.loads(original),
+        "parent became unreadable after collision refusal",
+    )
     target.write_bytes(b"already occupied\n")
     invoke("occupied target", [*cli(selected), "--db", target], code=2)
     require(
@@ -215,7 +232,7 @@ def check_selection(
             "parent_revision": revision,
             "revision": lineage["revision"],
             "selected": selected,
-            "reused": {"B": {"A": receipts["A"]}},
+            "reused": {"B": {"A": receipts["A"], "Gate": receipts["Gate"]}},
         },
         f"dry-run did not pin the exact parent receipt: {lineage}",
     )
@@ -268,6 +285,22 @@ def check_selection(
     )
     durable_target = db_snapshot(target, ignore_empty_wal=True)
 
+    executed_imports = imports.read_bytes()
+    invoke(
+        "linked target resume refused", [flow, "resume", source, "--db", target], code=2
+    )
+    chained = cwd / "chained.sqlite"
+    invoke(
+        "chaining refused",
+        [flow, "rerun", source, "--from-db", target, "--task", "B", "--db", chained],
+        code=2,
+    )
+    require(not list(cwd.glob("chained.sqlite*")), "chaining created a target")
+    require(
+        imports.read_bytes() == executed_imports,
+        "linked-target refusal imported source",
+    )
+
     source.unlink()
     for db, expected in (
         (parent, json.loads(original)),
@@ -314,7 +347,7 @@ def check_accepted_success(root, flow, env):
         lineage["selected"] == ["A"] and lineage["reused"] == {}, "wrong A-only lineage"
     )
     check_report(json.dumps(reran), {"A": ("succeeded", -11)})
-    check_effects(cwd, {"A": 2, "B": 1, "D": 1})
+    check_effects(cwd, {"A": 2, "B": 1, "D": 1, "Gate": 1})
     require(
         db_snapshot(parent, ignore_empty_wal=True) == retained,
         "A rerun wrote to the parent",

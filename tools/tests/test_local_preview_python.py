@@ -688,9 +688,8 @@ class LocalRerun(unittest.TestCase):
             native.assert_called_once()
         ordinary = {"version": 1, "tasks": self.executed["tasks"]}
         with patch("flow_sdk.local.subprocess.run", return_value=self.result(ordinary)):
-            self.assertEqual(
-                local.rerun(self.source, self.parent, ["b", "c"], self.target), ordinary
-            )
+            with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                local.rerun(self.source, self.parent, ["b", "c"], self.target)
         self.source.unlink()
         with patch(
             "flow_sdk.local.subprocess.run", return_value=self.result(incomplete)

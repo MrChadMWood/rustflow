@@ -8,7 +8,8 @@ use flow_model::{
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, failed_outcome, output_contract,
+    MAX_TASKS, NAMESPACE, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
+    failed_outcome, output_contract,
 };
 use serde::Serialize;
 use std::{
@@ -30,11 +31,16 @@ mod wire;
 use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
 use wire::{AttemptReply, Plan, Request, Scalar, Task};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Error {
     Usage,
     Contract,
     ResumeMismatch,
+    RerunMismatch,
+    RerunSelection,
+    RerunUncertain(String),
+    RerunMissingSuccess(String),
+    RerunLinkedSource,
     DatabasePath,
     Postgres,
     Native,
@@ -46,13 +52,18 @@ enum Error {
 }
 
 impl Error {
-    fn message(self) -> &'static str {
+    fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
+            Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
+            Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
+            Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
+            Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
+            Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
             Self::Native => "native task coordination or inspection failed",
@@ -65,6 +76,24 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
+        }.into()
+    }
+}
+
+impl From<PreviewRerunError> for Error {
+    fn from(error: PreviewRerunError) -> Self {
+        match error {
+            PreviewRerunError::Native(error) => error.into(),
+            PreviewRerunError::Mismatch => Self::RerunMismatch,
+            PreviewRerunError::InvalidSelection => Self::RerunSelection,
+            PreviewRerunError::Uncertain(task) if wire::identifier(&task) => {
+                Self::RerunUncertain(task)
+            }
+            PreviewRerunError::MissingSuccess(task) if wire::identifier(&task) => {
+                Self::RerunMissingSuccess(task)
+            }
+            PreviewRerunError::LinkedSource => Self::RerunLinkedSource,
+            _ => Self::Native,
         }
     }
 }
@@ -72,6 +101,13 @@ impl Error {
 type Result<T> = std::result::Result<T, Error>;
 
 enum Args {
+    Rerun {
+        from_db: PathBuf,
+        db: Option<PathBuf>,
+        selected: Vec<String>,
+        python: PathBuf,
+        workers: usize,
+    },
     Execute {
         mode: Mode,
         backend: Backend,
@@ -98,6 +134,7 @@ impl Args {
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => (Some(Mode::Run), None),
             Some("resume") => (Some(Mode::Resume), None),
+            Some("rerun") => return Self::parse_rerun(args),
             Some("inspect") => (None, None),
             Some("cancel") => {
                 let task = args
@@ -155,6 +192,51 @@ impl Args {
             Ok(Self::Inspect { backend })
         }
     }
+
+    fn parse_rerun(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let (mut from_db, mut db, mut python, mut workers) = (None, None, None, None);
+        let mut dry = false;
+        let mut names = BTreeSet::new();
+        let mut selected = Vec::new();
+        while let Some(flag) = args.next() {
+            let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
+            match flag.to_str() {
+                Some("--from-db") if from_db.is_none() => from_db = Some(PathBuf::from(value()?)),
+                Some("--db") if db.is_none() && !dry => db = Some(PathBuf::from(value()?)),
+                Some("--dry-run") if db.is_none() && !dry => dry = true,
+                Some("--python") if python.is_none() => {
+                    let path = PathBuf::from(value()?);
+                    if !path.is_absolute() || !path.is_file() {
+                        return Err(Error::Usage);
+                    }
+                    python = Some(path);
+                }
+                Some("--workers") if workers.is_none() => match value()?.to_str() {
+                    Some("1") => workers = Some(1),
+                    Some("2") => workers = Some(2),
+                    _ => return Err(Error::Usage),
+                },
+                Some("--task") if selected.len() < MAX_TASKS as usize => {
+                    let name = value()?.into_string().map_err(|_| Error::Usage)?;
+                    if !wire::identifier(&name) || !names.insert(name.clone()) {
+                        return Err(Error::RerunSelection);
+                    }
+                    selected.push(name);
+                }
+                _ => return Err(Error::Usage),
+            }
+        }
+        if (db.is_none() && !dry) || selected.is_empty() {
+            return Err(Error::Usage);
+        }
+        Ok(Self::Rerun {
+            from_db: from_db.ok_or(Error::Usage)?,
+            db,
+            selected,
+            python: python.ok_or(Error::Usage)?,
+            workers: workers.ok_or(Error::Usage)?,
+        })
+    }
 }
 
 pub fn main() -> ExitCode {
@@ -170,8 +252,44 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     match Args::parse(std::env::args_os().skip(1))? {
         Args::Inspect { backend } => {
-            report(backend.snapshot()?)?;
+            let (snapshot, link) = backend.snapshot()?;
+            report(snapshot, link.as_ref())?;
             Ok(0)
+        }
+        Args::Rerun {
+            from_db,
+            db,
+            selected,
+            python,
+            workers,
+        } => {
+            let plan = Plan::read(io::stdin().lock())?;
+            let original = Graph::new(&plan)?;
+            let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
+            let db = db
+                .as_deref()
+                .map(|db| store::rerun_target(&from_db, db))
+                .transpose()?;
+            let source = store::open_sqlite_read_only(&from_db)?;
+            let link = source.prepare_local_preview_rerun(&original.submissions(), &selected)?;
+            let Some(db) = db else {
+                write_response(&DryRunReport {
+                    version: 1,
+                    rerun: RerunReport::new(&link)?,
+                })?;
+                return Ok(0);
+            };
+            let graph = original.selected(&link)?;
+            let mut target = initialize_sqlite(&db)?;
+            target.submit_local_preview_rerun(&link)?;
+            run_workers(
+                &target,
+                &python,
+                workers,
+                &graph,
+                Some(&link),
+                |deployment| store::open_sqlite_worker(&db, deployment),
+            )
         }
         Args::Cancel { backend, task } => {
             let disposition = match backend.cancel(&task)? {
@@ -239,15 +357,7 @@ fn run<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    let tasks = graph
-        .entries
-        .iter()
-        .map(|entry| PreviewSubmission {
-            invocation: &entry.invocation,
-            predecessors: &entry.predecessors,
-            retry: entry.task.retry,
-        })
-        .collect::<Vec<_>>();
+    let tasks = graph.submissions();
     match mode {
         Mode::Run => store.submit_local_preview_plan(&tasks)?,
         Mode::Resume => {
@@ -256,7 +366,20 @@ where
                 .map_err(|_| Error::ResumeMismatch)?;
         }
     }
+    run_workers(&store, python, workers, graph, None, open_worker)
+}
 
+fn run_workers<S: PreviewStore>(
+    store: &S,
+    python: &Path,
+    workers: usize,
+    graph: &Graph<'_>,
+    link: Option<&PreviewRerun>,
+    open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
+) -> Result<u8>
+where
+    Error: From<S::Error>,
+{
     let deployment = store.deployment();
     let worker_error = thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
@@ -279,7 +402,7 @@ where
         }
         error
     });
-    let all_succeeded = report(store.snapshot()?)?;
+    let all_succeeded = report(store.snapshot()?, link)?;
     if let Some(cause) = worker_error {
         return Err(cause);
     }
@@ -290,6 +413,7 @@ struct Entry<'a> {
     task: &'a Task,
     invocation: Invocation,
     predecessors: Vec<String>,
+    retained: BTreeMap<String, Scalar>,
 }
 
 struct Graph<'a> {
@@ -325,10 +449,71 @@ impl<'a> Graph<'a> {
                 task,
                 invocation,
                 predecessors: task.predecessors(),
+                retained: BTreeMap::new(),
             });
         }
         Ok(Self {
             source: &plan.source,
+            entries,
+            by_name,
+        })
+    }
+
+    fn submissions(&self) -> Vec<PreviewSubmission<'_>> {
+        self.entries
+            .iter()
+            .map(|entry| PreviewSubmission {
+                invocation: &entry.invocation,
+                predecessors: &entry.predecessors,
+                retry: entry.task.retry,
+            })
+            .collect()
+    }
+
+    fn selected(&self, link: &PreviewRerun) -> Result<Self> {
+        let mut by_name = BTreeMap::new();
+        let entries = link
+            .tasks
+            .iter()
+            .zip(link.invocations()?)
+            .map(|(selected, invocation)| {
+                let original = self
+                    .by_name
+                    .get(selected.name.as_str())
+                    .ok_or(Error::Native)?;
+                let original = &self.entries[*original];
+                let task = original.task;
+                let resolved: BTreeSet<_> = selected
+                    .predecessors
+                    .iter()
+                    .chain(selected.retained.keys())
+                    .collect();
+                if selected.source_inputs != original.invocation.inputs
+                    || selected.retry != task.retry
+                    || !resolved.into_iter().eq(&original.predecessors)
+                {
+                    return Err(Error::Native);
+                }
+                let retained = selected
+                    .retained
+                    .iter()
+                    .map(|(producer, result)| {
+                        let value = serde_json::from_value::<Scalar>(result.value.clone())
+                            .map_err(|_| Error::Native)?;
+                        Ok((producer.clone(), value))
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()?;
+                by_name.insert(task.name.as_str(), by_name.len());
+                Ok(Entry {
+                    task,
+                    invocation,
+                    predecessors: selected.predecessors.clone(),
+                    retained,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            source: self.source,
             entries,
             by_name,
         })
@@ -419,7 +604,11 @@ where
         return Err(Error::Native);
     }
     let data_producers: BTreeSet<_> = entry.task.inputs.values().collect();
-    let mut by_task = BTreeMap::new();
+    let mut by_task: BTreeMap<&str, Scalar> = entry
+        .retained
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
     for evidence in &claim.predecessors {
         let receipt = store
             .lookup(&evidence.commit)?
@@ -446,13 +635,13 @@ where
         if bundle.outcome_digest() != evidence.outcome {
             return Err(Error::Native);
         }
-        by_task.insert(&evidence.task, Scalar::from_bundle(&bundle)?);
+        by_task.insert(evidence.task.as_str(), Scalar::from_bundle(&bundle)?);
     }
     let mut inputs = BTreeMap::new();
     for (parameter, upstream) in &entry.task.inputs {
         inputs.insert(
             parameter.as_str(),
-            *by_task.get(upstream).ok_or(Error::Native)?,
+            *by_task.get(upstream.as_str()).ok_or(Error::Native)?,
         );
     }
     let request = Request {
@@ -513,6 +702,62 @@ enum Disposition {
 struct Report {
     version: u8,
     tasks: BTreeMap<String, Outcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rerun: Option<RerunReport>,
+}
+
+#[derive(Serialize)]
+struct DryRunReport {
+    version: u8,
+    rerun: RerunReport,
+}
+
+#[derive(Serialize)]
+struct RerunReport {
+    parent: Deployment,
+    parent_revision: String,
+    revision: String,
+    selected: Vec<String>,
+    reused: BTreeMap<String, BTreeMap<String, ReusedReceipt>>,
+}
+
+#[derive(Serialize)]
+struct ReusedReceipt {
+    commit: String,
+    outcome: String,
+}
+
+impl RerunReport {
+    fn new(link: &PreviewRerun) -> Result<Self> {
+        Ok(Self {
+            parent: link.parent.clone(),
+            parent_revision: link.parent_revision.clone(),
+            revision: link.revision()?,
+            selected: link.tasks.iter().map(|task| task.name.clone()).collect(),
+            reused: link
+                .tasks
+                .iter()
+                .filter(|task| !task.retained.is_empty())
+                .map(|task| {
+                    (
+                        task.name.clone(),
+                        task.retained
+                            .iter()
+                            .map(|(producer, receipt)| {
+                                (
+                                    producer.clone(),
+                                    ReusedReceipt {
+                                        commit: receipt.commit.clone(),
+                                        outcome: receipt.outcome.clone(),
+                                    },
+                                )
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -527,7 +772,7 @@ enum Outcome {
     Held,
 }
 
-fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
+fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     // Project the one native read snapshot. Blocked work has no fabricated claim
@@ -580,7 +825,11 @@ fn report(snapshot: Vec<TaskSnapshot>) -> Result<bool> {
     let all_succeeded = tasks
         .values()
         .all(|outcome| matches!(outcome, Outcome::Succeeded { .. }));
-    write_response(&Report { version: 1, tasks })?;
+    write_response(&Report {
+        version: 1,
+        tasks,
+        rerun: link.map(RerunReport::new).transpose()?,
+    })?;
     Ok(all_succeeded)
 }
 

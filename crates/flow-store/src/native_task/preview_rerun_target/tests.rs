@@ -200,7 +200,7 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
         .conn
         .execute(
             "UPDATE preview_rerun_link SET plan = zeroblob(?1)",
-            [MAX_LINK_BYTES + 1],
+            [MAX_LINK_BYTES as i64 + 1],
         )
         .unwrap();
     assert!(matches!(

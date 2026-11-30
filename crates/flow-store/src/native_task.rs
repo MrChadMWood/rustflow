@@ -36,7 +36,13 @@ mod outbox;
 mod placement;
 mod predecessors;
 #[cfg(target_os = "linux")]
+mod preview_rerun_source;
+#[cfg(target_os = "linux")]
+mod preview_rerun_target;
+#[cfg(target_os = "linux")]
 mod preview_retry;
+#[cfg(target_os = "linux")]
+mod preview_revision;
 mod protected;
 mod reconciliation;
 mod repeat;

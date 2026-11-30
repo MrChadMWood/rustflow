@@ -566,7 +566,7 @@ def _check_rerun(lineage):
                 raise ValueError
 
 
-def _report(result, *, running, allow_rerun=False, dry_run=False):
+def _report(result, *, running, allow_rerun=False, require_rerun=False, dry_run=False):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; no usable report"
@@ -581,7 +581,7 @@ def _report(result, *, running, allow_rerun=False, dry_run=False):
             _check_rerun(report["rerun"])
             return report
         fields = {"version", "tasks"}
-        if allow_rerun and "rerun" in report:
+        if require_rerun or (allow_rerun and "rerun" in report):
             fields.add("rerun")
         if report.keys() != fields:
             raise ValueError
@@ -713,8 +713,8 @@ def rerun(source, from_db, tasks, db=None, *, dry_run=False, workers=1):
     path as db or dry_run=True. Dry run creates no target and returns version 1
     with a rerun object describing the parent, the two revisions, the selected
     tasks, and reused success receipts by consumer and producer. Execution
-    leaves the parent unchanged and returns the usual task report, with lineage
-    when supplied; LocalRunIncomplete carries the report for unfinished work.
+    leaves the parent unchanged and returns the task report with lineage;
+    LocalRunIncomplete carries the report for unfinished work.
 
     The SDK checks the 512 KiB frame, lineage shape, bounded task names and
     native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not
@@ -728,6 +728,6 @@ def rerun(source, from_db, tasks, db=None, *, dry_run=False, workers=1):
     return _report(
         _native(request, capture=True),
         running=not dry_run,
-        allow_rerun=True,
+        require_rerun=True,
         dry_run=dry_run,
     )
