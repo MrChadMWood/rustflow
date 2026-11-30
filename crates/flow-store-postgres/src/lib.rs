@@ -51,6 +51,7 @@ pub enum Error {
     UnsupportedFormat,
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
+    PreviewSelection(flow_store::native_task::local_preview::PreviewRerunError),
     /// A database invariant was violated; not a domain rejection.
     Invariant,
 }
@@ -75,6 +76,7 @@ impl fmt::Display for Error {
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
+            Self::PreviewSelection(_) => f.write_str("PostgreSQL preview selection refused"),
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
             }

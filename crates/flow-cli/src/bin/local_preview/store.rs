@@ -115,8 +115,11 @@ impl From<CommandError> for Error {
 }
 
 impl From<flow_store_postgres::Error> for Error {
-    fn from(_: flow_store_postgres::Error) -> Self {
-        Self::Postgres
+    fn from(error: flow_store_postgres::Error) -> Self {
+        match error {
+            flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
+            _ => Self::Postgres,
+        }
     }
 }
 

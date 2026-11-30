@@ -94,7 +94,7 @@ expanded = local.rerun("dag.py", "original.sqlite", ["C"],
 ```
 
 Use either CLI or SDK execution for a given fresh target. Source drift, an
-existing target, and PostgreSQL are refused. As with ordinary `run`, an
+existing target, and mixed backend selectors are refused. As with ordinary `run`, an
 incomplete execution can still have accepted results. The SDK raises
 `LocalRunIncomplete` with `.report` when it receives an incomplete report.
 If execution exits without a usable report, inspect the target; do not assume
@@ -214,6 +214,10 @@ sidecars. Do not replace it or run a raw copy of an active target. Exact source
 checks do not authenticate files against someone who can rewrite the database,
 or pin the interpreter, working directory, or external state.
 
+For the local PostgreSQL scalar/control variant, use the
+[Unix-socket workflow](postgres-preview.md#rerun-named-tasks-in-a-separate-database)
+instead of mixing PostgreSQL and SQLite selectors.
+
 This path does not support general code changes, forcing all upstream tasks to
 rerun, chaining from a linked rerun, asset materializations, protected tasks,
 or cross-host execution. For continuing an original ordinary run, see
@@ -234,4 +238,5 @@ checkout. It checks CLI and SDK dry-run and execution, exact retained scalar
 inputs and receipt identities, explicit and expanded selection, source-free
 inspection, and unchanged parent database bytes. Once-only task markers and a
 passive import probe check that unselected tasks do not run, and that planning
-and refusals do not import the DAG. PostgreSQL refusal needs no PostgreSQL server.
+and refusals do not import the DAG. The SQLite fixture also refuses mixed
+backend selectors without connecting to PostgreSQL.

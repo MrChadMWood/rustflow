@@ -48,7 +48,13 @@ impl PostgresTasks {
                     task.invocation,
                     task.predecessors,
                     task.retry,
-                )?;
+                )
+                .map_err(|error| match error {
+                    Error::Rejected(Rejection::Stale | Rejection::Conflict) => {
+                        PreviewRerunError::Mismatch.into()
+                    }
+                    error => error,
+                })?;
             }
 
             let link = plan_preview_rerun(
@@ -70,13 +76,9 @@ impl PostgresTasks {
 impl From<PreviewRerunError> for Error {
     fn from(error: PreviewRerunError) -> Self {
         match error {
-            PreviewRerunError::InvalidSelection => Rejection::Invalid.into(),
-            PreviewRerunError::Mismatch
-            | PreviewRerunError::Uncertain(_)
-            | PreviewRerunError::MissingSuccess(_)
-            | PreviewRerunError::LinkedSource => Rejection::Conflict.into(),
             PreviewRerunError::Native(CommandError::Rejected(reason)) => reason.into(),
             PreviewRerunError::Native(_) => Self::Invariant,
+            reason => Self::PreviewSelection(reason),
         }
     }
 }
