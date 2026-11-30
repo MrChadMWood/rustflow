@@ -209,5 +209,5 @@ the hold is unchanged; use the reconciliation service under a separate grant.
 For `INBOX_RELEASE_UNKNOWN_CHECK_HISTORY` or a lost reply, use `flow recovery
 release` through an authorized read path and compare the original attempt and
 generation. An absent audit is not proof that the destination stop failed. An
-assessed release permits distinct work, not a repeated operation. The Python
-SDK does not yet expose this stop command.
+assessed release permits distinct work, not a repeated operation. See the
+[Python SDK equivalent](python.md#assessed-inbox-stop).

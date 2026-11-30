@@ -42,3 +42,14 @@ installation. A definitive service refusal raises `NativeCommandError`.
 Transport failures after possible submission, timeouts, and unusable mutation
 responses raise `ReconciliationUnknown`; the SDK does not resubmit. History is
 a separate read-only call and does not provide mutation or repeat authority.
+
+### Assessed inbox stop
+
+Call `stop_and_release_inbox(stop_socket, server_uid, selector)` with the same
+`InboxHoldSelector` type but the [separately authorized stop endpoint](runtime.md#assessed-inbox-stop-and-exclusion-release).
+Success means exclusion was released, not that the executor never started or
+that another attempt is permitted. `InboxDeliveryWon` leaves the hold in place
+for separate reconciliation. For `InboxReleaseUnknown`, use
+`inbox_release_history(native_db, run, revision, task)` and compare the recorded
+authority, attempt and generation. Missing history does not establish that the
+inbox stop failed. The SDK never automatically resubmits or switches actions.

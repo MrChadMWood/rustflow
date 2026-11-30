@@ -39,6 +39,20 @@ class ReconciliationUnknown(NativeCommandError):
         super().__init__({"error": {"code": "RECONCILIATION_UNKNOWN_CHECK_HISTORY"}})
 
 
+class InboxReleaseUnknown(NativeCommandError):
+    """The stop or release may have committed. Check read-only release history."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "INBOX_RELEASE_UNKNOWN_CHECK_HISTORY"}})
+
+
+class InboxDeliveryWon(NativeCommandError):
+    """Delivery already committed. Use a separate reconciliation grant."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY"}})
+
+
 @dataclass(frozen=True)
 class InboxHoldSelector:
     namespace: str
@@ -68,15 +82,17 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
     return path
 
 
-def _recovery_response(executable: str, args: list[str], *, mutation: bool) -> Any:
+def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
-        if mutation:
+        if action == "stop-and-release-inbox":
+            return InboxReleaseUnknown()
+        if action == "reconcile-inbox":
             return ReconciliationUnknown()
         return ValueError("INVALID_NATIVE_RESPONSE")
 
     try:
         completed = subprocess.run(
-            [executable, "recovery", *args, "--json"],
+            [executable, "recovery", action, *args, "--json"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -108,31 +124,31 @@ def _recovery_response(executable: str, args: list[str], *, mutation: bool) -> A
     error = result.get("error")
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
-        known = (
-            {
-                "INVALID_ARGUMENTS",
+        known = {"INVALID_ARGUMENTS"}
+        if action in ("reconcile-inbox", "stop-and-release-inbox"):
+            known.update({
                 "RECOVERY_ENDPOINT_UNAVAILABLE",
-                "RECONCILIATION_DENIED",
                 "STALE_RECOVERY_SELECTION",
-                "UNRESOLVED_DESTINATION",
                 "UNSUPPORTED_INBOX_RECOVERY",
-            }
-            if mutation
-            else {"INVALID_ARGUMENTS", "READ_FAILED", "CORRUPT_STORE"}
-        )
+            })
+            if action == "reconcile-inbox":
+                known.update({"RECONCILIATION_DENIED", "UNRESOLVED_DESTINATION"})
+            else:
+                if code == "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY":
+                    raise InboxDeliveryWon()
+                known.add("INBOX_STOP_DENIED")
+        else:
+            known.update({"READ_FAILED", "CORRUPT_STORE"})
         if code in known:
             raise NativeCommandError({"error": {"code": code}})
     raise unknown()
 
 
-def reconcile_inbox(
+def _inbox_selector_args(
     socket: str | os.PathLike[str],
     server_uid: int,
     selector: InboxHoldSelector,
-    *,
-    native_executable: str | os.PathLike[str] = "flow",
-) -> None:
-    """Reconcile one exact hold through the Linux service, without database access."""
+) -> list[str]:
     if (
         type(selector) is not InboxHoldSelector
         or type(selector.generation) is not int
@@ -152,25 +168,56 @@ def reconcile_inbox(
         selector.task,
         selector.attempt,
     )
+    return [endpoint, str(server_uid), *map(_recovery_key, keys), str(selector.generation)]
+
+
+def _confirmed(data: Any, field: str) -> bool:
+    return type(data) is dict and set(data) == {field} and data[field] is True
+
+
+def reconcile_inbox(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: InboxHoldSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Reconcile one exact hold through the Linux service, without database access."""
     data = _recovery_response(
         _recovery_path(native_executable),
-        [
-            "reconcile-inbox",
-            endpoint,
-            str(server_uid),
-            *map(_recovery_key, keys),
-            str(selector.generation),
-        ],
-        mutation=True,
+        "reconcile-inbox",
+        _inbox_selector_args(socket, server_uid, selector),
     )
-    if (
-        type(data) is not dict
-        or set(data) != {"reconciled"}
-        or data["reconciled"] is not True
-    ):
+    if not _confirmed(data, "reconciled"):
         raise ReconciliationUnknown()
 
 
+def stop_and_release_inbox(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: InboxHoldSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Stop an undelivered inbox operation and release exclusion, not repeat authority."""
+    data = _recovery_response(
+        _recovery_path(native_executable), "stop-and-release-inbox",
+        _inbox_selector_args(socket, server_uid, selector),
+    )
+    if not _confirmed(data, "exclusion_released"):
+        raise InboxReleaseUnknown()
+
+
+def inbox_release_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read an audited exclusion release from an authorized SQLite read path."""
+    return _inbox_history("release", native_db, run, revision, task, native_executable)
 def inbox_reconciliation_history(
     native_db: str | os.PathLike[str],
     run: str,
@@ -180,6 +227,17 @@ def inbox_reconciliation_history(
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any] | None:
     """Read an audited reconciliation record from an authorized SQLite read path."""
+    return _inbox_history("reconciliation", native_db, run, revision, task, native_executable)
+
+
+def _inbox_history(
+    action: str,
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    native_executable: str | os.PathLike[str],
+) -> dict[str, Any] | None:
     invocation = {
         "run": _recovery_key(run),
         "revision": _recovery_key(revision),
@@ -187,8 +245,8 @@ def inbox_reconciliation_history(
     }
     data = _recovery_response(
         _recovery_path(native_executable),
-        ["reconciliation", _recovery_path(native_db), *invocation.values()],
-        mutation=False,
+        action,
+        [_recovery_path(native_db), *invocation.values()],
     )
     if type(data) is dict and data.get("invocation") == invocation:
         if data.get("found") is True and type(data.get("record")) is dict:

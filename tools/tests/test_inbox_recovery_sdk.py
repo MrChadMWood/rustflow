@@ -5,11 +5,15 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import (
+    InboxDeliveryWon,
     InboxHoldSelector,
+    InboxReleaseUnknown,
     NativeCommandError,
     ReconciliationUnknown,
     inbox_reconciliation_history,
+    inbox_release_history,
     reconcile_inbox,
+    stop_and_release_inbox,
 )
 
 
@@ -26,6 +30,32 @@ def reply(*, data=None, code=None, rc=0):
 
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
+
+    def test_stop_ambiguity_is_not_retried_or_reported_as_reconciliation(self):
+        for response in [subprocess.TimeoutExpired([], 30),
+                         reply(code="INBOX_RELEASE_UNKNOWN_CHECK_HISTORY", rc=1),
+                         reply(data={"reconciled": True})]:
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", side_effect=[response]
+            ) as native:
+                with self.assertRaises(InboxReleaseUnknown):
+                    stop_and_release_inbox("/private/socket", 123, self.selector)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0][2], "stop-and-release-inbox")
+
+    def test_delivery_won_is_distinct_and_history_is_passive(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            code="INBOX_DELIVERY_WON_RECONCILE_SEPARATELY", rc=1
+        )) as native:
+            with self.assertRaises(InboxDeliveryWon):
+                stop_and_release_inbox("/private/socket", 123, self.selector)
+            native.assert_called_once()
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": {"run": "run", "revision": "rev", "task": "load"},
+            "found": False, "record": None,
+        })) as native:
+            self.assertIsNone(inbox_release_history("/native/db", "run", "rev", "load"))
+            self.assertEqual(native.call_args.args[0][1:4], ["recovery", "release", "/native/db"])
 
     def test_native_request_contains_only_endpoint_and_selector(self):
         with patch("flow_sdk.client.subprocess.run", return_value=reply(data={"reconciled": True})) as native:
