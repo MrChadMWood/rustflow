@@ -39,7 +39,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 32;
+const FORMAT_VERSION: i32 = 33;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -177,6 +177,63 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(value)
     }
+}
+
+impl SqliteTaskStore {
+    /// Scan planned gated candidates in invocation order. Unmet predecessors
+    /// and selected replacements consume scan slots but are not returned.
+    /// This is a hint: reservation rechecks readiness and authority.
+    pub fn ready_planned_gated(
+        &self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> Result<ReadyPage> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let page = ready_page(
+            &tx,
+            include_str!("native_task/ready_gated.sql"),
+            after,
+            limit,
+        )?;
+        tx.commit()?;
+        Ok(page)
+    }
+}
+
+fn ready_page(
+    conn: &Connection,
+    sql: &str,
+    after: Option<&InvocationId>,
+    limit: u32,
+) -> Result<ReadyPage> {
+    require((1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid))?;
+    let (run, revision, task) = after.map_or(("", "", ""), |id| {
+        (id.run.as_str(), id.revision.as_str(), id.task.as_str())
+    });
+    let mut stmt = conn.prepare(sql)?;
+    let candidates = stmt.query_map(params![run, revision, task, limit], |row| {
+        Ok((read_id(row)?, row.get::<_, bool>(3)?))
+    })?;
+    let mut page = ReadyPage {
+        ready: vec![],
+        scanned: 0,
+        next: None,
+    };
+    for candidate in candidates {
+        let (id, eligible) = candidate?;
+        if !id.is_valid() {
+            return Err(CommandError::Format);
+        }
+        page.scanned += 1;
+        if page.scanned == limit {
+            page.next = Some(id.clone());
+        }
+        if eligible {
+            page.ready.push(id);
+        }
+    }
+    Ok(page)
 }
 
 fn require_active(conn: &Connection, deployment: &Deployment) -> Result<()> {
@@ -375,36 +432,12 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
-        require(
-            (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
-        )?;
-        let empty = String::new();
-        let (run, revision, task) = after.map_or((&empty, &empty, &empty), |id| {
-            (&id.run, &id.revision, &id.task)
-        });
-        let mut stmt = self.conn.prepare(include_str!("native_task/ready.sql"))?;
-        let candidates = stmt.query_map(params![run, revision, task, limit], |row| {
-            Ok((read_id(row)?, row.get::<_, bool>(3)?))
-        })?;
-        let mut page = ReadyPage {
-            ready: vec![],
-            scanned: 0,
-            next: None,
-        };
-        for candidate in candidates {
-            let (id, eligible) = candidate?;
-            if !id.is_valid() {
-                return Err(CommandError::Format);
-            }
-            page.scanned += 1;
-            if page.scanned == limit {
-                page.next = Some(id.clone());
-            }
-            if eligible {
-                page.ready.push(id);
-            }
-        }
-        Ok(page)
+        ready_page(
+            &self.conn,
+            include_str!("native_task/ready.sql"),
+            after,
+            limit,
+        )
     }
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {

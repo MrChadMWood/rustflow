@@ -49,6 +49,7 @@ CREATE TABLE invocation (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 'ready' AND protected_binding IS NULL;
+CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 
 CREATE TABLE attempt (
     id TEXT NOT NULL UNIQUE,

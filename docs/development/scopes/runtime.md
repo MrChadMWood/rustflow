@@ -35,6 +35,13 @@ execution. An inactive copy must be validated and freshly activated before
 recovery. This does not expose public planner declarations, change ordinary
 polling, or add PostgreSQL planner wiring or protected placement metadata.
 
+`native_worker::discover_gated_tasks` scans a separate bounded SQLite candidate
+page in invocation order. Pass `next` back even when `ready` is empty; start
+again without a cursor for a fresh sweep. The page omits tasks with unfinished
+predecessors and tasks named in either replacement audit. It is a hint, not a
+snapshot or an admission result: configuration, input verification, protected
+keys and write exclusion must still pass the recovery and dispatch checks.
+
 `flow_runtime::protected_consumption::dispatch` is a trusted, preplanned
 library entry point. It reads the explicit exact accepted selection, checks
 artifact availability through a required caller-provided verifier, and obtains

@@ -27,6 +27,11 @@ metadata, without reading destination state or artifact bytes. Recovery of
 the worker plan requires an active incarnation and matching deployment-owned
 destination binding. A recipe is neither admission nor a dispatch grant.
 
+`ready_planned_gated` uses a separate SQLite partial index to page ready
+invocations that have a recipe. Predecessor and replacement checks filter each
+bounded page; filtered candidates still count toward its continuation. The
+query never reserves work and does not change ordinary readiness.
+
 `submit_gated_consumption` pins the route at native submission in SQLite and
 PostgreSQL. An otherwise identical ungated submission conflicts. Only
 `reserve_gated_consumption` can claim this route; it checks the exact persisted

@@ -8,11 +8,23 @@ use flow_model::native_selection::{
     CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest,
 };
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+    Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, ReadyPage, Receipt,
+    TaskCommands,
 };
 use flow_model::protected_admission::WriteSet;
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fmt;
+
+/// Discover bounded SQLite candidates without claiming them. Continue on
+/// `next` even if `ready` is empty, and restart from `None` for another sweep.
+/// Recover a candidate with trusted configuration before attempting dispatch.
+pub fn discover_gated_tasks(
+    store: &SqliteTaskStore,
+    after: Option<&InvocationId>,
+    limit: u32,
+) -> Result<ReadyPage, CommandError> {
+    store.ready_planned_gated(after, limit)
+}
 
 /// Exact handoff from trusted SQLite submission to the native worker.
 /// The selection and destination declaration must come from the deploying

@@ -730,6 +730,68 @@ fn repeat_use_count(store: &SqliteTaskStore) -> i64 {
         .unwrap()
 }
 
+#[test]
+fn gated_discovery_filters_both_replacement_decisions_in_a_bounded_page() {
+    for non_start in [true, false] {
+        let mut f = fixture_route(true);
+        let original = f.admission.invocation.id.clone();
+        let mut non_start_decision = None;
+        if non_start {
+            non_start_decision = Some(prepare_non_start_replacement(&mut f));
+        } else {
+            assert!(
+                f.store
+                    .authorize_gated_dispatch(&f.admission.fence)
+                    .unwrap()
+            );
+            f.store.cancel(&original).unwrap();
+        }
+
+        let replacement = f.repeat_invocation("a-planned-replacement");
+        let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+        let selection = selection_request(&f.ids, &f.policy, &readers);
+        f.store
+            .submit_planned_gated_consumption(
+                replacement.id.clone(),
+                replacement.definition,
+                &[],
+                &selection,
+                "load",
+                &f.writes,
+            )
+            .unwrap();
+        assert_eq!(
+            f.store.ready_planned_gated(None, 1).unwrap().ready,
+            [replacement.id.clone()]
+        );
+
+        if let Some(mut decision) = non_start_decision {
+            decision.replacement = replacement.id.clone();
+            assert!(f.store.record_non_start_eligibility(&decision).unwrap());
+        } else {
+            let decision = f.repeat_request(replacement.id.clone());
+            assert!(f.store.record_deliberate_repeat(&decision).unwrap());
+        }
+        let page = f.store.ready_planned_gated(None, 1).unwrap();
+        assert!(page.ready.is_empty());
+        assert_eq!(page.scanned, 1);
+        assert_eq!(page.next, Some(replacement.id));
+        let end = f.store.ready_planned_gated(page.next.as_ref(), 1).unwrap();
+        assert_eq!((end.scanned, end.next), (0, None));
+        assert!(f.store.ready_planned_gated(None, 0).is_err());
+        assert!(
+            f.store
+                .ready_planned_gated(None, MAX_DISCOVERY_PAGE + 1)
+                .is_err()
+        );
+        f.store.deactivate().unwrap();
+        assert!(matches!(
+            f.store.ready_planned_gated(None, 1),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+    }
+}
+
 fn held_resolution(store: &SqliteTaskStore, id: &InvocationId) -> HeldResolutionRequest {
     HeldResolutionRequest {
         authority: store.deployment().clone(),
