@@ -131,6 +131,7 @@ impl SqliteTaskStore {
                 state,
                 placement,
                 predecessors,
+                retry,
             }) = read_invocation(tx, id)?
             else {
                 return Ok(None);
@@ -230,6 +231,31 @@ impl SqliteTaskStore {
                     params![kind, key],
                     |r| r.get::<_, bool>(0),
                 )? {
+                    return Ok(None);
+                }
+            }
+            if let Some(retry) = retry
+                && epoch != 0
+            {
+                if epoch != 1 || !matches!(route, ClaimRoute::Regular) {
+                    return Err(CommandError::Format);
+                }
+                let Some((failed_at_ms, eligible_at_ms)) = tx
+                    .query_row(
+                        "SELECT f.failed_at_ms, f.eligible_at_ms
+                     FROM preview_retry_failure f JOIN attempt a USING (run, revision, task, epoch)
+                     WHERE (f.run, f.revision, f.task) = (?1, ?2, ?3) AND a.state = 'retry_failed'",
+                        params![id.run, id.revision, id.task],
+                        |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
+                    )
+                    .optional()?
+                else {
+                    return Err(CommandError::Format);
+                };
+                if retry.eligible_after(failed_at_ms) != Some(eligible_at_ms) {
+                    return Err(CommandError::Format);
+                }
+                if eligible_at_ms > now(tx)? {
                     return Ok(None);
                 }
             }

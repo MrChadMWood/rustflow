@@ -1,0 +1,300 @@
+use super::*;
+use crate::test_scratch::Scratch;
+use flow_model::identity::blob_digest;
+use flow_model::result_bundle::{ProposedOutcome, ReturnValue};
+use std::{sync::Barrier, thread, time::Instant};
+
+fn invocation(task: &str) -> Invocation {
+    let revision = blob_digest(b"preview test graph");
+    Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: task.into(),
+        },
+        definition: revision,
+        inputs: blob_digest(task.as_bytes()),
+        output_contract: output_contract(),
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn claim(store: &mut SqliteTaskStore, task: &Invocation, worker: &str) -> Admission {
+    store
+        .claim(&task.id, worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap()
+}
+
+fn failed(fence: &Fence) -> Completion {
+    Completion {
+        fence: fence.clone(),
+        commit: format!("preview:{}", fence.attempt),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    }
+}
+
+fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
+    let row = store
+        .local_preview_snapshot()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == name)
+        .unwrap();
+    let TaskState::RetryWaiting { eligible_at_ms } = row.state else {
+        panic!("missing scheduled retry")
+    };
+    eligible_at_ms
+}
+
+#[test]
+fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
+    let scratch = Scratch::new("preview-delayed-retry");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let parent = invocation("parent");
+    let child = invocation("child");
+    let downstream = invocation("downstream");
+    let parent_keys = std::slice::from_ref(&parent.id.task);
+    let policy = Some(RetryPolicy { delay_ms: 1_200 });
+    store.submit_preview_retry(&parent, &[], None).unwrap();
+    store
+        .submit_preview_retry(&child, parent_keys, policy)
+        .unwrap();
+    store
+        .submit_preview_retry(&downstream, std::slice::from_ref(&child.id.task), None)
+        .unwrap();
+    let worker = store.register_worker("first").unwrap();
+    let parent_claim = claim(&mut store, &parent, &worker);
+    assert!(!store.record_preview_retry(&parent_claim.fence).unwrap());
+    let bundle = flow_model::result_bundle::ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let parent_commit = Completion {
+        fence: parent_claim.fence,
+        commit: "parent-accepted".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store.complete_bundle(&parent_commit, &bundle).unwrap();
+    let first = claim(&mut store, &child, &worker);
+    assert_eq!(first.predecessors[0].commit, parent_commit.commit);
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    let deadline = eligible(&store, "child");
+    assert!(
+        store
+            .lookup(&failed(&first.fence).commit)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.complete(&failed(&first.fence)),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    store
+        .verify_preview_retry(&child, parent_keys, policy)
+        .unwrap();
+    for error in [
+        store.verify_preview_retry(&child, parent_keys, None),
+        store.verify_preview_retry(&child, &[], policy),
+        store.verify_preview_retry(
+            &Invocation {
+                inputs: blob_digest(b"changed"),
+                ..child.clone()
+            },
+            parent_keys,
+            policy,
+        ),
+        store.submit_after(&child, None, parent_keys),
+    ] {
+        assert!(matches!(
+            error,
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    let mut wrong = first.fence.clone();
+    wrong.worker_incarnation = "another-worker".into();
+    assert!(matches!(
+        store.record_preview_retry(&wrong),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(eligible(&store, "child"), deadline);
+    assert!(store.local_preview_has_work().unwrap());
+    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(
+        store
+            .claim(&child.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.recover_expired(&child.id).unwrap(),
+        Recovery::NotExpired
+    );
+
+    let wait_until = Instant::now() + Duration::from_secs(5);
+    while now(&store.conn).unwrap() < deadline {
+        assert!(Instant::now() < wait_until);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        eligible(&store, "child"),
+        deadline,
+        "due does not mean claimed"
+    );
+    assert_eq!(
+        store.ready(None, MAX_TASKS).unwrap().ready,
+        [child.id.clone()]
+    );
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let peer_worker = peer.register_worker("second").unwrap();
+    let start = Barrier::new(2);
+    let id = &child.id;
+    let (a, b) = thread::scope(|scope| {
+        let claimant = scope.spawn(|| {
+            start.wait();
+            peer.claim(id, &peer_worker, MAX_LEASE_MS).unwrap()
+        });
+        start.wait();
+        let a = store.claim(id, &worker, MAX_LEASE_MS).unwrap();
+        (a, claimant.join().unwrap())
+    });
+    assert_ne!(a.is_some(), b.is_some());
+    let second = a.or(b).unwrap();
+    assert_eq!(second.fence.epoch, 2);
+    assert_eq!(second.predecessors, first.predecessors);
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    assert!(!store.record_preview_retry(&second.fence).unwrap());
+    store.complete(&failed(&second.fence)).unwrap();
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    assert!(
+        store
+            .claim(&child.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(!store.local_preview_has_work().unwrap());
+    assert!(
+        store
+            .local_preview_snapshot()
+            .unwrap()
+            .iter()
+            .any(|r| r.name == "child" && matches!(r.state, TaskState::Failed { .. }))
+    );
+    let counts: (u32, u32, u32) = store.conn.query_row(
+        "SELECT (SELECT count(*) FROM preview_retry_failure), (SELECT count(*) FROM accepted), (SELECT count(*) FROM outcome_outbox)",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!(counts, (1, 2, 2));
+}
+
+#[test]
+fn failed_retry_transaction_leaves_live_claim_and_loss_cannot_classify() {
+    let scratch = Scratch::new("preview-retry-rollback");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let task = invocation("task");
+    store
+        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 1 }))
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let first = claim(&mut store, &task, &worker);
+    // Fail the last update, after both the evidence insert and the attempt update.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER abort_wait BEFORE UPDATE ON invocation
+        WHEN NEW.state = 'ready' BEGIN SELECT RAISE(ABORT, 'rollback retry'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.record_preview_retry(&first.fence),
+        Err(CommandError::Sqlite(_))
+    ));
+    let (evidence, state): (u32, String) = store
+        .conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM preview_retry_failure), state FROM attempt",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((evidence, state.as_str()), (0, "dispatch"));
+    assert!(store.renew(&first.fence, MAX_LEASE_MS).is_ok());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER abort_wait; UPDATE attempt SET deadline = 1;")
+        .unwrap();
+    assert!(matches!(
+        store.record_preview_retry(&first.fence),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(store.recover_expired(&task.id).unwrap(), Recovery::Held);
+    assert!(
+        store
+            .claim(&task.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.local_preview_snapshot().unwrap()[0].state,
+        TaskState::Held
+    ));
+}
+
+#[test]
+fn inactive_restore_validates_schedule_and_activation_keeps_known_retry() {
+    let scratch = Scratch::new("preview-retry-restore");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let task = invocation("task");
+    store
+        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 60_000 }))
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let first = claim(&mut store, &task, &worker);
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    let deadline = eligible(&store, "task");
+    store.deactivate().unwrap();
+    let restored_path = scratch.path().join("restored.db");
+    let mut restored = SqliteTaskStore::restore_inactive(&path, &restored_path).unwrap();
+    assert_eq!(eligible(&restored, "task"), deadline);
+    let fresh = restored.activate_restored().unwrap();
+    assert_ne!(fresh.incarnation, first.fence.deployment.incarnation);
+    let mut restored = SqliteTaskStore::open(&restored_path).unwrap();
+    assert_eq!(eligible(&restored, "task"), deadline);
+    assert!(restored.record_preview_retry(&first.fence).unwrap());
+    let worker = restored.register_worker("worker").unwrap();
+    assert!(
+        restored
+            .claim(&task.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+
+    store
+        .conn
+        .execute(
+            "UPDATE preview_retry_failure SET eligible_at_ms = eligible_at_ms + 1",
+            [],
+        )
+        .unwrap();
+    let rejected_path = scratch.path().join("bad.db");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &rejected_path),
+        Err(CommandError::Format)
+    ));
+    assert!(!rejected_path.exists());
+}

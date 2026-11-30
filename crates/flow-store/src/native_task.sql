@@ -52,6 +52,10 @@ CREATE TABLE invocation (
         AND protected_binding IS NOT NULL AND consumption_contract IS NULL AND required_outputs IS NULL
         AND gated_dispatch = 1 AND once_only = 0 AND epoch <= 1
     )),
+    retry_delay_ms INTEGER CHECK (retry_delay_ms IS NULL OR (
+        retry_delay_ms BETWEEN 1 AND 60000 AND retry_safe = 0 AND epoch <= 2
+        AND scope_count = 0 AND placement IS NULL AND gated_dispatch = 0
+    )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
@@ -71,12 +75,25 @@ CREATE TABLE attempt (
     deadline INTEGER NOT NULL,
     placement_revision INTEGER REFERENCES placement_policy (revision),
     dispatch_gate TEXT CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
-    state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted')),
+    state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted', 'retry_failed')),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX attempt_expired ON attempt (deadline, run, revision, task) WHERE state = 'dispatch';
+
+-- The row itself is both retained classified-failure evidence and the retry
+-- schedule. Its attempt FK retains the original authority and worker.
+CREATE TABLE preview_retry_failure (
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch = 1),
+    failed_at_ms INTEGER NOT NULL CHECK (failed_at_ms > 0),
+    eligible_at_ms INTEGER NOT NULL CHECK (eligible_at_ms > failed_at_ms),
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE once_completion_provenance (
     attempt TEXT PRIMARY KEY REFERENCES attempt (id),

@@ -5,6 +5,7 @@ use flow_model::native_task::{
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
+use flow_model::ordinary_retry::RetryPolicy;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
@@ -34,6 +35,8 @@ mod once_recovery;
 mod outbox;
 mod placement;
 mod predecessors;
+#[cfg(target_os = "linux")]
+mod preview_retry;
 mod protected;
 mod reconciliation;
 mod repeat;
@@ -50,7 +53,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 43;
+const FORMAT_VERSION: i32 = 44;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -352,12 +355,13 @@ struct StoredInvocation {
     state: String,
     placement: Option<Vec<u8>>,
     predecessors: String,
+    retry: Option<RetryPolicy>,
 }
 
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors FROM invocation
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors, retry_delay_ms FROM invocation
          WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
@@ -377,14 +381,14 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
                     state: r.get(5)?,
                     placement: r.get(6)?,
                     predecessors: r.get(7)?,
+                    retry: r.get::<_, Option<u32>>(8)?.map(|delay_ms| RetryPolicy { delay_ms }),
                 })
             },
         )
         .optional()?;
-    if row
-        .as_ref()
-        .is_some_and(|stored| !stored.invocation.is_valid())
-    {
+    if row.as_ref().is_some_and(|stored| {
+        !stored.invocation.is_valid() || stored.retry.is_some_and(|policy| !policy.is_valid())
+    }) {
         return Err(CommandError::Format);
     }
     Ok(row)

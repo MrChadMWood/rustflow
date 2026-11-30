@@ -125,7 +125,11 @@ impl SqliteTaskStore {
             "UPDATE attempt SET state = 'held' WHERE state = 'dispatch'",
             [],
         )?;
-        tx.execute("UPDATE invocation SET state = 'held' WHERE state = 'claimed' OR (state = 'ready' AND epoch > 0)", [])?;
+        tx.execute(
+            "UPDATE invocation SET state = 'held' WHERE state = 'claimed'
+            OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL)",
+            [],
+        )?;
         let incarnation: String = tx.query_row(
             "UPDATE deployment SET incarnation = lower(hex(randomblob(16))), active = 1
             WHERE singleton = 1 RETURNING incarnation",
@@ -177,6 +181,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    super::preview_retry::validate_history(conn, &namespace)?;
     super::hold::validate_history(conn, &namespace)?;
     super::held_resolution::validate_history(conn, &namespace)?;
     super::protected::validate_history(conn, &namespace)?;

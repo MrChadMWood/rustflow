@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    #[cfg(target_os = "linux")]
+    PreviewRetry(RetryPolicy),
     Once {
         gated: bool,
     },
@@ -93,6 +95,11 @@ impl SqliteTaskStore {
             Some(CompletionPin::Combined { plan, .. }) => Some(*plan),
             _ => None,
         };
+        let retry: Option<RetryPolicy> = match &pin {
+            #[cfg(target_os = "linux")]
+            Some(CompletionPin::PreviewRetry(retry)) => Some(*retry),
+            _ => None,
+        };
         let (
             capture_contract,
             consumption_contract,
@@ -124,6 +131,8 @@ impl SqliteTaskStore {
                 gated_recipe,
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
+            #[cfg(target_os = "linux")]
+            Some(CompletionPin::PreviewRetry(_)) => (None, None, None, None, false, None),
             None => (None, None, None, None, false, None),
         };
         self.write(|tx, deployment| {
@@ -133,7 +142,7 @@ impl SqliteTaskStore {
             }
             let id = &invocation.id;
             if let Some(stored) = read_invocation(tx, id)? {
-                return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys
+                return if &stored.invocation == invocation && stored.placement.as_deref() == placement && stored.predecessors == keys && stored.retry == retry
                     && write_scope::matches_declaration(tx, id, writes)?
                     && coverage::read_contract(tx, id)?.as_deref() == output_contract
                     && checkpoint::read_contract(tx, id)?.as_deref() == capture_contract
@@ -154,10 +163,10 @@ impl SqliteTaskStore {
                     AND task IN (SELECT value FROM json_each(?3))", params![id.run, id.revision, keys], |r| r.get(0))?;
                 require(found == predecessors.len() as i64)?;
             }
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)", params![id.run, id.revision, id.task, invocation.definition,
+            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
-                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan])?;
+                 writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan, retry.map(|policy| policy.delay_ms)])?;
             if let Some(writes) = writes {
                 write_scope::declare(tx, id, writes)?;
             }

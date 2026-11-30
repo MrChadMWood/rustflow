@@ -1,0 +1,200 @@
+//! Explicit ordinary-preview failure classification; independent of loss recovery.
+
+use super::{local_preview::*, *};
+
+impl SqliteTaskStore {
+    /// Bind the ordinary invocation, its predecessor set and optional retry
+    /// policy atomically. An exact replay never installs or changes a policy.
+    pub fn submit_preview_retry(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<()> {
+        validate_request(&self.deployment, invocation, retry)?;
+        self.submit_bound(
+            invocation,
+            None,
+            predecessors,
+            None,
+            None,
+            retry.map(placement::CompletionPin::PreviewRetry),
+        )
+    }
+
+    /// Verify exact pins with no submission, requeue or grant of authority.
+    pub fn verify_preview_retry(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<()> {
+        validate_request(&self.deployment, invocation, retry)?;
+        let keys =
+            canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
+        let keys = serde_json::to_string(&keys).map_err(|_| Rejection::Invalid)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let stored = read_invocation(&tx, &invocation.id)?.ok_or(Rejection::Stale)?;
+        if &stored.invocation != invocation
+            || stored.predecessors != keys
+            || stored.retry != retry
+            || !ordinary_route(&tx, &invocation.id)?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record a trusted, explicit failure classification for a dispatched
+    /// attempt. `true` acknowledges history only, never permission to launch.
+    /// `false` means a current valid fence had no remaining explicit retry.
+    pub fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool> {
+        require(valid_fence(fence) && self.deployment.namespace == NAMESPACE)?;
+        self.write(|tx, deployment| {
+            let id = &fence.invocation;
+            let stored = read_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+            validate_request(deployment, &stored.invocation, stored.retry)?;
+            if !ordinary_route(tx, id)? {
+                return Err(Rejection::Conflict.into());
+            }
+            if fence.epoch == 1 && fence.deployment.namespace == deployment.namespace {
+                let historical = tx.query_row(
+                    "SELECT f.failed_at_ms, f.eligible_at_ms FROM preview_retry_failure f
+                     JOIN attempt a USING (run, revision, task, epoch)
+                     WHERE (f.run, f.revision, f.task) = (?1, ?2, ?3)
+                       AND a.id = ?4 AND a.worker = ?5 AND a.deployment = ?6 AND a.state = 'retry_failed'",
+                    params![id.run, id.revision, id.task, fence.attempt, fence.worker_incarnation, fence.deployment.incarnation],
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
+                ).optional()?;
+                if let Some((failed_at_ms, eligible_at_ms)) = historical {
+                    if stored.retry.and_then(|p| p.eligible_after(failed_at_ms)) != Some(eligible_at_ms) {
+                        return Err(CommandError::Format);
+                    }
+                    return Ok(true);
+                }
+            }
+            let at = now(tx)?;
+            active_deadline(tx, deployment, fence, at)?;
+            let Some(policy) = stored.retry.filter(|_| fence.epoch == 1) else {
+                return Ok(false);
+            };
+            let eligible = policy.eligible_after(at).ok_or(CommandError::Format)?;
+            if tx.execute(
+                "INSERT INTO preview_retry_failure VALUES (?1, ?2, ?3, 1, ?4, ?5)",
+                params![id.run, id.revision, id.task, at, eligible],
+            )? != 1
+            || tx.execute("UPDATE attempt SET state = 'retry_failed' WHERE id = ?1", [&fence.attempt])? != 1
+            || tx.execute(
+                "UPDATE invocation SET state = 'ready' WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task],
+            )? != 1 {
+                return Err(CommandError::Format);
+            }
+            Ok(true)
+        })
+    }
+}
+
+fn validate_request(
+    deployment: &Deployment,
+    invocation: &Invocation,
+    retry: Option<RetryPolicy>,
+) -> Result<()> {
+    require(
+        deployment.namespace == NAMESPACE
+            && invocation.is_valid()
+            && invocation.id.run == RUN
+            && invocation.definition == invocation.id.revision
+            && invocation.output_contract == output_contract()
+            && invocation.loss_policy == LossPolicy::Hold
+            && retry.is_none_or(|policy| policy.is_valid()),
+    )
+}
+
+fn ordinary_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT scope_count = 0 AND placement IS NULL AND gated_dispatch = 0
+         FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+    let invalid: bool = conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM attempt a JOIN invocation i USING (run, revision, task)
+             LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
+             WHERE (a.state = 'retry_failed') != (f.epoch IS NOT NULL)
+               OR (f.epoch IS NOT NULL AND (
+                   i.retry_delay_ms IS NULL OR a.deadline <= f.failed_at_ms
+                   OR a.dispatch_gate IS NOT NULL OR a.placement_revision IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM accepted c WHERE
+                       (c.run, c.revision, c.task, c.epoch) = (a.run, a.revision, a.task, a.epoch))
+                   OR (i.epoch = 1 AND i.state NOT IN ('ready', 'cancel_held'))))
+             UNION ALL SELECT 1 FROM invocation i LEFT JOIN preview_retry_failure f USING (run, revision, task)
+             WHERE i.retry_delay_ms IS NOT NULL AND (
+                 (i.epoch = 2 OR (i.epoch = 1 AND i.state = 'ready')) AND f.epoch IS NULL
+                 OR i.epoch = 2 AND i.state NOT IN ('claimed', 'accepted', 'held', 'cancel_held')
+             )
+         )",
+        [],
+        |r| r.get(0),
+    )?;
+    if invalid {
+        return Err(CommandError::Format);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.run, i.revision, i.task, i.definition, i.inputs, i.output_contract, i.retry_delay_ms,
+                f.failed_at_ms, f.eligible_at_ms, i.predecessors, a.id, a.worker, a.deployment
+         FROM invocation i LEFT JOIN preview_retry_failure f USING (run, revision, task)
+         LEFT JOIN attempt a ON (a.run, a.revision, a.task, a.epoch) = (f.run, f.revision, f.task, f.epoch)
+         WHERE i.retry_delay_ms IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    let deployment = Deployment {
+        namespace: namespace.to_owned(),
+        incarnation: String::new(),
+    };
+    while let Some(row) = rows.next()? {
+        let invocation = Invocation {
+            id: read_id(row)?,
+            definition: row.get(3)?,
+            inputs: row.get(4)?,
+            output_contract: row.get(5)?,
+            loss_policy: LossPolicy::Hold,
+        };
+        let policy = RetryPolicy {
+            delay_ms: row.get(6)?,
+        };
+        validate_request(&deployment, &invocation, Some(policy))
+            .map_err(|_| CommandError::Format)?;
+        let predecessors: Vec<String> =
+            serde_json::from_str(row.get_ref(9)?.as_str().map_err(|_| CommandError::Format)?)
+                .map_err(|_| CommandError::Format)?;
+        if canonical_predecessors(&invocation.id, &predecessors).as_deref() != Some(&predecessors) {
+            return Err(CommandError::Format);
+        }
+        if let Some(failed_at) = row.get::<_, Option<i64>>(7)? {
+            let fence = Fence {
+                invocation: invocation.id,
+                epoch: 1,
+                attempt: row.get(10)?,
+                worker_incarnation: row.get(11)?,
+                deployment: Deployment {
+                    namespace: namespace.to_owned(),
+                    incarnation: row.get(12)?,
+                },
+            };
+            if !valid_fence(&fence) || policy.eligible_after(failed_at) != Some(row.get(8)?) {
+                return Err(CommandError::Format);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

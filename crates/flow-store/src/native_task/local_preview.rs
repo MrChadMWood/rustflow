@@ -20,6 +20,9 @@ pub struct TaskSnapshot {
 
 pub enum TaskState {
     Queued,
+    RetryWaiting {
+        eligible_at_ms: i64,
+    },
     InFlight,
     Held,
     Failed {
@@ -32,8 +35,8 @@ pub enum TaskState {
 }
 
 impl SqliteTaskStore {
-    /// Ready work or an unexpired claim that may make more work ready, in one
-    /// read snapshot. A claim can finish in between separate readiness checks.
+    /// Ready work, a scheduled retry (even if not yet due), or an unexpired
+    /// claim that may make more work ready, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -41,7 +44,10 @@ impl SqliteTaskStore {
         let page = ready_page(&tx, include_str!("ready.sql"), None, MAX_TASKS)?;
         let active = !page.ready.is_empty()
             || tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch' AND deadline > ?1)",
+                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch' AND deadline > ?1)
+                     OR EXISTS (SELECT 1 FROM invocation JOIN attempt USING (run, revision, task, epoch)
+                         JOIN preview_retry_failure USING (run, revision, task, epoch)
+                         WHERE invocation.state = 'ready' AND attempt.state = 'retry_failed')",
                 [now(&tx)?],
                 |r| r.get::<_, bool>(0),
             )?;
@@ -64,10 +70,13 @@ impl SqliteTaskStore {
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
                         i.definition = i.revision AND i.output_contract = ?2 AND
-                        i.scope_count = 0 AND i.retry_safe = 0 AND i.epoch <= 1 AND
-                        i.placement IS NULL AND i.gated_dispatch = 0
+                        i.scope_count = 0 AND i.retry_safe = 0 AND
+                        i.epoch <= CASE WHEN i.retry_delay_ms IS NULL THEN 1 ELSE 2 END AND
+                        i.placement IS NULL AND i.gated_dispatch = 0,
+                        i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
+                 LEFT JOIN preview_retry_failure f USING (run, revision, task)
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![MAX_TASKS + 1, contract])?;
@@ -92,13 +101,33 @@ impl SqliteTaskStore {
                 let attempt: Option<String> = row.get(5)?;
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
+                let epoch: i64 = row.get(10)?;
+                let retry = row
+                    .get::<_, Option<u32>>(11)?
+                    .map(|delay_ms| RetryPolicy { delay_ms });
+                let failed_at: Option<i64> = row.get(12)?;
+                let eligible_at: Option<i64> = row.get(13)?;
+                if retry.is_some_and(|policy| !policy.is_valid())
+                    || (epoch == 2 && eligible_at.is_none())
+                    || failed_at.is_some_and(|failed_at| {
+                        eligible_at.is_none()
+                            || retry.and_then(|policy| policy.eligible_after(failed_at))
+                                != eligible_at
+                    })
+                {
+                    return Err(CommandError::Format);
+                }
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
-                    ("ready", None, None, None) => TaskState::Queued,
+                    ("ready", None, None, None) if epoch == 0 => TaskState::Queued,
+                    ("ready", Some("retry_failed"), None, None) => TaskState::RetryWaiting {
+                        eligible_at_ms: eligible_at.ok_or(CommandError::Format)?,
+                    },
                     ("claimed", Some("dispatch"), None, None) if row.get::<_, i64>(6)? > at => {
                         TaskState::InFlight
                     }
                     ("claimed", Some("dispatch"), None, None)
-                    | ("held" | "cancel_held", Some("held"), None, None) => TaskState::Held,
+                    | ("held" | "cancel_held", Some("held"), None, None)
+                    | ("cancel_held", Some("retry_failed"), None, None) => TaskState::Held,
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
                         let receipt = lookup(&tx, NAMESPACE, &commit)?
                             .ok_or(CommandError::Format)?
