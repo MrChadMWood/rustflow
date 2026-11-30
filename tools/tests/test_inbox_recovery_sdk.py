@@ -31,6 +31,9 @@ from flow_sdk import (
     inspect_recovery_hold,
     list_recovery_holds,
     once_recovery_history,
+    OnceRecoverySelector,
+    OnceRecoveryUnknown,
+    record_once_recovery,
     reconcile_inbox,
     stop_and_release_inbox,
 )
@@ -45,6 +48,86 @@ def reply(*, data=None, code=None, rc=0):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class OnceRecoveryRecordingSdk(unittest.TestCase):
+    selector = OnceRecoverySelector(
+        InboxHoldSelector("space", "live", "original", "rev", "write", "try", 2**63 - 1),
+        "replacement", "rev", "write",
+    )
+
+    def record(self, selector=selector, uid=42, socket=Path("/private/a socket")):
+        return record_once_recovery(socket, uid, selector, native_executable=Path("/trusted/flow"))
+
+    def test_exact_selector_and_both_acknowledgments(self):
+        for retained in (False, True):
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+                "once_recovery_recorded": True, "retained": retained,
+            })) as native:
+                self.assertIs(self.record(), retained)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0], [
+                    "/trusted/flow", "recovery", "record-once-recovery", "/private/a socket", "42", "space",
+                    "live", "original", "rev", "write", "try", str(2**63 - 1), "replacement", "rev", "write", "--json",
+                ])
+
+    def test_invalid_selector_does_not_start_native_process(self):
+        for selector, uid, socket in (
+            (self.selector.hold, 42, "/socket"),
+            (self.selector, True, "/socket"),
+            (self.selector, 42, "relative/socket"),
+            (dataclasses.replace(self.selector, replacement_run="original"), 42, "/socket"),
+            (dataclasses.replace(self.selector, replacement_run="trigger-run-v1:native"), 42, "/socket"),
+            (dataclasses.replace(self.selector, hold=dataclasses.replace(self.selector.hold, generation=2**63)),
+             42, "/socket"),
+        ):
+            with self.subTest(selector=selector, uid=uid, socket=socket), patch(
+                "flow_sdk.client.subprocess.run"
+            ) as native:
+                with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                    self.record(selector, uid, socket)
+                native.assert_not_called()
+
+    def test_malformed_or_lost_reply_is_unconfirmed_without_retry(self):
+        good = {"once_recovery_recorded": True, "retained": False}
+        duplicate = reply(data=good)
+        duplicate.stdout = duplicate.stdout.replace(b'"retained": false', b'"retained": true, "retained": false')
+        nonfinite = reply(data=good)
+        nonfinite.stdout = nonfinite.stdout.replace(b'"error": null', b'"error": null, "extra": NaN')
+        unknown = reply(code="ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY", rc=2)
+        unknown.stdout = unknown.stdout.replace(b'"FAILED"', b'"INVALID"')
+        for response in (
+            duplicate, nonfinite, reply(data={"once_recovery_recorded": True}), reply(data=good | {"retained": 0}),
+            reply(data=good | {"once_recovery_recorded": 1}), reply(data=good | {"unexpected": True}),
+            unknown, reply(code="ONCE_RECOVERY_DENIED", rc=2),
+            subprocess.CompletedProcess([], -9, b""), subprocess.CompletedProcess([], 0, b"{"),
+        ):
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", return_value=response,
+            ) as native:
+                with self.assertRaises(OnceRecoveryUnknown):
+                    self.record()
+                native.assert_called_once()
+        for exc in (OSError(), subprocess.TimeoutExpired("flow", 30)):
+            with patch("flow_sdk.client.subprocess.run", side_effect=exc) as native:
+                with self.assertRaises(OnceRecoveryUnknown):
+                    self.record()
+                native.assert_called_once()
+
+    def test_confirmed_refusal_is_distinct_from_uncertainty(self):
+        for code, rc, status in (
+            ("ONCE_RECOVERY_DENIED", 2, "INVALID"),
+            ("ONCE_RECOVERY_STALE_SELECTION", 2, "INVALID"),
+            ("ONCE_RECOVERY_READ_REJECTED", 2, "INVALID"),
+            ("UNSUPPORTED_ONCE_RECOVERY_RECORDING", 3, "UNSUPPORTED"),
+        ):
+            response = reply(code=code, rc=rc)
+            response.stdout = response.stdout.replace(b'"FAILED"', json.dumps(status).encode())
+            with patch("flow_sdk.client.subprocess.run", return_value=response) as native:
+                with self.assertRaisesRegex(NativeCommandError, code) as error:
+                    self.record()
+                self.assertNotIsInstance(error.exception, OnceRecoveryUnknown)
+                native.assert_called_once()
 
 
 class OnceRecoveryHistorySdk(unittest.TestCase):

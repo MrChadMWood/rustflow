@@ -60,6 +60,13 @@ class DeliberateRepeatUnknown(NativeCommandError):
         super().__init__({"error": {"code": "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"}})
 
 
+class OnceRecoveryUnknown(NativeCommandError):
+    """The audit may have committed. Inspect passive history without retrying."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY"}})
+
+
 class HeldResolutionUnknown(NativeCommandError):
     """The decision may have committed; consult passive held-resolution history."""
 
@@ -112,6 +119,16 @@ class DeliberateRepeatSelector:
     replacement_task: str
 
 
+@dataclass(frozen=True)
+class OnceRecoverySelector:
+    """Name the exact write-once hold and replacement, not the action or evidence."""
+
+    hold: InboxHoldSelector
+    replacement_run: str
+    replacement_revision: str
+    replacement_task: str
+
+
 def _is_recovery_key(value: Any) -> bool:
     return (
         type(value) is str
@@ -141,8 +158,14 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+def _reject_json_constant(_: str) -> Any:
+    raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
+        if action == "record-once-recovery":
+            return OnceRecoveryUnknown()
         if action == "record-held-resolution":
             return HeldResolutionUnknown()
         if action == "record-deliberate-repeat":
@@ -173,9 +196,12 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     try:
         result = json.loads(
             completed.stdout,
+            parse_constant=_reject_json_constant if action == "record-once-recovery" else None,
             object_pairs_hook=(
                 _unique_json_object
-                if action in ("list", "hold", "held-resolutions", "record-held-resolution", "once-recovery")
+                if action in (
+                    "list", "hold", "held-resolutions", "record-held-resolution", "once-recovery", "record-once-recovery",
+                )
                 else None
             ),
         )
@@ -199,7 +225,21 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
-        if action in (
+        if action == "record-once-recovery":
+            expected = (3, "UNSUPPORTED") if code == "UNSUPPORTED_ONCE_RECOVERY_RECORDING" else (2, "INVALID")
+            if (
+                (completed.returncode, result.get("operation_status")) != expected
+                or "data" not in result
+                or result["data"] is not None
+            ):
+                raise unknown()
+            known.update({
+                "ONCE_RECOVERY_DENIED",
+                "ONCE_RECOVERY_STALE_SELECTION",
+                "ONCE_RECOVERY_READ_REJECTED",
+                "UNSUPPORTED_ONCE_RECOVERY_RECORDING",
+            })
+        elif action in (
             "reconcile-inbox",
             "stop-and-release-inbox",
             "seal-non-start",
@@ -375,7 +415,7 @@ def record_non_start_eligibility(
 def _replacement_selector_args(
     socket: str | os.PathLike[str],
     server_uid: int,
-    selector: NonStartEligibilitySelector | DeliberateRepeatSelector,
+    selector: NonStartEligibilitySelector | DeliberateRepeatSelector | OnceRecoverySelector,
 ) -> list[str]:
     args = _inbox_selector_args(socket, server_uid, selector.hold)
     replacement = (
@@ -420,6 +460,33 @@ def record_deliberate_repeat(
     )
     if not _confirmed(data, "deliberate_repeat_recorded"):
         raise DeliberateRepeatUnknown()
+
+
+def record_once_recovery(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: OnceRecoverySelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> bool:
+    """Record the configured Linux SQLite audit. True means retained, False fresh.
+
+    Neither acknowledgment grants dispatch or releases the hold. On
+    OnceRecoveryUnknown, inspect once_recovery_history without retrying.
+    """
+    if type(selector) is not OnceRecoverySelector:
+        raise ValueError("INVALID_ARGUMENTS")
+    args = _replacement_selector_args(socket, server_uid, selector)
+    if selector.replacement_run.startswith("trigger-run-v1:"):
+        raise ValueError("INVALID_ARGUMENTS")
+    data = _recovery_response(_recovery_path(native_executable), "record-once-recovery", args)
+    if (
+        not _has_fields(data, "once_recovery_recorded", "retained")
+        or data["once_recovery_recorded"] is not True
+        or type(data["retained"]) is not bool
+    ):
+        raise OnceRecoveryUnknown()
+    return data["retained"]
 
 
 def deliberate_repeat_history(

@@ -140,15 +140,38 @@ The record is historical, not a claimability check or proof that the original
 operation stopped. The read does not record a decision, release exclusion, or
 authorize or dispatch a replacement.
 
-### Reading write-once recovery history
+### Recording and reading write-once recovery audits
+
+On Linux with SQLite, `record_once_recovery` sends only the exact hold and
+replacement selector to the [one-shot audit endpoint](runtime.md#recording-a-write-once-recovery-audit).
+The private grant supplies the action, actor, reason, full scopes, and the
+retained non-start seal or explicit repeat-risk acceptance.
+
+```python
+from flow_sdk import OnceRecoverySelector, OnceRecoveryUnknown, once_recovery_history, record_once_recovery
+
+# original_hold is an InboxHoldSelector identifying the original attempt.
+selector = OnceRecoverySelector(original_hold, replacement_run, replacement_revision, replacement_task)
+try:
+    retained = record_once_recovery(socket_path, server_uid, selector)
+except OnceRecoveryUnknown:
+    audit = once_recovery_history(native_db, original_hold.run, original_hold.revision, original_hold.task)
+    # Compare the authority, original attempt and hold generation, and named replacement.
+```
+
+The return value is `False` for a fresh audit and `True` for exact retention.
+Both are acknowledgments, not permission to reserve or dispatch a replacement.
+A lost or malformed reply does not establish non-commit. The SDK never
+retries or reads history automatically; even a confirmed history miss is not
+permission to retry.
 
 `once_recovery_history(native_db, run, revision, task)` reads the retained
 SQLite audit by the **original** invocation. It returns the exact original
 hold, named replacement, operator decision, and either the linked non-start
 seal or the explicit acknowledgment of possible overlap and duplicate effects.
 Only a confirmed miss returns `None`; read failures and malformed replies
-raise. The audit can remain visible after use. It is neither a live hold check
-nor permission to retry, and the SDK does not mutate it.
+raise. The audit can remain visible after use. This lookup is passive: it
+neither checks a live hold nor authorizes a retry.
 
 ### Discovering live recovery holds
 
