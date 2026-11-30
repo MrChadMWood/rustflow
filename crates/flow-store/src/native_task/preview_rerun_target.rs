@@ -118,7 +118,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     read_validated_link(conn).map(|_| ())
 }
 
-fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
+pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };

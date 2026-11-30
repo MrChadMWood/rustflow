@@ -38,6 +38,8 @@ mod predecessors;
 #[cfg(target_os = "linux")]
 mod preview_placement;
 #[cfg(target_os = "linux")]
+mod preview_recovery;
+#[cfg(target_os = "linux")]
 mod preview_rerun_source;
 #[cfg(target_os = "linux")]
 mod preview_rerun_target;

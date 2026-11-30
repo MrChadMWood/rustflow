@@ -18,6 +18,26 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Installed SQLite preview recovery (Linux)
+
+The preview-specific native commands require an existing unconfigured preview
+graph. Mutating commands compare the expected old incarnation in their SQLite
+transaction; configured placement and generic native work are not supported by
+this route. Deactivation fences the file without claiming that user code or
+external effects have stopped. Copy takes an inactive SQLite snapshot, validates
+it privately, and publishes without overwriting a target. Activation revalidates
+under the writer lock, retains accepted receipts and explicit retry eligibility,
+holds unresolved dispatches, and installs a fresh incarnation. The operator
+must ensure that only one target becomes authoritative.
+
+Copy, validation, and activation verify exact required local bytes against a
+trusted, immutable CAS that is excluded from collection. This includes accepted
+returns and inherited linked predecessor evidence, including control-only
+edges; selected tasks' historical recomputation receipts do not require old
+bytes. Recovery does not copy or modify the CAS. Status and deactivation check
+metadata without requiring artifact availability. The generic native restore
+APIs retain their existing metadata-only contract.
+
 ### Write-once enforcement boundary
 
 SQLite and PostgreSQL provide trusted `submit_once` and `claim_once` to apply the

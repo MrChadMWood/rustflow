@@ -1,7 +1,10 @@
 //! Inactive copy and fresh-incarnation activation of native SQLite metadata.
 
 use super::*;
-use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{
+    Transaction,
+    backup::{Backup, StepResult},
+};
 use std::{
     fs,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -36,69 +39,16 @@ impl SqliteTaskStore {
         if active || super::preview_placement::installed(&snapshot)?.is_some() {
             return Err(Rejection::Conflict.into());
         }
-
-        let parent = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let suffix: String =
-            snapshot.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let dir = parent.join(format!(".rustflow-restore-{suffix}"));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(CommandError::Io)?;
-        let stage = Stage(dir);
-        let file = stage.0.join("store");
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file)
-            .map_err(CommandError::Io)?;
-        let mut copy = connect(&file)?;
-        {
-            let backup = Backup::new(&snapshot, &mut copy)?;
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                if Instant::now() >= deadline {
-                    return Err(CommandError::Io(std::io::Error::from(
-                        std::io::ErrorKind::TimedOut,
-                    )));
-                }
-                match backup.step(128)? {
-                    StepResult::Done => break,
-                    StepResult::More => (),
-                    _ => std::thread::sleep(Duration::from_millis(5)),
-                }
-            }
-        }
-        snapshot.commit()?;
-        if copy.query_row(
-            "SELECT active FROM deployment WHERE singleton = 1",
-            [],
-            |row| row.get::<_, bool>(0),
-        )? {
-            return Err(CommandError::Format);
-        }
-        validate_history(&copy)?;
-        let mode: String = copy.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        check_wal(&mode)?;
-        copy.close().map_err(|(_, error)| error)?;
-        // Publishing only the main file is safe only after SQLite cleanly closes
-        // its private destination and no journal sidecar remains.
-        for name in ["store-wal", "store-shm", "store-journal"] {
-            if stage.0.join(name).try_exists().map_err(CommandError::Io)? {
+        copy_snapshot(snapshot, destination, |copy| {
+            if copy.query_row(
+                "SELECT active FROM deployment WHERE singleton = 1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
                 return Err(CommandError::Format);
             }
-        }
-        fs::File::open(&file)
-            .and_then(|f| f.sync_all())
-            .map_err(CommandError::Io)?;
-        fs::hard_link(&file, destination).map_err(CommandError::Io)?;
-        fs::File::open(parent)
-            .and_then(|f| f.sync_all())
-            .map_err(CommandError::Io)?;
+            validate_history(copy)
+        })?;
         Self::open(destination)
     }
 
@@ -120,36 +70,104 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         validate_history(&tx)?;
-        // A snapshot cannot prove a prior worker stopped or an effect did not
-        // happen. Preserve the epochs, attempt identity and historical results.
-        tx.execute(
-            "UPDATE attempt SET state = 'held' WHERE state = 'dispatch'",
-            [],
-        )?;
-        tx.execute(
-            "UPDATE invocation SET state = 'held' WHERE state = 'claimed'
-            OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL)",
-            [],
-        )?;
-        let incarnation: String = tx.query_row(
-            "UPDATE deployment SET incarnation = lower(hex(randomblob(16))), active = 1
-            WHERE singleton = 1 RETURNING incarnation",
-            [],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO deployment_history (incarnation,generation_floor) SELECT ?1,highwater FROM write_generation WHERE singleton = 1",
-            [&incarnation],
-        )?;
+        let deployment = activate(&tx, &self.deployment.namespace)?;
         tx.commit()?;
-        Ok(Deployment {
-            namespace: self.deployment.namespace.clone(),
-            incarnation,
-        })
+        Ok(deployment)
     }
 }
 
-fn validate_history(conn: &Connection) -> Result<()> {
+pub(super) fn copy_snapshot<T>(
+    snapshot: Transaction<'_>,
+    destination: &Path,
+    validate: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let suffix: String =
+        snapshot.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+    let dir = parent.join(format!(".rustflow-restore-{suffix}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(CommandError::Io)?;
+    let stage = Stage(dir);
+    let file = stage.0.join("store");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .map_err(CommandError::Io)?;
+    let mut copy = connect(&file)?;
+    {
+        let backup = Backup::new(&snapshot, &mut copy)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(CommandError::Io(std::io::Error::from(
+                    std::io::ErrorKind::TimedOut,
+                )));
+            }
+            match backup.step(128)? {
+                StepResult::Done => break,
+                StepResult::More => (),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+    snapshot.commit()?;
+    let validated = validate(&copy)?;
+    let mode: String = copy.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    check_wal(&mode)?;
+    copy.close().map_err(|(_, error)| error)?;
+    // Publishing only the main file is safe only after SQLite cleanly closes
+    // its private destination and no journal sidecar remains.
+    for name in ["store-wal", "store-shm", "store-journal"] {
+        if stage.0.join(name).try_exists().map_err(CommandError::Io)? {
+            return Err(CommandError::Format);
+        }
+    }
+    fs::File::open(&file)
+        .and_then(|f| f.sync_all())
+        .map_err(CommandError::Io)?;
+    fs::hard_link(&file, destination).map_err(CommandError::Io)?;
+    fs::File::open(parent)
+        .and_then(|f| f.sync_all())
+        .map_err(CommandError::Io)?;
+    Ok(validated)
+}
+
+pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
+    // A snapshot cannot prove a prior worker stopped or an effect did not
+    // happen. Preserve the epochs, attempt identity and historical results.
+    tx.execute(
+        "UPDATE attempt SET state = 'held' WHERE state = 'dispatch'",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE invocation SET state = 'held' WHERE state = 'claimed'
+            OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL)",
+        [],
+    )?;
+    let incarnation: String = tx.query_row(
+        "UPDATE deployment SET incarnation = lower(hex(randomblob(16))), active = 1
+            WHERE singleton = 1 RETURNING incarnation",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+            "INSERT INTO deployment_history (incarnation,generation_floor) SELECT ?1,highwater FROM write_generation WHERE singleton = 1",
+            [&incarnation],
+        )?;
+    Ok(Deployment {
+        namespace: namespace.to_owned(),
+        incarnation,
+    })
+}
+
+pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     let check: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     let mut foreign = conn.prepare("PRAGMA foreign_key_check")?;
     if check != "ok" || foreign.query([])?.next()?.is_some() {

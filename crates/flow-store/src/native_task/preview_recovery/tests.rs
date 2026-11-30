@@ -1,0 +1,368 @@
+use super::*;
+use crate::test_scratch::Scratch;
+use flow_model::{
+    identity::blob_digest,
+    preview_submission::PreviewSubmission,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
+use std::{collections::BTreeMap, fs};
+
+fn task(name: &str) -> Invocation {
+    let revision = blob_digest(b"preview recovery graph");
+    Invocation {
+        id: InvocationId {
+            run: local_preview::RUN.into(),
+            revision: revision.clone(),
+            task: name.into(),
+        },
+        definition: revision,
+        inputs: blob_digest(name.as_bytes()),
+        output_contract: local_preview::output_contract(),
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn bundle(returned: ReturnValue) -> ResultBundle {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(returned),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
+}
+
+fn claim(store: &mut SqliteTaskStore, task: &Invocation, worker: &str) -> Fence {
+    store
+        .claim(&task.id, worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .fence
+}
+
+#[test]
+fn scalar_copy_preserves_retry_schedule_receipt_and_hold_and_fences_old_authority() {
+    let scratch = Scratch::new("preview-recovery-scalar");
+    let source = scratch.path().join("source");
+    let target = scratch.path().join("target");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let old = store.deployment().clone();
+    assert!(store.local_preview_recovery_status().is_err());
+    let root = task("root");
+    let retry = task("retry");
+    let running = task("running");
+    let keys = [root.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &retry,
+            predecessors: &keys,
+            retry: Some(RetryPolicy { delay_ms: 60_000 }),
+        },
+        PreviewSubmission {
+            invocation: &running,
+            predecessors: &keys,
+            retry: None,
+        },
+    ];
+    store.submit_local_preview_plan(&plan).unwrap();
+    assert!(store.deactivate_local_preview("wrong").is_err());
+    assert_eq!(
+        store.local_preview_recovery_status().unwrap(),
+        (old.clone(), true)
+    );
+    assert!(SqliteTaskStore::copy_local_preview(&source, &target, &old.incarnation, None).is_err());
+    assert!(!target.exists());
+
+    let worker = store.register_worker("worker").unwrap();
+    let value = bundle(ReturnValue::Bool(false));
+    let root_result = Completion {
+        fence: claim(&mut store, &root, &worker),
+        commit: "root-commit".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    let receipt = store.complete_bundle(&root_result, &value).unwrap();
+    let classified = claim(&mut store, &retry, &worker);
+    assert!(store.record_preview_retry(&classified).unwrap());
+    let late = Completion {
+        fence: claim(&mut store, &running, &worker),
+        commit: "late-commit".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    let retry_at =
+        |store: &SqliteTaskStore| match store.local_preview_snapshot().unwrap().remove(0).state {
+            TaskState::RetryWaiting { eligible_at_ms } => eligible_at_ms,
+            _ => panic!("missing retry schedule"),
+        };
+    let retry_at_source = retry_at(&store);
+    assert_eq!(
+        store.deactivate_local_preview(&old.incarnation).unwrap(),
+        old
+    );
+    assert_eq!(
+        store.local_preview_recovery_status().unwrap(),
+        (old.clone(), false)
+    );
+    assert!(store.complete_bundle(&late, &value).is_err());
+
+    // An existing file or SQLite sidecar must never be overwritten/adopted.
+    fs::write(&target, b"sentinel").unwrap();
+    assert!(SqliteTaskStore::copy_local_preview(&source, &target, &old.incarnation, None).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"sentinel");
+    fs::remove_file(&target).unwrap();
+    let sidecar = scratch.path().join("target-wal");
+    fs::write(&sidecar, b"sentinel").unwrap();
+    assert!(SqliteTaskStore::copy_local_preview(&source, &target, &old.incarnation, None).is_err());
+    assert!(!target.exists());
+    fs::remove_file(sidecar).unwrap();
+
+    assert!(SqliteTaskStore::copy_local_preview(&source, &target, "wrong", None).is_err());
+    assert_eq!(
+        SqliteTaskStore::copy_local_preview(&source, &target, &old.incarnation, None).unwrap(),
+        old
+    );
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    copy.validate_local_preview_restore(&old.incarnation, None)
+        .unwrap();
+    copy.conn.execute("DELETE FROM outcome_outbox", []).unwrap();
+    assert!(matches!(
+        copy.activate_local_preview_restore(&old.incarnation, None),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        copy.register_worker("must-not-activate"),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    copy.conn
+        .execute(
+            "INSERT INTO outcome_outbox (commit_id) VALUES ('root-commit')",
+            [],
+        )
+        .unwrap();
+    let active = copy
+        .activate_local_preview_restore(&old.incarnation, None)
+        .unwrap();
+    assert_ne!(active, old);
+    assert!(copy.local_preview_recovery_status().is_err());
+    assert!(
+        copy.activate_local_preview_restore(&old.incarnation, None)
+            .is_err()
+    );
+    let mut reopened = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(
+        reopened.local_preview_recovery_status().unwrap(),
+        (active, true)
+    );
+    assert!(reopened.verify_local_preview_plan(&plan).is_ok());
+    assert_eq!(retry_at(&reopened), retry_at_source);
+    assert_eq!(reopened.lookup(&root_result.commit).unwrap(), Some(receipt));
+    assert_eq!(
+        reopened
+            .complete_bundle(&root_result, &value)
+            .unwrap()
+            .completion,
+        root_result
+    );
+    assert!(reopened.complete_bundle(&late, &value).is_err());
+    assert!(reopened.claim(&running.id, &worker, MAX_LEASE_MS).is_err());
+    assert_eq!(
+        reopened.recover_expired(&running.id).unwrap(),
+        Recovery::Held
+    );
+    assert_eq!(store.local_preview_recovery_status().unwrap(), (old, false));
+}
+
+#[test]
+fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
+    use local_preview::{PreviewRerun, PreviewRerunTask, PreviewRetained};
+    let scratch = Scratch::new("preview-recovery-linked");
+    let source = scratch.path().join("source");
+    let target = scratch.path().join("target");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let old = store.deployment().incarnation.clone();
+    let cas = LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let installed = |bytes: &[u8]| cas.install(bytes, MAX_ARTIFACT_BYTES, deadline).unwrap();
+    let inherited = installed(b"control-only predecessor");
+    let accepted = installed(b"accepted bytes");
+    let historical = ArtifactRef::local(NAMESPACE, &blob_digest(b"not installed"), 13).unwrap();
+    let evidence = |commit: &str, reference: &ArtifactRef| PreviewRetained {
+        commit: commit.into(),
+        outcome: bundle(ReturnValue::Artifact(reference.clone())).outcome_digest(),
+        value: reference.to_value(),
+    };
+    let link = PreviewRerun {
+        parent: Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: "parent".into(),
+        },
+        parent_revision: blob_digest(b"parent plan"),
+        tasks: vec![PreviewRerunTask {
+            name: "child".into(),
+            source_inputs: blob_digest(b"no keyword bindings"),
+            predecessors: vec![],
+            retry: None,
+            retained: BTreeMap::from([("control".into(), evidence("control-only", &inherited))]),
+        }],
+        repair: None,
+        artifacts: true,
+        recomputed: BTreeMap::from([("child".into(), evidence("historical-child", &historical))]),
+    };
+    store.submit_local_preview_rerun(&link).unwrap();
+    let child = link.invocations().unwrap().remove(0);
+    let worker = store.register_worker("worker").unwrap();
+    let value = bundle(ReturnValue::Artifact(accepted.clone()));
+    let result = Completion {
+        fence: claim(&mut store, &child, &worker),
+        commit: "new-child".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    store
+        .complete_local_bundle(&result, &value, &cas, MAX_ARTIFACT_BYTES, deadline)
+        .unwrap();
+    let path = |reference: &ArtifactRef| {
+        scratch
+            .path()
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap())
+    };
+    let hidden = scratch.path().join("hidden");
+    fs::rename(path(&inherited), &hidden).unwrap();
+    store.deactivate_local_preview(&old).unwrap();
+    for artifacts in [None, Some(&cas)] {
+        assert!(matches!(
+            SqliteTaskStore::copy_local_preview(&source, &target, &old, artifacts),
+            Err(CommandError::Artifact(_))
+        ));
+        assert!(!target.exists());
+    }
+    fs::rename(&hidden, path(&inherited)).unwrap();
+    SqliteTaskStore::copy_local_preview(&source, &target, &old, Some(&cas)).unwrap();
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    copy.validate_local_preview_restore(&old, Some(&cas))
+        .unwrap();
+    fs::rename(path(&accepted), &hidden).unwrap();
+    assert!(matches!(
+        copy.activate_local_preview_restore(&old, Some(&cas)),
+        Err(CommandError::Artifact(_))
+    ));
+    assert!(!copy.local_preview_recovery_status().unwrap().1);
+    fs::rename(&hidden, path(&accepted)).unwrap();
+    copy.activate_local_preview_restore(&old, Some(&cas))
+        .unwrap();
+    let copy = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(
+        copy.verify_local_preview_linked_resume(&link.parent_revision)
+            .unwrap(),
+        link
+    );
+    assert_eq!(copy.lookup_bundle(&result.commit).unwrap(), Some(value));
+}
+
+#[test]
+fn malformed_graph_and_configured_store_refuse_before_effects() {
+    let scratch = Scratch::new("preview-recovery-refusal");
+    let source = scratch.path().join("source");
+    let target = scratch.path().join("target");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let old = store.deployment().incarnation.clone();
+    let a = task("a");
+    let b = task("b");
+    store
+        .submit_local_preview_plan(&[
+            PreviewSubmission {
+                invocation: &a,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &b,
+                predecessors: &["a".into()],
+                retry: None,
+            },
+        ])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET predecessors = '[\"b\"]' WHERE task = 'a'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.deactivate_local_preview(&old),
+        Err(CommandError::Format)
+    ));
+    require_active(&store.conn, store.deployment()).unwrap();
+    store.deactivate().unwrap();
+    assert!(SqliteTaskStore::copy_local_preview(&source, &target, &old, None).is_err());
+    assert!(!target.exists());
+    assert!(store.activate_local_preview_restore(&old, None).is_err());
+
+    let source = scratch.path().join("configured");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let old = store.deployment().incarnation.clone();
+    let plan = [PreviewSubmission {
+        invocation: &a,
+        predecessors: &[],
+        retry: None,
+    }];
+    let bindings = BTreeMap::from([(
+        "a".into(),
+        TaskPlacement {
+            task: "a".into(),
+            capabilities: Default::default(),
+        },
+    )]);
+    let policy = PolicySnapshot {
+        tasks: ["a".into()].into(),
+        workers: BTreeMap::from([(
+            "runner".into(),
+            flow_core::worker_policy::WorkerFacts {
+                slot: "runner".into(),
+                supported: [flow_core::worker_policy::DefinitionRevision {
+                    task: "a".into(),
+                    revision: a.definition.clone(),
+                }]
+                .into(),
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    assert!(matches!(
+        store.local_preview_recovery_status(),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.deactivate_local_preview(&old),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    require_active(&store.conn, store.deployment()).unwrap();
+    store.deactivate().unwrap();
+    assert!(matches!(
+        SqliteTaskStore::copy_local_preview(&source, &target, &old, None),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(!target.exists());
+    assert!(matches!(
+        store.validate_local_preview_restore(&old, None),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.activate_local_preview_restore(&old, None),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+}
