@@ -688,6 +688,148 @@ fn inbox_dispatch_accepts_only_the_retained_delivery() {
 }
 
 #[test]
+fn assessed_inbox_stop_releases_exclusion_without_granting_repeat() {
+    use flow_runtime::operator_recovery::{
+        unix_inbox::InboxHoldSelector,
+        unix_inbox_stop::{InboxStop, InboxStopError, InboxStopGrant, stop_and_release_selected},
+    };
+    use flow_store::destination_inbox::{Inbox, InboxError, InboxTerminal};
+
+    // Exercise both sides of terminal arbitration and reattach after a
+    // durable stop whose native decision was not recorded.
+    for (delivered, already_stopped) in [(false, false), (false, true), (true, false)] {
+        let (fixture, mut store) = Fixture::new();
+        let load = fixture.submit(&mut store);
+        let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+        let admission = protected_admission(&plan, OPERATION, fixture.writes.clone()).unwrap();
+        store
+            .claim_protected(&load, &fixture.worker, LEASE, &admission)
+            .unwrap()
+            .unwrap();
+        store.cancel(&load).unwrap();
+        let hold = store.inspect_hold(&load).unwrap().unwrap();
+        let path = fixture.root.join("assessed-inbox.sqlite");
+        let scope = intent.scope_digest();
+        let mut writer = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+        let mut destination = InboxStop::open(&path, &scope, fixture.writes.clone()).unwrap();
+        let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        let selector = InboxHoldSelector {
+            deployment: store.deployment().clone(),
+            invocation: load.clone(),
+            attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+            generation: hold.summary.generation,
+        };
+        let mut grant = InboxStopGrant {
+            uid: uid ^ 1,
+            actor: StableKey::new("stop-operator").unwrap(),
+            reason: StableKey::new("inbox-blocked").unwrap(),
+            hold: selector.clone(),
+            destination_scope: scope.clone(),
+            writes: fixture.writes.clone(),
+        };
+        assert_eq!(
+            stop_and_release_selected(&server, &grant, &mut store, &mut destination, &selector),
+            Err(InboxStopError::Denied)
+        );
+        grant.uid = uid;
+        let stale = InboxHoldSelector {
+            generation: selector.generation + 1,
+            ..selector.clone()
+        };
+        grant.hold = stale.clone();
+        assert_eq!(
+            stop_and_release_selected(&server, &grant, &mut store, &mut destination, &stale),
+            Err(InboxStopError::StaleSelection)
+        );
+        grant.hold = selector.clone();
+        let other_path = fixture.root.join("other-inbox.sqlite");
+        let other_writes = writes("different-target");
+        let other_writer = Inbox::initialize(&other_path, &scope, &other_writes).unwrap();
+        let mut other = InboxStop::open(&other_path, &scope, other_writes.clone()).unwrap();
+        grant.writes = other_writes;
+        assert_eq!(
+            stop_and_release_selected(&server, &grant, &mut store, &mut other, &selector),
+            Err(InboxStopError::Denied)
+        );
+        assert_eq!(other_writer.terminal(&intent).unwrap(), None);
+        grant.writes = fixture.writes.clone();
+        assert_eq!(writer.terminal(&intent).unwrap(), None);
+        assert_eq!(store.inspect_hold(&load).unwrap().as_ref(), Some(&hold));
+
+        if delivered {
+            writer.apply(&intent, &fixture.writes).unwrap();
+        } else if already_stopped {
+            writer
+                .stop_if_undelivered(&intent, &fixture.writes)
+                .unwrap();
+        }
+        let decision =
+            stop_and_release_selected(&server, &grant, &mut store, &mut destination, &selector);
+        if delivered {
+            assert_eq!(decision, Err(InboxStopError::DeliveryWon));
+            assert_eq!(store.inspect_hold(&load).unwrap(), Some(hold));
+            assert_eq!(store.lookup_hold_release(&load).unwrap(), None);
+            assert_eq!(writer.effect_count().unwrap(), 1);
+        } else {
+            let receipt = decision.unwrap();
+            assert_eq!(receipt.hold_generation, hold.summary.generation);
+            assert!(receipt.release_generation > receipt.hold_generation);
+            assert_eq!(store.inspect_hold(&load).unwrap(), None);
+            let audit = store.lookup_hold_release(&load).unwrap().unwrap();
+            assert_eq!(audit.actor, grant.actor);
+            assert_eq!(audit.reason, grant.reason);
+            assert_eq!(audit.hold, hold);
+            assert_eq!(
+                writer.terminal(&intent).unwrap(),
+                Some(InboxTerminal::Stopped {
+                    assessment_digest: audit.evidence
+                })
+            );
+            assert_eq!(
+                writer.apply(&intent, &fixture.writes),
+                Err(InboxError::OperationStopped)
+            );
+            assert_eq!(writer.effect_count().unwrap(), 0);
+            let regrouped = invocation(
+                "regrouped",
+                plan.digest().into(),
+                contract_digest(&plan, "regrouped").unwrap(),
+            );
+            let repeat = store
+                .submit_protected_consumption(
+                    &regrouped,
+                    &fixture.request(),
+                    "regrouped",
+                    &fixture.writes,
+                )
+                .unwrap();
+            assert!(
+                store
+                    .claim_protected(&regrouped.id, &fixture.worker, LEASE, &repeat)
+                    .unwrap()
+                    .is_none()
+            );
+            let distinct = invocation("distinct", blob_digest(b"distinct"), blob_digest(b"plain"));
+            store.submit_scoped(&distinct, &fixture.writes).unwrap();
+            assert!(
+                store
+                    .claim(&distinct.id, &fixture.worker, LEASE)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert_eq!(
+            store
+                .consumed_input(plan.scope(), &fixture.exact[0])
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
 fn stopped_inbox_operation_keeps_the_native_hold_and_cannot_confirm_consumption() {
     use flow_runtime::destination_inbox::{InboxRecovery, InboxWriter};
     use flow_store::destination_inbox::{Inbox, InboxTerminal};

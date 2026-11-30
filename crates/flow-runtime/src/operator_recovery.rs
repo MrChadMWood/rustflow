@@ -12,6 +12,8 @@ use flow_model::{
 #[cfg(target_os = "linux")]
 pub mod unix_inbox;
 #[cfg(target_os = "linux")]
+pub mod unix_inbox_stop;
+#[cfg(target_os = "linux")]
 pub mod unix_peer;
 
 /// The only values an operator transport needs to accept. This is not proof,

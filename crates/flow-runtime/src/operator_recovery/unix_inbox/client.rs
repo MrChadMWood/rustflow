@@ -24,6 +24,7 @@ const ENDPOINT: Error = Error("RECOVERY_ENDPOINT_UNAVAILABLE");
 const UNKNOWN: Error = Error("RECONCILIATION_UNKNOWN_CHECK_HISTORY");
 
 /// An exact hold identity, not authorization or destination proof.
+#[derive(Clone, PartialEq, Eq)]
 pub struct InboxHoldSelector {
     pub deployment: Deployment,
     pub invocation: InvocationId,

@@ -116,9 +116,15 @@ retained evidence. Absence alone proves neither.
 
 This stop covers only the exact operation in the pinned inbox. It does not
 prove non-start, stop the worker process, or assess effects outside the inbox.
-It does not release native holds or permit regrouping or repeat execution.
-The operator CLI and SDK still expose only completed-result reconciliation;
-they cannot issue stop requests or use a stop digest as caller-supplied proof.
+The stop by itself does not release native holds or permit regrouping or repeat
+execution. The trusted Linux `stop_and_release_selected` adapter uses a separate
+deployment grant tied to kernel UID, exact attempt and hold generation, inbox
+incarnation and complete write set. Only after authorization may it write a stop.
+It independently reads the committed stop from the pinned inbox before the
+native SQLite command atomically audits and releases exclusion. If delivery won,
+use a separate reconciliation decision. An interrupted native release cannot undo
+a durable inbox stop; inspect release history and do not assume success. The
+operator CLI and SDK still expose only completed-result reconciliation.
 
 The private Linux `operator_recovery::unix_inbox::serve_once` handler takes a
 stream accepted by a deployment-owned listener, an exact grant, the native
