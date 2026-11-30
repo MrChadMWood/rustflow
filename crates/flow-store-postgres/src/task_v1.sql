@@ -65,6 +65,8 @@ CREATE TABLE flow_native_v1.invocation (
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND protected_binding IS NULL AND NOT once_only;
+CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
+    WHERE state = 'ready' AND once_only AND gated_dispatch;
 
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.

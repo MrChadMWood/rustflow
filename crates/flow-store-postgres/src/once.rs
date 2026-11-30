@@ -51,15 +51,7 @@ impl PostgresTasks {
         OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
         let predecessors = canonical_predecessors(id, predecessors).ok_or(Rejection::Invalid)?;
         self.inspect(|tx| {
-            if tx
-                .query_opt(
-                    "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active",
-                    &[],
-                )?
-                .is_none()
-            {
-                return Err(Rejection::Inactive.into());
-            }
+            require_active_snapshot(tx)?;
             let Some(stored) = read_invocation(tx, id, false)? else {
                 return Ok(false);
             };
@@ -78,6 +70,16 @@ impl PostgresTasks {
             }
             Ok(true)
         })
+    }
+
+    /// Scan one bounded page on the active deployment. Continue on `next`
+    /// even when all candidates were filtered. This is a hint, not authority.
+    pub fn ready_gated_once(
+        &self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> Result<ReadyPage, Error> {
+        self.scan_ready(include_str!("ready_gated_once.sql"), after, limit, true)
     }
 
     fn submit_once_route(

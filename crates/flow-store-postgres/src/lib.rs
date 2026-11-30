@@ -161,6 +161,48 @@ impl PostgresTasks {
         Ok(value)
     }
 
+    fn scan_ready(
+        &self,
+        sql: &str,
+        after: Option<&InvocationId>,
+        limit: u32,
+        active_only: bool,
+    ) -> Result<ReadyPage, Error> {
+        validate(
+            (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
+        )?;
+        self.inspect(|tx| {
+            if active_only {
+                require_active_snapshot(tx)?;
+            }
+            let (run, revision, task) = after.map_or(("", "", ""), |key| {
+                (key.run.as_str(), key.revision.as_str(), key.task.as_str())
+            });
+            let rows = tx.query(sql, &[&run, &revision, &task, &i64::from(limit)])?;
+            let scanned = u32::try_from(rows.len()).map_err(|_| Error::Invariant)?;
+            let next = if scanned == limit {
+                rows.last().map(invocation_id)
+            } else {
+                None
+            };
+            let mut ready = Vec::new();
+            for row in rows {
+                let id = invocation_id(&row);
+                if !id.is_valid() {
+                    return Err(Error::Invariant);
+                }
+                if row.try_get::<_, bool>(3)? {
+                    ready.push(id);
+                }
+            }
+            Ok(ReadyPage {
+                ready,
+                scanned,
+                next,
+            })
+        })
+    }
+
     fn command<T>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
@@ -181,6 +223,20 @@ impl PostgresTasks {
         tx.commit()?;
         Ok(value)
     }
+}
+
+// Call inside inspect, which checks the exact deployment in this snapshot.
+fn require_active_snapshot(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    if tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active",
+            &[],
+        )?
+        .is_none()
+    {
+        return Err(Rejection::Inactive.into());
+    }
+    Ok(())
 }
 
 fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
@@ -204,6 +260,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.once_guard') IS NOT NULL
                AND to_regclass('flow_native_v1.once_recovery') IS NOT NULL
                AND to_regclass('flow_native_v1.once_recovery_use') IS NOT NULL
+               AND to_regclass('flow_native_v1.invocation_gated_once_ready') IS NOT NULL
                AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_use') IS NOT NULL
@@ -480,39 +537,7 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {
-        validate(
-            (1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid),
-        )?;
-        self.inspect(|tx| {
-            let (run, revision, task) = after.map_or(("", "", ""), |key| {
-                (key.run.as_str(), key.revision.as_str(), key.task.as_str())
-            });
-            let rows = tx.query(
-                include_str!("ready.sql"),
-                &[&run, &revision, &task, &i64::from(limit)],
-            )?;
-            let scanned = u32::try_from(rows.len()).map_err(|_| Error::Invariant)?;
-            let next = if scanned == limit {
-                rows.last().map(invocation_id)
-            } else {
-                None
-            };
-            let mut ready = Vec::new();
-            for row in rows {
-                let id = invocation_id(&row);
-                if !id.is_valid() {
-                    return Err(Error::Invariant);
-                }
-                if row.get::<_, bool>(3) {
-                    ready.push(id);
-                }
-            }
-            Ok(ReadyPage {
-                ready,
-                scanned,
-                next,
-            })
-        })
+        self.scan_ready(include_str!("ready.sql"), after, limit, false)
     }
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {

@@ -55,8 +55,10 @@ miss or another route and rejects changed pins on the gated once route. It
 does not reconstruct input bytes or report readiness. Required predecessor
 acceptance is checked under the existing native reservation transaction;
 neither ordinary readiness nor capture-recipe discovery exposes the task.
-On SQLite, trusted `ready_gated_once` uses a separate partial index to scan bounded
-invocation pages. Unmet predecessors and named once-recovery replacements are
+On both stores, trusted `ready_gated_once` uses a separate partial index to scan
+bounded invocation pages in an active deployment snapshot. PostgreSQL reads
+the page in a read-only transaction without taking a deployment row lock.
+Unmet predecessors and named once-recovery replacements are
 filtered after the page cut; continue on `next` even when `ready` is empty.
 This is a live hint, not a cross-page snapshot or reservation check. Revisit
 earlier keys in a fresh sweep and match the exact trusted planner pins before

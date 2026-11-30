@@ -116,6 +116,9 @@ run_case native_once_operator once_recovery_postgres peer_once_operator_records_
 docker exec "$cid" createdb -U postgres native_once_plan
 run_case native_once_plan once_recovery_postgres planned_gated_once_pins_and_predecessors
 
+docker exec "$cid" createdb -U postgres native_once_discovery
+run_case native_once_discovery once_recovery_postgres gated_once_discovery_pages
+
 docker exec "$cid" createdb -U postgres native_stable_partition_once
 run_case native_stable_partition_once stable_partition_once_postgres stable_partition_once_guard_survives_membership_successor
 
