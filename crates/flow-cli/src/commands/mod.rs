@@ -10,6 +10,7 @@ mod init;
 mod observation;
 mod plan;
 mod publication;
+mod recovery;
 #[cfg(target_os = "linux")]
 mod serve;
 mod source;
@@ -40,6 +41,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("value") => "value",
         Some("identifiers") => "identifiers",
         Some("history") => "history",
+        Some("recovery") => "recovery",
         Some("init") => "init",
         Some("observation") => "observation",
         Some("run") => "run",
@@ -63,6 +65,9 @@ pub fn operation(args: &[OsString]) -> &'static str {
 
 pub fn execute(args: &[OsString]) -> Result<Output, Error> {
     let operation = operation(args);
+    if operation == "recovery" {
+        return recovery::execute(&args[1..]);
+    }
     if matches!(operation, "config" | "bindings") {
         return config::execute(operation, &args[1..]);
     }

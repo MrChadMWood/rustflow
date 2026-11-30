@@ -20,6 +20,23 @@ verification and staging/acceptance boundary.
 
 ### Reconciled consumption history
 
+The read-only SQLite operator CLI accepts an explicit native database file:
+
+```sh
+flow recovery list native.sqlite --limit 32 --json
+flow recovery list native.sqlite --limit 32 --after 128 --json
+flow recovery hold native.sqlite RUN REVISION TASK --json
+flow recovery release native.sqlite RUN REVISION TASK --json
+flow recovery reconciliation native.sqlite RUN REVISION TASK --json
+```
+
+Continue with `next` even when a full page reports no holds: active reservations
+can fill the scan. A missing point record has `found: false`. Each command reads
+one snapshot; a generation cursor is not an event watermark. Reads can use an
+inactive restored database. No legacy workspace discovery, destination calls or
+operator mutations are performed. The commands expose stable identifiers and
+digests, not raw evidence. PostgreSQL inspection remains a native library API.
+
 `lookup_consumption_reconciliation(id)` reads the audited decision for an exact
 invocation, including its original attempt, hold, intent, actor and reason,
 accepting authority, confirmation and resolution generation. Ordinary completion
