@@ -9,6 +9,7 @@ use flow_model::{
         protected_admission,
     },
     native_non_start::{NonStartEligibilityRequest, NonStartReplacementCommands},
+    native_repeat::{DeliberateRepeatRequest, DeliberateRepeatReservation},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{Completion, Fence, InvocationId, LossPolicy, OutcomeStatus, Receipt, valid_key},
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -229,6 +230,37 @@ pub fn dispatch_non_start_replacement<S: NonStartReplacementCommands>(
     let (selection, intent, _) = prepare(store, &dispatch, inputs_available)?;
     let Some(fence) = store
         .reserve_non_start_replacement_exact(
+            decision,
+            dispatch.worker,
+            dispatch.lease_ms,
+            &intent,
+            dispatch.writes,
+        )
+        .map_err(DispatchError::Claim)?
+    else {
+        return Ok(DispatchResult::NotAdmitted);
+    };
+    authorize_and_apply(store, destination, dispatch, selection, intent, fence)
+}
+
+/// Run the one named deliberate repeat after possible execution. The decision
+/// accepts possible duplicate effects; it does not establish physical stop.
+/// Neither an ambiguous reservation nor an ambiguous grant permits destination I/O.
+pub fn dispatch_deliberate_repeat<S: DeliberateRepeatReservation>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    decision: &DeliberateRepeatRequest,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    if dispatch.id != &decision.replacement || store.deployment() != &decision.authority {
+        return Err(DispatchError::InvalidIntent(Error(
+            "DELIBERATE_REPEAT_MISMATCH",
+        )));
+    }
+    let (selection, intent, _) = prepare(store, &dispatch, inputs_available)?;
+    let Some(fence) = store
+        .reserve_deliberate_repeat_exact(
             decision,
             dispatch.worker,
             dispatch.lease_ms,

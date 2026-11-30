@@ -3,14 +3,33 @@ use flow_model::{
     Error,
     native_consumption::*,
     native_non_start::{NonStartEligibilityRequest, NonStartReplacementCommands},
+    native_repeat::{DeliberateRepeatRequest, DeliberateRepeatReservation},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::*,
     protected_admission::{ProtectedAdmission, WriteSet},
 };
 use flow_runtime::protected_consumption::{
     DestinationLookup, Dispatch, DispatchError, DispatchResult, ProtectedDestination,
-    dispatch_non_start_replacement,
+    dispatch_deliberate_repeat, dispatch_non_start_replacement,
 };
+
+pub fn check_repeat_ack_loss<'a, 'selection: 'a, S: DeliberateRepeatReservation>(
+    store: S,
+    decision: &DeliberateRepeatRequest,
+    args: impl Fn() -> Dispatch<'a, 'selection>,
+    lose_claim: bool,
+) -> S {
+    check_ack_loss(
+        store,
+        lose_claim,
+        |fault, destination| {
+            dispatch_deliberate_repeat(fault, destination, decision, args(), |_| true)
+        },
+        |store, destination| {
+            dispatch_deliberate_repeat(store, destination, decision, args(), |_| true)
+        },
+    )
+}
 
 /// Discard one real committed acknowledgement, then prove the consumed
 /// decision is not a second reservation. Any destination call fails the test.
@@ -20,30 +39,54 @@ pub fn check_replacement_ack_loss<'a, 'selection: 'a, S: NonStartReplacementComm
     args: impl Fn() -> Dispatch<'a, 'selection>,
     lose_claim: bool,
 ) -> S {
-    struct ForbiddenDestination;
-    impl DestinationLookup for ForbiddenDestination {
-        fn lookup_original(
-            &mut self,
-            _: &ProtectedConsumptionIntent,
-            _: &WriteSet,
-        ) -> Option<ConsumptionConfirmation> {
-            panic!("unexpected lookup")
-        }
-        fn verify_confirmation(&mut self, _: &ConsumptionConfirmation) -> Result<(), Error> {
-            panic!("unexpected verification")
-        }
-    }
-    impl ProtectedDestination for ForbiddenDestination {
-        fn apply_once(
-            &mut self,
-            _: &ProtectedConsumptionIntent,
-            _: &CaptureSelection,
-            _: &WriteSet,
-        ) -> Option<ConsumptionConfirmation> {
-            panic!("unexpected destination delivery")
-        }
-    }
+    check_ack_loss(
+        store,
+        lose_claim,
+        |fault, destination| {
+            dispatch_non_start_replacement(fault, destination, decision, args(), |_| true)
+        },
+        |store, destination| {
+            dispatch_non_start_replacement(store, destination, decision, args(), |_| true)
+        },
+    )
+}
 
+struct ForbiddenDestination;
+impl DestinationLookup for ForbiddenDestination {
+    fn lookup_original(
+        &mut self,
+        _: &ProtectedConsumptionIntent,
+        _: &WriteSet,
+    ) -> Option<ConsumptionConfirmation> {
+        panic!("unexpected lookup")
+    }
+    fn verify_confirmation(&mut self, _: &ConsumptionConfirmation) -> Result<(), Error> {
+        panic!("unexpected verification")
+    }
+}
+impl ProtectedDestination for ForbiddenDestination {
+    fn apply_once(
+        &mut self,
+        _: &ProtectedConsumptionIntent,
+        _: &CaptureSelection,
+        _: &WriteSet,
+    ) -> Option<ConsumptionConfirmation> {
+        panic!("unexpected destination delivery")
+    }
+}
+
+fn check_ack_loss<S: GatedConsumptionCommands>(
+    store: S,
+    lose_claim: bool,
+    first: impl FnOnce(
+        &mut GateFault<S>,
+        &mut ForbiddenDestination,
+    ) -> Result<DispatchResult, DispatchError<S::Error>>,
+    replay: impl FnOnce(
+        &mut S,
+        &mut ForbiddenDestination,
+    ) -> Result<DispatchResult, DispatchError<S::Error>>,
+) -> S {
     let mut fault: GateFault<S> = GateFault {
         store,
         lose_replacement_ack: lose_claim,
@@ -56,13 +99,7 @@ pub fn check_replacement_ack_loss<'a, 'selection: 'a, S: NonStartReplacementComm
             }
         },
     };
-    let result = dispatch_non_start_replacement(
-        &mut fault,
-        &mut ForbiddenDestination,
-        decision,
-        args(),
-        |_| true,
-    );
+    let result = first(&mut fault, &mut ForbiddenDestination);
     if lose_claim {
         assert!(matches!(result, Err(DispatchError::Claim(_))));
     } else {
@@ -70,14 +107,7 @@ pub fn check_replacement_ack_loss<'a, 'selection: 'a, S: NonStartReplacementComm
     }
     let mut store = fault.store;
     assert_eq!(
-        dispatch_non_start_replacement(
-            &mut store,
-            &mut ForbiddenDestination,
-            decision,
-            args(),
-            |_| true
-        )
-        .unwrap(),
+        replay(&mut store, &mut ForbiddenDestination).unwrap(),
         DispatchResult::NotAdmitted
     );
     store
@@ -101,6 +131,29 @@ impl<S: NonStartReplacementCommands> NonStartReplacementCommands for GateFault<S
         let reservation = self
             .store
             .reserve_non_start_replacement_exact(request, worker, lease, intent, writes)?;
+        if self.lose_replacement_ack {
+            assert!(
+                reservation.is_some(),
+                "fixture must commit before losing the response"
+            );
+            return Err(Rejection::Stale.into());
+        }
+        Ok(reservation)
+    }
+}
+
+impl<S: DeliberateRepeatReservation> DeliberateRepeatReservation for GateFault<S> {
+    fn reserve_deliberate_repeat_exact(
+        &mut self,
+        decision: &DeliberateRepeatRequest,
+        worker: &str,
+        lease: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>, Self::Error> {
+        let reservation = self
+            .store
+            .reserve_deliberate_repeat_exact(decision, worker, lease, intent, writes)?;
         if self.lose_replacement_ack {
             assert!(
                 reservation.is_some(),

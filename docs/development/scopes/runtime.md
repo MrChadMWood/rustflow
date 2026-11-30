@@ -293,7 +293,16 @@ rechecks active authority and the exact hold and pins before a fresh record.
 Recording or acknowledging a prior record does not transfer exclusion, prove
 the original stopped, or authorize a claim. After an ambiguous response or a
 resolved hold, use passive `flow recovery deliberate-repeat` history without
-automatically retrying. There is no deliberate-repeat dispatch route.
+automatically retrying.
+
+The separate trusted `protected_consumption::dispatch_deliberate_repeat` route
+prepares the exact capture selection and checks input availability before
+requesting the one-shot reservation with the full intent and write set. A
+lost reservation or grant response permits no destination call, including
+lookup. Only a separately acknowledged fresh gate grant allows dispatch.
+The route preserves the original operation identity and does not establish
+physical stop or prevent duplicate effects at an independent destination.
+Ordinary dispatch and the public audit endpoint do not select this route.
 
 On Linux with native SQLite:
 
