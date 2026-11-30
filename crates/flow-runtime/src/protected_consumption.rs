@@ -7,7 +7,7 @@ use flow_model::{
         ProtectedConsumptionIntent, protected_admission,
     },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
-    native_task::{Completion, InvocationId, OutcomeStatus, Receipt},
+    native_task::{Completion, InvocationId, LossPolicy, OutcomeStatus, Receipt},
     protected_admission::WriteSet,
 };
 use std::fmt;
@@ -104,6 +104,18 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
     else {
         return Ok(DispatchResult::NotAdmitted);
     };
+    if admitted.invocation.id != *dispatch.id
+        || admitted.fence.invocation != *dispatch.id
+        || admitted.fence.worker_incarnation != dispatch.worker
+        || admitted.invocation.inputs != intent.selection_digest()
+        || admitted.invocation.output_contract != intent.contract_digest()
+        || admitted.invocation.loss_policy != LossPolicy::Hold
+        || &admitted.fence.deployment != store.deployment()
+    {
+        return Err(DispatchError::InvalidIntent(Error(
+            "PROTECTED_ADMISSION_MISMATCH",
+        )));
+    }
 
     let confirmation = destination
         .apply_once(&intent, &selection)
