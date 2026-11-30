@@ -14,7 +14,7 @@ use flow_runtime::protected_consumption::{
 
 /// Discard one real committed acknowledgement, then prove the consumed
 /// decision is not a second reservation. Any destination call fails the test.
-pub fn check_replacement_ack_loss<'a, 'selection, S: NonStartReplacementCommands>(
+pub fn check_replacement_ack_loss<'a, 'selection: 'a, S: NonStartReplacementCommands>(
     store: S,
     decision: &NonStartEligibilityRequest,
     args: impl Fn() -> Dispatch<'a, 'selection>,
