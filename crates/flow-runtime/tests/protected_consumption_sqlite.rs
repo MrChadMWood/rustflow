@@ -616,7 +616,7 @@ fn non_start_replacement_claim_transfers_exclusion_once_without_a_dispatch_grant
 
     store.deactivate().unwrap();
     let copy = fixture.root.join("non-start-use-inactive.sqlite");
-    let restored =
+    let mut restored =
         SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
     assert_eq!(
         restored.lookup_dispatch_gate_seal(&original.id).unwrap(),
@@ -624,7 +624,7 @@ fn non_start_replacement_claim_transfers_exclusion_once_without_a_dispatch_grant
     );
     assert_eq!(
         restored.lookup_non_start_eligibility(&original.id).unwrap(),
-        Some(eligibility)
+        Some(eligibility.clone())
     );
     assert_eq!(
         restored
@@ -633,6 +633,18 @@ fn non_start_replacement_claim_transfers_exclusion_once_without_a_dispatch_grant
             .unwrap()
             .completion,
         completion
+    );
+    restored.activate_restored().unwrap();
+    let mut active = SqliteTaskStore::open(&copy).unwrap();
+    let restored_worker = active.register_worker("restored-worker").unwrap();
+    assert!(!matches!(
+        active.reserve_non_start_replacement(&eligibility, &restored_worker, LEASE),
+        Ok(Some(_))
+    ));
+    assert!(active.authorize_gated_dispatch(&old_fence).is_err());
+    assert_eq!(
+        active.lookup_non_start_eligibility(&original.id).unwrap(),
+        Some(eligibility)
     );
 }
 
