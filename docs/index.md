@@ -11,6 +11,7 @@ restrictions. Read [the scope](architecture/initial-release.md) and
 - [Native engine boundaries](architecture/engine.md)
 - [Current implementation and gaps](reference/current-implementation.md)
 - [Local ordinary-task preview](runbooks/local-preview.md)
+- [PostgreSQL over a local Unix socket](runbooks/postgres-preview.md)
 - [Acceptance and delivery overview](reference/acceptance-overview.md)
 - [Build and test from source](development/build-and-test.md)
 
