@@ -6,7 +6,7 @@ use flow_model::{
     native_non_start::{
         GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
     },
-    protected_admission::StableKey,
+    protected_admission::{StableKey, WriteSet},
 };
 
 impl SqliteTaskStore {
@@ -39,13 +39,36 @@ impl SqliteTaskStore {
         })
     }
 
-    /// Consume only the exact retained decision for a single replacement.
+    /// Trusted command using the retained pins for a single replacement.
     /// The returned fence is reserved; it still needs fresh dispatch authorization.
     pub fn reserve_non_start_replacement(
         &mut self,
         request: &NonStartEligibilityRequest,
         worker: &str,
         lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        self.reserve_non_start_replacement_inner(request, worker, lease_ms, None)
+    }
+
+    /// Compare independently prepared pins before consuming the retained decision.
+    /// The returned fence is reserved; it still needs fresh dispatch authorization.
+    pub fn reserve_non_start_replacement_exact(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>> {
+        self.reserve_non_start_replacement_inner(request, worker, lease_ms, Some((intent, writes)))
+    }
+
+    fn reserve_non_start_replacement_inner(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        expected: Option<(&ProtectedConsumptionIntent, &WriteSet)>,
     ) -> Result<Option<Fence>> {
         require(
             request.original.is_valid()
@@ -59,11 +82,18 @@ impl SqliteTaskStore {
                 return Ok(None);
             };
             if &decision.request != request { return Err(Rejection::Conflict.into()); }
+            let id = &request.replacement;
+            if let Some((intent, writes)) = expected
+                && (intent != &decision.intent
+                    || writes.namespace().as_str() != deployment.namespace
+                    || !write_scope::matches_declaration(tx, id, Some(writes))?)
+            {
+                return Err(Rejection::Conflict.into());
+            }
             let replacement = decision.replacement;
             if decision.used || replacement.state != "ready" || replacement.epoch != 0 {
                 return Ok(None);
             }
-            let id = &request.replacement;
             let generation = request.hold_generation;
             if !inputs_match_commit(tx, &decision.intent, None)?
                 || predecessors::successful(tx, id, &replacement.predecessors)?.is_none()

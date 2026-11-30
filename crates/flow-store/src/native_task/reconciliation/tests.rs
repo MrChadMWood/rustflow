@@ -220,6 +220,59 @@ fn select_replacement(f: &mut Fixture) -> flow_model::native_non_start::NonStart
 }
 
 #[test]
+fn non_start_replacement_wrong_pins_leave_exact_claim_available() {
+    let mut f = fixture_route(true);
+    let decision = select_replacement(&mut f);
+    let hold = f.store.inspect_hold(&decision.original).unwrap().unwrap();
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let request = selection_request(&f.ids, &f.policy, &readers);
+    let plan = f.store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
+    let other_intent = ProtectedConsumptionIntent::for_selection(&plan, "other-load").unwrap();
+    let subset = WriteSet::new(key(WS), &f.writes.scopes()[..1]).unwrap();
+    let mut scopes = f.writes.scopes().to_vec();
+    scopes.push(WriteScope::Resource(key("extra")));
+    let superset = WriteSet::new(key(WS), &scopes).unwrap();
+    let foreign = WriteSet::new(
+        key("workspace:r128:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        f.writes.scopes(),
+    )
+    .unwrap();
+
+    for (intent, writes) in [
+        (&other_intent, &f.writes),
+        (&intent, &subset),
+        (&intent, &superset),
+        (&intent, &foreign),
+    ] {
+        assert!(matches!(
+            f.store
+                .reserve_non_start_replacement_exact(&decision, &f.worker, 60_000, intent, writes),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(
+            f.store.inspect_hold(&decision.original).unwrap().as_ref(),
+            Some(&hold)
+        );
+    }
+
+    let fence = f
+        .store
+        .reserve_non_start_replacement_exact(&decision, &f.worker, 60_000, &intent, &f.writes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fence.invocation, decision.replacement);
+    assert_eq!(fence.epoch, 1);
+    assert!(f.store.inspect_hold(&decision.original).unwrap().is_none());
+    assert!(
+        f.store
+            .reserve_non_start_replacement_exact(&decision, &f.worker, 60_000, &intent, &f.writes)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn non_start_replacement_claim_rolls_back_and_only_one_claim_wins() {
     let mut f = fixture_route(true);
     let decision = select_replacement(&mut f);
@@ -267,7 +320,7 @@ fn non_start_replacement_claim_rolls_back_and_only_one_claim_wins() {
     f.store.conn.execute_batch("CREATE TEMP TRIGGER fail_transfer BEFORE UPDATE OF released ON write_reservation BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
     assert!(
         f.store
-            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .reserve_non_start_replacement_exact(&decision, &f.worker, 60_000, &intent, &f.writes)
             .is_err()
     );
     assert_eq!(
@@ -297,7 +350,7 @@ fn non_start_replacement_claim_rolls_back_and_only_one_claim_wins() {
         barrier.wait();
         let claimed = f
             .store
-            .reserve_non_start_replacement(decision, worker, 60_000)
+            .reserve_non_start_replacement_exact(decision, worker, 60_000, &intent, &f.writes)
             .unwrap();
         match (claimed, rival.join().unwrap()) {
             (Some(fence), None) | (None, Some(fence)) => fence,
