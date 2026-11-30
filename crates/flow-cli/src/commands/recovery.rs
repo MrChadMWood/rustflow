@@ -5,7 +5,10 @@ use super::{Output, Success};
 use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
-    native_hold::{HoldDetails, HoldPage, HoldReason, HoldReleaseRecord, HoldSummary},
+    native_hold::{
+        HeldResolutionAction, HeldResolutionRequest, HoldDetails, HoldPage, HoldReason,
+        HoldReleaseRecord, HoldSummary,
+    },
     native_repeat::RepeatRisk,
     native_task::{InvocationId, MAX_DISCOVERY_PAGE},
     protected_admission::WriteScope,
@@ -97,6 +100,7 @@ reader_methods! {
     fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
     fn lookup_non_start_eligibility(id: &InvocationId) -> Option<flow_model::native_non_start::NonStartEligibilityRequest>;
     fn lookup_deliberate_repeat(id: &InvocationId) -> Option<flow_model::native_repeat::DeliberateRepeatRequest>;
+    fn lookup_held_resolutions(id: &InvocationId) -> Vec<(HeldResolutionRequest, i64)>;
     fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
 }
 
@@ -178,7 +182,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
-        "hold" | "release" | "reconciliation" | "seal" | "eligibility" | "deliberate-repeat" => {
+        "hold" | "release" | "reconciliation" | "seal" | "eligibility" | "deliberate-repeat"
+        | "held-resolutions" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -191,6 +196,17 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                 return Err(INVALID);
             }
             let store = connection.open()?;
+            if action == "held-resolutions" {
+                let records: Vec<_> = store.lookup_held_resolutions(&id)?.into_iter().map(|(audit, generation)| {
+                    let action = match audit.action {
+                        HeldResolutionAction::KeepHeld => "keep_held",
+                        HeldResolutionAction::Abandon => "abandon",
+                    };
+                    json!({"authority":audit.authority,"hold":details(&audit.hold),"action":action,
+                        "actor":audit.actor.as_str(),"reason":audit.reason.as_str(),"audit_generation":generation.to_string()})
+                }).collect();
+                return Ok(output(json!({"invocation":id,"records":records})));
+            }
             let record = match action {
                 "hold" => store.inspect_hold(&id)?.map(|record| details(&record)),
                 "seal" => store.lookup_dispatch_gate_seal(&id)?.map(|record| json!({

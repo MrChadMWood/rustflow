@@ -2,7 +2,7 @@
 
 use flow_model::{
     identity::blob_digest,
-    native_hold::StoppedAndAssessed,
+    native_hold::{HeldResolutionAction, HeldResolutionRequest, StoppedAndAssessed},
     native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
@@ -59,8 +59,20 @@ fn postgres_recovery_refuses_non_socket_and_credential_inputs() {
 
 #[test]
 fn native_recovery_reads_do_not_resolve_holds() {
-    let scratch =
-        std::env::temp_dir().join(format!("rustflow-cli-recovery-{}", std::process::id()));
+    recovery_history(false);
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_reads_held_resolution_history_through_native_cli() {
+    recovery_history(true);
+}
+
+fn recovery_history(sdk: bool) {
+    let scratch = std::env::temp_dir().join(format!(
+        "rustflow-cli-recovery-{}-{sdk}",
+        std::process::id()
+    ));
     std::fs::create_dir(&scratch).unwrap();
     let db = scratch.join("native.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, "space").unwrap();
@@ -113,12 +125,45 @@ fn native_recovery_reads_do_not_resolve_holds() {
     assert!(ok, "{eligibility}");
     assert_eq!(eligibility["data"]["found"], false);
     assert!(eligibility["data"]["record"].is_null());
-    let hold = store.inspect_hold(&id).unwrap().unwrap();
+    let held = store.inspect_hold(&id).unwrap().unwrap();
+    let (ok, empty) = read(&db, "held-resolutions", &exact);
+    assert!(ok, "{empty}");
+    assert_eq!(
+        empty["data"],
+        serde_json::json!({"invocation":id,"records":[]})
+    );
+    let decision = HeldResolutionRequest {
+        authority: store.deployment().clone(),
+        hold: held.clone(),
+        action: HeldResolutionAction::KeepHeld,
+        actor: key("operator"),
+        reason: key("keep-uncertain"),
+    };
+    let kept = store.record_held_resolution(&decision).unwrap();
+    let abandoned = store
+        .record_held_resolution(&HeldResolutionRequest {
+            action: HeldResolutionAction::Abandon,
+            actor: key("supervisor"),
+            reason: key("cancel-future"),
+            ..decision.clone()
+        })
+        .unwrap();
+    assert!(abandoned > kept && kept > held.summary.generation);
+    let expected = serde_json::json!({"invocation":id,"records":[
+        {"authority":decision.authority,"hold":hold["data"]["record"],"action":"keep_held",
+         "actor":"operator","reason":"keep-uncertain","audit_generation":kept.to_string()},
+        {"authority":decision.authority,"hold":hold["data"]["record"],"action":"abandon",
+         "actor":"supervisor","reason":"cancel-future","audit_generation":abandoned.to_string()}
+    ]});
+    let (ok, history) = read(&db, "held-resolutions", &exact);
+    assert!(ok, "{history}");
+    assert_eq!(history["data"], expected);
+    assert_eq!(store.inspect_hold(&id).unwrap(), Some(held.clone()));
     store
         .release_stopped_and_assessed(
             &StoppedAndAssessed {
                 deployment: store.deployment().clone(),
-                hold,
+                hold: held,
                 actor: key("operator"),
                 reason: key("verified"),
                 evidence: blob_digest(b"private fixture evidence"),
@@ -136,6 +181,40 @@ fn native_recovery_reads_do_not_resolve_holds() {
     let (ok, restored_release) = read(&restored, "release", &exact);
     assert!(ok, "{restored_release}");
     assert_eq!(restored_release["data"], released["data"]);
+    let (ok, restored_history) = read(&restored, "held-resolutions", &exact);
+    assert!(ok, "{restored_history}");
+    assert_eq!(restored_history["data"], expected);
+    if sdk {
+        let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+        let output = Command::new(python)
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import json, sys
+sdk, flow, db = sys.argv[1:]
+sys.path.insert(0, sdk)
+from flow_sdk import held_resolution_history
+assert held_resolution_history(db, 'run', 'rev', 'missing', native_executable=flow) == []
+print(json.dumps(held_resolution_history(db, 'run', 'rev', 'load', native_executable=flow)))
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(&restored)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            expected["records"]
+        );
+    }
     assert!(!read(&db, "list", &["--limit", "0"]).0);
     assert!(!read(&db, "resolve", &exact).0);
     let absent = scratch.join("absent.sqlite");

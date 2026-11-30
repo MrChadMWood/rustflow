@@ -281,3 +281,11 @@ existing decisions under the same native locks. It does not prove physical
 stop or block independently justified reconciliation or release. If exclusion
 is transferred first, a new abandon against the original hold is stale.
 Public recording is not wired in this slice.
+
+`flow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json` reads up
+to two records for the original invocation, in audit order. PostgreSQL on Unix
+uses the same explicit `--postgres-socket` read path as other recovery reads.
+Each record includes the original hold and complete write scopes, actor,
+reason, action, and a separate `audit_generation`. An empty list means no
+retained decisions for that invocation. History does not describe current
+claimability or prove physical stop.
