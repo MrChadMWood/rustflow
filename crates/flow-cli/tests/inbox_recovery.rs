@@ -130,6 +130,13 @@ fn python_sdk_seals_and_inspects_exact_hold() {
     journey(false, Some(&python), Some(StopCase::Seal));
 }
 
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_records_exact_eligibility_without_releasing_exclusion() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    journey(false, Some(&python), Some(StopCase::Eligibility));
+}
+
 fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<StopCase>) {
     const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
     const LEASE: u32 = 60_000;
@@ -360,7 +367,7 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
                 response["error"]["code"],
                 "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"
             );
-        } else if let Some(python) = python {
+        } else if let Some(python) = python.filter(|_| !eligibility) {
             let output = Command::new(python)
                 .args([
                     "-I",
@@ -437,12 +444,23 @@ assert record['original']['summary']['generation'] == generation
                 &hold,
                 &replacement.id,
                 matches!(stop, Some(StopCase::EligibilityLostReply)),
+                python,
             );
             assert_eq!(history()["data"], audit["data"]);
             assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
             assert!(reader.inspect_hold(&replacement.id).unwrap().is_none());
             assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
             assert_eq!(inbox.effect_count().unwrap(), 0);
+            // A different invocation that only shares the write scope must still be blocked.
+            let contender = invocation("contender", blob_digest(b"other-input"), contract.digest());
+            let mut writer = SqliteTaskStore::open(&db).unwrap();
+            writer.submit_scoped(&contender, &writes).unwrap();
+            assert!(
+                writer
+                    .claim(&contender.id, &worker, LEASE)
+                    .unwrap()
+                    .is_none()
+            );
             return;
         }
         let decision = flow_model::native_non_start::NonStartEligibilityRequest {
@@ -807,6 +825,7 @@ fn eligibility_journey(
     hold: &HoldDetails,
     replacement: &InvocationId,
     lost_reply: bool,
+    python: Option<&std::ffi::OsStr>,
 ) {
     const SERVICE: &str = "serve-eligibility-once";
     let uid = rustix::process::geteuid().as_raw().to_string();
@@ -889,7 +908,8 @@ fn eligibility_journey(
     provisioned["replacement_revision"] = json!(replacement.revision);
     provisioned["replacement_task"] = json!(replacement.task);
 
-    if !lost_reply {
+    let native_replay = !lost_reply && python.is_none();
+    if native_replay {
         invalid_config(SERVICE, &seal_config);
         invalid_config("serve-seal-once", &document);
         for (key, value) in [
@@ -974,6 +994,53 @@ fn eligibility_journey(
             response["error"]["code"],
             "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"
         );
+    } else if let Some(python) = python {
+        let output = Command::new(python)
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import sys
+(sdk, flow, db, socket, uid, namespace, incarnation, run, revision, task,
+ attempt, generation, *replacement) = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import (
+    InboxHoldSelector, NonStartEligibilitySelector,
+    non_start_eligibility_history, record_non_start_eligibility,
+)
+hold = InboxHoldSelector(namespace, incarnation, run, revision, task, attempt, int(generation))
+selector = NonStartEligibilitySelector(hold, *replacement)
+def history():
+    return non_start_eligibility_history(db, run, revision, task, native_executable=flow)
+assert history() is None
+assert record_non_start_eligibility(socket, int(uid), selector, native_executable=flow) is None
+assert history() == {
+    'authority': {'namespace': namespace, 'incarnation': incarnation},
+    'original': {'run': run, 'revision': revision, 'task': task},
+    'attempt': attempt,
+    'hold_generation': generation,
+    'replacement': dict(zip(('run', 'revision', 'task'), replacement, strict=True)),
+    'actor': 'eligibility-operator',
+    'reason': 'replace-exact',
+}
+"#,
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(db)
+            .arg(socket)
+            .args(selector)
+            .args(exact)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(server.0.wait().unwrap().success());
     } else {
         assert_eq!(
             result(record(selector, exact), true)["data"],
@@ -990,7 +1057,7 @@ fn eligibility_journey(
             "hold_generation":generation,"replacement":replacement,
             "actor":"eligibility-operator","reason":"replace-exact"})
     );
-    if !lost_reply {
+    if native_replay {
         let mut replay = start_action(config, socket, 0o600, SERVICE);
         assert_eq!(
             result(record(selector, exact), true)["data"],
