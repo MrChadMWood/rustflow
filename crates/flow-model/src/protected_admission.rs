@@ -205,6 +205,11 @@ impl ProtectedAdmission {
         &self.writes
     }
 
+    /// Canonical native storage pin; the write declaration is stored separately.
+    pub fn binding_pin(&self) -> String {
+        binding_pin(&self.operation, &self.applications)
+    }
+
     /// Compare a candidate to a prior admission whose bindings still block
     /// repeat. The caller must also check write exclusion. No match against one
     /// record is not an admission decision.
@@ -227,6 +232,23 @@ impl ProtectedAdmission {
     pub fn blocks_writes(&self, exclusion: WriteExclusion, candidate: &WriteSet) -> bool {
         exclusion == WriteExclusion::Held && self.writes.overlaps(candidate)
     }
+}
+
+pub(crate) fn binding_pin(
+    operation: &OperationBinding,
+    applications: &[ApplicationBinding],
+) -> String {
+    let mut keys: Vec<_> = applications
+        .iter()
+        .map(ApplicationBinding::digest)
+        .collect();
+    keys.sort_unstable();
+    serde_json::to_string(&(
+        operation.namespace.as_str(),
+        operation.operation.as_str(),
+        keys,
+    ))
+    .expect("bounded serializable protected admission keys")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

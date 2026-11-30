@@ -6,6 +6,10 @@ use crate::{
     identity::blob_digest,
     native_selection::CaptureSelection,
     native_task::{valid_digest, valid_key},
+    protected_admission::{
+        ApplicationBinding, ExactInputVersion, InputVersionKind, MAX_APPLICATIONS,
+        OperationBinding, ProtectedAdmission, StableKey, WriteSet, binding_pin,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, num::NonZeroU64};
@@ -25,6 +29,35 @@ pub struct ConsumptionScope {
 }
 
 impl ConsumptionScope {
+    fn protected_keys<'a>(
+        &self,
+        operation: &str,
+        inputs: impl Iterator<Item = &'a str>,
+    ) -> Result<(OperationBinding, Vec<ApplicationBinding>), Error> {
+        let namespace = StableKey::new(&self.namespace)?;
+        let consumer = StableKey::new(&self.consumer)?;
+        let operation = OperationBinding {
+            namespace: namespace.clone(),
+            operation: StableKey::new(operation)?,
+        };
+        let mut applications = Vec::new();
+        let mut seen = BTreeSet::new();
+        for id in inputs {
+            if applications.len() == MAX_APPLICATIONS || !seen.insert(id) {
+                return Err(INVALID);
+            }
+            applications.push(ApplicationBinding {
+                namespace: namespace.clone(),
+                consumer: consumer.clone(),
+                processing_generation: self.generation,
+                input: ExactInputVersion::new(InputVersionKind::Materialization, id)?,
+            });
+        }
+        if applications.is_empty() {
+            return Err(INVALID);
+        }
+        Ok((operation, applications))
+    }
     pub fn new(
         namespace: &str,
         consumer: &str,
@@ -81,6 +114,26 @@ pub fn contract_digest(selection: &CaptureSelection, operation: &str) -> Result<
         return Err(INVALID);
     }
     Ok(binding_digest(selection.digest(), operation))
+}
+
+/// Derive protected admission from the exact accepted materializations in a
+/// selection. The trusted planner authorizes the stable logical consumer,
+/// destination operation and processing generation, and resolves the writes.
+/// Target incarnation, selection grouping and policy never reset repeat keys.
+pub fn protected_admission(
+    selection: &CaptureSelection,
+    operation: &str,
+    writes: WriteSet,
+) -> Result<ProtectedAdmission, Error> {
+    let (operation, applications) = selection.scope().protected_keys(
+        operation,
+        selection
+            .batches()
+            .iter()
+            .flat_map(|batch| &batch.batch.materializations)
+            .map(|item| item.id.as_str()),
+    )?;
+    ProtectedAdmission::new(operation, &applications, writes)
 }
 
 fn binding_digest(selection: &str, operation: &str) -> String {
@@ -165,6 +218,14 @@ impl ConsumptionConfirmation {
 
     pub fn contract_digest(&self) -> String {
         binding_digest(&self.selection_digest, &self.operation)
+    }
+
+    /// Reconstruct the protected pin for this exact confirmed input set.
+    pub fn protected_binding_pin(&self) -> Result<String, Error> {
+        let (operation, applications) = self
+            .scope
+            .protected_keys(&self.operation, self.applied.iter().map(String::as_str))?;
+        Ok(binding_pin(&operation, &applications))
     }
 
     pub fn canonical_json(&self) -> String {
