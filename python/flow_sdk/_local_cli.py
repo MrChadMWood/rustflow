@@ -66,15 +66,17 @@ def main(argv=None):
         command.add_argument("--workers", type=int, choices=(1, 2), default=1)
     resume_linked = commands.add_parser(
         "resume-linked",
-        help="continue eligible work in an existing linked SQLite rerun target",
+        help="continue eligible work in an existing linked rerun target",
+        description=(
+            "Continue a linked rerun target. With --postgres, "
+            "set RUSTFLOW_POSTGRES_DSN to the target database, not the parent."
+        ),
         allow_abbrev=False,
     )
     resume_linked.add_argument(
         "source", metavar="ORIGINAL", help="exact original complete UTF-8 Python file"
     )
-    resume_linked.add_argument(
-        "--db", metavar="TARGET", required=True, help="existing linked SQLite target"
-    )
+    _add_backend(resume_linked, db_help="existing linked SQLite target")
     resume_linked.add_argument(
         "--repair-source",
         metavar="EDITED",
@@ -100,28 +102,28 @@ def main(argv=None):
         metavar="NAME",
         required=True,
         action="append",
-        help="task name (repeatable; PostgreSQL selection is always exact)",
+        help="task name (repeatable)",
     )
     rerun.add_argument(
         "--include-downstream",
         action="store_true",
-        help="include all transitive descendants of the named tasks (SQLite only)",
+        help="include all transitive descendants of the named tasks",
     )
     rerun.add_argument(
         "--include-upstream",
         action="store_true",
-        help="then add required predecessors without retained accepted success (SQLite only)",
+        help="then add required predecessors without retained accepted success",
     )
     rerun.add_argument(
         "--repair-source",
         metavar="PATH",
         help="trusted UTF-8 Python file with one edited task body "
-        "(SQLite only; requires --repair-task)",
+        "(requires --repair-task)",
     )
     rerun.add_argument(
         "--repair-task",
         metavar="NAME",
-        help="explicit --task whose body was edited (SQLite only; requires --repair-source)",
+        help="explicit --task whose body was edited (requires --repair-source)",
     )
     destination = rerun.add_mutually_exclusive_group(required=True)
     destination.add_argument(
@@ -189,6 +191,7 @@ def main(argv=None):
                 options.source,
                 options.db,
                 options.workers,
+                postgres=options.postgres,
                 repair_source=options.repair_source,
                 artifact_root=options.artifact_root,
             )
