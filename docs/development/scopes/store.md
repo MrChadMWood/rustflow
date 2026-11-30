@@ -233,8 +233,8 @@ admission, dynamic graphs, or catalog mutation in the evaluator transaction.
 
 ### Deliberate-repeat audit
 
-`record_deliberate_repeat` is a trusted write command, not a public operator
-endpoint. Both native stores verify the active incarnation, exact unreleased hold,
+`record_deliberate_repeat` is a trusted native write command. Both native
+stores verify the active incarnation, exact unreleased hold,
 retained gate authorization and protected keys, and one unclaimed gated
 replacement with identical pins. An exact replay acknowledges history only.
 The decision explicitly accepts possible overlap and duplicate effects; it
@@ -245,8 +245,8 @@ of whether the original subsequently reconciled. If reconciliation wins before
 the first recording, the missing live hold prevents the new record. If
 recording wins first, reconciliation can still proceed without a repeat.
 PostgreSQL locks the active deployment and both invocations in native order;
-SQLite serializes against the native writer. No repeat claim route or public
-mutation is enabled.
+SQLite serializes against the native writer. The [Linux SQLite audit endpoint](runtime.md#deliberate-repeat-operator-grant)
+uses a separate operator grant. There is no repeat claim route.
 
 Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the

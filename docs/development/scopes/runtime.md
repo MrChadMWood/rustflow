@@ -293,4 +293,27 @@ rechecks active authority and the exact hold and pins before a fresh record.
 Recording or acknowledging a prior record does not transfer exclusion, prove
 the original stopped, or authorize a claim. After an ambiguous response or a
 resolved hold, use passive `flow recovery deliberate-repeat` history without
-automatically retrying. There is no public recording endpoint or dispatch route.
+automatically retrying. There is no deliberate-repeat dispatch route.
+
+On Linux with native SQLite:
+
+```text
+flow recovery serve-repeat-once CONFIG --json
+flow recovery record-deliberate-repeat SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json
+```
+
+Use a separate owner-only version-1 config with the same common fields and
+full `writes` as the eligibility service. Supply a `repeat` object containing
+`attempt`, `hold_generation`, `epoch`, `hold_reason`, `replacement_run`,
+`replacement_revision`, `replacement_task`, and explicit `risk` set to
+`possible_overlap_and_duplicate_effects`. For `accepted_failure` include the
+exact `failure_commit`; omit it for `prior_dispatch_unresolved` or
+`cancelled_after_admission`. Do not include an eligibility, seal, stop, or
+inbox grant. The listener accepts one connection and rejects other modes.
+
+`deliberate_repeat_recorded: true` acknowledges a new or exact retained audit,
+not a permit. `DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY` calls for a passive
+read, not a retry. The acknowledgment does not stop an old process, release
+exclusion, or enable dispatch. PostgreSQL listening and Python SDK recording
+are not provided by this endpoint.
