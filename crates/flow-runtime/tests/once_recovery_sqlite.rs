@@ -1,4 +1,4 @@
-//! Native SQLite write-once recovery audits and their separate reservation path.
+//! Native SQLite write-once recovery audits, reservations and worker dispatch.
 #![cfg(target_os = "linux")]
 
 use flow_model::{
@@ -7,14 +7,15 @@ use flow_model::{
     native_hold::StoppedAndAssessed,
     native_repeat::RepeatRisk,
     native_task::{
-        Cancellation, Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection,
-        TaskCommands,
+        Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId,
+        LossPolicy, OutcomeStatus, ReadyPage, Receipt, Recovery, Rejection, TaskCommands,
     },
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
+use flow_runtime::native_worker::{OnceReplacementCommands, RunError, run_once_replacement};
 use flow_store::native_task::{CommandError, SqliteTaskStore};
-use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Barrier};
+use std::{convert::Infallible, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Barrier};
 
 const SPACE: &str = "once-recovery-fixture";
 const LEASE_MS: u32 = 60_000;
@@ -566,6 +567,235 @@ fn exact_once_recovery_transfers_exclusion_once_and_requires_separate_authorizat
                 .is_none()
         );
     }
+}
+
+#[test]
+fn once_replacement_worker_runs_after_committed_authorization_and_accepts_false() {
+    for route in [OriginalRoute::ReservedThenSealed, OriginalRoute::Authorized] {
+        let mut f = Fixture::new(route);
+        let mut peer = SqliteTaskStore::open(&f.scratch.source()).unwrap();
+        assert_no_replacement_dispatch(&mut f.store, &f.request, &f.worker);
+        assert!(f.store.record_once_recovery(&f.request).unwrap());
+
+        let mut body_fence = None;
+        let accepted = run_once_replacement(
+            &mut f.store,
+            &f.request,
+            &f.worker,
+            LEASE_MS,
+            |fence| {
+                assert_eq!(fence.invocation, f.request.replacement);
+                assert_eq!(fence.deployment, f.request.authority);
+                assert_eq!(fence.worker_incarnation, f.worker);
+                assert_ne!(fence.attempt, f.request.original.summary.attempt);
+                // Another connection already sees a spent grant, not a fresh one.
+                assert!(!peer.authorize_gated_dispatch(fence).unwrap());
+                body_fence = Some(fence.clone());
+                false
+            },
+            |value| {
+                assert!(!value);
+                Ok::<_, Infallible>(b"false".to_vec())
+            },
+        )
+        .unwrap()
+        .expect("fresh acknowledgement of both commands must dispatch");
+        assert!(!accepted.value);
+        let completion = &accepted.receipt.completion;
+        assert_eq!(Some(&completion.fence), body_fence.as_ref());
+        assert_eq!(completion.status, OutcomeStatus::Succeeded);
+        assert_eq!(completion.outcome, blob_digest(b"false"));
+        assert_no_replacement_dispatch(&mut peer, &f.request, &f.worker);
+        assert_eq!(
+            peer.lookup(&completion.commit).unwrap(),
+            Some(accepted.receipt)
+        );
+    }
+}
+
+fn assert_no_replacement_dispatch(
+    store: &mut SqliteTaskStore,
+    request: &OnceRecoveryRequest,
+    worker: &str,
+) {
+    assert!(
+        run_once_replacement(
+            store,
+            request,
+            worker,
+            LEASE_MS,
+            |_| -> bool { panic!("unexpected replacement body") },
+            |_| -> Result<Vec<u8>, Infallible> { panic!("unexpected outcome preparation") },
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[derive(Clone, Copy)]
+enum LostReply {
+    Reservation,
+    Authorization,
+}
+
+// Run the real SQLite commands; fault only the reply delivered to the runner.
+// Keep the committed fence on the test side so another connection can probe it.
+struct DiscardReply<'a> {
+    store: &'a mut SqliteTaskStore,
+    lost: LostReply,
+    fence: Option<Fence>,
+    authorized: bool,
+}
+
+fn discarded_reply() -> CommandError {
+    CommandError::Io(io::Error::new(
+        io::ErrorKind::ConnectionReset,
+        "discarded reply",
+    ))
+}
+
+impl OnceReplacementCommands for DiscardReply<'_> {
+    fn reserve_once_recovery(
+        &mut self,
+        request: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error> {
+        assert!(self.fence.is_none(), "must not retry reservation");
+        let fence = self
+            .store
+            .reserve_once_recovery(request, worker, lease_ms)?
+            .expect("fixture must commit a reservation before discarding a reply");
+        self.fence = Some(fence.clone());
+        match self.lost {
+            LostReply::Reservation => Err(discarded_reply()),
+            LostReply::Authorization => Ok(Some(fence)),
+        }
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
+        assert!(matches!(self.lost, LostReply::Authorization));
+        assert!(!self.authorized, "must not retry authorization");
+        assert_eq!(self.fence.as_ref(), Some(fence));
+        assert!(self.store.authorize_gated_dispatch(fence)?);
+        self.authorized = true;
+        Err(discarded_reply())
+    }
+}
+
+impl TaskCommands for DiscardReply<'_> {
+    type Error = CommandError;
+
+    fn deployment(&self) -> &Deployment {
+        self.store.deployment()
+    }
+    fn register_worker(&mut self, _: &str) -> Result<String, Self::Error> {
+        unreachable!()
+    }
+    fn submit(&mut self, _: &Invocation) -> Result<(), Self::Error> {
+        unreachable!()
+    }
+    fn ready(&self, _: Option<&InvocationId>, _: u32) -> Result<ReadyPage, Self::Error> {
+        unreachable!()
+    }
+    fn expired(&self, _: u32) -> Result<Vec<InvocationId>, Self::Error> {
+        unreachable!()
+    }
+    fn claim(
+        &mut self,
+        _: &InvocationId,
+        _: &str,
+        _: u32,
+    ) -> Result<Option<Admission>, Self::Error> {
+        panic!("unexpected ordinary claim")
+    }
+    fn renew(&mut self, _: &Fence, _: u32) -> Result<i64, Self::Error> {
+        unreachable!()
+    }
+    fn recover_expired(&mut self, _: &InvocationId) -> Result<Recovery, Self::Error> {
+        unreachable!()
+    }
+    fn cancel(&mut self, _: &InvocationId) -> Result<Cancellation, Self::Error> {
+        unreachable!()
+    }
+    fn complete(&mut self, _: &Completion) -> Result<Receipt, Self::Error> {
+        panic!("unexpected completion after a lost reply")
+    }
+    fn lookup(&self, _: &str) -> Result<Option<Receipt>, Self::Error> {
+        unreachable!()
+    }
+}
+
+fn assert_discarded_reply_prevents_dispatch(lost: LostReply) {
+    let mut f = Fixture::new(OriginalRoute::ReservedThenSealed);
+    assert!(f.store.record_once_recovery(&f.request).unwrap());
+    let mut fault = DiscardReply {
+        store: &mut f.store,
+        lost,
+        fence: None,
+        authorized: false,
+    };
+    let result = run_once_replacement(
+        &mut fault,
+        &f.request,
+        &f.worker,
+        LEASE_MS,
+        |_| -> bool { panic!("lost reply must not run the body") },
+        |_| -> Result<Vec<u8>, Infallible> { panic!("lost reply must not prepare an outcome") },
+    );
+    let error = match (lost, result) {
+        (LostReply::Reservation, Err(RunError::Claim(CommandError::Io(error))))
+        | (LostReply::Authorization, Err(RunError::Authorization(CommandError::Io(error)))) => {
+            error
+        }
+        (_, other) => panic!("expected the discarded reply at its command boundary, got {other:?}"),
+    };
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    let fence = fault.fence.expect("the reservation committed");
+    let mut peer = SqliteTaskStore::open(&f.scratch.source()).unwrap();
+    let original = &f.request.original.summary.invocation;
+    assert_eq!(
+        peer.lookup_once_recovery(original).unwrap(),
+        Some(f.request.clone())
+    );
+    assert_eq!(peer.inspect_hold(original).unwrap(), None);
+    assert_no_replacement_dispatch(&mut peer, &f.request, &f.worker);
+
+    // Cancellation retains the replacement's full exclusion. Only a gate whose
+    // authorization did not commit can now be sealed as non-started.
+    assert_eq!(
+        peer.cancel(&fence.invocation).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = peer.inspect_hold(&fence.invocation).unwrap().unwrap();
+    assert_eq!(hold.summary.attempt, fence.attempt);
+    assert_eq!(hold.writes, f.request.original.writes);
+    let seal = SealDispatchGate {
+        authority: f.request.authority.clone(),
+        hold,
+        actor: key("seal-operator"),
+        reason: key("check-replacement-gate"),
+    };
+    let sealed = peer.seal_dispatch_without_authorization(&seal);
+    match lost {
+        LostReply::Reservation => assert!(sealed.unwrap()),
+        LostReply::Authorization => {
+            assert!(matches!(
+                sealed,
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+    }
+}
+
+#[test]
+fn once_replacement_worker_does_not_run_after_discarded_committed_reservation() {
+    assert_discarded_reply_prevents_dispatch(LostReply::Reservation);
+}
+
+#[test]
+fn once_replacement_worker_does_not_run_after_discarded_committed_authorization() {
+    assert_discarded_reply_prevents_dispatch(LostReply::Authorization);
 }
 
 #[test]
