@@ -58,6 +58,16 @@ changed pins on a combined plan. It does not verify artifact availability,
 reserve work, or grant dispatch. Generic and write-once claims are not a
 fallback for the dedicated combined route.
 
+Trusted workers can use `combined_consumption::run_registered_combined` with
+a deployment-owned `CombinedWorkerBinding` and registered destination adapter
+and output producer. The selector is only the invocation ID. The runner
+matches the full planner binding before input preflight, then checks that the
+resolved contract and deployment still match before attempting reservation.
+It uses the same fresh reservation, authorization, provenance, and atomic
+acceptance path as `dispatch_combined`. A miss or ambiguous reply does not
+fall back or grant repeat authority. This is a Rust embedding interface, not
+a generic worker command or a guarantee of finality for other destinations.
+
 Linux SQLite's trusted `combined_consumption::dispatch_combined` checks exact
 input availability before reservation. Only a fresh acknowledged reservation
 and a separate fresh gate acknowledgment allow one destination apply. Output

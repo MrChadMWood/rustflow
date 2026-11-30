@@ -68,7 +68,7 @@ impl CombinedPlannerBinding<'_, '_> {
         )
     }
 
-    fn check_deployment(&self, store: &SqliteTaskStore) -> Result<(), CommandError> {
+    fn check_deployment(&self, store: &impl TaskCommands) -> Result<(), CommandError> {
         if store.deployment() != self.deployment {
             return Err(Rejection::Stale.into());
         }
@@ -228,6 +228,83 @@ pub struct CombinedDispatch<'a, 'selection> {
     pub deadline: Instant,
 }
 
+/// Native planner matching used by the registered worker before it enters
+/// the dedicated combined dispatch route.
+pub trait CombinedPlanMatching: CombinedConsumptionCommands {
+    fn match_combined_plan(
+        &self,
+        binding: &CombinedPlannerBinding<'_, '_>,
+    ) -> Result<Option<CombinedConsumptionContract>, CommandError>;
+}
+
+impl CombinedPlanMatching for SqliteTaskStore {
+    fn match_combined_plan(
+        &self,
+        binding: &CombinedPlannerBinding<'_, '_>,
+    ) -> Result<Option<CombinedConsumptionContract>, CommandError> {
+        binding.check(self)
+    }
+}
+
+/// The deployment owns the complete planner binding and execution limits,
+/// and provisions the destination adapter and output producer independently
+/// of the selector. `worker` comes from acknowledged native registration.
+pub struct CombinedWorkerBinding<'a, 'selection> {
+    pub planner: CombinedPlannerBinding<'a, 'selection>,
+    pub worker: &'a str,
+    pub lease_ms: u32,
+    pub artifacts: &'a LocalArtifacts,
+    pub byte_limit: u64,
+    pub deadline: Instant,
+}
+
+/// Run only the selected registered invocation after matching its entire
+/// planner binding. No miss or error falls back to another execution route,
+/// and an unconfirmed reply does not authorize retry. The adapter and
+/// producer are trusted deployment code, not supplied by the selector.
+pub fn run_registered_combined(
+    store: &mut impl CombinedPlanMatching,
+    destination: &mut impl ProtectedDestination,
+    binding: &CombinedWorkerBinding<'_, '_>,
+    selector: &InvocationId,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+    prepare_outputs: impl FnOnce(&ConsumptionConfirmation) -> Result<ResultBundle, Error>,
+) -> Result<DispatchResult, DispatchError<CommandError>> {
+    let plan = &binding.planner;
+    if selector != plan.invocation {
+        return Ok(DispatchResult::NotAdmitted);
+    }
+    plan.check_deployment(store)
+        .map_err(DispatchError::Preflight)?;
+    let Some(contract) = store
+        .match_combined_plan(plan)
+        .map_err(DispatchError::Preflight)?
+    else {
+        return Ok(DispatchResult::NotAdmitted);
+    };
+    dispatch_combined_inner(
+        store,
+        destination,
+        CombinedDispatch {
+            dispatch: Dispatch {
+                id: plan.invocation,
+                worker: binding.worker,
+                lease_ms: binding.lease_ms,
+                request: plan.request,
+                operation: plan.operation,
+                writes: plan.writes,
+            },
+            outputs: plan.outputs,
+            artifacts: binding.artifacts,
+            byte_limit: binding.byte_limit,
+            deadline: binding.deadline,
+        },
+        Some((plan.deployment, &contract)),
+        inputs_available,
+        prepare_outputs,
+    )
+}
+
 /// Run one exact staged plan. Input availability must be read-only; output
 /// preparation may stage immutable artifacts but must not perform destination
 /// writes. Record the prepared bundle under the original fence before native
@@ -240,6 +317,24 @@ pub fn dispatch_combined(
     store: &mut impl CombinedConsumptionCommands,
     destination: &mut impl ProtectedDestination,
     combined: CombinedDispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+    prepare_outputs: impl FnOnce(&ConsumptionConfirmation) -> Result<ResultBundle, Error>,
+) -> Result<DispatchResult, DispatchError<CommandError>> {
+    dispatch_combined_inner(
+        store,
+        destination,
+        combined,
+        None,
+        inputs_available,
+        prepare_outputs,
+    )
+}
+
+fn dispatch_combined_inner(
+    store: &mut impl CombinedConsumptionCommands,
+    destination: &mut impl ProtectedDestination,
+    combined: CombinedDispatch<'_, '_>,
+    expected: Option<(&Deployment, &CombinedConsumptionContract)>,
     inputs_available: impl FnOnce(&CaptureSelection) -> bool,
     prepare_outputs: impl FnOnce(&ConsumptionConfirmation) -> Result<ResultBundle, Error>,
 ) -> Result<DispatchResult, DispatchError<CommandError>> {
@@ -259,13 +354,21 @@ pub fn dispatch_combined(
         dispatch.writes,
     )
     .map_err(DispatchError::InvalidIntent)?;
+    let deployment = store.deployment().clone();
+    if let Some((pinned_deployment, pinned_contract)) = expected {
+        if pinned_deployment != &deployment {
+            return Err(DispatchError::Preflight(Rejection::Stale.into()));
+        }
+        if pinned_contract.digest() != contract.digest() {
+            return Err(DispatchError::Preflight(Rejection::Conflict.into()));
+        }
+    }
     if !inputs_available(&selection) {
         return Err(DispatchError::InputsUnavailable);
     }
     if Instant::now() >= combined.deadline {
         return Ok(DispatchResult::NotAdmitted);
     }
-    let deployment = store.deployment().clone();
     let Some(fence) = store
         .reserve_combined_consumption(
             dispatch.id,
