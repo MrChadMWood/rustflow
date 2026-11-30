@@ -163,7 +163,7 @@ not dispatch external work, authenticate a destination receipt, or resolve holds
 ### Native hold inspection
 
 `list_holds(after, limit)` scans up to 256 unreleased scoped reservations in
-generation order. It emits only recovered lease-loss holds, post-admission
+generation order. It emits only unresolved prior dispatch holds, post-admission
 cancellation holds and accepted failures with an unreleased reservation. Live
 attempts (including expired leases not yet processed by recovery) count toward
 the scan but do not appear as holds. Follow `next` even for an empty page and

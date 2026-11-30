@@ -81,7 +81,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
                     .unwrap();
                 assert!(observer.inspect_hold(&id).unwrap().is_none());
                 assert_eq!(store.recover_expired(&id).unwrap(), Recovery::Held);
-                HoldReason::LeaseLoss
+                HoldReason::PriorDispatchUnresolved
             }
             "cancelled" => {
                 store.cancel(&id).unwrap();
@@ -120,7 +120,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
 
     store.deactivate().unwrap();
     let copy = scratch.path().join("restored");
-    SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
+    let mut staged = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
     let restored = SqliteTaskStore::open(&copy).unwrap();
     for expected in details {
         assert_eq!(
@@ -128,4 +128,21 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
             Some(expected)
         );
     }
+    let active = InvocationId {
+        run: "run".into(),
+        revision: "rev".into(),
+        task: "active".into(),
+    };
+    assert!(restored.inspect_hold(&active).unwrap().is_none());
+    staged.activate_restored().unwrap();
+    let activated = SqliteTaskStore::open(&copy).unwrap();
+    assert_eq!(
+        activated
+            .inspect_hold(&active)
+            .unwrap()
+            .unwrap()
+            .summary
+            .reason,
+        HoldReason::PriorDispatchUnresolved
+    );
 }

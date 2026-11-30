@@ -4,9 +4,13 @@ use crate::{native_task::InvocationId, protected_admission::WriteSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
-    LeaseLoss,
+    /// Native authority ended without proof that the prior work stopped. A
+    /// recovered lease and restore cutover can both produce this state.
+    PriorDispatchUnresolved,
     CancelledAfterAdmission,
-    AcceptedFailure { commit: String },
+    AcceptedFailure {
+        commit: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

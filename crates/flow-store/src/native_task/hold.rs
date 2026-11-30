@@ -14,7 +14,7 @@ const JOINS: &str = "
 
 fn summary(row: &Row<'_>) -> Result<Option<HoldSummary>> {
     let reason = match row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)? {
-        "held" => HoldReason::LeaseLoss,
+        "held" => HoldReason::PriorDispatchUnresolved,
         "cancel_held" => HoldReason::CancelledAfterAdmission,
         "accepted" if row.get::<_, Option<bool>>(8)? == Some(false) => {
             let commit: String = row.get(7)?;
