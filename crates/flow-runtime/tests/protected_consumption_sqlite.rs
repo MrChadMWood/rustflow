@@ -560,7 +560,7 @@ fn planned_gated_task_is_discovered_after_sqlite_reopen_and_delivers_once() {
     let mut store = fixture.reopen();
     let worker = store.register_worker("reopened-worker").unwrap();
     let ordinary_page = store.ready(None, 2).unwrap();
-    assert_eq!(ordinary_page.ready, [ordinary.id.clone()]);
+    assert_eq!(ordinary_page.ready, std::slice::from_ref(&ordinary.id));
     assert_eq!(ordinary_page.scanned, 1);
     assert_eq!(ordinary_page.next, None);
     // Both candidates exhaust the scan budget without a successful predecessor.
@@ -575,7 +575,7 @@ fn planned_gated_task_is_discovered_after_sqlite_reopen_and_delivers_once() {
         }
     );
     let second = discover_gated_tasks(&store, first.next.as_ref(), 2).unwrap();
-    assert_eq!(second.ready, [id.clone()]);
+    assert_eq!(second.ready, std::slice::from_ref(&id));
     assert_eq!(second.scanned, 1);
     assert_eq!(second.next, None);
     let [candidate] = second.ready.as_slice() else {

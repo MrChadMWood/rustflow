@@ -762,7 +762,7 @@ fn gated_discovery_filters_both_replacement_decisions_in_a_bounded_page() {
             .unwrap();
         assert_eq!(
             f.store.ready_planned_gated(None, 1).unwrap().ready,
-            [replacement.id.clone()]
+            std::slice::from_ref(&replacement.id)
         );
 
         if let Some(mut decision) = non_start_decision {
