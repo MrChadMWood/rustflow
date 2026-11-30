@@ -1,20 +1,80 @@
 //! Trusted SQLite execution for combined destination and local output evidence.
-use crate::protected_consumption::{Dispatch, DispatchError, DispatchResult, ProtectedDestination};
+use crate::protected_consumption::{
+    DestinationLookup, Dispatch, DispatchError, DispatchResult, ProtectedDestination,
+};
 use flow_model::{
     Error,
     identity::blob_digest,
-    native_consumption::{CombinedConsumptionContract, ConsumptionConfirmation},
+    native_consumption::{
+        CombinedConsumptionContract, ConsumptionConfirmation, ProtectedConsumptionIntent,
+    },
+    native_dispatch_gate::DispatchGate,
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
         Completion, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands, valid_key,
     },
+    protected_admission::WriteSet,
     result_bundle::{MaterializedOutputContract, ResultBundle},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::{CommandError, SqliteTaskStore},
+    native_task::{CombinedConsumptionHold, CommandError, SqliteTaskStore},
 };
 use std::time::Instant;
+
+/// Expected binding from trusted destination configuration, not from the hold.
+pub struct CombinedHoldBinding<'a> {
+    pub intent: &'a ProtectedConsumptionIntent,
+    pub writes: &'a WriteSet,
+}
+
+pub enum CombinedHoldObservation {
+    NoHold,
+    Unresolved(Box<CombinedConsumptionHold>),
+    /// Verified consumption evidence only. No native outputs were verified or
+    /// accepted, and the observation is not proof against late effects.
+    Confirmed {
+        held: Box<CombinedConsumptionHold>,
+        confirmation: Box<ConsumptionConfirmation>,
+    },
+}
+
+/// Observe one exact hold through a read-only destination adapter. The
+/// adapter must be provisioned for the expected binding. Native inspection
+/// finishes before destination I/O; this observation may race hold changes.
+/// No result releases exclusion, proves non-start, or authorizes a repeat.
+pub fn observe_combined_hold(
+    store: &SqliteTaskStore,
+    destination: &mut impl DestinationLookup,
+    id: &InvocationId,
+    binding: CombinedHoldBinding<'_>,
+) -> Result<CombinedHoldObservation, CommandError> {
+    let Some(held) = store.inspect_combined_consumption_hold(id)? else {
+        return Ok(CombinedHoldObservation::NoHold);
+    };
+    let held = Box::new(held);
+    let intent = held.contract.intent();
+    let writes = held.contract.writes();
+    if held.dispatch_gate != DispatchGate::Authorized
+        || intent != binding.intent
+        || writes != binding.writes
+    {
+        return Ok(CombinedHoldObservation::Unresolved(held));
+    }
+    let confirmation = destination
+        .lookup_original(intent, writes)
+        .filter(|candidate| {
+            intent.matches_confirmation(candidate)
+                && destination.verify_confirmation(candidate).is_ok()
+        });
+    Ok(match confirmation {
+        Some(confirmation) => CombinedHoldObservation::Confirmed {
+            held,
+            confirmation: Box::new(confirmation),
+        },
+        None => CombinedHoldObservation::Unresolved(held),
+    })
+}
 
 /// Reservation and authorization must acknowledge fresh commits. Completion
 /// verifies both evidence halves outside SQL before native acceptance.

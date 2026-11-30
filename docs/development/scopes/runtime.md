@@ -26,6 +26,14 @@ acceptance reply is unconfirmed, the runner returns the commit ID. Inspect the
 exact native receipt separately; the runner does not read it or resubmit.
 This is not a general worker or operator recovery route.
 
+`observe_combined_hold` is a separate read-only path. It looks up the original
+destination operation only for an authorized combined hold whose exact intent
+and full write set match the trusted adapter binding. A reserved gate, binding
+mismatch, missing receipt, or failed verification leaves the observation
+unresolved. A verified receipt describes destination consumption only, not
+native output completeness or finality against late effects. No observation
+releases scopes or grants permission to rerun the operation.
+
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input
