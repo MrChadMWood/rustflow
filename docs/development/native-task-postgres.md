@@ -225,6 +225,15 @@ destination. The PostgreSQL fixtures observe lock waits with each writer winning
 in turn, and check prior confirmations, unchanged losing claims, different
 progress scopes, and acceptance and replay through inactive dump/restore.
 
+`ProtectedConsumptionHistory::inspect_held_consumption` reads one exact
+invocation's unresolved intent and complete hold in a single read-only snapshot
+bound to the attached deployment identity. Only unreleased held and
+cancel-held protected consumption attempts qualify; active attempts, assessed
+releases, accepted outcomes, and other invocation types do not. The read checks
+the intent against the invocation pins and the held attempt's repeat keys. It
+also works on an inactive staged restore, without resolving the hold, recording
+consumption, or restoring dispatch authority.
+
 `submit_consumption` remains a separate confirmation-only command. This API
 does not dispatch destination work or authorize the caller's choice of logical
 consumer, stable operation, processing generation, or write scope.

@@ -191,7 +191,7 @@ pub(super) fn exclusion_released(
         .try_get(0)?)
 }
 
-fn details(
+pub(super) fn details(
     tx: &mut Transaction<'_>,
     namespace: &str,
     id: &InvocationId,

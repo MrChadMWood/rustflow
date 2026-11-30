@@ -10,12 +10,14 @@ use flow_model::{
     identity::blob_digest,
     native_consumption::{
         ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
-        ProtectedConsumptionIntent, contract_digest, protected_admission,
+        ProtectedConsumptionHistory, ProtectedConsumptionIntent, contract_digest,
+        protected_admission,
     },
+    native_hold::{HoldReason, StoppedAndAssessed},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
-        Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, Recovery, Rejection, TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -226,7 +228,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     let mut admin = client();
     let source = deployment("source-incarnation");
     PostgresTasks::initialize(&mut admin, &source).unwrap();
-    let mut store = PostgresTasks::attach(client(), source).unwrap();
+    let mut store = PostgresTasks::attach(client(), source.clone()).unwrap();
     let worker = store.register_worker("worker").unwrap();
     let schema = blob_digest(b"schema");
     seed_inputs(&mut store, &worker, &schema);
@@ -476,6 +478,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
             .is_none()
     );
     assert!(store.materializations(COMMIT).unwrap().is_empty());
+    assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
     assert!(
         admin
             .query_one(
@@ -537,6 +540,207 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     store
         .submit_protected_consumption(&ready, &second, "load-second", &warehouse)
         .unwrap();
+    assert!(store.inspect_held_consumption(&ready.id).unwrap().is_none());
+    exercise_held_history(&mut admin, &mut store, &source, &worker, &whole, &all);
+}
+
+fn exercise_held_history(
+    admin: &mut Client,
+    store: &mut PostgresTasks,
+    source: &Deployment,
+    worker: &str,
+    request: &CaptureSelectionRequest<'_>,
+    all: &[String],
+) {
+    let id = |run: &str| invocation(run, "", String::new()).id;
+    assert!(
+        store
+            .inspect_held_consumption(&id("missing"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.inspect_held_consumption(&id("")),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    for run in [
+        "held-history",
+        "cancel-history",
+        "failed-history",
+        "plain-history",
+        "confirm-history",
+        "ordinary-history",
+    ] {
+        let request = CaptureSelectionRequest {
+            consumer: run,
+            exact_inputs: Some(all),
+            ..*request
+        };
+        let plan = store.plan_protected_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, run).unwrap();
+        let inv = invocation(run, plan.digest(), intent.contract_digest());
+        let write_set = WriteSet::new(
+            StableKey::new(WS).unwrap(),
+            &[
+                WriteScope::Resource(StableKey::new(run).unwrap()),
+                WriteScope::Asset {
+                    asset: StableKey::new(run).unwrap(),
+                    partition: Some(StableKey::new("partition").unwrap()),
+                },
+            ],
+        )
+        .unwrap();
+        let admission = match run {
+            "plain-history" => {
+                let declaration = protected_admission(&plan, run, write_set.clone()).unwrap();
+                store.submit_protected(&inv, &declaration).unwrap();
+                store.claim_protected(&inv.id, worker, 60_000, &declaration)
+            }
+            "confirm-history" => {
+                store
+                    .submit_consumption(&inv, &request, run, &write_set)
+                    .unwrap();
+                store.claim(&inv.id, worker, 60_000)
+            }
+            "ordinary-history" => {
+                store.submit_scoped(&inv, &write_set).unwrap();
+                store.claim(&inv.id, worker, 60_000)
+            }
+            _ => {
+                let declaration = store
+                    .submit_protected_consumption(&inv, &request, run, &write_set)
+                    .unwrap();
+                store.claim_consumption(&inv.id, worker, 60_000, &declaration, &intent)
+            }
+        }
+        .unwrap()
+        .unwrap();
+        assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+        if run == "failed-history" {
+            let failed = Completion {
+                fence: admission.fence,
+                commit: "held-fixture-accepted-failure".into(),
+                status: OutcomeStatus::Failed,
+                outcome: blob_digest(b"failed"),
+            };
+            store.complete(&failed).unwrap();
+            assert!(matches!(
+                store.inspect_hold(&inv.id).unwrap().unwrap().summary.reason,
+                HoldReason::AcceptedFailure { .. }
+            ));
+            assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+            continue;
+        }
+        if run == "held-history" {
+            admin
+                .execute(
+                    "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+                    &[&admission.fence.attempt],
+                )
+                .unwrap();
+            assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+            assert_eq!(store.recover_expired(&inv.id).unwrap(), Recovery::Held);
+        } else {
+            assert_eq!(
+                store.cancel(&inv.id).unwrap(),
+                Cancellation::HeldForRecovery
+            );
+        }
+        let hold = store.inspect_hold(&inv.id).unwrap().unwrap();
+        assert_eq!(hold.writes, write_set);
+        assert_eq!(hold.summary.attempt, admission.fence.attempt);
+        assert_eq!(hold.summary.epoch, admission.fence.epoch);
+        assert_eq!(
+            hold.summary.reason,
+            if run == "held-history" {
+                HoldReason::PriorDispatchUnresolved
+            } else {
+                HoldReason::CancelledAfterAdmission
+            }
+        );
+        if !matches!(run, "held-history" | "cancel-history") {
+            assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+            continue;
+        }
+        let before = invocation_state(admin, run);
+        let found = store.inspect_held_consumption(&inv.id).unwrap().unwrap();
+        assert_eq!(found.intent, intent);
+        assert_eq!(found.hold, hold);
+        assert_eq!(invocation_state(admin, run), before);
+        assert!(
+            store
+                .consumed_input(intent.scope(), &all[0])
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            store.renew(&admission.fence, 60_000),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    }
+
+    let held = id("held-history");
+    let wrong_revision = InvocationId {
+        revision: "other-revision".into(),
+        ..held.clone()
+    };
+    assert!(
+        store
+            .inspect_held_consumption(&wrong_revision)
+            .unwrap()
+            .is_none()
+    );
+    let original_inputs = store
+        .inspect_held_consumption(&held)
+        .unwrap()
+        .unwrap()
+        .intent
+        .selection_digest()
+        .to_owned();
+    let wrong_inputs = blob_digest(b"wrong held input pin");
+    // Intent integrity, invocation pins, the full write declaration, and
+    // the attempt's retained keys must all agree before returning a result.
+    for (sql, changed, original) in [
+        (
+            "UPDATE flow_native_v1.invocation SET protected_consumption = replace(protected_consumption, $1, $2) WHERE run = 'held-history'",
+            "target-v9",
+            "target-v1",
+        ),
+        (
+            "UPDATE flow_native_v1.invocation SET inputs = $2 WHERE run = 'held-history' AND inputs = $1",
+            wrong_inputs.as_str(),
+            original_inputs.as_str(),
+        ),
+        (
+            "UPDATE flow_native_v1.invocation SET scope_count = $2::text::integer WHERE run = 'held-history' AND scope_count = $1::text::integer",
+            "1",
+            "2",
+        ),
+        (
+            "UPDATE flow_native_v1.protected_key SET key = $2 WHERE run = 'held-history' AND kind = 'operation' AND key = $1",
+            "changed-operation",
+            "held-history",
+        ),
+    ] {
+        assert_eq!(admin.execute(sql, &[&original, &changed]).unwrap(), 1);
+        assert!(matches!(
+            store.inspect_held_consumption(&held),
+            Err(Error::Invariant)
+        ));
+        assert_eq!(admin.execute(sql, &[&changed, &original]).unwrap(), 1);
+    }
+    let assessment = StoppedAndAssessed {
+        deployment: source.clone(),
+        hold: store.inspect_held_consumption(&held).unwrap().unwrap().hold,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("stopped").unwrap(),
+        evidence: blob_digest(b"assessment"),
+    };
+    store
+        .release_stopped_and_assessed(&assessment, |_| true)
+        .unwrap();
+    assert!(store.lookup_hold_release(&held).unwrap().is_some());
+    assert!(store.inspect_held_consumption(&held).unwrap().is_none());
 }
 
 #[test]
@@ -546,6 +750,16 @@ fn restore_binds_protected_consumption_to_confirmation() {
     let copied = deployment("source-incarnation");
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    let staged = PostgresTasks::attach(client(), copied.clone()).unwrap();
+    let cancelled = invocation("cancel-history", "", String::new()).id;
+    let held = staged
+        .inspect_held_consumption(&cancelled)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
     change_operation(&mut admin, OPERATION, "wrong-application-operation");
     assert!(matches!(
         PostgresTasks::validate_restore(&mut admin, &copied),
@@ -586,6 +800,16 @@ fn restore_binds_protected_consumption_to_confirmation() {
     let fresh = deployment("restored-incarnation");
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
     let mut store = PostgresTasks::attach(client(), fresh.clone()).unwrap();
+    assert!(matches!(
+        staged.inspect_held_consumption(&cancelled),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        store.inspect_held_consumption(&cancelled).unwrap(),
+        Some(held)
+    );
+    let released = invocation("held-history", "", String::new()).id;
+    assert!(store.inspect_held_consumption(&released).unwrap().is_none());
     let worker = store.register_worker("worker").unwrap();
     let readers = BTreeMap::from([(blob_digest(b"schema"), blob_digest(b"reader"))]);
     let policy = blob_digest(b"policy");

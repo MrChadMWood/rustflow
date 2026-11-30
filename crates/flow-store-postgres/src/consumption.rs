@@ -3,9 +3,9 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence,
-        ProtectedConsumptionCommands, ProtectedConsumptionIntent, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, HeldConsumption,
+        ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        contract_digest, protected_admission,
     },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -165,6 +165,55 @@ impl PostgresTasks {
         validate(scope.application_digest(materialization).is_ok())?;
         self.inspect(|tx| Ok(tx.query_opt("SELECT commit_id FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = $2",
             &[&scope.digest(), &materialization])?.map(|row| row.try_get(0)).transpose()?))
+    }
+}
+
+impl ProtectedConsumptionHistory for PostgresTasks {
+    type Error = Error;
+
+    fn inspect_held_consumption(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<HeldConsumption>, Error> {
+        validate(id.is_valid())?;
+        let namespace = &self.deployment.namespace;
+        self.inspect(|tx| {
+            // Check eligibility before decoding intent or scopes. In particular, an
+            // expired active attempt is not held until recovery transitions it.
+            let Some(row) = tx.query_opt(
+                "SELECT i.protected_consumption, i.consumption_contract, i.protected_binding,
+                        i.inputs, i.output_contract, t.state
+                 FROM flow_native_v1.invocation i
+                 LEFT JOIN flow_native_v1.attempt t USING (run, revision, task, epoch)
+                 LEFT JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
+                 LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+                 LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
+                 WHERE (i.run, i.revision, i.task) = ($1, $2, $3)
+                   AND i.state IN ('held', 'cancel_held')
+                   AND (i.protected_consumption IS NOT NULL OR
+                        (i.consumption_contract IS NOT NULL AND i.protected_binding IS NOT NULL))
+                   AND r.released IS NOT TRUE AND x.hold_generation IS NULL AND a.commit_id IS NULL",
+                &params(id),
+            )? else {
+                return Ok(None);
+            };
+            if row.try_get::<_, Option<&str>>(5)? != Some("held") {
+                return Err(Error::Invariant);
+            }
+            let binding: &str = row.try_get::<_, Option<&str>>(2)?.ok_or(Error::Invariant)?;
+            let intent = retained_intent(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                Some(binding),
+                row.try_get(3)?,
+                row.try_get(4)?,
+                namespace,
+            )?
+            .ok_or(Error::Invariant)?;
+            let hold = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
+            protected::validate_attempt_keys(tx, id, hold.summary.epoch, binding, namespace)?;
+            Ok(Some(HeldConsumption { hold, intent }))
+        })
     }
 }
 

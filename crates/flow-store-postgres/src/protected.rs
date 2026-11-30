@@ -193,6 +193,41 @@ impl PostgresTasks {
     }
 }
 
+pub(super) fn validate_attempt_keys(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    epoch: i64,
+    binding: &str,
+    namespace: &str,
+) -> Result<(), Error> {
+    let (operation, applications) = keys(binding, namespace)?;
+    if epoch == 0 {
+        return Ok(());
+    }
+    let recorded = tx.query(
+        "SELECT kind,key FROM flow_native_v1.protected_key
+         WHERE (run,revision,task,epoch) = ($1,$2,$3,$4) ORDER BY kind DESC,key LIMIT $5",
+        &[
+            &id.run,
+            &id.revision,
+            &id.task,
+            &epoch,
+            &((MAX_APPLICATIONS + 2) as i64),
+        ],
+    )?;
+    if recorded.len() != 1 + applications.len() {
+        return Err(Error::Invariant);
+    }
+    let expected = std::iter::once(("operation", operation))
+        .chain(applications.into_iter().map(|key| ("application", key)));
+    for (row, (kind, key)) in recorded.iter().zip(expected) {
+        if (row.try_get(0)?, row.try_get(1)?) != (kind, key.as_str()) {
+            return Err(Error::Invariant);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     let unexpected: bool = tx
         .query_one(
@@ -216,27 +251,13 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             break;
         }
         for row in rows {
-            let epoch: i64 = row.try_get(3)?;
-            let (operation, applications) = keys(row.try_get(4)?, namespace)?;
-            if epoch == 0 {
-                continue;
-            }
-            let id = invocation_id(&row);
-            let recorded = tx.query(
-                "SELECT kind,key FROM flow_native_v1.protected_key
-                 WHERE (run,revision,task,epoch) = ($1,$2,$3,$4) ORDER BY kind DESC,key LIMIT 258",
-                &[&id.run, &id.revision, &id.task, &epoch],
+            validate_attempt_keys(
+                tx,
+                &invocation_id(&row),
+                row.try_get(3)?,
+                row.try_get(4)?,
+                namespace,
             )?;
-            if recorded.len() != 1 + applications.len() {
-                return Err(Error::Invariant);
-            }
-            let expected = std::iter::once(("operation", operation))
-                .chain(applications.into_iter().map(|key| ("application", key)));
-            for (row, (kind, key)) in recorded.iter().zip(expected) {
-                if (row.try_get(0)?, row.try_get(1)?) != (kind, key.as_str()) {
-                    return Err(Error::Invariant);
-                }
-            }
         }
     }
     tx.batch_execute("CLOSE restored_protected")?;
