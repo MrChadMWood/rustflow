@@ -159,6 +159,7 @@ fn read_audits(conn: &Connection, namespace: &str, id: &InvocationId) -> Result<
           AND NOT EXISTS(SELECT 1 FROM consumption_reconciliation q WHERE q.resolution_generation = h.audit_generation),
         EXISTS(SELECT 1 FROM non_start_use u WHERE u.attempt = a.id)
           OR EXISTS(SELECT 1 FROM deliberate_repeat_use u WHERE u.attempt = a.id)
+          OR EXISTS(SELECT 1 FROM once_recovery_use u WHERE u.hold_generation = r.generation)
         FROM write_reservation r JOIN held_resolution h ON h.hold_generation = r.generation
         JOIN attempt a USING (run,revision,task,epoch) JOIN invocation i USING (run,revision,task)
         WHERE (r.run,r.revision,r.task) = (?1,?2,?3) ORDER BY h.audit_generation LIMIT 3")?;

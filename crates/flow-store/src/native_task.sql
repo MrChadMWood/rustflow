@@ -137,6 +137,12 @@ CREATE TABLE once_recovery (
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE once_recovery_use (
+    hold_generation INTEGER PRIMARY KEY REFERENCES once_recovery (hold_generation),
+    replacement_attempt TEXT NOT NULL UNIQUE REFERENCES attempt (id),
+    replacement_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE dispatch_gate_seal (
     attempt TEXT PRIMARY KEY REFERENCES attempt (id),
     hold_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),

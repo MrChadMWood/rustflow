@@ -26,6 +26,7 @@ const AUDIT_COLUMNS: &str = "r.run, r.revision, r.task, a.id, r.epoch, r.generat
         AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = h.release_generation)),
     (EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
         WHERE s.hold_generation = r.generation)
+     OR EXISTS(SELECT 1 FROM once_recovery_use u WHERE u.hold_generation = r.generation)
      OR EXISTS(SELECT 1 FROM deliberate_repeat d JOIN deliberate_repeat_use u USING (attempt)
         WHERE d.hold_generation = r.generation))";
 
@@ -201,6 +202,7 @@ pub(super) fn exclusion_released(conn: &Connection, id: &InvocationId) -> Result
              EXISTS(SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)
              OR EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
                 WHERE s.hold_generation = r.generation)
+             OR EXISTS(SELECT 1 FROM once_recovery_use u WHERE u.hold_generation = r.generation)
              OR EXISTS(SELECT 1 FROM deliberate_repeat d JOIN deliberate_repeat_use u USING (attempt)
                 WHERE d.hold_generation = r.generation)))",
         params![id.run, id.revision, id.task],
@@ -344,7 +346,8 @@ fn read_details_inner(
          WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND (r.released = 0 OR (?4 AND EXISTS(
              SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)) OR (?5 AND EXISTS(
              SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
-             WHERE s.hold_generation = r.generation)))"
+             WHERE s.hold_generation = r.generation)) OR ((?4 OR ?5) AND EXISTS(
+             SELECT 1 FROM once_recovery_use u WHERE u.hold_generation = r.generation)))"
     ))?;
     let mut rows = stmt.query(params![id.run, id.revision, id.task, assessed, transferred])?;
     let Some(row) = rows.next()? else {

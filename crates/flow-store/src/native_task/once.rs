@@ -122,7 +122,9 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
               AND d.kind = 'asset' AND d.name = g.asset AND d.slice = g.slice)
         UNION ALL SELECT 1 FROM once_guard whole JOIN once_guard slice USING (asset)
             WHERE whole.slice = '' AND slice.slice != ''
-        UNION ALL SELECT 1 FROM invocation i WHERE i.once_only = 1 AND (i.epoch > 1 OR (i.epoch = 1 AND EXISTS (
+        UNION ALL SELECT 1 FROM invocation i WHERE i.once_only = 1 AND (i.epoch > 1 OR (i.epoch = 1 AND NOT EXISTS (
+            SELECT 1 FROM once_recovery_use u JOIN attempt a ON a.id = u.replacement_attempt
+            WHERE (a.run,a.revision,a.task,a.epoch) = (i.run,i.revision,i.task,1)) AND EXISTS (
             SELECT 1 FROM declared_write d WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
               AND d.kind = 'asset' AND NOT EXISTS (
                 SELECT 1 FROM once_guard g JOIN attempt a ON a.id = g.attempt

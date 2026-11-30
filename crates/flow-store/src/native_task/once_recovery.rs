@@ -14,6 +14,52 @@ use flow_model::{
 };
 
 impl SqliteTaskStore {
+    /// Spend an exact audit once. The committed fence reserves exclusion but
+    /// permits no dispatch without a separate, freshly acknowledged grant.
+    pub fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        let hold = &decision.original.summary;
+        let id = &decision.replacement;
+        require(
+            hold.invocation.is_valid()
+                && id.is_valid()
+                && id != &hold.invocation
+                && valid_key(worker)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.write(|tx, authority| {
+            if authority != &decision.authority { return Err(Rejection::Stale.into()); }
+            let Some(retained) = read_audit(tx, &authority.namespace, &hold.invocation)? else { return Ok(None); };
+            if &retained != decision { return Err(Rejection::Conflict.into()); }
+            if use_link(tx, hold.generation)?.is_some()
+                || held_resolution::abandoned(tx, &authority.namespace, &hold.invocation, hold.generation)?
+                || hold::read_details(tx, &hold.invocation, &authority.namespace, false)?.as_ref() != Some(&decision.original)
+            { return Ok(None); }
+            let candidate = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+            if candidate.state != "ready" || candidate.epoch != 0
+                || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
+            { return Ok(None); }
+            // Recheck the complete guard set under the write lock before
+            // bypassing the normal guard check for only this exact owner.
+            check_binding(tx, decision, true)?;
+            if write_scope::check_reservations_except(tx, id, Some(hold.generation))? != Some(true) {
+                return Ok(None);
+            }
+            let slot = placement::registered_slot(tx, authority, worker)?;
+            let policy = placement::check_claim(tx, &candidate.invocation, candidate.placement.as_deref(), worker, &slot)?;
+            let (fence, _) = protected::begin_attempt(tx, authority, id, 1, worker, lease_ms, policy, Some(DispatchGate::Reserved.label()))?;
+            let generation = write_scope::reserve(tx, id, fence.epoch)?;
+            if tx.execute("INSERT INTO once_recovery_use VALUES (?1,?2,?3)", params![hold.generation, fence.attempt, generation])? != 1
+                || tx.execute("UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0", [hold.generation])? != 1
+            { return Err(CommandError::Format); }
+            Ok(Some(fence))
+        })
+    }
+
     /// Trusted operator command. False acknowledges an exact retained audit.
     pub fn record_once_recovery(&mut self, request: &OnceRecoveryRequest) -> Result<bool> {
         let id = &request.original.summary.invocation;
@@ -113,7 +159,6 @@ fn check_binding(conn: &Connection, request: &OnceRecoveryRequest, fresh: bool) 
     if !once::route(conn, id)?
         || !once::route(conn, &request.replacement)?
         || !protected::gated_route(conn, &request.replacement)?
-        || replacement.epoch != 0
         || !write_scope::matches_declaration(
             conn,
             &request.replacement,
@@ -178,12 +223,43 @@ fn check_binding(conn: &Connection, request: &OnceRecoveryRequest, fresh: bool) 
             other_guard_overlap,
             replacement_ready_unclaimed: !fresh
                 || (replacement.state == "ready" && replacement.epoch == 0),
-            original_is_replacement: false, // There is no once recovery use route yet.
+            original_is_replacement: conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM once_recovery_use WHERE replacement_attempt = ?1)",
+                [&hold.attempt],
+                |r| r.get(0),
+            )?,
             abandoned: fresh && held_resolution::abandoned(conn, namespace, id, hold.generation)?,
         },
     )
     .map_err(|_| Rejection::Conflict)?;
     binding_digest(request, &original.invocation, &original_authority)
+}
+
+fn use_link(conn: &Connection, generation: i64) -> Result<Option<(String, i64)>> {
+    Ok(conn.query_row("SELECT replacement_attempt,replacement_generation FROM once_recovery_use WHERE hold_generation = ?1",
+        [generation], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+fn validate_use(conn: &Connection, request: &OnceRecoveryRequest) -> Result<()> {
+    let id = &request.replacement;
+    let original_generation = request.original.summary.generation;
+    let valid: bool = if let Some((attempt, generation)) = use_link(conn, original_generation)? {
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM attempt a JOIN write_reservation r USING (run,revision,task,epoch)
+            JOIN write_reservation prior ON prior.generation = ?1
+            JOIN invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
+            WHERE prior.released AND r.generation = ?2 AND r.generation > prior.generation
+              AND a.id = ?3 AND (a.run,a.revision,a.task) = (?4,?5,?6) AND a.epoch = 1 AND i.epoch = 1
+              AND a.deployment = ?7 AND a.dispatch_gate IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM once_guard WHERE attempt = a.id))",
+            params![original_generation,generation,attempt,id.run,id.revision,id.task,request.authority.incarnation], |r| r.get(0))?
+    } else {
+        read_invocation(conn, id)?
+            .is_some_and(|i| i.epoch == 0 && matches!(i.state.as_str(), "ready" | "cancelled"))
+    };
+    if !valid {
+        return Err(CommandError::Format);
+    }
+    Ok(())
 }
 
 fn binding_digest(
@@ -309,6 +385,7 @@ fn read_audit(
     if binding != row.get::<_, String>(9)? || rows.next()?.is_some() {
         return Err(CommandError::Format);
     }
+    validate_use(conn, &request)?;
     Ok(Some(request))
 }
 

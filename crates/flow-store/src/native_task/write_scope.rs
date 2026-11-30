@@ -93,6 +93,19 @@ pub(super) fn check_claim_except(
     if once::blocks_claim(conn, id)? {
         return Ok(None);
     }
+    check_reservations_except(conn, id, transferring_generation)
+}
+
+/// Only the once recovery route can call this directly, after validating
+/// complete original guard ownership and ruling out all other overlap.
+pub(super) fn check_reservations_except(
+    conn: &Connection,
+    id: &InvocationId,
+    transferring_generation: Option<i64>,
+) -> Result<Option<bool>> {
+    if !scoped(conn, id)? {
+        return Ok(Some(false));
+    }
     let blocked: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM declared_write d
         JOIN declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
@@ -181,12 +194,13 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         LEFT JOIN non_start_use u ON u.attempt = s0.attempt
         LEFT JOIN deliberate_repeat d0 ON d0.hold_generation = r.generation
         LEFT JOIN deliberate_repeat_use du ON du.attempt = d0.attempt
+        LEFT JOIN once_recovery_use ou ON ou.hold_generation = r.generation
         WHERE i.scope_count != (SELECT count(*) FROM declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL)) > 1
-               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL OR du.attempt IS NOT NULL)))
+               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL) + (ou.hold_generation IS NOT NULL)) > 1
+               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write
         WHERE name GLOB '*[^a-zA-Z0-9_.:-]*' OR slice GLOB '*[^a-zA-Z0-9_.:-]*'
         UNION ALL SELECT 1 FROM write_reservation r

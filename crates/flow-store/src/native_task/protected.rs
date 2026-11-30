@@ -294,10 +294,11 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
          LEFT JOIN dispatch_gate_seal s ON s.attempt = a.id
          LEFT JOIN write_reservation r ON r.generation = s.hold_generation
          LEFT JOIN non_start_use u ON u.attempt = a.id
+         LEFT JOIN once_recovery_use ou ON ou.hold_generation = s.hold_generation
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
             OR (i.gated_dispatch AND a.state = 'accepted' AND a.dispatch_gate IS NOT 'authorized')
             OR coalesce(a.dispatch_gate = 'sealed_without_authorization', 0) <> (s.attempt IS NOT NULL)
-            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.attempt IS NOT NULL)
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)
                 OR i.state NOT IN ('held', 'cancel_held')
                 OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))",
