@@ -1,7 +1,7 @@
 //! Durable unresolved write exclusion and distinct operator resolutions.
 
 use crate::{
-    native_task::{Deployment, InvocationId, valid_digest, valid_key},
+    native_task::{Deployment, InvocationId, TaskCommands, valid_digest, valid_key},
     protected_admission::{StableKey, WriteSet},
 };
 
@@ -48,6 +48,15 @@ pub struct HeldResolutionRequest {
     pub action: HeldResolutionAction,
     pub actor: StableKey,
     pub reason: StableKey,
+}
+
+/// Trusted recording port; a fresh decision must compare the entire hold
+/// under native locks. Exact replay returns the original audit generation.
+pub trait HeldResolutionRecording: TaskCommands {
+    fn record_held_resolution(
+        &mut self,
+        request: &HeldResolutionRequest,
+    ) -> Result<i64, Self::Error>;
 }
 
 impl HeldResolutionRequest {

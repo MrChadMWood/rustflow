@@ -326,3 +326,15 @@ not a permit. `DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY` calls for a passive
 read, not a retry. The acknowledgment does not stop an old process, release
 exclusion, or enable dispatch. PostgreSQL listening is not provided. See the
 [Python SDK equivalent](python.md#recording-and-inspecting-deliberate-repeat).
+
+### Held-resolution operator grant
+
+The trusted Linux `unix_held_resolution::record_selected` adapter checks the
+kernel UID of the connection that carried the exact hold selector. A distinct
+deployment-owned grant pins the complete hold, action, actor, and reason;
+the selector supplies none of those policy fields. The native transaction
+checks active authority and the full hold for a fresh decision, or acknowledges
+an exact retained decision without changing it. The audit generation is not a
+reservation or dispatch grant. After an uncertain result, read passive
+`flow recovery held-resolutions` history instead of retrying automatically.
+No listener or public mutation is wired.

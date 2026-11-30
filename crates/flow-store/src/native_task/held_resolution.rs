@@ -10,6 +10,12 @@ use flow_model::{
 
 type Audit = (HeldResolutionRequest, i64);
 
+impl flow_model::native_hold::HeldResolutionRecording for SqliteTaskStore {
+    fn record_held_resolution(&mut self, request: &HeldResolutionRequest) -> Result<i64> {
+        SqliteTaskStore::record_held_resolution(self, request)
+    }
+}
+
 impl SqliteTaskStore {
     /// Trusted operator command. Returns the same audit generation on replay.
     /// The generation orders decisions; it is not a new reservation or fence.

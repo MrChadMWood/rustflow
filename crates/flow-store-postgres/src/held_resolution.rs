@@ -10,6 +10,12 @@ use flow_model::{
 
 type Audit = (HeldResolutionRequest, i64);
 
+impl flow_model::native_hold::HeldResolutionRecording for PostgresTasks {
+    fn record_held_resolution(&mut self, request: &HeldResolutionRequest) -> Result<i64, Error> {
+        PostgresTasks::record_held_resolution(self, request)
+    }
+}
+
 impl PostgresTasks {
     /// Trusted command; exact replay returns the retained audit generation.
     pub fn record_held_resolution(

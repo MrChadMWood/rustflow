@@ -45,6 +45,105 @@ const BATCH: &[u8] = b"accepted orders";
 const BYTES: u64 = BATCH.len() as u64;
 const LEASE: u32 = 60_000;
 
+impl flow_model::native_hold::HeldResolutionRecording for gated_fault::GateFault<SqliteTaskStore> {
+    fn record_held_resolution(
+        &mut self,
+        request: &flow_model::native_hold::HeldResolutionRequest,
+    ) -> Result<i64, CommandError> {
+        self.store.record_held_resolution(request)?;
+        Err(flow_model::native_task::Rejection::Stale.into())
+    }
+}
+
+#[test]
+fn held_resolution_peer_binds_full_grant_and_keeps_exclusion() {
+    use flow_model::native_hold::{HeldResolutionAction, HeldResolutionRequest};
+    use flow_runtime::operator_recovery::unix_held_resolution::{
+        HeldResolutionError, HeldResolutionSelection, PeerHeldResolutionGrant, record_selected,
+    };
+    use std::os::unix::net::UnixStream;
+
+    let (fixture, mut store) = Fixture::new();
+    let task = invocation(
+        "held-resolution",
+        blob_digest(b"inputs"),
+        blob_digest(b"contract"),
+    );
+    store.submit_scoped(&task, &fixture.writes).unwrap();
+    store
+        .claim(&task.id, &fixture.worker, LEASE)
+        .unwrap()
+        .unwrap();
+    store.cancel(&task.id).unwrap();
+    let hold = store.inspect_hold(&task.id).unwrap().unwrap();
+    let decision = HeldResolutionRequest {
+        authority: store.deployment().clone(),
+        hold: hold.clone(),
+        action: HeldResolutionAction::KeepHeld,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("uncertain").unwrap(),
+    };
+    let mut selection = HeldResolutionSelection {
+        deployment: decision.authority.clone(),
+        invocation: task.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+    };
+    let (stream, _client) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerHeldResolutionGrant {
+        uid: uid ^ 1,
+        decision: decision.clone(),
+    };
+    assert_eq!(
+        record_selected(&stream, &grant, &mut store, &selection),
+        Err(HeldResolutionError::Denied)
+    );
+    grant.uid = uid;
+    selection.hold_generation += 1;
+    assert_eq!(
+        record_selected(&stream, &grant, &mut store, &selection),
+        Err(HeldResolutionError::Denied)
+    );
+    selection.hold_generation -= 1;
+    grant.decision.hold.writes = writes("different-target");
+    assert_eq!(
+        record_selected(&stream, &grant, &mut store, &selection),
+        Err(HeldResolutionError::DecisionUnconfirmed)
+    );
+    assert!(store.lookup_held_resolutions(&task.id).unwrap().is_empty());
+    grant.decision = decision.clone();
+    let kept = record_selected(&stream, &grant, &mut store, &selection).unwrap();
+    assert_eq!(
+        record_selected(&stream, &grant, &mut store, &selection),
+        Ok(kept)
+    );
+    grant.decision.action = HeldResolutionAction::Abandon;
+    grant.decision.reason = StableKey::new("no-replacement").unwrap();
+    // Discard the real committed acknowledgment and inspect via a separate handle.
+    let mut fault = gated_fault::GateFault {
+        store,
+        authorize: |_, _| panic!("audit is not dispatch authority"),
+        lose_replacement_ack: false,
+    };
+    assert_eq!(
+        record_selected(&stream, &grant, &mut fault, &selection),
+        Err(HeldResolutionError::DecisionUnconfirmed)
+    );
+    let mut store = fault.store;
+    let history = fixture.reopen().lookup_held_resolutions(&task.id).unwrap();
+    assert_eq!(history[0], (decision, kept));
+    assert_eq!(history[1].0, grant.decision);
+    assert!(history[1].1 > kept && kept > hold.summary.generation);
+    assert_eq!(store.inspect_hold(&task.id).unwrap(), Some(hold));
+    store.deactivate().unwrap();
+    assert_eq!(
+        record_selected(&stream, &grant, &mut store, &selection),
+        Err(HeldResolutionError::DecisionUnconfirmed)
+    );
+    assert_eq!(store.lookup_held_resolutions(&task.id).unwrap(), history);
+}
+
 #[path = "support/gated_fault.rs"]
 mod gated_fault;
 
