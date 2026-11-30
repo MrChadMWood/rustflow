@@ -228,6 +228,47 @@ fn authorization_alone_leaves_no_evidence_and_a_hold_cannot_backfill_it() {
 }
 
 #[test]
+fn restore_retains_exact_provenance_and_refuses_a_changed_binding() {
+    let scratch = Scratch::new("restore");
+    let path = scratch.database();
+    let restored_path = path.with_file_name("restored.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, SPACE).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let original = reserve(&mut store, &worker);
+    assert!(store.authorize_gated_dispatch(&original.fence).unwrap());
+    assert!(store.record_once_completion_provenance(&original).unwrap());
+    let hold = cancel_to_hold(&mut store, &original);
+    store.deactivate().unwrap();
+
+    let mut restored = SqliteTaskStore::restore_inactive(&path, &restored_path).unwrap();
+    assert_ne!(
+        restored.activate_restored().unwrap(),
+        original.fence.deployment
+    );
+    let reader = SqliteTaskStore::open_read_only(&restored_path).unwrap();
+    assert_eq!(
+        reader.lookup_once_completion_provenance(&hold).unwrap(),
+        Some(original.clone())
+    );
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE once_completion_provenance SET outcome = ?1 WHERE attempt = ?2",
+            rusqlite::params![blob_digest(b"changed"), original.fence.attempt]
+        )
+        .unwrap(),
+        1
+    );
+    let invalid_path = path.with_file_name("invalid.sqlite");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid_path),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid_path.exists());
+}
+
+#[test]
 fn native_acceptance_conflicts_with_a_different_recorded_completion() {
     let scratch = Scratch::new("acceptance");
     let mut store = SqliteTaskStore::initialize(&scratch.database(), SPACE).unwrap();
