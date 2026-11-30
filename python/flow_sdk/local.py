@@ -33,6 +33,9 @@ _TASK_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
+_PLACEMENT_GROUP_LIMIT = 64
+_PLACEMENT_PROFILE_LIMIT = 32
+_PLACEMENT_FACT_LIMIT = 32
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
@@ -391,18 +394,117 @@ def _version_one(message):
     )
 
 
-def _read_source(path):
+def _read_regular_file(path, limit, description):
     # Refuse pipes, devices, etc. without blocking on their open or read.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("local source must be a regular file")
-        data = stream.read(_SOURCE_LIMIT + 1)
-    if len(data) > _SOURCE_LIMIT:
-        raise ValueError("local source exceeds 64 KiB")
+            raise ValueError(f"{description} must be a regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{description} exceeds {limit // 1024} KiB")
+    return data
+
+
+def _read_source(path):
+    data = _read_regular_file(path, _SOURCE_LIMIT, "local source")
     try:
         return data.decode("utf-8")
     except UnicodeError:
         raise ValueError("local source must be UTF-8") from None
+
+
+def _read_placement(path):
+    try:
+        data = _read_regular_file(path, _WIRE_LIMIT, "placement file")
+    except OSError:
+        raise ValueError("cannot read placement file") from None
+    try:
+        placement = _decode(data)
+    except (ValueError, RecursionError):
+        raise ValueError(
+            "placement file must contain valid UTF-8 JSON with unique keys"
+        ) from None
+    if type(placement) is not dict:
+        raise ValueError("placement file must contain a JSON object")
+    return placement
+
+
+def _positive_i64(value):
+    return type(value) is int and 0 < value < 2**63
+
+
+def _check_placement(placement, command):
+    """Check wire shape and bounds, leaving placement semantics to the engine."""
+
+    def fields(value, allowed):
+        return type(value) is dict and all(
+            type(key) is str and key in allowed for key in value
+        )
+
+    def mapping(value, limit, valid_key, valid_value):
+        return (
+            type(value) is dict
+            and len(value) <= limit
+            and all(
+                valid_key(key) and valid_value(entry) for key, entry in value.items()
+            )
+        )
+
+    def names(value, limit, valid_name=_native_key):
+        return (
+            type(value) is list and len(value) <= limit and all(map(valid_name, value))
+        )
+
+    def group(value):
+        return (
+            fields(value, {"tasks", "children"})
+            and names(value.get("tasks", []), _TASK_LIMIT, _identifier)
+            and names(value.get("children", []), _PLACEMENT_GROUP_LIMIT)
+        )
+
+    def profile(value):
+        return (
+            fields(value, {"capabilities", "online"})
+            and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
+            and type(value.get("online", True)) is bool
+        )
+
+    if command not in ("run", "resume"):
+        raise ValueError("placement is supported only with run and resume")
+    if not fields(
+        placement,
+        {"expected_revision", "groups", "group_routes", "requires", "profiles"},
+    ):
+        raise ValueError("placement must be an object with only supported fields")
+    if command == "resume":
+        if not _positive_i64(placement.get("expected_revision")):
+            raise ValueError(
+                "resume placement requires a positive i64 expected_revision"
+            )
+    elif "expected_revision" in placement:
+        raise ValueError("run placement must omit expected_revision")
+    if not mapping(
+        placement.get("profiles"), _PLACEMENT_PROFILE_LIMIT, _native_key, profile
+    ):
+        raise ValueError("invalid placement profiles")
+    if not mapping(
+        placement.get("groups", {}), _PLACEMENT_GROUP_LIMIT, _native_key, group
+    ):
+        raise ValueError("invalid placement groups")
+    if not mapping(
+        placement.get("group_routes", {}),
+        _PLACEMENT_GROUP_LIMIT,
+        _native_key,
+        lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
+    ):
+        raise ValueError("invalid placement group_routes")
+    if not mapping(
+        placement.get("requires", {}),
+        _TASK_LIMIT,
+        _identifier,
+        lambda value: names(value, _PLACEMENT_FACT_LIMIT),
+    ):
+        raise ValueError("invalid placement requires")
 
 
 def _task_entries(tasks):
@@ -448,7 +550,14 @@ def _backend_args(db, postgres):
 
 
 def _execution_request(
-    command, source, arguments, workers, *, repair_source=None, artifact_root=None
+    command,
+    source,
+    arguments,
+    workers,
+    *,
+    repair_source=None,
+    artifact_root=None,
+    placement=None,
 ):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
@@ -459,6 +568,8 @@ def _execution_request(
     source = _read_source(source)
     _, tasks = _plan(source)
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    if placement is not None:
+        plan["placement"] = placement
     if artifact_args:
         plan["artifacts"] = True
     if repair_source is not None:
@@ -480,12 +591,30 @@ def _execution_request(
 
 
 def _run_request(
-    source, db, workers, *, postgres=False, command="run", artifact_root=None
+    source,
+    db,
+    workers,
+    *,
+    postgres=False,
+    command="run",
+    artifact_root=None,
+    placement=None,
 ):
+    if placement is not None:
+        if artifact_root is not None:
+            raise ValueError("placement cannot be combined with --artifact-root")
+        if type(workers) is not int or workers != 1:
+            raise ValueError("placement chooses the local workers; omit workers")
+        _check_placement(placement, command)
     if postgres is True and artifact_root is not None:
         raise ValueError("--artifact-root is supported only with SQLite")
     return _execution_request(
-        command, source, _backend_args(db, postgres), workers, artifact_root=artifact_root
+        command,
+        source,
+        _backend_args(db, postgres),
+        workers,
+        artifact_root=artifact_root,
+        placement=placement,
     )
 
 
@@ -746,6 +875,7 @@ def _report(
     dry_run=False,
     allow_artifacts=False,
     allow_recomputed=False,
+    allow_placement=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -763,6 +893,10 @@ def _report(
         fields = {"version", "tasks"}
         if require_rerun or (allow_rerun and "rerun" in report):
             fields.add("rerun")
+        if allow_placement and "placement_revision" in report:
+            if "rerun" in fields or not _positive_i64(report["placement_revision"]):
+                raise ValueError
+            fields.add("placement_revision")
         if report.keys() != fields:
             raise ValueError
         tasks = report["tasks"]
@@ -777,7 +911,7 @@ def _report(
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
         task_fields = {"status", "value", "worker", "eligible_at_ms"}
-        if allow_artifacts:
+        if allow_artifacts and "placement_revision" not in fields:
             task_fields.add("artifact")
         for name, info in tasks.items():
             if (
@@ -801,8 +935,7 @@ def _report(
             if "artifact" in result_fields:
                 _check_artifact(info["artifact"])
             if status == "retry_waiting":
-                eligible = info.get("eligible_at_ms")
-                if type(eligible) is not int or not 0 < eligible < 2**63:
+                if not _positive_i64(info.get("eligible_at_ms")):
                     raise ValueError
             elif "eligible_at_ms" in info:
                 raise ValueError
@@ -817,7 +950,9 @@ def _report(
     return report
 
 
-def run(source, db=None, *, workers=1, postgres=False, artifact_root=None):
+def run(
+    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None
+):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
     PostgreSQL requires a dedicated fresh local database configured in the
@@ -825,18 +960,28 @@ def run(source, db=None, *, workers=1, postgres=False, artifact_root=None):
     For SQLite only, pass an existing private artifact_root to let tasks
     return bytes up to 2 KiB. The successful task's report contains a local
     ArtifactRef in "artifact" instead of a "value" member.
+    Pass placement as a dict to choose eligible local workers by task group
+    and capability. Omit expected_revision and leave workers at its default;
+    placement and artifact_root are mutually exclusive. A configured report
+    includes the active placement_revision.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
     return _report(
         _native(
             _run_request(
-                source, db, workers, postgres=postgres, artifact_root=artifact_root
+                source,
+                db,
+                workers,
+                postgres=postgres,
+                artifact_root=artifact_root,
+                placement=placement,
             ),
             capture=True,
         ),
         running=True,
         allow_artifacts=artifact_root is not None,
+        allow_placement=placement is not None,
     )
 
 
@@ -845,7 +990,8 @@ def inspect(db=None, *, postgres=False):
 
     SQLite and PostgreSQL reports may include the bounded lineage object
     described by rerun(). SQLite artifact references are reported without
-    opening the artifact store.
+    opening the artifact store. Configured ordinary runs instead include their
+    current placement_revision.
     """
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
@@ -853,6 +999,7 @@ def inspect(db=None, *, postgres=False):
         allow_rerun=True,
         allow_artifacts=not postgres,
         allow_recomputed=not postgres,
+        allow_placement=True,
     )
 
 
@@ -919,7 +1066,9 @@ def restore_artifact(task, file, db, *, artifact_root):
     return report
 
 
-def resume(source, db=None, *, workers=1, postgres=False, artifact_root=None):
+def resume(
+    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None
+):
     """Continue a submitted DAG using exactly the original complete source.
 
     Select the same backend, database, and artifact root (if enabled) as for run.
@@ -927,6 +1076,8 @@ def resume(source, db=None, *, workers=1, postgres=False, artifact_root=None):
     succeeded. Accepted results are reused; held, failed, and cancelled tasks
     are not reset. Only a known, still-eligible declared retry can repeat an
     invocation.
+    For a configured run pass the full placement dict, including the positive
+    expected_revision from inspect(). A replacement applies to new claims only.
 
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
@@ -940,11 +1091,13 @@ def resume(source, db=None, *, workers=1, postgres=False, artifact_root=None):
                 postgres=postgres,
                 command="resume",
                 artifact_root=artifact_root,
+                placement=placement,
             ),
             capture=True,
         ),
         running=True,
         allow_artifacts=artifact_root is not None,
+        allow_placement=placement is not None,
     )
 
 

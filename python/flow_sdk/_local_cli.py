@@ -63,7 +63,13 @@ def main(argv=None):
         command.add_argument("source", metavar="SOURCE", help=source_help)
         _add_backend(command, db_help=db_help)
         _add_artifact_root(command)
-        command.add_argument("--workers", type=int, choices=(1, 2), default=1)
+        worker_selection = command.add_mutually_exclusive_group()
+        worker_selection.add_argument("--workers", type=int, choices=(1, 2))
+        worker_selection.add_argument(
+            "--placement",
+            metavar="FILE",
+            help="UTF-8 JSON task group routes and local worker profiles (no artifacts)",
+        )
     resume_linked = commands.add_parser(
         "resume-linked",
         help="continue eligible work in an existing linked rerun target",
@@ -178,13 +184,21 @@ def main(argv=None):
             print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command in ("run", "resume"):
+            placement = None
+            if options.placement is not None:
+                if options.artifact_root is not None:
+                    raise ValueError(
+                        "--placement cannot be combined with --artifact-root"
+                    )
+                placement = local._read_placement(options.placement)
             request = local._run_request(
                 options.source,
                 options.db,
-                options.workers,
+                options.workers if options.workers is not None else 1,
                 postgres=options.postgres,
                 command=options.command,
                 artifact_root=options.artifact_root,
+                placement=placement,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

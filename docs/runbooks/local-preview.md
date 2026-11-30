@@ -1,7 +1,7 @@
 # Run a local Python DAG from the preview wheel
 
 This Linux preview runs a static DAG of ordinary Python tasks on one machine
-using native SQLite and one or two local workers. Use a wheel that matches
+using native SQLite and local workers (one or two without placement). Use a wheel that matches
 your Linux platform and ordinary CPython interpreter. This is a bounded preview,
 not the complete [r3.2 initial release](../architecture/initial-release.md).
 
@@ -73,6 +73,50 @@ An optional `worker` string identifies a worker when reported.
 fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
+
+### Configure task placement
+
+For an ordinary scalar/control DAG on SQLite or local PostgreSQL, pass
+`--placement FILE` to `flow run`. The file is a UTF-8 JSON object with unique
+keys. This example routes the `disabled` task in `scalars.py` to a logical
+worker slot with the required `flags` capability:
+
+```json
+{
+  "groups": {"flags": {"tasks": ["disabled"]}},
+  "group_routes": {"flags": ["flag-worker"]},
+  "requires": {"disabled": ["flags"]},
+  "profiles": {
+    "flag-worker": {"capabilities": ["flags"]},
+    "general-worker": {}
+  }
+}
+```
+
+`groups` can also list `children` groups. A route applies to the group's tasks
+and the tasks of its descendants. A task with no route can use any compatible
+profile. Only `profiles` is required; omitted maps and nested arrays are empty.
+Profiles are online by default; set `online` to `false` for an offline slot. The
+configuration chooses which local workers start. Do not specify `--workers` or
+`--artifact-root` with `--placement`. Configured placement does not support
+linked rerun, remote workers, or soft preferences.
+
+```sh
+flow run scalars.py --db placed.sqlite --placement placement.json
+flow inspect --db placed.sqlite
+flow resume scalars.py --db placed.sqlite --placement replacement.json
+```
+
+Omit `expected_revision` on `run`. To resume a configured run, pass the exact
+original source and a complete replacement placement object (not a patch).
+Set `expected_revision` to the positive integer `placement_revision` from
+`flow inspect`. A stale revision is refused. The placement change affects new
+claims, not admitted attempts or the pinned executable source.
+
+The SDK equivalents are `run(..., placement=config)` and
+`resume(..., placement=replacement)`, where both configurations are Python
+dicts with the same fields as the JSON. Leave `workers` at its default.
+Configured execution and inspection reports include `placement_revision`.
 
 ### Bounded local bytes on SQLite
 
