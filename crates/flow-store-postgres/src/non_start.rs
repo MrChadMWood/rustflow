@@ -73,6 +73,9 @@ impl PostgresTasks {
                 validate_decision(tx, &prior)?;
                 return Ok(false);
             }
+            if repeat::is_selected_replacement(tx, &request.replacement)? {
+                return Err(Rejection::Conflict.into());
+            }
             let (replacement, _, used) = check_pins(tx, request)?;
             if used || replacement.state != "ready" { return Err(Rejection::Conflict.into()); }
             let id = &request.replacement;
@@ -219,7 +222,15 @@ fn lock_invocations(
     tx: &mut Transaction<'_>,
     request: &NonStartEligibilityRequest,
 ) -> Result<(), Error> {
-    let mut ids = [&request.original, &request.replacement];
+    lock_pair(tx, &request.original, &request.replacement)
+}
+
+pub(super) fn lock_pair(
+    tx: &mut Transaction<'_>,
+    original: &InvocationId,
+    replacement: &InvocationId,
+) -> Result<(), Error> {
+    let mut ids = [original, replacement];
     ids.sort_by(|a, b| (&a.run, &a.revision, &a.task).cmp(&(&b.run, &b.revision, &b.task)));
     for id in ids {
         lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;

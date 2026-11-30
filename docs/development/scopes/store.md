@@ -231,10 +231,10 @@ Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.
 
-### Deliberate-repeat audit (SQLite)
+### Deliberate-repeat audit
 
 `record_deliberate_repeat` is a trusted write command, not a public operator
-endpoint. SQLite verifies the active incarnation, exact unreleased hold,
+endpoint. Both native stores verify the active incarnation, exact unreleased hold,
 retained gate authorization and protected keys, and one unclaimed gated
 replacement with identical pins. An exact replay acknowledges history only.
 The decision explicitly accepts possible overlap and duplicate effects; it
@@ -244,4 +244,6 @@ Passive lookup and inactive restore validate the historical audit independently
 of whether the original subsequently reconciled. If reconciliation wins before
 the first recording, the missing live hold prevents the new record. If
 recording wins first, reconciliation can still proceed without a repeat.
-No claim route, public mutation, or PostgreSQL recording is enabled.
+PostgreSQL locks the active deployment and both invocations in native order;
+SQLite serializes against the native writer. No repeat claim route or public
+mutation is enabled.

@@ -58,6 +58,24 @@ CREATE TABLE flow_native_v1.non_start_use (
     CHECK (original_attempt <> replacement_attempt)
 );
 
+-- Audit only: no admission, transfer, or dispatch grant.
+CREATE TABLE flow_native_v1.deliberate_repeat (
+    attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.attempt,
+    hold_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,
+    authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    actor text NOT NULL,
+    reason text NOT NULL,
+    hold_reason text NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    failure_commit text CHECK ((hold_reason = 'failed') = (failure_commit IS NOT NULL)),
+    risk text NOT NULL CHECK (risk = 'possible_overlap_and_duplicate_effects'),
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    binding_digest text NOT NULL CHECK (length(binding_digest) = 71),
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.
