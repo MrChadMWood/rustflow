@@ -9,6 +9,7 @@ pub(super) enum CompletionPin<'a> {
     ProtectedConsumption {
         consumption: &'a str,
         binding: &'a str,
+        intent: &'a str,
     },
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
@@ -79,24 +80,26 @@ impl PostgresTasks {
                     && invocation.loss_policy == LossPolicy::Hold,
             )?;
         }
-        let (capture_contract, consumption_contract, protected_binding) = match pin {
-            Some(CompletionPin::Capture(pin)) => (Some(pin), None, None),
-            Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None),
-            Some(CompletionPin::Protected(pin)) => (None, None, Some(pin)),
-            Some(CompletionPin::ProtectedConsumption {
-                consumption,
-                binding,
-            }) => (None, Some(consumption), Some(binding)),
-            None => (None, None, None),
-        };
+        let (capture_contract, consumption_contract, protected_binding, protected_consumption) =
+            match pin {
+                Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None),
+                Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None),
+                Some(CompletionPin::Protected(pin)) => (None, None, Some(pin), None),
+                Some(CompletionPin::ProtectedConsumption {
+                    consumption,
+                    binding,
+                    intent,
+                }) => (None, Some(consumption), Some(binding), Some(intent)),
+                None => (None, None, None, None),
+            };
         self.command(|tx| {
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
@@ -105,7 +108,7 @@ impl PostgresTasks {
                     || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
                     || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract
                     || checkpoint::read_contract(tx, &invocation.id)?.as_deref() != capture_contract
-                    || consumption::read_contract(tx, &invocation.id)?.as_deref() != consumption_contract {
+                    || !consumption::matches_pins(tx, &invocation.id, consumption_contract, protected_consumption)? {
                     return Err(Rejection::Conflict.into());
                 }
             } else if !predecessors.is_empty() {

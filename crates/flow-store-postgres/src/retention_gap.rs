@@ -85,7 +85,7 @@ impl PostgresTasks {
     }
 }
 
-/// Both writers lock exactly one consumer scope; collisions only serialize
+/// Progress writers and protected claims lock one consumer scope; collisions only serialize
 /// unrelated work and never enter the identity or lookup predicates.
 pub(super) fn lock_scope(tx: &mut Transaction<'_>, scope: &str) -> Result<(), Error> {
     tx.query_one(

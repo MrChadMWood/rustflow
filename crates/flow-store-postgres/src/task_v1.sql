@@ -48,9 +48,13 @@ CREATE TABLE flow_native_v1.invocation (
     required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
     capture_contract text CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND capture_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     consumption_contract text CHECK (consumption_contract IS NULL OR (required_outputs IS NULL AND NOT retry_safe AND scope_count > 0 AND consumption_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
+    protected_consumption text CHECK (octet_length(protected_consumption) BETWEEN 1 AND 24576),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
+    CONSTRAINT invocation_protected_consumption CHECK (
+        (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
+    ),
     -- Named to let attach refuse prototype layouts without cancellation.
     CONSTRAINT invocation_state_v2 CHECK (state IN ('ready', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );

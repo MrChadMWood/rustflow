@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -21,7 +22,7 @@ use flow_model::{
 };
 use flow_store::artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use flow_store_postgres::{Error, PostgresTasks};
-use postgres::{Client, Config, NoTls};
+use postgres::{Client, Config, GenericClient, NoTls};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const OPERATION: &str = "load-first";
@@ -212,6 +213,10 @@ fn change_operation(admin: &mut Client, from: &str, to: &str) {
     tx.commit().unwrap();
 }
 
+fn change_intent_target(admin: &mut Client, from: &str, to: &str) {
+    assert_eq!(admin.execute("UPDATE flow_native_v1.invocation SET protected_consumption = replace(protected_consumption, $1, $2) WHERE run = 'first'", &[&from, &to]).unwrap(), 1);
+}
+
 #[test]
 #[ignore = "requires a dedicated real PostgreSQL database"]
 fn exact_protected_consumption_accepts_only_verified_success() {
@@ -271,6 +276,12 @@ fn exact_protected_consumption_accepts_only_verified_success() {
             .binding_pin(),
         declaration.binding_pin()
     );
+    change_intent_target(&mut admin, "target-v1", "target-v9");
+    assert!(matches!(
+        store.submit_protected_consumption(&inv, &first, OPERATION, &warehouse),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    change_intent_target(&mut admin, "target-v9", "target-v1");
     assert!(matches!(
         store.submit(&inv),
         Err(Error::Rejected(Rejection::Conflict))
@@ -285,6 +296,34 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     ));
     assert!(store.ready(None, 16).unwrap().ready.is_empty());
     assert!(store.claim(&inv.id, &worker, 60_000).unwrap().is_none());
+    let raw: String = admin
+        .query_one(
+            "SELECT protected_consumption FROM flow_native_v1.invocation WHERE run = 'first'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let invalid = raw.replace(OPERATION, "other-operation");
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET protected_consumption = $1 WHERE run = 'first'",
+            &[&invalid],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim_protected(&inv.id, &worker, 60_000, &declaration),
+        Err(Error::Invariant)
+    ));
+    assert_eq!(
+        invocation_state(&mut admin, "first"),
+        ("ready".into(), 0, 0, 0, 0)
+    );
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET protected_consumption = $1 WHERE run = 'first'",
+            &[&raw],
+        )
+        .unwrap();
     let cmd = Completion {
         fence: store
             .claim_protected(&inv.id, &worker, 60_000, &declaration)
@@ -333,6 +372,14 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     change_operation(&mut admin, OPERATION, "wrong-application-operation");
     assert!(matches!(
         store.complete_consumption(&cmd, &first, &observed, verify),
+        Err(Error::Invariant)
+    ));
+    change_operation(&mut admin, "wrong-application-operation", OPERATION);
+    // The retained target is not part of the protected key. Even when all
+    // pins still match, confirmation must match the entire retained intent.
+    change_intent_target(&mut admin, "target-v1", "target-v9");
+    assert!(matches!(
+        store.complete_consumption(&cmd, &first, &observed, verify),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(store.lookup(COMMIT).unwrap().is_none());
@@ -342,7 +389,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
             .unwrap()
             .is_none()
     );
-    change_operation(&mut admin, "wrong-application-operation", OPERATION);
+    change_intent_target(&mut admin, "target-v9", "target-v1");
     assert_eq!(
         store
             .complete_consumption(&cmd, &first, &observed, verify)
@@ -427,6 +474,37 @@ fn restore_binds_protected_consumption_to_confirmation() {
         Err(Error::Invariant)
     ));
     change_operation(&mut admin, "wrong-application-operation", OPERATION);
+    change_intent_target(&mut admin, "target-v1", "target-v9");
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    change_intent_target(&mut admin, "target-v9", "target-v1");
+    // The regrouped invocation never acquired keys or accepted an outcome.
+    let retained: String = admin
+        .query_one(
+            "SELECT protected_consumption FROM flow_native_v1.invocation WHERE run = 'regroup'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    for invalid in [
+        "{}".to_owned(),
+        format!(" {retained}"),
+        retained.replace("regrouped-load", "wrong-load"),
+    ] {
+        admin.execute("UPDATE flow_native_v1.invocation SET protected_consumption = $1 WHERE run = 'regroup'", &[&invalid]).unwrap();
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &copied),
+            Err(Error::Invariant)
+        ));
+    }
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET protected_consumption = $1 WHERE run = 'regroup'",
+            &[&retained],
+        )
+        .unwrap();
     let fresh = deployment("restored-incarnation");
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
     let mut store = PostgresTasks::attach(client(), fresh).unwrap();
@@ -472,4 +550,285 @@ fn restore_binds_protected_consumption_to_confirmation() {
             .unwrap()
             .is_none()
     );
+}
+
+fn pid(client: &mut impl GenericClient) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn wait_advisory(observer: &mut Client, blocked: i32, blocker: i32) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !observer.query_one(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $2 AND wait_event = 'advisory' AND $1 = ANY(pg_blocking_pids(pid)))",
+        &[&blocker, &blocked],
+    ).unwrap().get::<_, bool>(0) {
+        assert!(Instant::now() < deadline, "expected advisory lock wait: {blocked} blocked by {blocker}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn arbitrate<A: Send, B: Send>(
+    observer: &mut Client,
+    deployment: &Deployment,
+    first: impl FnOnce(PostgresTasks) -> A + Send,
+    second: impl FnOnce(PostgresTasks) -> B + Send,
+) -> (A, B) {
+    let mut gate = client();
+    let gate_pid = pid(&mut gate);
+    let mut gate = gate.transaction().unwrap();
+    gate.batch_execute("SELECT pg_advisory_xact_lock(7635, 605)")
+        .unwrap();
+    let mut first_session = client();
+    let first_pid = pid(&mut first_session);
+    let first_store = PostgresTasks::attach(first_session, deployment.clone()).unwrap();
+    let mut second_session = client();
+    let second_pid = pid(&mut second_session);
+    let second_store = PostgresTasks::attach(second_session, deployment.clone()).unwrap();
+    thread::scope(|scope| {
+        let winner = scope.spawn(|| first(first_store));
+        // First writer stopped inside an insert while holding the progress lock.
+        wait_advisory(observer, first_pid, gate_pid);
+        let waiter = scope.spawn(|| second(second_store));
+        // The other writer has disjoint declared write anchors, and waits on
+        // the progress lock itself, not an invocation or a unique index.
+        wait_advisory(observer, second_pid, first_pid);
+        gate.commit().unwrap();
+        (winner.join().unwrap(), waiter.join().unwrap())
+    })
+}
+
+fn invocation_state(client: &mut Client, run: &str) -> (String, i64, i64, i64, i64) {
+    let row = client
+        .query_one(
+            "SELECT state, epoch,
+        (SELECT count(*) FROM flow_native_v1.attempt WHERE run = $1),
+        (SELECT count(*) FROM flow_native_v1.protected_key WHERE run = $1),
+        (SELECT count(*) FROM flow_native_v1.write_reservation WHERE run = $1)
+        FROM flow_native_v1.invocation WHERE run = $1",
+            &[&run],
+        )
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+}
+
+#[test]
+#[ignore = "requires a dedicated real PostgreSQL database"]
+fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
+    let mut admin = client();
+    let source = deployment("pending-source");
+    PostgresTasks::initialize(&mut admin, &source).unwrap();
+    let mut store = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let schema = blob_digest(b"schema");
+    seed_inputs(&mut store, &worker, &schema);
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let policy = blob_digest(b"policy");
+    let all: Vec<_> = store
+        .materializations("capture-accepted")
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(all.len(), 2);
+    let first = request(&policy, &readers, Some(&all[..1]));
+    let both = request(&policy, &readers, Some(&all));
+    let plan = store.plan_capture_inputs(&first).unwrap();
+    let grouped = store.plan_capture_inputs(&both).unwrap();
+    let receipt = blob_digest(b"receipt");
+    let confirmed = evidence(&plan, &all[..1], &receipt);
+    let confirm = invocation(
+        "confirm-first",
+        plan.digest(),
+        contract_digest(&plan, OPERATION).unwrap(),
+    );
+    store
+        .submit_consumption(&confirm, &first, OPERATION, &writes("confirm-resource"))
+        .unwrap();
+    let confirm_cmd = Completion {
+        fence: store
+            .claim(&confirm.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "confirm-first-win".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: ConsumptionConfirmation::for_selection(&plan, &confirmed)
+            .unwrap()
+            .outcome_digest(),
+    };
+    let operation = "load-group";
+    let grouped_inv = invocation(
+        "confirm-first-protected",
+        grouped.digest(),
+        contract_digest(&grouped, operation).unwrap(),
+    );
+    let declaration = store
+        .submit_protected_consumption(
+            &grouped_inv,
+            &both,
+            operation,
+            &writes("protected-resource"),
+        )
+        .unwrap();
+
+    admin.batch_execute("CREATE FUNCTION public.fixture_wait_consumption() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(7635, 605); RETURN NEW; END $$;
+        CREATE TRIGGER fixture_wait_confirmation AFTER INSERT ON flow_native_v1.consumed_input
+            FOR EACH ROW WHEN (NEW.commit_id = 'confirm-first-win') EXECUTE FUNCTION public.fixture_wait_consumption();
+        CREATE TRIGGER fixture_wait_claim AFTER INSERT ON flow_native_v1.protected_key
+            FOR EACH ROW WHEN (NEW.run = 'claim-first-winner') EXECUTE FUNCTION public.fixture_wait_consumption();").unwrap();
+
+    let unchanged = invocation_state(&mut admin, &grouped_inv.id.run);
+    assert_eq!(unchanged, ("ready".into(), 0, 0, 0, 0));
+    let (confirmation, claim) = arbitrate(
+        &mut admin,
+        &source,
+        |mut s| s.complete_consumption(&confirm_cmd, &first, &confirmed, |_| Ok(())),
+        |mut s| s.claim_protected(&grouped_inv.id, &worker, 60_000, &declaration),
+    );
+    assert!(confirmation.is_ok());
+    assert!(claim.unwrap().is_none());
+    assert_eq!(invocation_state(&mut admin, &grouped_inv.id.run), unchanged);
+    assert_eq!(
+        store.consumed_input(plan.scope(), &all[0]).unwrap(),
+        Some(confirm_cmd.commit)
+    );
+    assert_eq!(store.consumed_input(plan.scope(), &all[1]).unwrap(), None);
+
+    // Fresh submission from exact history still does not prove pending state.
+    let prior = invocation(
+        "prior-confirmed",
+        grouped.digest(),
+        contract_digest(&grouped, operation).unwrap(),
+    );
+    let declaration = store
+        .submit_protected_consumption(&prior, &both, operation, &writes("protected-resource"))
+        .unwrap();
+    assert!(
+        store
+            .claim_protected(&prior.id, &worker, 60_000, &declaration)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(invocation_state(&mut admin, &prior.id.run), unchanged);
+
+    let first_v2 = CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..first
+    };
+    let both_v2 = CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..both
+    };
+    let single = store.plan_capture_inputs(&first_v2).unwrap();
+    let grouped_v2 = store.plan_capture_inputs(&both_v2).unwrap();
+    let protected_inv = invocation(
+        "claim-first-winner",
+        single.digest(),
+        contract_digest(&single, OPERATION).unwrap(),
+    );
+    let declaration = store
+        .submit_protected_consumption(
+            &protected_inv,
+            &first_v2,
+            OPERATION,
+            &writes("protected-resource"),
+        )
+        .unwrap();
+    let confirm = invocation(
+        "claim-first-confirm",
+        grouped_v2.digest(),
+        contract_digest(&grouped_v2, OPERATION).unwrap(),
+    );
+    store
+        .submit_consumption(&confirm, &both_v2, OPERATION, &writes("confirm-resource"))
+        .unwrap();
+    let confirmed = evidence(&grouped_v2, &all, &receipt);
+    let confirm_cmd = Completion {
+        fence: store
+            .claim(&confirm.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "claim-first-rejected".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: ConsumptionConfirmation::for_selection(&grouped_v2, &confirmed)
+            .unwrap()
+            .outcome_digest(),
+    };
+    let unchanged = invocation_state(&mut admin, &confirm.id.run);
+    assert_eq!(unchanged, ("active".into(), 1, 1, 0, 1));
+    let (claim, confirmation) = arbitrate(
+        &mut admin,
+        &source,
+        |mut s| s.claim_protected(&protected_inv.id, &worker, 60_000, &declaration),
+        |mut s| s.complete_consumption(&confirm_cmd, &both_v2, &confirmed, |_| Ok(())),
+    );
+    let admitted = claim.unwrap().unwrap();
+    assert!(matches!(
+        confirmation,
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(invocation_state(&mut admin, &confirm.id.run), unchanged);
+    assert_eq!(
+        invocation_state(&mut admin, &protected_inv.id.run),
+        ("active".into(), 1, 1, 2, 1)
+    );
+    assert!(store.lookup(&confirm_cmd.commit).unwrap().is_none());
+    for id in &all {
+        assert!(
+            store
+                .consumed_input(grouped_v2.scope(), id)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // Different progress scope, same application key: confirmation may proceed.
+    let third = CaptureSelectionRequest {
+        target_incarnation: "target-v3",
+        ..first
+    };
+    let plan = store.plan_capture_inputs(&third).unwrap();
+    let other = invocation(
+        "other-scope",
+        plan.digest(),
+        contract_digest(&plan, OPERATION).unwrap(),
+    );
+    store
+        .submit_consumption(&other, &third, OPERATION, &writes("other-resource"))
+        .unwrap();
+    let observed = evidence(&plan, &all[..1], &receipt);
+    let other_cmd = Completion {
+        fence: store
+            .claim(&other.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "other-scope-confirm".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: ConsumptionConfirmation::for_selection(&plan, &observed)
+            .unwrap()
+            .outcome_digest(),
+    };
+    store
+        .complete_consumption(&other_cmd, &third, &observed, |_| Ok(()))
+        .unwrap();
+
+    // The protected owner's own confirmation still succeeds.
+    let observed = evidence(&single, &all[..1], &receipt);
+    let protected_cmd = Completion {
+        fence: admitted.fence,
+        commit: "claim-first-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: ConsumptionConfirmation::for_selection(&single, &observed)
+            .unwrap()
+            .outcome_digest(),
+    };
+    store
+        .complete_consumption(&protected_cmd, &first_v2, &observed, |_| Ok(()))
+        .unwrap();
 }

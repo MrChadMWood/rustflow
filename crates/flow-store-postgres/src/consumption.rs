@@ -2,8 +2,8 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
+        contract_digest, protected_admission,
     },
     native_selection::CaptureSelectionRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -106,8 +106,12 @@ impl PostgresTasks {
     ) -> Result<ProtectedAdmission, Error> {
         validate(request.exact_inputs.is_some())?;
         let selection = self.plan_capture_inputs(request)?;
-        let pin = contract_digest(&selection, operation).map_err(Error::Selection)?;
-        validate(invocation.inputs == selection.digest() && invocation.output_contract == pin)?;
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
+            .map_err(Error::Selection)?;
+        let pin = intent.contract_digest();
+        validate(
+            invocation.inputs == intent.selection_digest() && invocation.output_contract == pin,
+        )?;
         let admission =
             protected_admission(&selection, operation, writes.clone()).map_err(Error::Selection)?;
         self.submit_bound(
@@ -119,6 +123,7 @@ impl PostgresTasks {
             Some(placement::CompletionPin::ProtectedConsumption {
                 consumption: &pin,
                 binding: &admission.binding_pin(),
+                intent: &intent.canonical_json(),
             }),
         )?;
         Ok(admission)
@@ -162,11 +167,70 @@ impl PostgresTasks {
     }
 }
 
-pub(super) fn read_contract(
+fn read_pins(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Row, Error> {
+    Ok(tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?)
+}
+
+pub(super) fn matches_pins(
     tx: &mut Transaction<'_>,
     id: &InvocationId,
-) -> Result<Option<String>, Error> {
-    Ok(tx.query_one("SELECT consumption_contract FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?.try_get(0)?)
+    contract: Option<&str>,
+    intent: Option<&str>,
+) -> Result<bool, Error> {
+    let row = read_pins(tx, id)?;
+    Ok(row.try_get::<_, Option<&str>>(0)? == contract
+        && row.try_get::<_, Option<&str>>(1)? == intent)
+}
+
+fn retained_intent(
+    raw: Option<&str>,
+    contract: Option<&str>,
+    binding: Option<&str>,
+    inputs: &str,
+    output_contract: &str,
+    namespace: &str,
+) -> Result<Option<ProtectedConsumptionIntent>, Error> {
+    match (raw, contract, binding) {
+        (None, Some(_), Some(_)) => Err(Error::Invariant),
+        (None, _, _) => Ok(None),
+        (Some(raw), Some(contract), Some(binding)) => {
+            let intent = ProtectedConsumptionIntent::parse_retained(raw, namespace)
+                .map_err(|_| Error::Invariant)?;
+            if intent.selection_digest() != inputs
+                || intent.contract_digest() != contract
+                || output_contract != contract
+                || intent.binding_pin().map_err(|_| Error::Invariant)? != binding
+            {
+                return Err(Error::Invariant);
+            }
+            Ok(Some(intent))
+        }
+        _ => Err(Error::Invariant),
+    }
+}
+
+pub(super) fn still_pending(
+    tx: &mut Transaction<'_>,
+    invocation: &Invocation,
+    namespace: &str,
+) -> Result<bool, Error> {
+    let row = read_pins(tx, &invocation.id)?;
+    let Some(intent) = retained_intent(
+        row.try_get(1)?,
+        row.try_get(0)?,
+        row.try_get(2)?,
+        &invocation.inputs,
+        &invocation.output_contract,
+        namespace,
+    )?
+    else {
+        return Ok(true); // Plain protected admission has no consumption claim.
+    };
+    let scope = intent.scope_digest();
+    retention_gap::lock_scope(tx, &scope)?;
+    // READ COMMITTED needs a fresh statement after waiting for the scope lock.
+    Ok(tx.query_opt("SELECT 1 FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = ANY($2) LIMIT 1",
+        &[&scope, &intent.inputs()])?.is_none())
 }
 
 pub(super) fn validate_completion(
@@ -174,45 +238,71 @@ pub(super) fn validate_completion(
     invocation: &Invocation,
     completion: &Completion,
     confirmation: Option<&ConsumptionConfirmation>,
-) -> Result<(), Error> {
-    let pinned = read_contract(tx, &invocation.id)?;
+) -> Result<bool, Error> {
+    let row = read_pins(tx, &invocation.id)?;
+    let pinned: Option<&str> = row.try_get(0)?;
     let Some(confirmation) = confirmation else {
         if pinned.is_some() && completion.status == OutcomeStatus::Succeeded {
             return Err(Rejection::Conflict.into());
         }
-        return Ok(());
+        return Ok(false);
     };
     let expected = confirmation.contract_digest();
-    if pinned.as_deref() != Some(expected.as_str())
+    if pinned != Some(expected.as_str())
         || invocation.output_contract != expected
         || invocation.inputs != confirmation.selection_digest()
     {
         return Err(Rejection::Conflict.into());
     }
-    let binding = protected::read_binding(tx, &invocation.id)?;
-    if !binding_matches(confirmation, binding.as_deref()).map_err(Error::Selection)? {
+    let intent = retained_intent(
+        row.try_get(1)?,
+        pinned,
+        row.try_get(2)?,
+        &invocation.inputs,
+        &invocation.output_contract,
+        &completion.fence.deployment.namespace,
+    )?;
+    if intent
+        .as_ref()
+        .is_some_and(|intent| !intent.matches_confirmation(confirmation))
+    {
         return Err(Rejection::Conflict.into());
     }
-    Ok(())
+    Ok(intent.is_some())
 }
 
-fn binding_matches(
+fn protected_overlap(
+    tx: &mut Transaction<'_>,
     confirmation: &ConsumptionConfirmation,
-    pin: Option<&str>,
-) -> Result<bool, flow_model::Error> {
-    match pin {
-        Some(pin) => Ok(confirmation.protected_binding_pin()? == pin),
-        None => Ok(true), // Confirmation-only invocations do not reserve protected keys.
-    }
+) -> Result<bool, Error> {
+    let keys = confirmation
+        .application_keys()
+        .map_err(|_| Error::Invariant)?;
+    let scope = serde_json::to_string(confirmation.scope()).map_err(|_| Error::Invariant)?;
+    // Application keys do not include every field of the progress scope.
+    // Look up owners without taking invocation locks, and match the exact scope.
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.protected_key k
+        JOIN flow_native_v1.invocation i USING (run,revision,task)
+        WHERE k.kind = 'application' AND k.key = ANY($1)
+        AND i.protected_consumption::jsonb -> 'scope' = $2::text::jsonb LIMIT 1",
+            &[&keys, &scope],
+        )?
+        .is_some())
 }
 
 pub(super) fn record(
     tx: &mut Transaction<'_>,
     commit: &str,
     confirmation: &ConsumptionConfirmation,
+    protected: bool,
 ) -> Result<(), Error> {
     let scope = confirmation.scope().digest();
-    super::retention_gap::lock_scope(tx, &scope)?;
+    retention_gap::lock_scope(tx, &scope)?;
+    if !protected && protected_overlap(tx, confirmation)? {
+        return Err(Rejection::Conflict.into());
+    }
     // Acquire unique keys in one stable order even when plans group the same
     // input differently. A conflicting subset rolls back the whole acceptance.
     let written = tx.execute(
@@ -229,7 +319,8 @@ pub(super) fn record(
 
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     let invalid: bool = tx.query_one("SELECT EXISTS (
-        SELECT 1 FROM flow_native_v1.invocation WHERE consumption_contract IS NOT NULL AND consumption_contract != output_contract
+        SELECT 1 FROM flow_native_v1.invocation WHERE (consumption_contract IS NOT NULL AND consumption_contract != output_contract)
+            OR (protected_consumption IS NOT NULL) != (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
         UNION ALL SELECT 1 FROM flow_native_v1.acceptance a JOIN flow_native_v1.invocation i USING (run,revision,task)
             WHERE (a.consumption IS NOT NULL) != (a.succeeded AND i.consumption_contract IS NOT NULL)
         UNION ALL SELECT 1 FROM flow_native_v1.consumed_input c JOIN flow_native_v1.acceptance a USING (commit_id) WHERE a.consumption IS NULL)", &[])?.try_get(0)?;
@@ -237,8 +328,30 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
         return Err(Error::Invariant);
     }
     tx.batch_execute(
+        "DECLARE restored_consumption_intents NO SCROLL CURSOR FOR
+        SELECT protected_consumption,consumption_contract,protected_binding,inputs,output_contract
+        FROM flow_native_v1.invocation WHERE protected_consumption IS NOT NULL",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 16 FROM restored_consumption_intents", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            retained_intent(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                row.try_get(2)?,
+                row.try_get(3)?,
+                row.try_get(4)?,
+                namespace,
+            )?;
+        }
+    }
+    tx.batch_execute("CLOSE restored_consumption_intents")?;
+    tx.batch_execute(
         "DECLARE restored_consumption NO SCROLL CURSOR FOR
-        SELECT a.commit_id,a.consumption,a.outcome,i.inputs,i.consumption_contract,i.protected_binding
+        SELECT a.commit_id,a.consumption,a.outcome,i.inputs,i.consumption_contract,i.protected_consumption
         FROM flow_native_v1.acceptance a JOIN flow_native_v1.invocation i USING (run,revision,task)
         WHERE a.consumption IS NOT NULL",
     )?;
@@ -254,8 +367,16 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             if confirmation.outcome_digest() != row.try_get::<_, &str>(2)?
                 || confirmation.selection_digest() != row.try_get::<_, &str>(3)?
                 || confirmation.contract_digest() != row.try_get::<_, &str>(4)?
-                || !binding_matches(&confirmation, row.try_get(5)?).map_err(|_| Error::Invariant)?
             {
+                return Err(Error::Invariant);
+            }
+            if let Some(raw) = row.try_get::<_, Option<&str>>(5)? {
+                let intent = ProtectedConsumptionIntent::parse_retained(raw, namespace)
+                    .map_err(|_| Error::Invariant)?;
+                if !intent.matches_confirmation(&confirmation) {
+                    return Err(Error::Invariant);
+                }
+            } else if protected_overlap(tx, &confirmation)? {
                 return Err(Error::Invariant);
             }
             let scope = confirmation.scope().digest();

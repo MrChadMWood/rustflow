@@ -158,7 +158,7 @@ impl PostgresTasks {
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
-            consumption::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation, completion, confirmation)?;
+            let protected_consumption = consumption::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation, completion, confirmation)?;
             if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
@@ -194,7 +194,7 @@ impl PostgresTasks {
                 return replay(tx)?.ok_or(Error::Invariant);
             }
             if let Some(confirmation) = confirmation {
-                consumption::record(tx, &completion.commit, confirmation)?;
+                consumption::record(tx, &completion.commit, confirmation, protected_consumption)?;
             }
             // Competing inserts may have waited on receipt or application keys.
             if clock_ms(tx)? >= attempt.deadline {

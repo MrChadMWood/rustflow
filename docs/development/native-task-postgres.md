@@ -200,21 +200,30 @@ execution.
 and reconstructs it from accepted capture history at the requested cut. The
 invocation must pin the resulting selection digest and the contract digest
 for that selection and destination operation. Submission atomically stores
-both the protected binding and the confirmation contract with the hold-on-loss
-write declaration. Claim with the returned declaration via `claim_protected`;
-plain submission cannot alter either pin, and ordinary discovery and claim
-exclude the invocation. A different run, regrouping, or target incarnation
-does not reset the logical consumer's exact-input application keys.
+the protected binding, confirmation contract, and canonical intent (scope,
+operation, selection digest, and ordered exact inputs) with the hold-on-loss
+write declaration. Replay compares the retained intent exactly. Ordinary
+discovery and claim exclude the invocation.
+
+Claim with the returned declaration via `claim_protected`. Exact history does
+not establish pending state: after locking the declared write anchors, the
+claim checks the retained intent against its pins, locks the progress scope,
+and rereads confirmed inputs. If any selected input is already confirmed in
+that scope, no keys, attempt, or write reservation are created. Under the same
+scope lock, confirmation-only acceptance rejects overlap with an admitted
+composed protected invocation in that progress scope, even for disjoint write
+declarations. The separate protected application keys still survive changes
+of run, grouping, or target incarnation.
 
 Only `complete_consumption` can accept success for that invocation. A trusted
 verifier checks durable destination evidence outside SQL. Native acceptance
-checks the fence and confirms that the operation and input application keys
-reconstructed from the confirmation match the protected binding. Success
+checks the fence and matches the entire retained intent against the confirmation. Success
 records consumption even for a no-op, releases the write reservation, and
-retains the repeat keys. Restore checks the confirmation against the same
-binding without contacting the destination. The PostgreSQL fixture covers
-replay, repeat and regrouping refusal, rejection of plain success and mismatched
-bindings, and acceptance and replay through inactive dump/restore.
+retains the repeat keys. Restore validates retained intents and pins, including
+unclaimed invocations, and matches accepted confirmations without contacting the
+destination. The PostgreSQL fixtures observe lock waits with each writer winning
+in turn, and check prior confirmations, unchanged losing claims, different
+progress scopes, and acceptance and replay through inactive dump/restore.
 
 `submit_consumption` remains a separate confirmation-only command. This API
 does not dispatch destination work or authorize the caller's choice of logical

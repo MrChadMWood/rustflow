@@ -133,6 +133,10 @@ impl PostgresTasks {
             }
             let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
             coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
+            if retained.is_some()
+                && !consumption::still_pending(tx, &invocation.invocation, &self.deployment.namespace)? {
+                return Ok(None);
+            }
             let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             if let Some((operation, applications)) = retained
