@@ -285,6 +285,9 @@ into a fresh database. The native runner checks the complete original plan in
 one read snapshot, then atomically records the selected graph and its link in
 the new database. The linked revision and task input pins bind the exact parent
 and omitted predecessor receipts; a control-only receipt is not a worker input.
+For a selected producer with a prior accepted artifact, the linked revision
+also binds that historical receipt and reference separately from reused inputs.
+The `recomputed` report field describes the planned repeat, not a new acceptance.
 Optional downstream closure of the named tasks and then missing-upstream
 completion are resolved in the same snapshot. Equivalent effective selections
 with identical retained evidence have the same revision regardless of flag use.

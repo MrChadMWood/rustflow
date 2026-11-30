@@ -1174,6 +1174,8 @@ struct RerunReport {
     revision: String,
     selected: Vec<String>,
     reused: BTreeMap<String, BTreeMap<String, ReusedReceipt>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    recomputed: BTreeMap<String, PriorArtifactReceipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repair: Option<PreviewRepair>,
 }
@@ -1184,6 +1186,13 @@ struct ReusedReceipt {
     outcome: String,
 }
 
+#[derive(Serialize)]
+struct PriorArtifactReceipt {
+    commit: String,
+    outcome: String,
+    artifact: serde_json::Value,
+}
+
 impl RerunReport {
     fn new(link: &PreviewRerun) -> Result<Self> {
         Ok(Self {
@@ -1192,6 +1201,20 @@ impl RerunReport {
             parent_revision: link.parent_revision.clone(),
             revision: link.revision()?,
             selected: link.tasks.iter().map(|task| task.name.clone()).collect(),
+            recomputed: link
+                .recomputed
+                .iter()
+                .map(|(task, receipt)| {
+                    (
+                        task.clone(),
+                        PriorArtifactReceipt {
+                            commit: receipt.commit.clone(),
+                            outcome: receipt.outcome.clone(),
+                            artifact: receipt.value.clone(),
+                        },
+                    )
+                })
+                .collect(),
             reused: link
                 .tasks
                 .iter()

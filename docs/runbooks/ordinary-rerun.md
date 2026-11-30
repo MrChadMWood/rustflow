@@ -185,6 +185,30 @@ producer or substitutes different bytes. A missing acknowledgement is not proof
 of non-installation; repeating the same exact restore is safe and does not run
 tasks. This command has no PostgreSQL or remote artifact path.
 
+### Recompute instead of restoring
+
+If no exact backup exists and repeating the producer is safe, explicitly
+select both the producer and the consumer for a fresh linked revision:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --task A --task B \
+  --artifact-root /absolute/private/cas --dry-run
+```
+
+The `recomputed` section records the original commit, outcome digest, and
+artifact reference for selected tasks that previously returned an artifact.
+It records the plan to run those tasks, not proof that they have run. The
+engine does not open those old objects as inputs; they remain historical
+evidence. A selected consumer waits for the selected producer's newly accepted
+result in the new revision. Those bytes may differ from the original. Execute
+using the same selection and a fresh `--db` instead of `--dry-run`.
+
+Selecting only the consumer still requires the original bytes. Missing
+artifact bytes never cause an automatic repeat, and `--include-upstream` does
+not turn an accepted producer into a recomputation. An original hold or
+uncertainty still cannot be cleared by selecting a task. Recompute only work
+whose external effects you can safely repeat.
+
 Keep one authoritative SQLite target at a stable path, including its WAL
 sidecars. Do not replace it or run a raw copy of an active target. Exact source
 checks do not authenticate files against someone who can rewrite the database,
