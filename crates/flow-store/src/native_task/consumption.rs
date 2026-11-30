@@ -50,6 +50,12 @@ impl ProtectedConsumptionHistory for SqliteTaskStore {
                 &contract,
                 &binding,
             )?;
+            protected::validate_attempt_keys(
+                &tx,
+                &hold.summary.attempt,
+                &binding,
+                &self.deployment.namespace,
+            )?;
             Ok(Some(HeldConsumption { hold, intent }))
         })()?;
         tx.commit()?;

@@ -123,6 +123,34 @@ impl SqliteTaskStore {
     }
 }
 
+pub(super) fn validate_attempt_keys(
+    conn: &Connection,
+    attempt: &str,
+    binding: &str,
+    namespace: &str,
+) -> Result<()> {
+    let expected = keys(binding, namespace)?;
+    let mut read = conn.prepare(
+        "SELECT kind,key FROM protected_key WHERE attempt = ?1 ORDER BY kind DESC,key LIMIT ?2",
+    )?;
+    let actual = read
+        .query_map(params![attempt, MAX_APPLICATIONS as i64 + 2], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !actual
+        .iter()
+        .map(|(kind, key)| (kind.as_str(), key.as_str()))
+        .eq(expected
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|(kind, key)| (*kind, key.as_str())))
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let invalid: bool = conn.query_row(
@@ -141,21 +169,10 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
-        let expected: Vec<_> = keys(&raw, namespace)?.collect();
         if let Some(attempt) = row.get::<_, Option<String>>(1)? {
-            let mut read = conn.prepare("SELECT kind,key FROM protected_key WHERE attempt = ?1 ORDER BY kind DESC,key LIMIT 258")?;
-            let actual = read
-                .query_map([attempt], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if !actual
-                .iter()
-                .map(|(kind, key)| (kind.as_str(), key))
-                .eq(expected.iter().map(|(kind, key)| (*kind, key)))
-            {
-                return Err(CommandError::Format);
-            }
+            validate_attempt_keys(conn, &attempt, &raw, namespace)?;
+        } else {
+            let _validated = keys(&raw, namespace)?;
         }
     }
     Ok(())
