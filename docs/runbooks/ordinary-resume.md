@@ -1,6 +1,8 @@
 # Resume an ordinary DAG after local runner loss
 
 Use the composed Linux CPython preview wheel with ordinary resume support.
+For a run with configured task placement, use the
+[placement-specific resume procedure](ordinary-placement.md).
 This runbook uses SQLite. For a dedicated local PostgreSQL database over a
 Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and use `--postgres` instead of `--db run.sqlite` on every command. Keep the

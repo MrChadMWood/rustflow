@@ -2,8 +2,9 @@
 
 This implements part of the adopted
 [worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
-Rust predicate and its use by prebound SQLite and PostgreSQL claims. It is not yet
-configurable from the CLI/SDK.
+Rust predicate and its use by prebound SQLite and PostgreSQL claims. The bounded
+[ordinary preview configuration](../runbooks/ordinary-placement.md) uses it
+from the installed CLI/SDK.
 
 ## Core API
 
@@ -102,10 +103,11 @@ snapshot, 256 catalog tasks and supported definition revisions per worker, 64
 groups, 32 approved incarnations, 32 required or advertised capability labels,
 and 32 values per pool, queue or route dimension. Labels use the native control
 key grammar (ASCII letters, digits, `_`, `-`, `.`, `:`, at most 128 bytes).
-There is no automatic registration from installed definitions, configured
-coverage vs. liveness diagnosis, CLI/SDK configuration, or synchronized activation
-across independent SQLite and PostgreSQL databases. Each database is its own
-placement authority. The prebound commands still do not implement
+Each database is its own placement authority; activation is never synchronized
+across independent SQLite and PostgreSQL databases. The installed ordinary
+runner derives support from the exact local DAG and diagnoses configured coverage
+against the proposed local cohort, not a distributed liveness service. The
+prebound commands still do not implement
 cross-run protected admission; denial is verified against native dispatch and
 epoch state only.
 

@@ -64,7 +64,9 @@ impl TaskPlacement {
 }
 
 impl PolicySnapshot {
-    fn compile(&self) -> Result<HardPolicy, Rejection> {
+    /// Compile task groups and routes for advisory eligibility checks. Use
+    /// `encode_for_activation` to additionally validate selectors and slot uniqueness.
+    pub fn compile(&self) -> Result<HardPolicy, Rejection> {
         let valid_route = |route: &Route| {
             [&route.slots, &route.pools, &route.queues]
                 .into_iter()

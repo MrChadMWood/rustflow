@@ -1,3 +1,4 @@
+use flow_core::worker_policy::prebound::PlacementDenial;
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -21,12 +22,15 @@ use std::{
     os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 #[path = "child.rs"]
 mod child;
+#[path = "placement.rs"]
+mod placement;
 #[path = "store.rs"]
 mod store;
 #[path = "wire.rs"]
@@ -55,6 +59,12 @@ enum Error {
     Child,
     Output,
     Artifact,
+    PlacementConfig,
+    PlacementConflict,
+    PlacementImpossible(String),
+    PlacementOffline(String),
+    PlacementDenied(PlacementDenial),
+    PlacementUnsupported,
 }
 
 impl Error {
@@ -85,6 +95,12 @@ impl Error {
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact SQLite plan and available verified bytes in a trusted root",
+            Self::PlacementConfig => "invalid ordinary placement configuration",
+            Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
+            Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
+            Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
+            Self::PlacementDenied(_) => "native claim denied by configured placement",
+            Self::PlacementUnsupported => "configured placement is available only for ordinary scalar/control run and resume",
         }.into()
     }
 }
@@ -505,8 +521,8 @@ fn command() -> Result<u8> {
             root,
         } => restore_artifact(&task, &file, &db, &root),
         Args::Inspect { backend } => {
-            let (snapshot, link) = backend.snapshot()?;
-            report(snapshot, link.as_ref())?;
+            let view = backend.snapshot()?;
+            report(view.tasks, view.link.as_ref(), view.placement_revision)?;
             Ok(0)
         }
         Args::PostgresRerun {
@@ -519,6 +535,9 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
+            if plan.placement.is_some() {
+                return Err(Error::PlacementUnsupported);
+            }
             if plan.artifacts {
                 return Err(Error::Usage);
             }
@@ -531,6 +550,9 @@ fn command() -> Result<u8> {
                 .map(|database| source_endpoint.for_target_database(database))
                 .transpose()?;
             let source = source_endpoint.open_read_only()?;
+            if source.local_preview_placement_revision()?.is_some() {
+                return Err(Error::PlacementUnsupported);
+            }
             let mut link = source.prepare_local_preview_rerun_with_selection(
                 &original.submissions(),
                 &selected,
@@ -550,7 +572,7 @@ fn command() -> Result<u8> {
             run_workers(
                 &target,
                 &python,
-                workers,
+                Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
                 None,
@@ -569,6 +591,9 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
+            if plan.placement.is_some() {
+                return Err(Error::PlacementUnsupported);
+            }
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
@@ -579,6 +604,9 @@ fn command() -> Result<u8> {
                 .map(|db| store::rerun_target(&from_db, db))
                 .transpose()?;
             let source = store::open_sqlite_read_only(&from_db)?;
+            if source.local_preview_placement_revision()?.is_some() {
+                return Err(Error::PlacementUnsupported);
+            }
             let mut link = source.prepare_local_preview_rerun_with_selection(
                 &original.submissions(),
                 &selected,
@@ -599,7 +627,7 @@ fn command() -> Result<u8> {
             run_workers(
                 &target,
                 &python,
-                workers,
+                Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
                 cas.as_ref(),
@@ -641,6 +669,16 @@ fn command() -> Result<u8> {
                 return Err(Error::RepairMismatch);
             }
             let graph = Graph::new(&plan)?;
+            let prepared = plan
+                .placement
+                .as_ref()
+                .map(|config| {
+                    if plan.artifacts || artifact_root.is_some() || workers != 1 {
+                        return Err(Error::PlacementUnsupported);
+                    }
+                    config.prepare(&graph, mode)
+                })
+                .transpose()?;
             match backend {
                 Backend::Sqlite(db) => {
                     if matches!(mode, Mode::Run) {
@@ -651,12 +689,19 @@ fn command() -> Result<u8> {
                     run(
                         match mode {
                             Mode::Run => initialize_sqlite(&db)?,
-                            Mode::Resume => store::open_sqlite_read_only(&db)?,
+                            Mode::Resume => {
+                                let reader = store::open_sqlite_read_only(&db)?;
+                                if prepared.is_some() {
+                                    store::open_sqlite_worker(&db, reader.deployment())?
+                                } else {
+                                    reader
+                                }
+                            }
                             Mode::LinkedResume => return Err(Error::Usage),
                         },
                         mode,
                         &python,
-                        workers,
+                        Launch::new(workers, prepared),
                         &graph,
                         cas.as_ref(),
                         |deployment| store::open_sqlite_worker(&db, deployment),
@@ -670,12 +715,19 @@ fn command() -> Result<u8> {
                     run(
                         match mode {
                             Mode::Run => endpoint.initialize()?,
-                            Mode::Resume => endpoint.open_read_only()?,
+                            Mode::Resume => {
+                                let reader = endpoint.open_read_only()?;
+                                if prepared.is_some() {
+                                    endpoint.open_worker(reader.deployment())?
+                                } else {
+                                    reader
+                                }
+                            }
                             Mode::LinkedResume => return Err(Error::Usage),
                         },
                         mode,
                         &python,
-                        workers,
+                        Launch::new(workers, prepared),
                         &graph,
                         None,
                         |deployment| endpoint.open_worker(deployment),
@@ -802,6 +854,9 @@ fn resume_linked(
     root: Option<&Path>,
 ) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
+    if plan.placement.is_some() {
+        return Err(Error::PlacementUnsupported);
+    }
     if matches!(backend, Backend::Postgres) && (plan.artifacts || root.is_some()) {
         return Err(Error::Artifact);
     }
@@ -864,7 +919,7 @@ where
     run_workers(
         &target,
         python,
-        workers,
+        Workers::Unconfigured(workers),
         &graph,
         Some(&link),
         cas,
@@ -876,7 +931,7 @@ fn run<S: PreviewStore>(
     mut store: S,
     mode: Mode,
     python: &Path,
-    workers: usize,
+    launch: Launch,
     graph: &Graph<'_>,
     cas: Option<&LocalArtifacts>,
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
@@ -885,25 +940,63 @@ where
     Error: From<S::Error>,
 {
     let tasks = graph.submissions();
-    match mode {
-        Mode::Run => store.submit_local_preview_plan(&tasks)?,
-        Mode::Resume => {
-            store
-                .verify_local_preview_plan(&tasks)
-                .map_err(|_| Error::ResumeMismatch)?;
-            if cas.is_some() {
-                preflight_artifacts(&store.snapshot()?, graph, cas)?;
-            }
+    let workers = match launch {
+        Launch::Configured(placement) => {
+            let (revision, incarnations) = store.configure_local_preview(
+                &tasks,
+                &placement.bindings,
+                placement.expected,
+                &placement.snapshot,
+            )?;
+            Workers::Configured(revision, incarnations.into_values().collect())
         }
-        Mode::LinkedResume => return Err(Error::Usage),
-    }
+        Launch::Unconfigured(workers) => {
+            match mode {
+                Mode::Run => store.submit_local_preview_plan(&tasks)?,
+                Mode::Resume => {
+                    store
+                        .verify_local_preview_plan(&tasks)
+                        .map_err(|_| Error::ResumeMismatch)?;
+                    if cas.is_some() {
+                        preflight_artifacts(&store.snapshot()?, graph, cas)?;
+                    }
+                }
+                Mode::LinkedResume => return Err(Error::Usage),
+            }
+            Workers::Unconfigured(workers)
+        }
+    };
     run_workers(&store, python, workers, graph, None, cas, open_worker)
+}
+
+enum Launch {
+    Unconfigured(usize),
+    Configured(Box<placement::Prepared>),
+}
+
+impl Launch {
+    fn new(workers: usize, placement: Option<placement::Prepared>) -> Self {
+        placement.map_or_else(
+            || Self::Unconfigured(workers),
+            |config| Self::Configured(Box::new(config)),
+        )
+    }
+}
+
+enum Workers {
+    Unconfigured(usize),
+    Configured(i64, Vec<String>),
+}
+
+enum Worker<'a> {
+    Unconfigured(usize),
+    Configured(i64, &'a str),
 }
 
 fn run_workers<S: PreviewStore>(
     store: &S,
     python: &Path,
-    workers: usize,
+    workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
     cas: Option<&LocalArtifacts>,
@@ -913,16 +1006,33 @@ where
     Error: From<S::Error>,
 {
     let deployment = store.deployment();
+    let workers = match &workers {
+        Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
+        Workers::Configured(revision, ids) => ids
+            .iter()
+            .map(|id| Worker::Configured(*revision, id))
+            .collect(),
+    };
+    let stop = AtomicBool::new(false);
     let worker_error = thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
+        let mut handles = Vec::with_capacity(workers.len());
         let mut error = None;
         let open_worker = &open_worker;
-        for worker in 1..=workers {
+        let stop = &stop;
+        for worker in workers {
             match thread::Builder::new().spawn_scoped(scope, move || {
-                work(open_worker(deployment)?, python, graph, worker, cas)
+                let result = open_worker(deployment)
+                    .and_then(|store| work(store, python, graph, worker, cas, stop));
+                if result.is_err() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                result
             }) {
                 Ok(handle) => handles.push(handle),
-                Err(_) => error = Some(Error::Native),
+                Err(_) => {
+                    stop.store(true, Ordering::Relaxed);
+                    error = Some(Error::Native);
+                }
             }
         }
         for handle in handles {
@@ -934,7 +1044,11 @@ where
         }
         error
     });
-    let all_succeeded = report(store.snapshot()?, link)?;
+    let all_succeeded = report(
+        store.snapshot()?,
+        link,
+        store.local_preview_placement_revision()?,
+    )?;
     if let Some(cause) = worker_error {
         return Err(cause);
     }
@@ -1129,15 +1243,28 @@ fn work<S: PreviewStore>(
     mut store: S,
     python: &Path,
     graph: &Graph<'_>,
-    worker: usize,
+    worker: Worker<'_>,
     cas: Option<&LocalArtifacts>,
+    stop: &AtomicBool,
 ) -> Result<Option<Error>>
 where
     Error: From<S::Error>,
 {
-    let worker = store.register_worker(&format!("local-worker-{worker}"))?;
+    let (revision, worker) = match worker {
+        Worker::Unconfigured(index) => (
+            None,
+            store.register_worker(&format!("local-worker-{index}"))?,
+        ),
+        Worker::Configured(revision, id) => (Some(revision), id.to_owned()),
+    };
     let mut exchange_error = None;
     loop {
+        if revision.is_some()
+            && (stop.load(Ordering::Relaxed)
+                || store.local_preview_placement_revision()? != revision)
+        {
+            return Ok(exchange_error);
+        }
         for expired in store.expired(MAX_TASKS)? {
             store.recover_expired(&expired)?;
         }
@@ -1152,8 +1279,24 @@ where
                 return Err(Error::Native);
             }
             let started = Instant::now();
-            let Some(claim) = store.claim(&id, &worker, child::LEASE_MS)? else {
-                continue;
+            let claim = match store
+                .claim(&id, &worker, child::LEASE_MS)
+                .map_err(Error::from)
+            {
+                Ok(Some(claim)) => claim,
+                Ok(None) => continue,
+                Err(Error::PlacementDenied(PlacementDenial::Incompatible(_)))
+                    if revision.is_some() =>
+                {
+                    continue;
+                }
+                Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+                    if revision.is_some()
+                        && store.local_preview_placement_revision()? != revision =>
+                {
+                    return Ok(exchange_error);
+                }
+                Err(error) => return Err(error),
             };
             ran = true;
             let result = match execute(&store, python, entry, &claim, started, cas) {
@@ -1344,6 +1487,8 @@ struct Report {
     tasks: BTreeMap<String, Outcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rerun: Option<RerunReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement_revision: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1453,7 +1598,11 @@ enum ReportReturn {
     Bytes { artifact: serde_json::Value },
 }
 
-fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bool> {
+fn report(
+    snapshot: Vec<TaskSnapshot>,
+    link: Option<&PreviewRerun>,
+    placement_revision: Option<i64>,
+) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     // Project the one native read snapshot. Blocked work has no fabricated claim
@@ -1517,6 +1666,7 @@ fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bo
         version: 1,
         tasks,
         rerun: link.map(RerunReport::new).transpose()?,
+        placement_revision,
     })?;
     Ok(all_succeeded)
 }

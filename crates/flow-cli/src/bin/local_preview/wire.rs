@@ -155,6 +155,14 @@ pub struct Plan {
     pub repair_source: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub artifacts: bool,
+    #[serde(default, skip_serializing, deserialize_with = "present_placement")]
+    pub placement: Option<super::placement::Config>,
+}
+
+fn present_placement<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<super::placement::Config>, D::Error> {
+    Object::<super::placement::Config>::deserialize(d).map(|Object(config)| Some(config))
 }
 
 fn present_repair_source<'de, D: Deserializer<'de>>(

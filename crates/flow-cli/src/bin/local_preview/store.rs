@@ -1,4 +1,5 @@
 use super::{Error, Result};
+use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
     native_task::{Cancellation, Completion, Deployment, Fence, Receipt, TaskCommands},
     preview_submission::PreviewSubmission,
@@ -17,6 +18,7 @@ use postgres::{
     config::{Host, SslMode, SslNegotiation},
 };
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -27,6 +29,14 @@ use std::{
 
 // Ordinary preview operations not already on the native task command port.
 pub(super) trait PreviewStore: TaskCommands {
+    fn configure_local_preview(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+    ) -> Result<(i64, BTreeMap<String, String>)>;
+    fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
     fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
@@ -54,6 +64,20 @@ macro_rules! impl_preview_store {
     ($store:ty $(, $extra:item)*) => {
         impl PreviewStore for $store {
             $($extra)*
+            fn configure_local_preview(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<i64>,
+                snapshot: &PolicySnapshot,
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_preview(self, tasks, bindings, expected, snapshot)
+                    .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
+                <$store>::local_preview_placement_revision(self).map_err(Into::into)
+            }
             fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
                 <$store>::submit_local_preview_plan(self, tasks).map_err(Into::into)
             }
@@ -109,8 +133,11 @@ impl_preview_store!(
 impl_preview_store!(PostgresTasks);
 
 impl From<CommandError> for Error {
-    fn from(_: CommandError) -> Self {
-        Self::Native
+    fn from(error: CommandError) -> Self {
+        match error {
+            CommandError::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            _ => Self::Native,
+        }
     }
 }
 
@@ -118,6 +145,7 @@ impl From<flow_store_postgres::Error> for Error {
     fn from(error: flow_store_postgres::Error) -> Self {
         match error {
             flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
+            flow_store_postgres::Error::PlacementDenied(reason) => Self::PlacementDenied(reason),
             _ => Self::Postgres,
         }
     }
@@ -128,16 +156,30 @@ pub(super) enum Backend {
     Postgres,
 }
 
+pub(super) struct PreviewInspection {
+    pub tasks: Vec<TaskSnapshot>,
+    pub link: Option<PreviewRerun>,
+    pub placement_revision: Option<i64>,
+}
+
 impl Backend {
-    pub(super) fn snapshot(&self) -> Result<(Vec<TaskSnapshot>, Option<PreviewRerun>)> {
+    pub(super) fn snapshot(&self) -> Result<PreviewInspection> {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;
-                Ok((store.snapshot()?, store.local_preview_rerun_link()?))
+                Ok(PreviewInspection {
+                    tasks: store.snapshot()?,
+                    link: store.local_preview_rerun_link()?,
+                    placement_revision: store.local_preview_placement_revision()?,
+                })
             }
             Self::Postgres => {
                 let store = SocketEndpoint::from_env()?.open_read_only()?;
-                Ok((store.snapshot()?, store.local_preview_rerun_link()?))
+                Ok(PreviewInspection {
+                    tasks: store.snapshot()?,
+                    link: store.local_preview_rerun_link()?,
+                    placement_revision: store.local_preview_placement_revision()?,
+                })
             }
         }
     }
