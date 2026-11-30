@@ -23,6 +23,14 @@ def _add_backend(parser, *, db_help):
     )
 
 
+def _add_artifact_root(parser):
+    parser.add_argument(
+        "--artifact-root",
+        metavar="PATH",
+        help="existing private artifact store for bounded bytes returns (SQLite only)",
+    )
+
+
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
@@ -51,6 +59,7 @@ def main(argv=None):
         command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("source", metavar="SOURCE", help=source_help)
         _add_backend(command, db_help=db_help)
+        _add_artifact_root(command)
         command.add_argument("--workers", type=int, choices=(1, 2), default=1)
     resume_linked = commands.add_parser(
         "resume-linked",
@@ -69,6 +78,7 @@ def main(argv=None):
         help="exact repair source used to create the target (repaired targets only)",
     )
     resume_linked.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    _add_artifact_root(resume_linked)
     rerun = commands.add_parser(
         "rerun", help="select tasks from an ordinary SQLite run", allow_abbrev=False
     )
@@ -115,6 +125,7 @@ def main(argv=None):
         help="explain selection and reuse without executing",
     )
     rerun.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    _add_artifact_root(rerun)
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
     )
@@ -136,6 +147,7 @@ def main(argv=None):
                 options.workers,
                 postgres=options.postgres,
                 command=options.command,
+                artifact_root=options.artifact_root,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(
@@ -143,6 +155,7 @@ def main(argv=None):
                 options.db,
                 options.workers,
                 repair_source=options.repair_source,
+                artifact_root=options.artifact_root,
             )
         elif options.command == "rerun":
             request = local._rerun_request(
@@ -156,6 +169,7 @@ def main(argv=None):
                 include_upstream=options.include_upstream,
                 repair_source=options.repair_source,
                 repair_task=options.repair_task,
+                artifact_root=options.artifact_root,
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)

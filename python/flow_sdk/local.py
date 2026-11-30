@@ -31,9 +31,12 @@ _SOURCE_LIMIT = 64 * 1024
 _TASK_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
+_ARTIFACT_LIMIT = 2 * 1024
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
+_ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,3})\Z")
 _STATUSES = frozenset(
     {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting", "cancelled"}
 )
@@ -418,12 +421,16 @@ def plan(source):
 
 
 def _db_path(db, option="--db"):
+    return _absolute_path(db, f"{option} requires a nonempty SQLite path")
+
+
+def _absolute_path(value, error):
     try:
-        path = os.fspath(db)
+        path = os.fspath(value)
     except TypeError:
-        raise ValueError(f"{option} requires a nonempty SQLite path") from None
+        raise ValueError(error) from None
     if type(path) is not str or not path or "\0" in path:
-        raise ValueError(f"{option} requires a nonempty SQLite path")
+        raise ValueError(error)
     return os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
 
 
@@ -438,12 +445,20 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _execution_request(command, source, arguments, workers, *, repair_source=None):
+def _execution_request(
+    command, source, arguments, workers, *, repair_source=None, artifact_root=None
+):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
+    artifact_args = []
+    if artifact_root is not None:
+        root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
+        artifact_args.extend(("--artifact-root", root))
     source = _read_source(source)
     _, tasks = _plan(source)
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    if artifact_args:
+        plan["artifacts"] = True
     if repair_source is not None:
         # Keep the original plan intact; native preflight checks the proposed edit.
         plan["repair_source"] = _read_source(repair_source)
@@ -454,6 +469,7 @@ def _execution_request(command, source, arguments, workers, *, repair_source=Non
     return [
         command,
         *arguments,
+        *artifact_args,
         "--python",
         os.path.abspath(sys.executable),
         "--workers",
@@ -461,17 +477,26 @@ def _execution_request(command, source, arguments, workers, *, repair_source=Non
     ], frame
 
 
-def _run_request(source, db, workers, *, postgres=False, command="run"):
-    return _execution_request(command, source, _backend_args(db, postgres), workers)
+def _run_request(
+    source, db, workers, *, postgres=False, command="run", artifact_root=None
+):
+    if postgres is True and artifact_root is not None:
+        raise ValueError("--artifact-root is supported only with SQLite")
+    return _execution_request(
+        command, source, _backend_args(db, postgres), workers, artifact_root=artifact_root
+    )
 
 
-def _resume_linked_request(source, db, workers, *, repair_source=None):
+def _resume_linked_request(
+    source, db, workers, *, repair_source=None, artifact_root=None
+):
     return _execution_request(
         "resume-linked",
         source,
         ["--db", _db_path(db)],
         workers,
         repair_source=repair_source,
+        artifact_root=artifact_root,
     )
 
 
@@ -495,6 +520,7 @@ def _rerun_request(
     include_upstream,
     repair_source=None,
     repair_task=None,
+    artifact_root=None,
 ):
     if type(dry_run) is not bool or (db is not None) == dry_run:
         raise ValueError("select exactly one of db or dry_run=True")
@@ -527,7 +553,12 @@ def _rerun_request(
         arguments.extend(("--repair-task", repair_task))
     arguments.extend(["--dry-run"] if dry_run else ["--db", _db_path(db)])
     return _execution_request(
-        "rerun", source, arguments, workers, repair_source=repair_source
+        "rerun",
+        source,
+        arguments,
+        workers,
+        repair_source=repair_source,
+        artifact_root=artifact_root,
     )
 
 
@@ -618,7 +649,31 @@ def _check_rerun(lineage):
                 raise ValueError
 
 
-def _report(result, *, running, allow_rerun=False, require_rerun=False, dry_run=False):
+def _check_artifact(ref):
+    if (
+        type(ref) is not dict
+        or ref.keys() != {"format", "backend", "workspace_id", "blob_digest", "byte_count"}
+        or ref["format"] != "artifact-ref-v1"
+        or ref["backend"] != "local"
+        or type(ref["workspace_id"]) is not str
+        or _WORKSPACE_ID.fullmatch(ref["workspace_id"]) is None
+        or not _digest(ref["blob_digest"])
+        or type(ref["byte_count"]) is not str
+        or _ARTIFACT_COUNT.fullmatch(ref["byte_count"]) is None
+        or int(ref["byte_count"]) > _ARTIFACT_LIMIT
+    ):
+        raise ValueError
+
+
+def _report(
+    result,
+    *,
+    running,
+    allow_rerun=False,
+    require_rerun=False,
+    dry_run=False,
+    allow_artifacts=False,
+):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; no usable report"
@@ -648,11 +703,14 @@ def _report(result, *, running, allow_rerun=False, require_rerun=False, dry_run=
             _check_rerun(report["rerun"])
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
+        task_fields = {"status", "value", "worker", "eligible_at_ms"}
+        if allow_artifacts:
+            task_fields.add("artifact")
         for name, info in tasks.items():
             if (
                 not _identifier(name)
                 or type(info) is not dict
-                or not info.keys() <= {"status", "value", "worker", "eligible_at_ms"}
+                or not info.keys() <= task_fields
             ):
                 raise ValueError
             status = info.get("status")
@@ -662,10 +720,13 @@ def _report(result, *, running, allow_rerun=False, require_rerun=False, dry_run=
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
-            if (status == "succeeded") != ("value" in info) or not _scalar(
-                info.get("value")
-            ):
+            result_fields = info.keys() & {"value", "artifact"}
+            if len(result_fields) != int(status == "succeeded"):
                 raise ValueError
+            if "value" in result_fields and not _scalar(info["value"]):
+                raise ValueError
+            if "artifact" in result_fields:
+                _check_artifact(info["artifact"])
             if status == "retry_waiting":
                 eligible = info.get("eligible_at_ms")
                 if type(eligible) is not int or not 0 < eligible < 2**63:
@@ -683,17 +744,26 @@ def _report(result, *, running, allow_rerun=False, require_rerun=False, dry_run=
     return report
 
 
-def run(source, db=None, *, workers=1, postgres=False):
+def run(source, db=None, *, workers=1, postgres=False, artifact_root=None):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
+    For SQLite only, pass an existing private artifact_root to let tasks
+    return bytes up to 2 KiB. The successful task's report contains a local
+    ArtifactRef in "artifact" instead of a "value" member.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
     return _report(
-        _native(_run_request(source, db, workers, postgres=postgres), capture=True),
+        _native(
+            _run_request(
+                source, db, workers, postgres=postgres, artifact_root=artifact_root
+            ),
+            capture=True,
+        ),
         running=True,
+        allow_artifacts=artifact_root is not None,
     )
 
 
@@ -701,11 +771,13 @@ def inspect(db=None, *, postgres=False):
     """Read a stored report without executing tasks or loading source.
 
     SQLite reports may include the bounded lineage object described by rerun().
+    Artifact references are reported without opening the artifact store.
     """
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
         running=False,
         allow_rerun=not postgres,
+        allow_artifacts=not postgres,
     )
 
 
@@ -738,41 +810,58 @@ def cancel(task, db=None, *, postgres=False):
     return reply
 
 
-def resume(source, db=None, *, workers=1, postgres=False):
+def resume(source, db=None, *, workers=1, postgres=False, artifact_root=None):
     """Continue a submitted DAG using exactly the original complete source.
 
-    Select the same backend and database as for run. No retry policy is needed
-    to dispatch queued tasks whose prerequisites succeeded. Accepted results
-    are reused; held, failed, and cancelled tasks are not reset. Only a known,
-    still-eligible declared retry can repeat an invocation.
+    Select the same backend, database, and artifact root (if enabled) as for run.
+    No retry policy is needed to dispatch queued tasks whose prerequisites
+    succeeded. Accepted results are reused; held, failed, and cancelled tasks
+    are not reset. Only a known, still-eligible declared retry can repeat an
+    invocation.
 
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
     return _report(
         _native(
-            _run_request(source, db, workers, postgres=postgres, command="resume"),
+            _run_request(
+                source,
+                db,
+                workers,
+                postgres=postgres,
+                command="resume",
+                artifact_root=artifact_root,
+            ),
             capture=True,
         ),
         running=True,
+        allow_artifacts=artifact_root is not None,
     )
 
 
-def resume_linked(source, db, *, repair_source=None, workers=1):
+def resume_linked(source, db, *, repair_source=None, workers=1, artifact_root=None):
     """Continue eligible work in an existing linked SQLite rerun target.
 
     Pass the exact original complete UTF-8 source and, only for a repaired
     target, the exact repair source used to create it. The target pins the
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
+    If artifacts were enabled, pass the private artifact root used for the rerun.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
     This command does not wait for retry delays. If no usable report is returned,
     inspect the target rather than assume that nothing ran.
     """
-    request = _resume_linked_request(source, db, workers, repair_source=repair_source)
-    return _report(_native(request, capture=True), running=True, require_rerun=True)
+    request = _resume_linked_request(
+        source, db, workers, repair_source=repair_source, artifact_root=artifact_root
+    )
+    return _report(
+        _native(request, capture=True),
+        running=True,
+        require_rerun=True,
+        allow_artifacts=artifact_root is not None,
+    )
 
 
 def rerun(
@@ -787,6 +876,7 @@ def rerun(
     include_upstream=False,
     repair_source=None,
     repair_task=None,
+    artifact_root=None,
 ):
     """Select tasks from an ordinary SQLite run using the original source.
 
@@ -807,6 +897,7 @@ def rerun(
     two revisions, the effective task selection, and reused success receipts by
     consumer and producer. Execution leaves the parent unchanged and returns
     the task report with lineage; LocalRunIncomplete carries unfinished work.
+    For an artifact-enabled parent, pass its private artifact_root for either mode.
 
     The SDK checks the 512 KiB frame, lineage shape, bounded task names and
     native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not
@@ -825,10 +916,12 @@ def rerun(
         include_upstream=include_upstream,
         repair_source=repair_source,
         repair_task=repair_task,
+        artifact_root=artifact_root,
     )
     return _report(
         _native(request, capture=True),
         running=not dry_run,
         require_rerun=True,
         dry_run=dry_run,
+        allow_artifacts=artifact_root is not None,
     )

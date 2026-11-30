@@ -525,6 +525,196 @@ class LocalCommands(unittest.TestCase):
                     local._report(result(0), running=False)
 
 
+class LocalArtifacts(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = folder / "dag.py"
+        self.source.write_text(_VALID, encoding="utf-8")
+        self.root = folder / "cas"
+        self.root.mkdir(mode=0o700)
+        self.ref = {
+            "format": "artifact-ref-v1",
+            "backend": "local",
+            "workspace_id": "workspace:r128:" + "a" * 32,
+            "blob_digest": "sha256:" + "b" * 64,
+            "byte_count": "2048",
+        }
+        self.row = {"status": "succeeded", "artifact": self.ref}
+        self.report = {"version": 1, "tasks": {"source": self.row}}
+        self.linked = {
+            **self.report,
+            "rerun": {
+                "parent": {"namespace": self.ref["workspace_id"], "incarnation": "inc"},
+                "parent_revision": "sha256:" + "c" * 64,
+                "revision": "sha256:" + "d" * 64,
+                "selected": ["source"],
+                "reused": {},
+            },
+        }
+
+    def result(self, report):
+        return subprocess.CompletedProcess([], 0, json.dumps(report).encode())
+
+    def test_sdk_and_cli_opt_in_send_identical_native_requests(self):
+        cases = (
+            (local.run, "run", (), {"db": "db"}, ["--db", "db"], self.report),
+            (local.resume, "resume", (), {"db": "db"}, ["--db", "db"], self.report),
+            (
+                local.resume_linked,
+                "resume-linked",
+                ("db",),
+                {},
+                ["--db", "db"],
+                self.linked,
+            ),
+            (
+                local.rerun,
+                "rerun",
+                ("parent", ["source"]),
+                {"db": "db"},
+                ["--from-db", "parent", "--task", "source", "--db", "db"],
+                self.linked,
+            ),
+            (
+                local.rerun,
+                "rerun",
+                ("parent", ["source"]),
+                {"dry_run": True},
+                ["--from-db", "parent", "--task", "source", "--dry-run"],
+                {"version": 1, "rerun": self.linked["rerun"]},
+            ),
+        )
+        for method, verb, args, kwargs, flags, report in cases:
+            with (
+                self.subTest(verb=verb, flags=flags),
+                patch(
+                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                ) as native,
+            ):
+                self.assertEqual(
+                    method(self.source, *args, artifact_root=self.root, **kwargs),
+                    report,
+                )
+                self.assertEqual(
+                    _local_cli.main(
+                        [verb, str(self.source), *flags, "--artifact-root", str(self.root)]
+                    ),
+                    0,
+                )
+                sdk, cli = native.call_args_list
+                self.assertEqual(sdk.args, cli.args)
+                self.assertEqual(sdk.kwargs["input"], cli.kwargs["input"])
+                cmd = sdk.args[0]
+                self.assertEqual(cmd[cmd.index("--artifact-root") + 1], str(self.root))
+                plan = json.loads(sdk.kwargs["input"])
+                self.assertIs(plan.pop("artifacts"), True)
+                self.assertEqual(set(plan), {"version", "source", "tasks"})
+
+        cmd, _ = local._run_request(self.source, "db", 1, artifact_root="cas")
+        self.assertEqual(cmd[cmd.index("--artifact-root") + 1], str(Path.cwd() / "cas"))
+        cmd, frame = local._run_request(self.source, "db", 1)
+        self.assertNotIn("--artifact-root", cmd)
+        self.assertNotIn("artifacts", json.loads(frame))
+
+    def test_postgres_rejects_opt_in_before_source_reads(self):
+        with (
+            patch("flow_sdk.local._read_source") as read_source,
+            patch("flow_sdk.local.subprocess.run") as native,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            for method in (local.run, local.resume):
+                with self.assertRaisesRegex(ValueError, "only with SQLite"):
+                    method("unread.py", postgres=True, artifact_root=self.root)
+                self.assertEqual(
+                    _local_cli.main(
+                        [
+                            method.__name__, "unread.py", "--postgres",
+                            "--artifact-root", str(self.root),
+                        ]
+                    ),
+                    2,
+                )
+            read_source.assert_not_called()
+            native.assert_not_called()
+        self.assertNotIn(str(self.root), stderr.getvalue())
+
+    def test_root_is_an_explicit_execution_argument_only(self):
+        with (
+            patch("flow_sdk.local._read_source") as read_source,
+            patch("flow_sdk.local.subprocess.run") as native,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            for root in ("", "\0", b"cas", False):
+                with self.subTest(root=root), self.assertRaisesRegex(
+                    ValueError, "--artifact-root requires a nonempty path"
+                ):
+                    local.run("unread.py", "db", artifact_root=root)
+            for command in (["plan", "unread.py"], ["inspect", "--db", "db"]):
+                with self.subTest(command=command), self.assertRaises(SystemExit) as error:
+                    _local_cli.main([*command, "--artifact-root", str(self.root)])
+                self.assertEqual(error.exception.code, 2)
+            read_source.assert_not_called()
+            native.assert_not_called()
+
+    def test_only_sqlite_inspection_and_opted_in_execution_accept_refs(self):
+        with (
+            patch("flow_sdk.local._read_source") as read_source,
+            patch(
+                "flow_sdk.local.subprocess.run", return_value=self.result(self.report)
+            ) as native,
+        ):
+            self.assertEqual(local.inspect("db"), self.report)
+            self.assertEqual(
+                native.call_args.args[0],
+                [local._NATIVE, "inspect", "--db", str(Path.cwd() / "db")],
+            )
+            self.assertIsNone(native.call_args.kwargs["input"])
+            with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                local.inspect(postgres=True)
+            read_source.assert_not_called()
+        with patch("flow_sdk.local.subprocess.run", return_value=self.result(self.report)):
+            for kwargs in ({"db": "db"}, {"postgres": True}):
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local.run(self.source, **kwargs)
+
+    def test_artifact_report_requires_exact_bounded_local_ref_only_on_success(self):
+        for count in ("0", "2048"):
+            ref = {**self.ref, "byte_count": count}
+            report = {"version": 1, "tasks": {"source": {**self.row, "artifact": ref}}}
+            with patch("flow_sdk.local.subprocess.run", return_value=self.result(report)):
+                self.assertEqual(local.inspect("db"), report)
+
+        invalid_refs = [
+            None,
+            {**self.ref, "path": "blob"},
+            {**self.ref, "format": "artifact-ref-v2"},
+            {**self.ref, "backend": "s3"},
+            {**self.ref, "workspace_id": "workspace:r128:123"},
+            {**self.ref, "workspace_id": "incarnation:r128:" + "a" * 32},
+            {**self.ref, "blob_digest": "sha256:" + "A" * 64},
+            *(
+                {**self.ref, "byte_count": count}
+                for count in (1, True, "-1", "00", "1\n", "１", "2049", "10000")
+            ),
+        ]
+        bad_rows = [
+            *({**self.row, "artifact": ref} for ref in invalid_refs),
+            {**self.row, "value": None},
+            {**self.row, "status": "failed"},
+            {"status": "succeeded"},
+        ]
+        for row in bad_rows:
+            with (
+                self.subTest(row=row),
+                patch(
+                    "flow_sdk.local.subprocess.run",
+                    return_value=self.result({"version": 1, "tasks": {"source": row}}),
+                ),
+                self.assertRaisesRegex(local.LocalCommandError, "invalid report"),
+            ):
+                local.inspect("db")
+
+
 class LocalRerun(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
