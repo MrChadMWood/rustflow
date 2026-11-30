@@ -109,6 +109,13 @@ fn lost_seal_reply_is_recoverable_from_passive_history() {
     journey(false, None, Some(StopCase::SealLostReply));
 }
 
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_seals_and_inspects_exact_hold() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    journey(false, Some(&python), Some(StopCase::Seal));
+}
+
 fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<StopCase>) {
     const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
     const LEASE: u32 = 60_000;
@@ -335,6 +342,46 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
                 response["error"]["code"],
                 "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"
             );
+        } else if let Some(python) = python {
+            let output = Command::new(python)
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import sys
+sdk, flow, db, sock, uid, namespace, incarnation, attempt, generation = sys.argv[1:]
+sys.path.insert(0, sdk)
+from flow_sdk import InboxHoldSelector, dispatch_seal_history, seal_non_start
+selector = InboxHoldSelector(namespace, incarnation, 'run', 'rev', 'load', attempt, int(generation))
+def history():
+    return dispatch_seal_history(db, 'run', 'rev', 'load', native_executable=flow)
+assert history() is None
+seal_non_start(sock, int(uid), selector, native_executable=flow)
+record = history()
+assert record['decision'] == 'sealed_without_authorization'
+assert record['authority']['incarnation'] == incarnation
+assert record['original']['summary']['attempt'] == attempt
+assert record['original']['summary']['generation'] == generation
+"#,
+                ])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+                .arg(env!("CARGO_BIN_EXE_flow"))
+                .arg(&db)
+                .arg(&socket)
+                .arg(uid.to_string())
+                .arg(NS)
+                .arg(&deployment.incarnation)
+                .arg(&hold.summary.attempt)
+                .arg(generation.to_string())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(server.0.wait().unwrap().success());
         } else {
             assert_eq!(
                 result(call("seal-non-start", generation), true)["data"]["sealed_without_authorization"],

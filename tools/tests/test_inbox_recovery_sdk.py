@@ -5,6 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import (
+    DispatchSealUnknown,
+    dispatch_seal_history,
+    seal_non_start,
     InboxDeliveryWon,
     InboxHoldSelector,
     InboxReleaseUnknown,
@@ -30,6 +33,34 @@ def reply(*, data=None, code=None, rc=0):
 
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
+
+    def test_seal_ambiguity_does_not_resubmit(self):
+        for response in (
+            subprocess.TimeoutExpired([], 30),
+            reply(code="DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY", rc=1),
+            reply(data={"sealed_without_authorization": 1}),
+        ):
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", side_effect=[response]
+            ) as native:
+                with self.assertRaises(DispatchSealUnknown):
+                    seal_non_start("/private/socket", 123, self.selector)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0][2], "seal-non-start")
+
+    def test_seal_denial_is_distinct_from_passive_history(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            code="DISPATCH_SEAL_DENIED", rc=1
+        )):
+            with self.assertRaisesRegex(NativeCommandError, "DISPATCH_SEAL_DENIED") as denied:
+                seal_non_start("/private/socket", 123, self.selector)
+            self.assertNotIsInstance(denied.exception, DispatchSealUnknown)
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            "invocation": {"run": "run", "revision": "rev", "task": "load"},
+            "found": False, "record": None,
+        })) as native:
+            self.assertIsNone(dispatch_seal_history("/native/db", "run", "rev", "load"))
+            self.assertEqual(native.call_args.args[0][1:4], ["recovery", "seal", "/native/db"])
 
     def test_stop_ambiguity_is_not_retried_or_reported_as_reconciliation(self):
         for response in [subprocess.TimeoutExpired([], 30),

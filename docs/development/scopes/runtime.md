@@ -236,5 +236,5 @@ reason is `prior_dispatch_unresolved`. The wire selector contains neither the
 grant nor evidence. Other action frames are rejected. A lost reply or
 `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` calls for a passive `flow recovery seal`
 read, not an automatic retry. Neither sealing nor reading its audit releases
-exclusion or permits another attempt. PostgreSQL listener provisioning and a
-Python seal client are not included.
+exclusion or permits another attempt. PostgreSQL listener provisioning is not
+included. See the [Python SDK equivalent](python.md#sealing-a-dispatch-gate).

@@ -39,6 +39,13 @@ class ReconciliationUnknown(NativeCommandError):
         super().__init__({"error": {"code": "RECONCILIATION_UNKNOWN_CHECK_HISTORY"}})
 
 
+class DispatchSealUnknown(NativeCommandError):
+    """The seal may have committed. Inspect history rather than retrying blindly."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"}})
+
+
 class InboxReleaseUnknown(NativeCommandError):
     """The stop or release may have committed. Check read-only release history."""
 
@@ -84,6 +91,8 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
+        if action == "seal-non-start":
+            return DispatchSealUnknown()
         if action == "stop-and-release-inbox":
             return InboxReleaseUnknown()
         if action == "reconcile-inbox":
@@ -125,7 +134,7 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
-        if action in ("reconcile-inbox", "stop-and-release-inbox"):
+        if action in ("reconcile-inbox", "stop-and-release-inbox", "seal-non-start"):
             known.update({
                 "RECOVERY_ENDPOINT_UNAVAILABLE",
                 "STALE_RECOVERY_SELECTION",
@@ -133,10 +142,12 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
             })
             if action == "reconcile-inbox":
                 known.update({"RECONCILIATION_DENIED", "UNRESOLVED_DESTINATION"})
-            else:
+            elif action == "stop-and-release-inbox":
                 if code == "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY":
                     raise InboxDeliveryWon()
                 known.add("INBOX_STOP_DENIED")
+            else:
+                known.add("DISPATCH_SEAL_DENIED")
         else:
             known.update({"READ_FAILED", "CORRUPT_STORE"})
         if code in known:
@@ -218,6 +229,8 @@ def inbox_release_history(
 ) -> dict[str, Any] | None:
     """Read an audited exclusion release from an authorized SQLite read path."""
     return _inbox_history("release", native_db, run, revision, task, native_executable)
+
+
 def inbox_reconciliation_history(
     native_db: str | os.PathLike[str],
     run: str,
@@ -228,6 +241,35 @@ def inbox_reconciliation_history(
 ) -> dict[str, Any] | None:
     """Read an audited reconciliation record from an authorized SQLite read path."""
     return _inbox_history("reconciliation", native_db, run, revision, task, native_executable)
+
+
+def seal_non_start(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: InboxHoldSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Seal the exact held gate without releasing exclusion or allowing repeat."""
+    data = _recovery_response(
+        _recovery_path(native_executable),
+        "seal-non-start",
+        _inbox_selector_args(socket, server_uid, selector),
+    )
+    if not _confirmed(data, "sealed_without_authorization"):
+        raise DispatchSealUnknown()
+
+
+def dispatch_seal_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the retained dispatch seal through an authorized SQLite read path."""
+    return _inbox_history("seal", native_db, run, revision, task, native_executable)
 
 
 def _inbox_history(
