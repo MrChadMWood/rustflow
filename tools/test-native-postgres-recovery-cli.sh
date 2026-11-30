@@ -56,6 +56,8 @@ seed repeat_history protected_consumption_postgres \
 docker exec "$cid" createdb -h /fixture-socket -U postgres held_history
 seed held_history protected_consumption_postgres \
     deliberate_repeat::held_resolution::postgres_held_resolution_rolls_back_and_arbitrates
+docker exec "$cid" createdb -h /fixture-socket -U postgres once_history
+seed once_history once_recovery_postgres seed_once_recovery_restore_source
 
 admin() {
     local db=$1
@@ -91,6 +93,17 @@ GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.declared_write, flow_native_v1.held_resolution,
     flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat_use,
     flow_native_v1.write_exclusion_release, flow_native_v1.consumption_reconciliation TO recovery_reader;
+SQL
+admin once_history <<'SQL'
+REVOKE ALL ON DATABASE once_history FROM PUBLIC;
+GRANT CONNECT ON DATABASE once_history TO recovery_reader;
+GRANT USAGE ON SCHEMA flow_native_v1 TO recovery_reader;
+GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
+    flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
+    flow_native_v1.declared_write, flow_native_v1.worker, flow_native_v1.once_guard,
+    flow_native_v1.dispatch_gate_seal, flow_native_v1.non_start_use,
+    flow_native_v1.once_recovery, flow_native_v1.once_recovery_use,
+    flow_native_v1.write_exclusion_release TO recovery_reader;
 SQL
 
 # Match the identity and records left by the protected_postgres seed test.
@@ -149,7 +162,56 @@ held_read hold resolution-failed >"$scratch/resolution-hold-after.json"
 admin held_history -c "$deactivate"
 held_read held-resolutions resolution-failed >"$scratch/resolution-inactive.json"
 
-python3 -I - "$scratch" "$namespace" "$consumption_ns" <<'PY'
+# The seed used both decision types to transfer exclusion and successfully
+# complete the replacements. Read the history through the SELECT-only role.
+once_ns=once-recovery-fixture
+once_inc=once-recovery-source
+once_read() {
+    read_recovery once_history "$1" "$once_ns" "$once_inc" "$2" "${3:-rev}" "${4:-writer}"
+}
+settled_once() {
+    # Independent oracle for generated attempt IDs and hold generations; the
+    # rows only qualify once the original exclusion and replacement have settled.
+    admin once_history -At <<'SQL'
+SELECT r.run, a.id, r.generation
+FROM flow_native_v1.write_reservation r
+JOIN flow_native_v1.attempt a USING (run, revision, task, epoch)
+JOIN flow_native_v1.once_recovery_use u ON u.hold_generation = r.generation
+JOIN flow_native_v1.acceptance c ON c.attempt = u.replacement_attempt
+WHERE (r.revision, r.task) = ('rev', 'writer') AND r.released AND c.succeeded
+  AND r.run IN ('non-start-use', 'repeat-use')
+ORDER BY r.run;
+SQL
+}
+settled_once >"$scratch/once-settled-before.txt"
+once_read hold abandoned-without-audit >"$scratch/once-unaudited-hold.json"
+for run in non-start-use repeat-use; do
+    once_read hold "$run" >"$scratch/once-$run-hold.json"
+    once_read once-recovery "$run" >"$scratch/once-$run.json"
+    once_read once-recovery "$run-replacement" >"$scratch/once-$run-replacement.json"
+done
+once_read once-recovery non-start-use wrong-rev >"$scratch/once-wrong-rev.json"
+once_read once-recovery non-start-use rev wrong-task >"$scratch/once-wrong-task.json"
+once_read once-recovery abandoned-without-audit >"$scratch/once-unaudited.json"
+once_read once-recovery released-without-audit >"$scratch/once-released-without-audit.json"
+once_read hold abandoned-without-audit >"$scratch/once-unaudited-hold-after.json"
+settled_once >"$scratch/once-settled-after.txt"
+cmp "$scratch/once-settled-before.txt" "$scratch/once-settled-after.txt"
+
+admin once_history -c "$deactivate"
+for run in non-start-use repeat-use; do
+    once_read once-recovery "$run" >"$scratch/once-$run-inactive.json"
+done
+
+# Connect to the correct deployment without the audit-table SELECT privilege.
+# A read failure is not a successful miss, even for a known unaudited invocation.
+admin once_history -c 'REVOKE SELECT ON flow_native_v1.once_recovery FROM recovery_reader'
+if once_read once-recovery abandoned-without-audit >"$scratch/once-read-failed.json"; then
+    echo 'once-recovery unexpectedly succeeded without audit-table SELECT access' >&2
+    exit 1
+fi
+
+python3 -I - "$scratch" "$namespace" "$consumption_ns" "$once_ns" "$once_inc" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -275,5 +337,81 @@ assert response("resolution-missing")["data"] == {
     "invocation": root_id("resolution-failed-replacement"),
     "records": [],
 }
+
+
+def once_id(run, revision="rev", task="writer"):
+    return {"run": run, "revision": revision, "task": task}
+
+
+def miss(invocation):
+    return {"invocation": invocation, "found": False, "record": None}
+
+
+authority = {"namespace": sys.argv[4], "incarnation": sys.argv[5]}
+settled = {
+    run: (attempt, generation)
+    for run, attempt, generation in (
+        line.split("|") for line in (scratch / "once-settled-before.txt").read_text().splitlines()
+    )
+}
+assert set(settled) == {"non-start-use", "repeat-use"}, settled
+for run, action in (("non-start-use", "non_start"), ("repeat-use", "deliberate_repeat")):
+    invocation = once_id(run)
+    attempt, generation = settled[run]
+    original = {
+        "summary": {
+            "invocation": invocation,
+            "attempt": attempt,
+            "epoch": 1,
+            "generation": generation,
+            "reason": {"kind": "cancelled_after_admission"},
+        },
+        "namespace": authority["namespace"],
+        "scopes": [
+            {"kind": "asset", "asset": run, "partition": "today"},
+            {"kind": "asset", "asset": run, "partition": "tomorrow"},
+            {"kind": "resource", "name": run},
+        ],
+    }
+    evidence = (
+        {"authority": authority, "original": original, "actor": "seal-operator", "reason": "never-authorized"}
+        if action == "non_start"
+        else {"risk": "possible_overlap_and_duplicate_effects"}
+    )
+    found = response(f"once-{run}")["data"]
+    assert found["found"] is True, found
+    assert found == {
+        "invocation": invocation,
+        "found": True,
+        "record": {
+            "authority": authority,
+            "original": original,
+            "replacement": once_id(f"{run}-replacement"),
+            "actor": "recovery-operator",
+            "reason": "fixture-recovery",
+            "action": action,
+            "evidence": evidence,
+        },
+    }, found
+    assert found == response(f"once-{run}-inactive")["data"]
+    assert response(f"once-{run}-hold")["data"] == miss(invocation)
+    assert response(f"once-{run}-replacement")["data"] == miss(once_id(f"{run}-replacement"))
+
+unaudited = response("once-unaudited-hold")["data"]
+assert unaudited["found"] is True, unaudited
+assert unaudited == response("once-unaudited-hold-after")["data"]
+for case, invocation in (
+    ("wrong-rev", once_id("non-start-use", revision="wrong-rev")),
+    ("wrong-task", once_id("non-start-use", task="wrong-task")),
+    ("unaudited", once_id("abandoned-without-audit")),
+    ("released-without-audit", once_id("released-without-audit")),
+):
+    absent = response(f"once-{case}")["data"]
+    assert absent["found"] is False, absent
+    assert absent == miss(invocation), absent
+
+error = response("once-read-failed")
+assert error["error"]["code"] == "READ_FAILED", error
+assert error.get("data") is None and str(scratch) not in json.dumps(error), error
 PY
 echo 'PostgreSQL recovery CLI fixture passed'
