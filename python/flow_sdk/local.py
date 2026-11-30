@@ -12,14 +12,24 @@ import sys
 import tokenize
 import warnings
 
-__all__ = ["LocalCommandError", "LocalRunIncomplete", "inspect", "run", "task"]
+__all__ = [
+    "LocalCommandError",
+    "LocalRunIncomplete",
+    "RetryTask",
+    "inspect",
+    "resume",
+    "run",
+    "task",
+]
 
 _SOURCE_LIMIT = 64 * 1024
 _TASK_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
-_STATUSES = frozenset({"succeeded", "failed", "blocked", "pending", "held"})
+_STATUSES = frozenset(
+    {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting"}
+)
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 
 
@@ -28,7 +38,7 @@ class LocalCommandError(RuntimeError):
 
 
 class LocalRunIncomplete(LocalCommandError):
-    """A run reported failed, blocked, pending, or held work."""
+    """A run reported work that has not succeeded, possibly awaiting a retry."""
 
     def __init__(self, report):
         self.report = report
@@ -36,8 +46,12 @@ class LocalRunIncomplete(LocalCommandError):
         super().__init__("local run did not succeed; see the report")
 
 
-def task(function=None, *, inputs=None):
-    """Mark a function for static local planning; inputs name upstream tasks."""
+class RetryTask(Exception):
+    """Explicitly classify a task failure as safe to retry if it opted in."""
+
+
+def task(function=None, *, inputs=None, retry=None):
+    """Mark a function for static planning with optional inputs and fixed-delay retry."""
     if function is None:
         return lambda function: function
     return function
@@ -51,9 +65,10 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_inputs(node):
+def _task_options(node):
+    options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
-        return {}
+        return options
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -61,18 +76,28 @@ def _task_inputs(node):
         and not node.args
     ):
         raise _declaration_error(node, "only the local @task decorator is supported")
-    if not node.keywords:
-        return {}
-    if (
-        len(node.keywords) != 1
-        or node.keywords[0].arg != "inputs"
-        or not isinstance(node.keywords[0].value, ast.Dict)
-    ):
-        raise _declaration_error(
-            node, "@task supports only a literal inputs dictionary"
+    seen = set()
+    for keyword in node.keywords:
+        option = keyword.arg
+        if (
+            option not in ("inputs", "retry")
+            or option in seen
+            or not isinstance(keyword.value, ast.Dict)
+        ):
+            raise _declaration_error(
+                node, "@task accepts only literal inputs and retry dictionaries"
+            )
+        seen.add(option)
+        options[option] = (
+            _task_inputs(keyword.value)
+            if option == "inputs"
+            else _task_retry(keyword.value)
         )
+    return options
+
+
+def _task_inputs(mapping):
     bindings = {}
-    mapping = node.keywords[0].value
     for key, value in zip(mapping.keys, mapping.values):
         if not (
             isinstance(key, ast.Constant)
@@ -81,14 +106,32 @@ def _task_inputs(node):
             and _identifier(value.value)
         ):
             raise _declaration_error(
-                node, "inputs must map parameter names to task names"
+                mapping, "inputs must map parameter names to task names"
             )
         if key.value in bindings:
-            raise _declaration_error(node, "duplicate input parameter")
+            raise _declaration_error(mapping, "duplicate input parameter")
         bindings[key.value] = value.value
         if len(bindings) > _INPUT_LIMIT:
-            raise _declaration_error(node, "at most 64 inputs per task are supported")
+            raise _declaration_error(
+                mapping, "at most 64 inputs per task are supported"
+            )
     return bindings
+
+
+def _task_retry(mapping):
+    if len(mapping.keys) == 1:
+        key, value = mapping.keys[0], mapping.values[0]
+        if (
+            isinstance(key, ast.Constant)
+            and key.value == "delay_ms"
+            and isinstance(value, ast.Constant)
+            and type(value.value) is int
+            and 1 <= value.value <= 60_000
+        ):
+            return {"delay_ms": value.value}
+    raise _declaration_error(
+        mapping, "retry requires only an integer delay_ms from 1 to 60000"
+    )
 
 
 def _parameters(node):
@@ -122,13 +165,11 @@ def _imports(node):
             raise _declaration_error(
                 node, "relative and wildcard imports are unsupported"
             )
-        if (
-            node.module == "flow_sdk.local"
-            and len(node.names) == 1
-            and node.names[0].name == "task"
-            and node.names[0].asname is None
+        if node.module == "flow_sdk.local" and all(
+            alias.name in ("task", "RetryTask") and alias.asname is None
+            for alias in node.names
         ):
-            return ["task"]
+            return [alias.name for alias in node.names]
         modules = [node.module]
     else:
         modules = [alias.name for alias in node.names]
@@ -138,7 +179,7 @@ def _imports(node):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and the local task import are supported",
+            "only standard library imports and local task and RetryTask imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -206,7 +247,7 @@ def _plan(source):
             if node.decorator_list:
                 if len(node.decorator_list) != 1:
                     raise _declaration_error(node, "only one decorator is supported")
-                inputs = _task_inputs(node.decorator_list[0])
+                options = _task_options(node.decorator_list[0])
                 if "task" not in bindings:
                     raise _declaration_error(
                         node, "import task from flow_sdk.local before using it"
@@ -215,7 +256,7 @@ def _plan(source):
                     raise _declaration_error(
                         node, "task parameters must accept explicit keyword bindings"
                     )
-                if parameters != inputs.keys():
+                if parameters != options["inputs"].keys():
                     raise _declaration_error(
                         node, "every task parameter needs exactly one input binding"
                     )
@@ -224,7 +265,7 @@ def _plan(source):
                     for child in _function_nodes(node)
                 ):
                     raise _declaration_error(node, "generator tasks are unsupported")
-                tasks[node.name] = inputs
+                tasks[node.name] = options
                 if len(tasks) > _TASK_LIMIT:
                     raise _declaration_error(node, "at most 64 tasks are supported")
         else:
@@ -250,7 +291,9 @@ def _plan(source):
                             child, "refer to tasks only through input bindings"
                         )
 
-    dependencies = {name: set(inputs.values()) for name, inputs in tasks.items()}
+    dependencies = {
+        name: set(options["inputs"].values()) for name, options in tasks.items()
+    }
     for function in functions:
         if (
             function.name in dependencies
@@ -347,7 +390,7 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _run_request(source, db, workers, *, postgres=False):
+def _run_request(source, db, workers, *, postgres=False, command="run"):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
     backend = _backend_args(db, postgres)
@@ -357,16 +400,14 @@ def _run_request(source, db, workers, *, postgres=False):
         {
             "version": 1,
             "source": source,
-            "tasks": [
-                {"name": name, "inputs": inputs} for name, inputs in tasks.items()
-            ],
+            "tasks": [{"name": name, **options} for name, options in tasks.items()],
         }
     )
     if not sys.executable:
         raise LocalCommandError("cannot locate the current Python interpreter")
     # Keep the venv executable path, even when it is a symlink to the base interpreter.
     return [
-        "run",
+        command,
         *backend,
         "--python",
         os.path.abspath(sys.executable),
@@ -414,7 +455,7 @@ def _report(result, *, running):
             if (
                 not _identifier(name)
                 or type(info) is not dict
-                or not info.keys() <= {"status", "value", "worker"}
+                or not info.keys() <= {"status", "value", "worker", "eligible_at_ms"}
             ):
                 raise ValueError
             status = info.get("status")
@@ -425,6 +466,12 @@ def _report(result, *, running):
             if (status == "succeeded") != ("value" in info) or not _scalar(
                 info.get("value")
             ):
+                raise ValueError
+            if status == "retry_waiting":
+                eligible = info.get("eligible_at_ms")
+                if type(eligible) is not int or not 0 < eligible < 2**63:
+                    raise ValueError
+            elif "eligible_at_ms" in info:
                 raise ValueError
         if running and (result.returncode == 0) != all(
             info["status"] == "succeeded" for info in tasks.values()
@@ -443,7 +490,7 @@ def run(source, db=None, *, workers=1, postgres=False):
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     Return the decoded native report, or raise LocalRunIncomplete with .report
-    if the run reported any non-succeeded task. This command does not retry.
+    if the run reported any non-succeeded task. It does not wait for retry delays.
     """
     return _report(
         _native(_run_request(source, db, workers, postgres=postgres), capture=True),
@@ -455,4 +502,20 @@ def inspect(db=None, *, postgres=False):
     """Read a SQLite or PostgreSQL report without executing tasks or loading source."""
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True), running=False
+    )
+
+
+def resume(source, db=None, *, workers=1, postgres=False):
+    """Continue an existing retry-enabled run using exactly the original source.
+
+    Select the same backend and database as for run. Like run, return a report
+    on success or raise LocalRunIncomplete with .report on incomplete work;
+    this command does not wait for retry delays.
+    """
+    return _report(
+        _native(
+            _run_request(source, db, workers, postgres=postgres, command="resume"),
+            capture=True,
+        ),
+        running=True,
     )

@@ -25,23 +25,33 @@ def _add_backend(parser, *, db_help):
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
-        description="Run and inspect a trusted local Python DAG.",
+        description="Run, resume, or inspect a trusted local Python DAG.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="run a local Python DAG", allow_abbrev=False)
-    run.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    _add_backend(run, db_help="new SQLite database")
-    run.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    for verb, help_text, db_help in (
+        ("run", "run a local Python DAG", "new SQLite database"),
+        ("resume", "continue an existing local Python DAG", "existing SQLite database"),
+    ):
+        command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument(
+            "source", metavar="SOURCE", help="trusted UTF-8 Python file"
+        )
+        _add_backend(command, db_help=db_help)
+        command.add_argument("--workers", type=int, choices=(1, 2), default=1)
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
     )
     _add_backend(inspect, db_help="existing SQLite database")
     options = parser.parse_args(argv)
     try:
-        if options.command == "run":
+        if options.command in ("run", "resume"):
             request = _run_request(
-                options.source, options.db, options.workers, postgres=options.postgres
+                options.source,
+                options.db,
+                options.workers,
+                postgres=options.postgres,
+                command=options.command,
             )
         else:
             request = _inspect_request(options.db, postgres=options.postgres)

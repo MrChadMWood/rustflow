@@ -57,6 +57,33 @@ class LocalPlanning(unittest.TestCase):
             },
         )
 
+    def test_retry_is_optional_and_combines_with_inputs(self):
+        source = _VALID + textwrap.dedent("""\
+            from flow_sdk.local import RetryTask
+            @task(retry={"delay_ms": 1})
+            def early():
+                raise RetryTask
+            @task(inputs={"x": "source"}, retry={"delay_ms": 60000})
+            def late(x):
+                return x
+        """)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pipeline.py"
+            path.write_text(source, encoding="utf-8")
+            _, frame = local._run_request(path, Path(folder) / "db", 1)
+        self.assertEqual(
+            json.loads(frame)["tasks"],
+            [
+                {"name": "source", "inputs": {}},
+                {"name": "early", "inputs": {}, "retry": {"delay_ms": 1}},
+                {
+                    "name": "late",
+                    "inputs": {"x": "source"},
+                    "retry": {"delay_ms": 60000},
+                },
+            ],
+        )
+
     def test_static_refusals_do_not_launch_or_write(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "bad.py"
@@ -66,6 +93,8 @@ class LocalPlanning(unittest.TestCase):
             invalid = {
                 "module effect": effect + "\n",
                 "unsupported option": "@task(retries=2)\ndef bad(): pass\n",
+                "aliased RetryTask": "from flow_sdk.local import RetryTask as retry\n",
+                "unsupported local import": "from flow_sdk.local import resume\n",
                 "unsupported decorator": f"@({effect})\ndef bad(): pass\n",
                 "default": f"def helper(arg={effect}): pass\n",
                 "annotation": f"def helper(arg: {effect}): pass\n",
@@ -90,6 +119,27 @@ class LocalPlanning(unittest.TestCase):
                 "normalized Unicode": "@task\ndef K(): pass\n",
                 "long name": f"@task\ndef {'x' * 65}(): pass\n",
             }
+            for policy in (
+                "None",
+                "True",
+                "{}",
+                '{"delay_ms": True}',
+                '{"delay_ms": 1.0}',
+                '{"delay_ms": "1"}',
+                '{"delay_ms": 0}',
+                '{"delay_ms": -1}',
+                '{"delay_ms": 60001}',
+                '{"delay_ms": 1+1}',
+                '{"delay_ms": 1, "delay_ms": 2}',
+                '{"delay_ms": 1, "jitter": 1}',
+                '{"delay_ms": 1, "backoff": 1}',
+                '{"delay_ms": 1, "retries": 1}',
+                '{**{"delay_ms": 1}}',
+                f'{{"delay_ms": {effect}}}',
+                '{"delay_ms": 1}, **{}',
+                '{"delay_ms": 1}, retry={"delay_ms": 2}',
+            ):
+                invalid[f"retry={policy}"] = f"@task(retry={policy})\ndef bad(): pass\n"
             with patch("flow_sdk.local.subprocess.run") as native:
                 for reason, suffix in invalid.items():
                     with self.subTest(reason=reason):
@@ -145,7 +195,7 @@ class LocalCommands(unittest.TestCase):
             patch("flow_sdk.local.subprocess.run") as native,
             patch("flow_sdk.local._read_source") as read_source,
         ):
-            for command in (["run", "unread.py"], ["inspect"]):
+            for command in (["run", "unread.py"], ["resume", "unread.py"], ["inspect"]):
                 for selector in invalid_selectors:
                     with (
                         self.subTest(command=command, selector=selector),
@@ -171,7 +221,11 @@ class LocalCommands(unittest.TestCase):
             patch("flow_sdk.local.subprocess.run") as native,
             patch("flow_sdk.local._read_source") as read_source,
         ):
-            for command, args in [(local.run, ("unread.py",)), (local.inspect, ())]:
+            for command, args in [
+                (local.run, ("unread.py",)),
+                (local.resume, ("unread.py",)),
+                (local.inspect, ()),
+            ]:
                 for selector, diagnostic in invalid_selectors:
                     with (
                         self.subTest(command=command.__name__, selector=selector),
@@ -329,16 +383,90 @@ class LocalCommands(unittest.TestCase):
                     with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
                         local.inspect(**selector)
 
+    def test_resume_uses_same_bounded_plan_and_exits_incomplete_for_retry_wait(self):
+        waiting = {
+            "version": 1,
+            "tasks": {"source": {"status": "retry_waiting", "eligible_at_ms": 250}},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "dag.py"
+            dag = _VALID.replace("@task", '@task(retry={"delay_ms": 250})')
+            source.write_bytes(dag.replace("\n", "\r\n").encode())
+            for selector, flags in (
+                ({"db": str(Path(folder) / "db")}, ["--db", str(Path(folder) / "db")]),
+                ({"postgres": True}, ["--postgres"]),
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "flow_sdk.local.subprocess.run",
+                        return_value=subprocess.CompletedProcess(
+                            [], 1, json.dumps(waiting).encode()
+                        ),
+                    ) as native,
+                ):
+                    for api in (local.run, local.resume):
+                        with self.assertRaises(local.LocalRunIncomplete) as error:
+                            api(source, workers=2, **selector)
+                        self.assertEqual(error.exception.report, waiting)
+                    self.assertEqual(
+                        _local_cli.main(
+                            ["resume", str(source), *flags, "--workers", "2"]
+                        ),
+                        1,
+                    )
+                    run, sdk, cli = native.call_args_list
+                    expected_args = [
+                        local._NATIVE,
+                        "resume",
+                        *flags,
+                        "--python",
+                        os.path.abspath(sys.executable),
+                        "--workers",
+                        "2",
+                    ]
+                    for call in (sdk, cli):
+                        self.assertEqual(call.args[0], expected_args)
+                        self.assertEqual(call.kwargs["input"], run.kwargs["input"])
+
+    def test_report_requires_positive_i64_eligibility_only_for_retry_wait(self):
+        info = {"status": "retry_waiting", "eligible_at_ms": 2**63 - 1}
+        report = {"version": 1, "tasks": {"source": info}}
+
+        def result(status):
+            return subprocess.CompletedProcess([], status, json.dumps(report).encode())
+
+        self.assertEqual(local._report(result(0), running=False), report)
+        with self.assertRaises(local.LocalRunIncomplete):
+            local._report(result(1), running=True)
+        with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+            local._report(result(0), running=True)
+
+        invalid_timestamps = (None, False, True, 0, -1, 1.0, "1", 2**63)
+        for invalid in [
+            {"status": "retry_waiting"},
+            {**info, "value": None},
+            {**info, "status": "failed"},
+            *({**info, "eligible_at_ms": value} for value in invalid_timestamps),
+        ]:
+            with self.subTest(invalid=invalid):
+                report["tasks"]["source"] = invalid
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local._report(result(0), running=False)
+
 
 class LocalWorker(unittest.TestCase):
-    def worker(self, source=None, *, name="source", inputs=None, raw=None):
+    def worker(self, source=None, *, name="source", inputs=None, raw=None, setup=""):
         if raw is None:
             raw = json.dumps(
                 {"version": 1, "source": source, "task": name, "inputs": inputs or {}}
             ).encode()
         # Source-only test: explicitly add this checkout under -I. The installed
         # command uses -I -m with the wheel, without path injection.
-        bootstrap = f"import runpy, sys; sys.path.insert(0, {str(_PYTHON)!r}); runpy.run_module('flow_sdk._local_worker', run_name='__main__')"
+        bootstrap = (
+            f"import runpy, sys; sys.path.insert(0, {str(_PYTHON)!r})\n"
+            f"{setup}\nrunpy.run_module('flow_sdk._local_worker', run_name='__main__')"
+        )
         return subprocess.run(
             [sys.executable, "-I", "-B", "-c", bootstrap],
             input=raw,
@@ -404,6 +532,52 @@ class LocalWorker(unittest.TestCase):
                 self.assertEqual(
                     json.loads(result.stdout), {"version": 1, "status": "failed"}
                 )
+
+    def test_worker_retries_only_exact_explicit_opted_in_task_failure(self):
+        imported = "from flow_sdk.local import task, RetryTask\n"
+        policy = '@task(retry={"delay_ms": 250})\n'
+        for decorator, statement, status in (
+            (policy, "raise RetryTask('secret')", "retryable"),
+            ("@task\n", "raise RetryTask('secret')", "failed"),
+            (policy, "raise RuntimeError('secret') from RetryTask('secret')", "failed"),
+            (policy, "raise type('Derived', (RetryTask,), {})('secret')", "failed"),
+            (policy, "raise type('RetryTask', (Exception,), {})('secret')", "failed"),
+            (policy, "return RetryTask('secret')", "failed"),
+            (policy, "import no_such_local_retry_module", "failed"),
+            (policy, "raise SystemExit('secret')", None),
+            (policy, "raise KeyboardInterrupt('secret')", None),
+        ):
+            with self.subTest(decorator=decorator, statement=statement):
+                result = self.worker(
+                    imported + decorator + f"def source(): {statement}\n"
+                )
+                self.assertEqual(result.stderr, b"")
+                if status is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+                else:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(
+                        result.stdout, f'{{"version":1,"status":"{status}"}}'.encode()
+                    )
+
+    def test_explicit_class_during_module_import_does_not_retry(self):
+        result = self.worker(
+            "from flow_sdk.local import task, RetryTask\nimport calendar\n"
+            '@task(retry={"delay_ms": 250})\ndef source(): return 42\n',
+            setup=textwrap.dedent("""\
+                import builtins
+                from flow_sdk.local import RetryTask
+                original = builtins.__import__
+                def load(name, *args, **kwargs):
+                    if name == "calendar":
+                        raise RetryTask("secret import failure")
+                    return original(name, *args, **kwargs)
+                builtins.__import__ = load
+            """),
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, b'{"version":1,"status":"failed"}')
 
     def test_worker_revalidates_full_plan_and_distinguishes_missing_reply(self):
         with tempfile.TemporaryDirectory() as folder:

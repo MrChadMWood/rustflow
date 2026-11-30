@@ -4,6 +4,7 @@ import os
 import sys
 
 from .local import (
+    RetryTask,
     _WIRE_LIMIT,
     _decode,
     _encode,
@@ -32,9 +33,25 @@ def _request(raw):
     ):
         raise ValueError("invalid worker task or inputs")
     code, tasks = _plan(message["source"])
-    if name not in tasks or inputs.keys() != tasks[name].keys():
+    if name not in tasks or inputs.keys() != tasks[name]["inputs"].keys():
         raise ValueError("worker request does not match local plan")
-    return code, name, inputs
+    return code, name, inputs, "retry" in tasks[name]
+
+
+def _execute(code, name, inputs, retry_enabled):
+    namespace = {"__name__": "_flow_local_source"}
+    # Module initialization and import errors are not task classifications.
+    exec(code, namespace)
+    function = namespace[name]
+    try:
+        value = function(**inputs)
+    except RetryTask as exc:
+        if retry_enabled and type(exc) is RetryTask:
+            return {"version": 1, "status": "retryable"}
+        raise
+    if _scalar(value):
+        return {"version": 1, "status": "succeeded", "value": value}
+    return {"version": 1, "status": "failed"}
 
 
 def main():
@@ -47,27 +64,19 @@ def main():
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        code, name, inputs = _request(sys.stdin.buffer.read(_WIRE_LIMIT + 1))
+        request = _request(sys.stdin.buffer.read(_WIRE_LIMIT + 1))
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.
         os._exit(2)
 
     try:
-        namespace = {"__name__": "_flow_local_source"}
-        exec(code, namespace)
-        value = namespace[name](**inputs)
+        response = _execute(*request)
     except Exception:
         response = {"version": 1, "status": "failed"}
     except BaseException:
         # Process cancellation/system exit is not an ordinary task exception.
         os._exit(2)
-    else:
-        if _scalar(value):
-            response = {"version": 1, "status": "succeeded", "value": value}
-        else:
-            response = {"version": 1, "status": "failed"}
-
     try:
         if os.getpid() != owner:
             os._exit(2)

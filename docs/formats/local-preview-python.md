@@ -30,18 +30,21 @@ For SQLite, use a new database path for `run`. The default is one worker; two
 workers can make independent progress. Every binding names a task whose persisted
 return is required for the dependent task to run. The source declarations can
 appear in any order. `None`, booleans and signed 64-bit integers are successful
-returns; `False` does not mean failure. An ordinary exception or an unsupported
-return type fails the attempt and blocks work that requires its success.
+returns; `False` does not mean failure. By default an ordinary exception or an
+unsupported return type fails the attempt and blocks dependent work.
 
-Both commands report JSON on stdout with `version: 1` and a `tasks` object
+The commands report JSON on stdout with `version: 1` and a `tasks` object
 keyed by function name. A task has `status` (`succeeded`, `failed`, `blocked`,
-`pending`, or `held`), a `value` on success (including JSON `null`), and worker
-identity where available. `run` exits `0` for all-success, `1` for a reported
-incomplete run, and `2` for usage or runtime errors. Runtime errors can occur
-after execution started; absent or incomplete output is not proof that no task
-ran. Inspect the database instead of assuming a retry is safe. `inspect` exits
-`0` for a readable report even if the run did not succeed. It does not need the
-source or a running worker, and it does not resume tasks.
+`pending`, `held`, or `retry_waiting`), a `value` on success (including JSON
+`null`), and worker identity where available. Only `retry_waiting` has
+`eligible_at_ms`, a positive signed 64-bit Unix timestamp in milliseconds, and
+it has no `value`. `run` and `resume` exit `0` for all-success, `1` for a
+reported incomplete run (including a future retry), and `2` for usage or
+runtime errors. Runtime errors can occur after execution started; absent or
+incomplete output is not proof that no task ran. Inspect the database instead
+of assuming a retry is safe. `inspect` exits `0` for a readable report even if
+the run did not succeed. It needs neither source nor a running worker and does
+not resume tasks.
 
 The SDK accepts paths and returns the decoded report:
 
@@ -60,6 +63,56 @@ A refused declaration or invalid backend selection raises `ValueError`. A native
 command that cannot provide a usable result raises `LocalCommandError`. Neither
 case causes an automatic retry.
 
+## Opt-in retry and resume
+
+`@task(retry={"delay_ms": 250})` allows one retry after a fixed delay. The
+delay must be an integer from 1 through 60000 milliseconds. The decorator also
+accepts `inputs={...}` alongside `retry`. For example, this read-only task can
+try again if its input file is not yet present:
+
+```python
+from pathlib import Path
+from flow_sdk.local import RetryTask, task
+
+@task(retry={"delay_ms": 250})
+def count_bytes():
+    try:
+        return len(Path("input.txt").read_bytes())
+    except FileNotFoundError:
+        raise RetryTask from None
+```
+
+Raising `RetryTask` from an opted-in task is an explicit contract by the author
+that repeating that invocation is safe. It does not undo effects or make a
+task idempotent. Only the SDK's exact `RetryTask` class classifies the failure:
+other exceptions, subclasses, unsupported returns, and module initialization
+errors do not schedule retries. The worker does not report exception messages.
+Interruption or missing worker results are not retryable classifications; a held
+attempt is not replayed. If the retry fails, the task is not retried again.
+
+The database retains retry eligibility after RustFlow exits. The runner does
+not sleep waiting for a future retry. Save the example as `retry.py` and run:
+
+```sh
+flow run retry.py --db retry.sqlite
+```
+
+If `input.txt` was absent, inspect the report and use `resume` at or after
+`eligible_at_ms` (after placing the input file):
+
+```sh
+flow inspect --db retry.sqlite
+flow resume retry.py --db retry.sqlite --workers 2
+```
+
+Resume requires the same database and **exactly the original source bytes**,
+including comments and line endings. Changed source is refused. Resume does
+not rerun accepted tasks; it uses their exact stored values for dependent work.
+It does not reset failed, exhausted, or held attempts. Before eligibility, a
+resume does not dispatch the waiting task. The SDK equivalent is
+`resume("retry.py", "retry.sqlite", workers=2)` from `flow_sdk.local`,
+with the same arguments and report handling as `run`.
+
 ## Local PostgreSQL 16
 
 Start PostgreSQL 16 on the same Linux host and precreate a fresh, dedicated
@@ -67,7 +120,8 @@ database for this one run. Use a trusted local server, socket directory, role,
 and database; the role must be able to create RustFlow's tables in that database.
 `run` does not create the database itself. It refuses a database with an existing
 run and does not adopt, replace, or resume that run. Use `inspect` to read the
-existing report, or precreate another dedicated database for a new run.
+existing report, `resume` for the retry path, or precreate another dedicated
+database for a new run.
 
 Supply `RUSTFLOW_POSTGRES_DSN` in the trusted process environment. The native
 engine checks that the connection uses a single local Unix socket, specified by
@@ -80,14 +134,15 @@ flow run example.py --postgres --workers 2
 flow inspect --postgres
 ```
 
-`--postgres` takes no value. On both commands, choose exactly one of `--db PATH`
+`--postgres` takes no value. On every command, choose exactly one of `--db PATH`
 and `--postgres`. Do not pass the DSN as a command argument, put it in source,
 or print it in logs; connection failures are reported without the DSN. If your
 DSN contains a credential, provide it through a trusted environment setup, not
 by typing it into shell history.
 
-In the SDK, use `run("example.py", workers=2, postgres=True)` and
-`inspect(postgres=True)` without `db`. Setting the environment variable does not
+In the SDK, use `run("example.py", workers=2, postgres=True)`,
+`resume("example.py", workers=2, postgres=True)`, and `inspect(postgres=True)`
+without `db`. Setting the environment variable does not
 select PostgreSQL. Planning, task values, report format, and exit semantics are
 the same as for SQLite. Two workers use separate database sessions; inspection
 needs the database server, but not the source or an active RustFlow process.
@@ -99,13 +154,15 @@ needs the database server, but not the source or an active RustFlow process.
   executing it, or opening the database. The worker receives the exact decoded
   source text, including original line endings, not a path to reopen.
 - Module scope allows one leading docstring, absolute imports rooted in the
-  standard library, the exact `from flow_sdk.local import task` import, and
-  synchronous function definitions. No relative or wildcard imports, module
-  assignments, classes, dynamic declarations, duplicate bindings, or aliasing
-  the `task` decorator. Imports execute in the worker, not the planner; the
-  planner does not test that a particular standard library import is available.
-- The only supported decorators are `@task`, `@task()`, and `@task(inputs={...})`
-  on module-level functions, after the `task` import. `inputs` is a literal
+  standard library, unaliased imports of `task` and `RetryTask` from
+  `flow_sdk.local`, and synchronous function definitions. No relative or wildcard
+  imports, module assignments, classes, dynamic declarations, duplicate
+  bindings, or aliasing those SDK imports. Imports execute in the worker, not
+  the planner. The planner does not test that a standard library import is
+  available.
+- Use `@task` or `@task(...)` on module-level functions, after the `task`
+  import. The only supported keyword arguments are `inputs` and `retry`, with
+  literal dictionaries and no unpacking. `inputs` is a literal
   dictionary of parameter names to upstream function names. Each task parameter
   has exactly one binding. Tasks cannot have positional-only or variadic
   parameters or be generators. Module-level functions (including undecorated
@@ -127,7 +184,8 @@ details are not returned. An interrupted worker or missing result is not an
 ordinary failure and does not establish that external effects stopped. Do not
 place secrets in source or returned values.
 
-This preview excludes protected operations, retries, resume and continuation,
-selection and reprocessing, task groups, assets and artifact publication,
+This preview excludes protected operations, arbitrary exception retry, additional
+retry controls (jitter, backoff, deadlines), and general continuation, selection
+and reprocessing. It also excludes task groups, assets and artifact publication,
 partitions, checks, scheduling and automation, cross-host PostgreSQL, TLS, remote
 workers, and non-Linux operation. It is not the full r3.2 Python API.
