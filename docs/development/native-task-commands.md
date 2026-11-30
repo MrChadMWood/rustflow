@@ -159,6 +159,15 @@ Success may release the write reservation, but cannot erase those keys. Loss,
 failure, cancellation and restore do not grant repeat permission. This API does
 not dispatch external work, authenticate a destination receipt, or resolve holds.
 
+`submit_protected_consumption` pins both contracts for an explicit exact input
+selection. Only `claim_protected` can admit it, and only verified
+`complete_consumption` can accept success. Repeat keys use the selected accepted
+materialization IDs, stable logical consumer and authorized processing generation;
+a new group, policy or destination incarnation does not reset them. A trusted
+planner must supply canonical destination scopes and identities. This is a
+native command composition, not an external dispatcher or a policy gate on
+ordinary submissions.
+
 ### Native hold inspection and assessed release (SQLite)
 
 `list_holds(after, limit)` scans up to 256 unreleased scoped reservations in

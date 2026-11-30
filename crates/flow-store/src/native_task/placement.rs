@@ -6,6 +6,7 @@ pub(super) enum CompletionPin<'a> {
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
+    ProtectedConsumption { binding: &'a str, contract: &'a str },
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
@@ -78,6 +79,9 @@ impl SqliteTaskStore {
             Some(CompletionPin::Capture(pin)) => (Some(pin), None, None),
             Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None),
             Some(CompletionPin::Protected(binding)) => (None, None, Some(binding)),
+            Some(CompletionPin::ProtectedConsumption { binding, contract }) => {
+                (None, Some(contract), Some(binding))
+            }
             None => (None, None, None),
         };
         self.write(|tx, deployment| {

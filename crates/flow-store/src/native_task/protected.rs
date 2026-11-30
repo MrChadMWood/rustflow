@@ -2,21 +2,6 @@
 use super::*;
 use flow_model::protected_admission::{MAX_APPLICATIONS, ProtectedAdmission};
 
-fn binding(admission: &ProtectedAdmission) -> Result<String> {
-    let mut applications: Vec<_> = admission
-        .applications()
-        .iter()
-        .map(|a| a.digest())
-        .collect();
-    applications.sort_unstable();
-    serde_json::to_string(&(
-        admission.operation().namespace.as_str(),
-        admission.operation().operation.as_str(),
-        applications,
-    ))
-    .map_err(|_| CommandError::Format)
-}
-
 fn keys(raw: &str, namespace: &str) -> Result<impl Iterator<Item = (&'static str, String)>> {
     let (bound_namespace, operation, applications): (String, String, Vec<String>) =
         serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
@@ -57,7 +42,9 @@ impl SqliteTaskStore {
             &[],
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::Protected(&binding(admission)?)),
+            Some(placement::CompletionPin::Protected(
+                &admission.binding_pin(),
+            )),
         )
     }
 
@@ -93,7 +80,7 @@ impl SqliteTaskStore {
             let retained = match (stored, protected) {
                 (None, None) => Vec::new(),
                 (Some(raw), Some(admission)) => {
-                    if admission.writes().namespace().as_str() != deployment.namespace || raw != binding(admission)?
+                    if admission.writes().namespace().as_str() != deployment.namespace || raw != admission.binding_pin()
                         || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
                         return Err(Rejection::Conflict.into());
                     }

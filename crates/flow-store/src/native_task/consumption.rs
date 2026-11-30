@@ -3,9 +3,10 @@ use super::*;
 use flow_model::{
     native_consumption::{
         ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, contract_digest,
+        protected_admission,
     },
     native_selection::CaptureSelectionRequest,
-    protected_admission::WriteSet,
+    protected_admission::{ProtectedAdmission, WriteSet},
 };
 
 #[cfg(target_os = "linux")]
@@ -120,6 +121,36 @@ impl SqliteTaskStore {
         )
     }
 
+    /// Pin protected admission and required destination confirmation together.
+    /// The planner must supply canonical writes and an authorized processing
+    /// generation. Use the returned declaration with `claim_protected`.
+    pub fn submit_protected_consumption(
+        &mut self,
+        invocation: &Invocation,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
+    ) -> Result<ProtectedAdmission> {
+        require(request.exact_inputs.is_some())?;
+        let selection = self.plan_capture_inputs(request)?;
+        let contract = contract_digest(&selection, operation).map_err(CommandError::Selection)?;
+        require(invocation.inputs == selection.digest() && invocation.output_contract == contract)?;
+        let admission = protected_admission(&selection, operation, writes.clone())
+            .map_err(CommandError::Selection)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(writes),
+            None,
+            Some(placement::CompletionPin::ProtectedConsumption {
+                binding: &admission.binding_pin(),
+                contract: &contract,
+            }),
+        )?;
+        Ok(admission)
+    }
+
     /// `verify` is a trusted destination adapter: it must confirm the original
     /// operation, exact applied inputs and receipt against the destination's
     /// durable record. It runs outside SQL and must not dispatch or retry work.
@@ -199,6 +230,11 @@ pub(super) fn validate_completion(
     {
         return Err(Rejection::Conflict.into());
     }
+    if let Some(binding) = protected::read_binding(conn, id)?
+        && confirmation.protected_binding_pin().ok().as_deref() != Some(&binding)
+    {
+        return Err(Rejection::Conflict.into());
+    }
     let scope = confirmation.scope().digest();
     for input in confirmation.applied() {
         if lookup_input(conn, &scope, input)?.is_some() {
@@ -232,7 +268,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         return Err(CommandError::Format);
     }
     let mut query = conn.prepare("SELECT a.commit_id, a.consumption, a.digest, i.inputs, i.consumption_contract,
-        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id)
+        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id), i.protected_binding
         FROM accepted a JOIN invocation i USING (run,revision,task) WHERE a.consumption IS NOT NULL")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -244,6 +280,9 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             || confirmation.selection_digest() != row.get::<_, String>(3)?
             || confirmation.contract_digest() != row.get::<_, String>(4)?
             || confirmation.applied().len() as i64 != row.get::<_, i64>(5)?
+            || row.get::<_, Option<String>>(6)?.is_some_and(|binding| {
+                confirmation.protected_binding_pin().ok().as_deref() != Some(&binding)
+            })
         {
             return Err(CommandError::Format);
         }

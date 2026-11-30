@@ -8,6 +8,15 @@ const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 
 #[test]
 fn capture_batch_shares_checkpoint_history_with_empty_windows() {
+    capture_and_consume(false);
+}
+
+#[test]
+fn protected_consumption_pins_exact_inputs_through_acceptance_and_restore() {
+    capture_and_consume(true);
+}
+
+fn capture_and_consume(protected: bool) {
     let scratch = Scratch::new("batch-checkpoint");
     let cas = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
     let path = scratch.path().join("coord");
@@ -344,14 +353,46 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     .unwrap();
     let mut load = invocation("load", confirmed.contract_digest());
     load.inputs = plan.digest().into();
-    peer.submit_consumption(&load, &request, evidence.operation, &writes)
-        .unwrap();
+    let admission = if protected {
+        let whole = flow_model::native_selection::CaptureSelectionRequest {
+            exact_inputs: None,
+            ..request
+        };
+        let whole_plan = peer.plan_capture_inputs(&whole).unwrap();
+        let mut whole_load = invocation(
+            "implicit-whole",
+            contract_digest(&whole_plan, evidence.operation).unwrap(),
+        );
+        whole_load.inputs = whole_plan.digest().into();
+        assert!(matches!(
+            peer.submit_protected_consumption(&whole_load, &whole, evidence.operation, &writes),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        let admission = peer
+            .submit_protected_consumption(&load, &request, evidence.operation, &writes)
+            .unwrap();
+        assert_eq!(
+            admission.binding_pin(),
+            confirmed.protected_binding_pin().unwrap()
+        );
+        assert!(!peer.ready(None, 256).unwrap().ready.contains(&load.id));
+        assert!(peer.claim(&load.id, &worker, 60_000).unwrap().is_none());
+        assert!(matches!(
+            peer.submit_consumption(&load, &request, evidence.operation, &writes),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        Some(
+            peer.claim_protected(&load.id, &worker, 60_000, &admission)
+                .unwrap()
+                .unwrap(),
+        )
+    } else {
+        peer.submit_consumption(&load, &request, evidence.operation, &writes)
+            .unwrap();
+        peer.claim(&load.id, &worker, 60_000).unwrap()
+    };
     let cmd = Completion {
-        fence: peer
-            .claim(&load.id, &worker, 60_000)
-            .unwrap()
-            .unwrap()
-            .fence,
+        fence: admission.unwrap().fence,
         commit: "load-confirmed".into(),
         status: OutcomeStatus::Succeeded,
         outcome: confirmed.outcome_digest(),
@@ -405,6 +446,27 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     let load_receipt = peer
         .complete_consumption(&cmd, &request, &evidence, verify)
         .unwrap();
+    if protected {
+        let subset = flow_model::native_selection::CaptureSelectionRequest {
+            exact_inputs: Some(&applied[..1]),
+            target_incarnation: "replacement-target",
+            ..request
+        };
+        let selection = peer.plan_capture_inputs(&subset).unwrap();
+        let mut repeat = invocation(
+            "repeat-load",
+            contract_digest(&selection, "load-2").unwrap(),
+        );
+        repeat.inputs = selection.digest().into();
+        let candidate = peer
+            .submit_protected_consumption(&repeat, &subset, "load-2", &writes)
+            .unwrap();
+        assert!(
+            peer.claim_protected(&repeat.id, &worker, 60_000, &candidate)
+                .unwrap()
+                .is_none()
+        );
+    }
     let consumed_request = flow_model::native_selection::CaptureSelectionRequest {
         exact_inputs: Some(&applied[1..]),
         ..request
@@ -548,6 +610,43 @@ fn capture_batch_shares_checkpoint_history_with_empty_windows() {
     assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
     assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
     assert_eq!(copy.plan_capture_inputs(&request).unwrap(), plan);
+    if protected {
+        let altered = flow_model::native_consumption::protected_admission(
+            &plan,
+            "forged-load",
+            writes.clone(),
+        )
+        .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE invocation SET protected_binding = ?1 WHERE task = 'load'",
+                [altered.binding_pin()],
+            )
+            .unwrap();
+        store.conn.execute("UPDATE protected_key SET key = 'forged-load' WHERE attempt = ?1 AND kind = 'operation'", [&cmd.fence.attempt]).unwrap();
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(
+                &path,
+                &scratch.path().join("mismatched-protected-confirmation")
+            ),
+            Err(CommandError::Format)
+        ));
+        store
+            .conn
+            .execute(
+                "UPDATE invocation SET protected_binding = ?1 WHERE task = 'load'",
+                [confirmed.protected_binding_pin().unwrap()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE protected_key SET key = 'load-1' WHERE attempt = ?1 AND kind = 'operation'",
+                [&cmd.fence.attempt],
+            )
+            .unwrap();
+    }
     assert_eq!(
         copy.consumed_input(plan.scope(), &applied[0]).unwrap(),
         Some(cmd.commit)
