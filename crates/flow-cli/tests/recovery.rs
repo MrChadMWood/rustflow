@@ -24,6 +24,39 @@ fn read(db: &Path, action: &str, args: &[&str]) -> (bool, Value) {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn postgres_recovery_refuses_non_socket_and_credential_inputs() {
+    for (dir, port, role) in [
+        ("127.0.0.1", "5432", "operator"),
+        ("/unused", "0", "operator"),
+        ("/unused", "5432", "operator password=private-fixture"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .args([
+                "recovery",
+                "list",
+                "--postgres-socket",
+                dir,
+                port,
+                "native",
+                role,
+                "space",
+                "current",
+                "--limit",
+                "1",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["error"]["code"], "INVALID_ARGUMENTS");
+        assert!(!result.to_string().contains("private-fixture"));
+        assert!(output.stderr.is_empty());
+    }
+}
+
 #[test]
 fn native_recovery_reads_do_not_resolve_holds() {
     let scratch =

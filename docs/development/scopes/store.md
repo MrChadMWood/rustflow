@@ -35,7 +35,23 @@ can fill the scan. A missing point record has `found: false`. Each command reads
 one snapshot; a generation cursor is not an event watermark. Reads can use an
 inactive restored database. No legacy workspace discovery, destination calls or
 operator mutations are performed. The commands expose stable identifiers and
-digests, not raw evidence. PostgreSQL inspection remains a native library API.
+digests, not raw evidence.
+
+On Unix, replace the SQLite path with an explicit PostgreSQL socket endpoint
+and the expected deployment identity:
+
+```sh
+flow recovery list --postgres-socket /run/postgresql 5432 rustflow operator NAMESPACE INCARNATION --limit 32 --json
+```
+
+Use a trusted local socket directory and a dedicated role with schema usage
+and read access to native metadata. Configure passwordless local authentication
+such as PostgreSQL peer authentication with an explicit OS-user mapping.
+The CLI does not read a DSN, password, or libpq environment configuration, and
+does not connect over TCP. It asks for read-only transactions and bounds query
+execution; role privileges remain the server-side access boundary. It rejects
+an unexpected deployment identity without returning records. The same endpoint
+syntax applies to `hold`, `release`, and `reconciliation`.
 
 `lookup_consumption_reconciliation(id)` reads the audited decision for an exact
 invocation, including its original attempt, hold, intent, actor and reason,

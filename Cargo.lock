@@ -180,6 +180,8 @@ dependencies = [
  "flow-model",
  "flow-runtime",
  "flow-store",
+ "flow-store-postgres",
+ "postgres",
  "rustix",
  "serde_json",
 ]

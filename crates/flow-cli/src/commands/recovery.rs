@@ -1,9 +1,9 @@
-//! Read-only operator inspection of a dedicated native SQLite database.
+//! Read-only operator inspection of a dedicated native database.
 use super::{Output, Success};
 use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
-    native_hold::{HoldDetails, HoldReason, HoldSummary},
+    native_hold::{HoldDetails, HoldPage, HoldReason, HoldReleaseRecord, HoldSummary},
     native_task::{InvocationId, MAX_DISCOVERY_PAGE},
     protected_admission::WriteScope,
 };
@@ -21,12 +21,123 @@ fn read_error(error: CommandError) -> Error {
     }
 }
 
+enum Connection<'a> {
+    Sqlite(&'a Path),
+    #[cfg(unix)]
+    Postgres(
+        &'a Path,
+        u16,
+        &'a str,
+        &'a str,
+        flow_model::native_task::Deployment,
+    ),
+}
+
+enum Reader {
+    Sqlite(SqliteTaskStore),
+    #[cfg(unix)]
+    Postgres(Box<flow_store_postgres::PostgresTasks>),
+}
+
+#[cfg(unix)]
+fn pg_error(error: flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Invariant => Error("CORRUPT_STORE"),
+        _ => Error("READ_FAILED"),
+    }
+}
+
+impl Connection<'_> {
+    fn open(self) -> Result<Reader, Error> {
+        match self {
+            Self::Sqlite(path) => SqliteTaskStore::open_read_only(path)
+                .map(Reader::Sqlite)
+                .map_err(read_error),
+            #[cfg(unix)]
+            Self::Postgres(dir, port, database, role, deployment) => {
+                use postgres::{Config, NoTls, config::SslMode};
+                use std::time::Duration;
+                let client = Config::new()
+                    .host_path(dir)
+                    .port(port)
+                    .dbname(database)
+                    .user(role)
+                    .ssl_mode(SslMode::Disable)
+                    .connect_timeout(Duration::from_secs(5))
+                    .options("-c default_transaction_read_only=on -c statement_timeout=5000")
+                    .connect(NoTls)
+                    .map_err(|_| Error("READ_FAILED"))?;
+                flow_store_postgres::PostgresTasks::attach(client, deployment)
+                    .map(|store| Reader::Postgres(Box::new(store)))
+                    .map_err(pg_error)
+            }
+        }
+    }
+}
+
+macro_rules! reader_methods {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
+        impl Reader { $(fn $name(&self, $($arg: $ty),*) -> Result<$result, Error> {
+            match self {
+                Self::Sqlite(store) => store.$name($($arg),*).map_err(read_error),
+                #[cfg(unix)]
+                Self::Postgres(store) => store.$name($($arg),*).map_err(pg_error),
+            }
+        })* }
+    };
+}
+
+reader_methods! {
+    fn list_holds(after: Option<i64>, limit: u32) -> HoldPage;
+    fn inspect_hold(id: &InvocationId) -> Option<HoldDetails>;
+    fn lookup_hold_release(id: &InvocationId) -> Option<HoldReleaseRecord>;
+    fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
+}
+
+fn connection(args: &[OsString]) -> Result<(Connection<'_>, &[OsString]), Error> {
+    let [first, rest @ ..] = args else {
+        return Err(INVALID);
+    };
+    if first == "--postgres-socket" {
+        #[cfg(not(unix))]
+        return Err(Error("UNSUPPORTED_POSTGRES_SOCKET"));
+        #[cfg(unix)]
+        {
+            let [dir, port, database, role, namespace, incarnation, tail @ ..] = rest else {
+                return Err(INVALID);
+            };
+            let dir = Path::new(dir);
+            let port: u16 = number(port)?;
+            if !dir.is_absolute() || port == 0 {
+                return Err(INVALID);
+            }
+            let database = stable(database)?;
+            let role = stable(role)?;
+            let deployment = flow_model::native_task::Deployment {
+                namespace: stable(namespace)?.into(),
+                incarnation: stable(incarnation)?.into(),
+            };
+            return Ok((
+                Connection::Postgres(dir, port, database, role, deployment),
+                tail,
+            ));
+        }
+    }
+    Ok((Connection::Sqlite(Path::new(first)), rest))
+}
+
+fn stable(raw: &OsString) -> Result<&str, Error> {
+    raw.to_str()
+        .filter(|value| flow_model::native_task::valid_key(value))
+        .ok_or(INVALID)
+}
+
 pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
-    let [action, path, rest @ ..] = args else {
+    let [action, rest @ ..] = args else {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
-    let path = Path::new(path);
+    let (connection, rest) = connection(rest)?;
     let data = match action {
         "list" => {
             let (limit, after) = match rest {
@@ -39,8 +150,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             if !(1..=MAX_DISCOVERY_PAGE).contains(&limit) || after.is_some_and(|n| n <= 0) {
                 return Err(INVALID);
             }
-            let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
-            let page = store.list_holds(after, limit).map_err(read_error)?;
+            let page = connection.open()?.list_holds(after, limit)?;
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
@@ -48,24 +158,23 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
-            let key = |value: &OsString| value.to_str().map(str::to_owned).ok_or(INVALID);
             let id = InvocationId {
-                run: key(run)?,
-                revision: key(revision)?,
-                task: key(task)?,
+                run: stable(run)?.into(),
+                revision: stable(revision)?.into(),
+                task: stable(task)?.into(),
             };
             if !id.is_valid() {
                 return Err(INVALID);
             }
-            let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
+            let store = connection.open()?;
             let record = match action {
-                "hold" => store.inspect_hold(&id).map_err(read_error)?.map(|record| details(&record)),
-                "release" => store.lookup_hold_release(&id).map_err(read_error)?.map(|record| json!({
+                "hold" => store.inspect_hold(&id)?.map(|record| details(&record)),
+                "release" => store.lookup_hold_release(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.hold),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"assessment_digest":record.evidence,
                     "resolution_generation":record.receipt.release_generation.to_string(),
                 })),
-                _ => store.lookup_consumption_reconciliation(&id).map_err(read_error)?.map(|record| json!({
+                _ => store.lookup_consumption_reconciliation(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.original.hold),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"resolution_generation":record.result.resolution_generation.to_string(),
                     "receipt":record.result.receipt,"operation":record.confirmation.operation(),
