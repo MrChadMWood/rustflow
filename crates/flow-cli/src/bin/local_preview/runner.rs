@@ -65,7 +65,7 @@ impl Error {
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
-            Self::LinkedResumeMismatch => "linked resume requires the retained SQLite target and exact original and pinned repair source",
+            Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
@@ -130,6 +130,9 @@ enum Args {
     PostgresRerun {
         target_database: Option<String>,
         selected: Vec<String>,
+        include_downstream: bool,
+        include_upstream: bool,
+        repair_task: Option<String>,
         python: PathBuf,
         workers: usize,
     },
@@ -194,9 +197,7 @@ impl Args {
                     }
                     backend = Some(Backend::Sqlite(PathBuf::from(path)));
                 }
-                Some("--postgres")
-                    if backend.is_none() && !matches!(mode, Some(Mode::LinkedResume)) =>
-                {
+                Some("--postgres") if backend.is_none() => {
                     backend = Some(Backend::Postgres);
                 }
                 Some("--python") if mode.is_some() && python.is_none() => {
@@ -297,13 +298,9 @@ impl Args {
                 Some("--dry-run") if db.is_none() && target_database.is_none() && !dry => {
                     dry = true
                 }
-                Some("--include-downstream") if !postgres && !include_downstream => {
-                    include_downstream = true
-                }
-                Some("--include-upstream") if !postgres && !include_upstream => {
-                    include_upstream = true
-                }
-                Some("--repair-task") if !postgres && repair_task.is_none() => {
+                Some("--include-downstream") if !include_downstream => include_downstream = true,
+                Some("--include-upstream") if !include_upstream => include_upstream = true,
+                Some("--repair-task") if repair_task.is_none() => {
                     let task = value()?.into_string().map_err(|_| Error::Usage)?;
                     if !wire::identifier(&task) {
                         return Err(Error::Usage);
@@ -335,19 +332,22 @@ impl Args {
         if (db.is_none() && target_database.is_none() && !dry) || selected.is_empty() {
             return Err(Error::Usage);
         }
-        if postgres {
-            return Ok(Self::PostgresRerun {
-                target_database,
-                selected,
-                python: python.ok_or(Error::Usage)?,
-                workers: workers.ok_or(Error::Usage)?,
-            });
-        }
         if repair_task
             .as_ref()
             .is_some_and(|task| !names.contains(task))
         {
             return Err(Error::RepairMismatch);
+        }
+        if postgres {
+            return Ok(Self::PostgresRerun {
+                target_database,
+                selected,
+                include_downstream,
+                include_upstream,
+                repair_task,
+                python: python.ok_or(Error::Usage)?,
+                workers: workers.ok_or(Error::Usage)?,
+            });
         }
         Ok(Self::Rerun {
             from_db: from_db.ok_or(Error::Usage)?,
@@ -408,13 +408,19 @@ mod selection_args_tests {
             &["--dry-run", "--target-database", "fresh_1"][..],
             &["--target-database", "fresh_1", "--dry-run"],
             &["--target-database", "host=/tmp"],
-            &["--dry-run", "--include-upstream"],
             &["--dry-run", "--artifact-root", "/tmp"],
             &["--dry-run", "--from-db", "source.sqlite"],
-            &["--dry-run", "--repair-task", "B"],
         ] {
             assert!(matches!(parse(options), Err(Error::Usage)));
         }
+        assert!(
+            matches!(parse(&["--dry-run", "--include-upstream", "--include-downstream", "--repair-task", "B"]),
+            Ok(Args::PostgresRerun {include_upstream: true, include_downstream: true, repair_task: Some(task), ..}) if task == "B")
+        );
+        assert!(matches!(
+            parse(&["--dry-run", "--repair-task", "C"]),
+            Err(Error::RepairMismatch)
+        ));
     }
 
     #[test]
@@ -450,7 +456,7 @@ mod selection_args_tests {
     }
 
     #[test]
-    fn linked_resume_accepts_only_an_existing_sqlite_target_selector() {
+    fn linked_resume_accepts_one_backend_without_selection_options() {
         assert!(matches!(
             args("resume-linked", &["--db", "target.sqlite"]),
             Ok(Args::Execute {
@@ -461,6 +467,14 @@ mod selection_args_tests {
         ));
         assert!(matches!(
             args("resume-linked", &["--postgres"]),
+            Ok(Args::Execute {
+                mode: Mode::LinkedResume,
+                backend: Backend::Postgres,
+                ..
+            })
+        ));
+        assert!(matches!(
+            args("resume-linked", &["--postgres", "--artifact-root", "/tmp"]),
             Err(Error::Usage)
         ));
         for extra in ["--from-db", "--task", "--repair-task", "--include-upstream"] {
@@ -498,13 +512,18 @@ fn command() -> Result<u8> {
         Args::PostgresRerun {
             target_database,
             selected,
+            include_downstream,
+            include_upstream,
+            repair_task,
             python,
             workers,
         } => {
-            let plan = Plan::read(io::stdin().lock())?;
-            if plan.artifacts || plan.repair_source.is_some() {
+            let mut plan = Plan::read(io::stdin().lock())?;
+            if plan.artifacts {
                 return Err(Error::Usage);
             }
+            let repaired = plan.repair_source.take();
+            let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
             let original = Graph::new(&plan)?;
             let source_endpoint = SocketEndpoint::from_env()?;
             let target_endpoint = target_database
@@ -512,8 +531,14 @@ fn command() -> Result<u8> {
                 .map(|database| source_endpoint.for_target_database(database))
                 .transpose()?;
             let source = source_endpoint.open_read_only()?;
-            let link = source.prepare_local_preview_rerun(&original.submissions(), &selected)?;
-            let graph = original.selected(&link, None, None)?;
+            let mut link = source.prepare_local_preview_rerun_with_selection(
+                &original.submissions(),
+                &selected,
+                include_downstream,
+                include_upstream,
+            )?;
+            pin_repair(&mut link, &python, &plan, repair)?;
+            let graph = original.selected(&link, repair, None)?;
             let Some(endpoint) = target_endpoint else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -546,11 +571,7 @@ fn command() -> Result<u8> {
             let mut plan = Plan::read(io::stdin().lock())?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
-            let repair = match (repair_task.as_deref(), repaired.as_deref()) {
-                (Some(task), Some(source)) => Some((task, source)),
-                (None, None) => None,
-                _ => return Err(Error::RepairMismatch),
-            };
+            let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
             let original = Graph::new(&plan)?;
             let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
             let db = db
@@ -564,13 +585,7 @@ fn command() -> Result<u8> {
                 include_downstream,
                 include_upstream,
             )?;
-            if let Some((task, repaired)) = repair {
-                child::verify_repair(&python, &plan, repaired, task)?;
-                link.repair = Some(PreviewRepair {
-                    task: task.into(),
-                    source_digest: blob_digest(repaired.as_bytes()),
-                });
-            }
+            pin_repair(&mut link, &python, &plan, repair)?;
             let graph = original.selected(&link, repair, cas.as_ref())?;
             let Some(db) = db else {
                 write_response(&DryRunReport {
@@ -609,11 +624,11 @@ fn command() -> Result<u8> {
         }
         Args::Execute {
             mode: Mode::LinkedResume,
-            backend: Backend::Sqlite(db),
+            backend,
             artifact_root,
             python,
             workers,
-        } => resume_linked(&db, &python, workers, artifact_root.as_deref()),
+        } => resume_linked(backend, &python, workers, artifact_root.as_deref()),
         Args::Execute {
             mode,
             backend,
@@ -753,34 +768,107 @@ fn artifact_store(
     }
 }
 
-fn resume_linked(db: &Path, python: &Path, workers: usize, root: Option<&Path>) -> Result<u8> {
+fn rerun_repair<'a>(
+    task: Option<&'a str>,
+    edited: Option<&'a str>,
+) -> Result<Option<(&'a str, &'a str)>> {
+    match (task, edited) {
+        (Some(task), Some(edited)) => Ok(Some((task, edited))),
+        (None, None) => Ok(None),
+        _ => Err(Error::RepairMismatch),
+    }
+}
+
+fn pin_repair(
+    link: &mut PreviewRerun,
+    python: &Path,
+    plan: &Plan,
+    repair: Option<(&str, &str)>,
+) -> Result<()> {
+    if let Some((task, repaired)) = repair {
+        child::verify_repair(python, plan, repaired, task)?;
+        link.repair = Some(PreviewRepair {
+            task: task.into(),
+            source_digest: blob_digest(repaired.as_bytes()),
+        });
+    }
+    Ok(())
+}
+
+fn resume_linked(
+    backend: Backend,
+    python: &Path,
+    workers: usize,
+    root: Option<&Path>,
+) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
+    if matches!(backend, Backend::Postgres) && (plan.artifacts || root.is_some()) {
+        return Err(Error::Artifact);
+    }
     let cas = artifact_store(&plan, root, false)?;
     let repaired = plan.repair_source.take();
+    match backend {
+        Backend::Sqlite(db) => continue_linked(
+            store::open_sqlite_read_only(&db)?,
+            python,
+            workers,
+            &plan,
+            repaired.as_deref(),
+            cas.as_ref(),
+            |deployment| store::open_sqlite_worker(&db, deployment),
+        ),
+        Backend::Postgres => {
+            let endpoint = SocketEndpoint::from_env()?;
+            continue_linked(
+                endpoint.open_read_only()?,
+                python,
+                workers,
+                &plan,
+                repaired.as_deref(),
+                None,
+                |deployment| endpoint.open_worker(deployment),
+            )
+        }
+    }
+}
+
+fn continue_linked<S: PreviewStore>(
+    target: S,
+    python: &Path,
+    workers: usize,
+    plan: &Plan,
+    edited: Option<&str>,
+    cas: Option<&LocalArtifacts>,
+    open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
+) -> Result<u8>
+where
+    Error: From<S::Error>,
+{
     let parent_revision = plan.digest()?;
-    let original = Graph::new(&plan)?;
-    let target = store::open_sqlite_read_only(db)?;
+    let original = Graph::new(plan)?;
     let link = target
         .verify_local_preview_linked_resume(&parent_revision)
         .map_err(|_| Error::LinkedResumeMismatch)?;
-    let repair = match (&link.repair, repaired.as_deref()) {
+    let repair = match (&link.repair, edited) {
         (None, None) => None,
         (Some(pin), Some(source)) if pin.source_digest == blob_digest(source.as_bytes()) => {
-            child::verify_repair(python, &plan, source, &pin.task)?;
+            child::verify_repair(python, plan, source, &pin.task)?;
             Some((pin.task.as_str(), source))
         }
         _ => return Err(Error::LinkedResumeMismatch),
     };
-    let graph = original.selected(&link, repair, cas.as_ref())?;
-    preflight_artifacts(&target.snapshot()?, &graph, cas.as_ref())?;
+    let graph = original.selected(&link, repair, cas)?;
+    if cas.is_some() {
+        preflight_artifacts(&target.snapshot()?, &graph, cas)?;
+    }
     run_workers(
         &target,
         python,
         workers,
         &graph,
         Some(&link),
-        cas.as_ref(),
-        |deployment| store::open_sqlite_worker(db, deployment),
+        cas,
+        open_worker,
     )
 }
 

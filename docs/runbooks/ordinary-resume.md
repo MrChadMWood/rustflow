@@ -45,7 +45,7 @@ flow inspect --db run.sqlite
   dispatch, even if its static declarations match. Do not use `resume` for a
   code fix or a new revision.
 
-For a SQLite target created by `flow rerun`, use
+For a linked target created by `flow rerun`, use
 [`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
 instead. Ordinary `resume` deliberately refuses linked targets.
 

@@ -29,6 +29,7 @@ use std::{
 pub(super) trait PreviewStore: TaskCommands {
     fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
     fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
+    fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
     fn complete_bundle(
@@ -59,6 +60,10 @@ macro_rules! impl_preview_store {
 
             fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
                 <$store>::verify_local_preview_plan(self, tasks).map_err(Into::into)
+            }
+
+            fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun> {
+                <$store>::verify_local_preview_linked_resume(self, parent_revision).map_err(Into::into)
             }
 
             fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool> {

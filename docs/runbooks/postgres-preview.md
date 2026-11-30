@@ -83,9 +83,15 @@ planning. An omitted prerequisite needs an accepted success. Held or
 otherwise uncertain work cannot be selected. Only repeat trusted ordinary
 tasks whose external effects you can safely repeat.
 
-This PostgreSQL slice supports exact named selection and scalar/control
-receipt reuse. Expansion, body repair, artifacts, linked-target resume,
-chaining, and linked-target restore are not supported.
+PostgreSQL scalar reruns support the same [selection expansion and bounded
+body repair](ordinary-rerun.md) as SQLite. If the runner exits, point the DSN
+at the linked **target** and use `flow resume-linked dag.py --postgres`, adding
+`--repair-source fixed.py` if the revision pins a repair. The parent database
+is not needed. Exact sources and retained pins are checked before workers
+register. Accepted results and holds are not reset. Keep one authoritative
+target; restarting a runner does not establish that a previous task stopped.
+
+Artifacts, chaining, and linked-target restore are not supported on PostgreSQL.
 
 ## Verify a composed wheel
 
@@ -102,6 +108,7 @@ wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
 python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
