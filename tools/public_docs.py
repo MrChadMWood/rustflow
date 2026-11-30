@@ -20,6 +20,7 @@ PUBLIC_PAGES = {
     "Home": "index.md",
     "Adopted initial-release scope": "architecture/initial-release.md",
     "Current implementation": "reference/current-implementation.md",
+    "Local ordinary-task preview": "runbooks/local-preview.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",

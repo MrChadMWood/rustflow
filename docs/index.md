@@ -10,6 +10,7 @@ restrictions. Read [the scope](architecture/initial-release.md) and
 - [Adopted scope and authority](architecture/initial-release.md)
 - [Native engine boundaries](architecture/engine.md)
 - [Current implementation and gaps](reference/current-implementation.md)
+- [Local ordinary-task preview](runbooks/local-preview.md)
 - [Acceptance and delivery overview](reference/acceptance-overview.md)
 - [Build and test from source](development/build-and-test.md)
 

@@ -1,6 +1,10 @@
 # Current implementation and target gaps
 
-**Inspected input: the supplied 26 November 2026 source archive.** Its 1,777-file
+**Local ordinary-task preview:** The [installed preview guide](../runbooks/local-preview.md)
+defines the supported public Python/CLI journey and its limits. It is distinct
+from both the retained candidate executable and the full initial release.
+
+**Background source assessment: the supplied 26 November 2026 source archive.** Its 1,777-file
 tree matches the source assessed by the adopted r3.2 review. The outer handoff
 reports `af0912f4d59b445aa6a0223d4054995847515783`; the archive has no Git metadata,
 so that report does not independently establish the live checkout's HEAD.
