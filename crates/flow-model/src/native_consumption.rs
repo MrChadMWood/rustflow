@@ -580,6 +580,30 @@ pub struct ConsumptionConfirmation {
 }
 
 impl ConsumptionConfirmation {
+    /// Construct the envelope from an exact retained intent, for a trusted
+    /// destination that recorded its effects and receipt in one transaction.
+    /// This does not authenticate the receipt.
+    pub fn for_intent(
+        intent: &ProtectedConsumptionIntent,
+        receipt_digest: &str,
+        changed_rows: u64,
+    ) -> Result<Self, Error> {
+        if !valid_digest(receipt_digest) {
+            return Err(INVALID);
+        }
+        ProtectedConsumptionIntent::parse_retained(
+            &intent.canonical_json(),
+            &intent.scope.namespace,
+        )?;
+        Ok(Self {
+            scope: intent.scope.clone(),
+            operation: intent.operation.clone(),
+            selection_digest: intent.selection.clone(),
+            receipt_digest: receipt_digest.into(),
+            applied: intent.inputs.clone(),
+            changed_rows,
+        })
+    }
     /// Exact application keys, including for confirmation-only work. Unlike
     /// protected admission, confirmation-only pages need not fit MAX_APPLICATIONS.
     pub fn application_keys(&self) -> Result<Vec<String>, Error> {
