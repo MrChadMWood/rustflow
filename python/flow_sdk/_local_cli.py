@@ -83,44 +83,54 @@ def main(argv=None):
     resume_linked.add_argument("--workers", type=int, choices=(1, 2), default=1)
     _add_artifact_root(resume_linked)
     rerun = commands.add_parser(
-        "rerun", help="select tasks from an ordinary SQLite run", allow_abbrev=False
+        "rerun", help="select tasks from an ordinary local run", allow_abbrev=False
     )
     rerun.add_argument(
         "source", metavar="SOURCE", help="exact original complete UTF-8 Python file"
     )
-    rerun.add_argument(
-        "--from-db", metavar="PATH", required=True, help="parent SQLite database"
+    parent = rerun.add_mutually_exclusive_group(required=True)
+    parent.add_argument("--from-db", metavar="PATH", help="parent SQLite database")
+    parent.add_argument(
+        "--postgres",
+        action="store_true",
+        help="parent local PostgreSQL database via RUSTFLOW_POSTGRES_DSN",
     )
     rerun.add_argument(
         "--task",
         metavar="NAME",
         required=True,
         action="append",
-        help="task name (repeatable; selection is exact unless expanded)",
+        help="task name (repeatable; PostgreSQL selection is always exact)",
     )
     rerun.add_argument(
         "--include-downstream",
         action="store_true",
-        help="include all transitive descendants of the named tasks",
+        help="include all transitive descendants of the named tasks (SQLite only)",
     )
     rerun.add_argument(
         "--include-upstream",
         action="store_true",
-        help="then add required predecessors without retained accepted success",
+        help="then add required predecessors without retained accepted success (SQLite only)",
     )
     rerun.add_argument(
         "--repair-source",
         metavar="PATH",
-        help="trusted UTF-8 Python file with one edited task body (requires --repair-task)",
+        help="trusted UTF-8 Python file with one edited task body "
+        "(SQLite only; requires --repair-task)",
     )
     rerun.add_argument(
         "--repair-task",
         metavar="NAME",
-        help="explicit --task whose body was edited (requires --repair-source)",
+        help="explicit --task whose body was edited (SQLite only; requires --repair-source)",
     )
     destination = rerun.add_mutually_exclusive_group(required=True)
     destination.add_argument(
         "--db", metavar="PATH", help="fresh target SQLite database"
+    )
+    destination.add_argument(
+        "--target-database",
+        metavar="NAME",
+        help="precreated empty database on the same local endpoint (requires --postgres)",
     )
     destination.add_argument(
         "--dry-run",
@@ -188,6 +198,8 @@ def main(argv=None):
                 options.from_db,
                 options.task,
                 options.db,
+                postgres=options.postgres,
+                target_database=options.target_database,
                 dry_run=options.dry_run,
                 workers=options.workers,
                 include_downstream=options.include_downstream,

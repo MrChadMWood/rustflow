@@ -179,6 +179,61 @@ class LocalPlanning(unittest.TestCase):
 
 
 class LocalCommands(unittest.TestCase):
+    def test_postgres_rerun_refuses_invalid_options_before_source_or_native(self):
+        secret = "postgres://host/do-not-echo-secret"
+        with (
+            patch("flow_sdk.local._read_source") as read_source,
+            patch("flow_sdk.local.subprocess.run") as native,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            for kwargs in (
+                {},
+                {"target_database": "target", "dry_run": True},
+                {"from_db": "parent", "dry_run": True},
+                {"db": "target", "dry_run": True},
+                {"include_downstream": True, "dry_run": True},
+                {"include_upstream": True, "dry_run": True},
+                {"repair_source": "repair.py", "dry_run": True},
+                {"repair_task": "B", "dry_run": True},
+                {"artifact_root": "cas", "dry_run": True},
+                *({"target_database": name} for name in (
+                    secret, "", "ï", "a\n", "0target", "a" * 64, b"target", Path("target"),
+                )),
+            ):
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError) as error:
+                    local.rerun("unread.py", tasks=["B"], postgres=True, **kwargs)
+                self.assertNotIn(secret, str(error.exception))
+            with self.assertRaisesRegex(ValueError, "requires postgres=True"):
+                local.rerun("unread.py", "parent", ["B"], target_database="target")
+            with self.assertRaisesRegex(ValueError, "postgres must be True or False"):
+                local.rerun("unread.py", tasks=["B"], postgres=1, dry_run=True)
+            with self.assertRaisesRegex(ValueError, "distinct ASCII task names"):
+                local.rerun("unread.py", tasks=["B", "B"], postgres=True, dry_run=True)
+
+            command = ["rerun", "unread.py", "--task", "B"]
+            for flags in (
+                ["--postgres", "--db", "target"],
+                ["--from-db", "parent", "--target-database", "target"],
+                ["--postgres", "--target-database", secret],
+                *(["--postgres", "--dry-run", *option] for option in (
+                    ["--include-downstream"], ["--include-upstream"], ["--repair-task", "B"],
+                    ["--repair-source", "repair.py"], ["--artifact-root", "cas"],
+                )),
+            ):
+                with self.subTest(flags=flags):
+                    self.assertEqual(_local_cli.main([*command, *flags]), 2)
+            for flags in (
+                ["--postgres"], ["--dry-run"], ["--postgres", "--from-db", "parent", "--dry-run"],
+                ["--postgres", "--dry-run", "--target-database", "target"],
+                ["--postgres", "--dry-run", "--dsn", secret],
+            ):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                    _local_cli.main([*command, *flags])
+                self.assertEqual(error.exception.code, 2)
+            read_source.assert_not_called()
+            native.assert_not_called()
+        self.assertNotIn(secret, stderr.getvalue())
+
     def test_resume_without_retry_sends_the_complete_original_dag(self):
         dag = (
             _VALID
@@ -682,6 +737,31 @@ class LocalArtifacts(unittest.TestCase):
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                     local.run(self.source, **kwargs)
 
+    def test_postgres_linked_reports_refuse_artifacts_and_sqlite_lineage_extensions(self):
+        lineage = self.linked["rerun"]
+        scalar = {"version": 1, "tasks": {"source": {"status": "succeeded", "value": False}}}
+        variants = (
+            {"recomputed": {"source": self.historical}},
+            {"repair": {"task": "source", "source_digest": "sha256:" + "a" * 64}},
+        )
+        with patch("flow_sdk.local.subprocess.run") as native:
+            native.return_value = self.result(self.linked)
+            for invoke in (
+                lambda: local.inspect(postgres=True),
+                lambda: local.rerun(self.source, tasks=["source"], postgres=True, target_database="target"),
+            ):
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    invoke()
+            for fields in variants:
+                with self.subTest(fields=fields):
+                    extended = {**lineage, **fields}
+                    native.return_value = self.result({**scalar, "rerun": extended})
+                    with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                        local.inspect(postgres=True)
+                    native.return_value = self.result({"version": 1, "rerun": extended})
+                    with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                        local.rerun(self.source, tasks=["source"], postgres=True, dry_run=True)
+
     def test_recomputed_lineage_is_reported_separately_from_new_artifact(self):
         lineage = {
             **self.linked["rerun"],
@@ -856,6 +936,43 @@ class LocalRerun(unittest.TestCase):
     @staticmethod
     def result(report, status=0):
         return subprocess.CompletedProcess([], status, json.dumps(report).encode())
+
+    def test_postgres_cli_and_sdk_send_exact_plan_and_selection(self):
+        _, frame = local._run_request(self.source, self.target, 2)
+        target = "_Target" + "a" * 56  # 63 ASCII bytes; preserve case.
+        for kwargs, flags, report in (
+            ({"dry_run": True}, ["--dry-run"], self.dry),
+            ({"target_database": target}, ["--target-database", target], self.executed),
+        ):
+            with (
+                self.subTest(flags=flags),
+                patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
+                patch("flow_sdk.local.subprocess.run", return_value=self.result(report)) as native,
+            ):
+                actual = local.rerun(
+                    self.source, tasks=iter(("c", "b")), postgres=True, workers=2, **kwargs
+                )
+                self.assertEqual(actual, report)
+                cli = ["rerun", str(self.source), "--postgres", *self.selection]
+                self.assertEqual(_local_cli.main([*cli, *flags, "--workers", "2"]), 0)
+                sdk_call, cli_call = native.call_args_list
+                expected = [
+                    local._NATIVE, "rerun-postgres", *self.selection, *flags,
+                    "--python", os.path.abspath(sys.executable), "--workers", "2",
+                ]
+                for call in (sdk_call, cli_call):
+                    self.assertEqual(call.args[0], expected)
+                    self.assertEqual(call.kwargs["input"], frame)
+                    self.assertNotIn("env", call.kwargs)
+                self.assertIsNone(cli_call.kwargs["stdout"])
+
+        self.source.unlink()
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(self.executed)
+        ) as native:
+            self.assertEqual(local.inspect(postgres=True), self.executed)
+            self.assertEqual(native.call_args.args[0], [local._NATIVE, "inspect", "--postgres"])
+            self.assertIsNone(native.call_args.kwargs["input"])
 
     def test_cli_and_sdk_share_exact_full_static_plan(self):
         _, frame = local._run_request(self.source, self.target, 2)
@@ -1242,7 +1359,7 @@ class LocalRerun(unittest.TestCase):
                 local.rerun(self.source, self.parent, ["b"], self.target, workers=True)
             with self.assertRaisesRegex(ValueError, "--from-db"):
                 local.rerun(self.source, None, ["b"], dry_run=True)
-            with self.assertRaises(TypeError):
+            with self.assertRaisesRegex(ValueError, "only with SQLite"):
                 local.rerun(self.source, self.parent, ["b"], postgres=True)
             native.assert_not_called()
             read_source.assert_not_called()

@@ -34,6 +34,7 @@ _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
+_POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
@@ -515,6 +516,8 @@ def _rerun_request(
     tasks,
     db,
     *,
+    postgres=False,
+    target_database=None,
     dry_run,
     workers,
     include_downstream,
@@ -523,12 +526,35 @@ def _rerun_request(
     repair_task=None,
     artifact_root=None,
 ):
-    if type(dry_run) is not bool or (db is not None) == dry_run:
-        raise ValueError("select exactly one of db or dry_run=True")
+    if type(postgres) is not bool:
+        raise ValueError("postgres must be True or False")
     if type(include_downstream) is not bool:
         raise ValueError("include_downstream must be True or False")
     if type(include_upstream) is not bool:
         raise ValueError("include_upstream must be True or False")
+    if postgres:
+        if from_db is not None or db is not None:
+            raise ValueError("from_db and db are supported only with SQLite")
+        if type(dry_run) is not bool or (target_database is not None) == dry_run:
+            raise ValueError("select exactly one of target_database or dry_run=True")
+        if target_database is not None and (
+            type(target_database) is not str
+            or _POSTGRES_DATABASE.fullmatch(target_database) is None
+        ):
+            raise ValueError(
+                "target_database must be a plain ASCII identifier up to 63 characters"
+            )
+        if include_downstream or include_upstream:
+            raise ValueError("rerun selection expansion is supported only with SQLite")
+        if repair_source is not None or repair_task is not None:
+            raise ValueError("rerun repair is supported only with SQLite")
+        if artifact_root is not None:
+            raise ValueError("--artifact-root is supported only with SQLite")
+    else:
+        if target_database is not None:
+            raise ValueError("target_database requires postgres=True")
+        if type(dry_run) is not bool or (db is not None) == dry_run:
+            raise ValueError("select exactly one of db or dry_run=True")
     if (repair_source is None) != (repair_task is None):
         raise ValueError("repair_source and repair_task must be supplied together")
     names = ()
@@ -543,9 +569,15 @@ def _rerun_request(
         not _identifier(repair_task) or repair_task not in names
     ):
         raise ValueError("repair_task must be an explicitly selected task")
-    arguments = ["--from-db", _db_path(from_db, "--from-db")]
+    arguments = [] if postgres else ["--from-db", _db_path(from_db, "--from-db")]
     for name in names:
         arguments.extend(("--task", name))
+    if postgres:
+        # Only native code reads the DSN and derives the target connection.
+        arguments.extend(
+            ["--dry-run"] if dry_run else ["--target-database", target_database]
+        )
+        return _execution_request("rerun-postgres", source, arguments, workers)
     if include_downstream:
         arguments.append("--include-downstream")
     if include_upstream:
@@ -612,7 +644,7 @@ def _digest(value):
     return type(value) is str and _DIGEST.fullmatch(value) is not None
 
 
-def _check_rerun(lineage):
+def _check_rerun(lineage, *, allow_extensions):
     required_fields = {
         "parent",
         "parent_revision",
@@ -620,8 +652,11 @@ def _check_rerun(lineage):
         "selected",
         "reused",
     }
+    allowed_fields = (
+        required_fields | {"repair", "recomputed"} if allow_extensions else required_fields
+    )
     if type(lineage) is not dict or not (
-        required_fields <= lineage.keys() <= required_fields | {"repair", "recomputed"}
+        required_fields <= lineage.keys() <= allowed_fields
     ):
         raise ValueError
     parent = lineage["parent"]
@@ -712,6 +747,7 @@ def _report(
     require_rerun=False,
     dry_run=False,
     allow_artifacts=False,
+    allow_rerun_extensions=True,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -724,7 +760,7 @@ def _report(
         if dry_run:
             if report.keys() != {"version", "rerun"}:
                 raise ValueError
-            _check_rerun(report["rerun"])
+            _check_rerun(report["rerun"], allow_extensions=allow_rerun_extensions)
             return report
         fields = {"version", "tasks"}
         if require_rerun or (allow_rerun and "rerun" in report):
@@ -739,7 +775,7 @@ def _report(
         ):
             raise ValueError
         if "rerun" in fields:
-            _check_rerun(report["rerun"])
+            _check_rerun(report["rerun"], allow_extensions=allow_rerun_extensions)
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
         task_fields = {"status", "value", "worker", "eligible_at_ms"}
@@ -809,14 +845,16 @@ def run(source, db=None, *, workers=1, postgres=False, artifact_root=None):
 def inspect(db=None, *, postgres=False):
     """Read a stored report without executing tasks or loading source.
 
-    SQLite reports may include the bounded lineage object described by rerun().
-    Artifact references are reported without opening the artifact store.
+    SQLite and PostgreSQL reports may include the bounded lineage object
+    described by rerun(). SQLite artifact references are reported without
+    opening the artifact store.
     """
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
         running=False,
-        allow_rerun=not postgres,
+        allow_rerun=True,
         allow_artifacts=not postgres,
+        allow_rerun_extensions=not postgres,
     )
 
 
@@ -939,10 +977,12 @@ def resume_linked(source, db, *, repair_source=None, workers=1, artifact_root=No
 
 def rerun(
     source,
-    from_db,
-    tasks,
+    from_db=None,
+    tasks=(),
     db=None,
     *,
+    postgres=False,
+    target_database=None,
     dry_run=False,
     workers=1,
     include_downstream=False,
@@ -951,25 +991,35 @@ def rerun(
     repair_task=None,
     artifact_root=None,
 ):
-    """Select tasks from an ordinary SQLite run using the original source.
+    """Select tasks from an ordinary local run using the exact original source.
+
+    With postgres=True, the native engine reads RUSTFLOW_POSTGRES_DSN for the
+    parent. Pass dry_run=True or name a separate precreated, empty database on
+    the same local Unix-socket endpoint via target_database. The name must be a
+    plain ASCII identifier matching [A-Za-z_][A-Za-z0-9_]{0,62}; connection
+    settings other than the database name stay unchanged. PostgreSQL supports
+    only explicit selections in scalar runs: no SQLite paths, expansion, repair,
+    or artifacts. Linked PostgreSQL targets can be inspected, not resumed or used
+    as rerun parents.
 
     Pass an iterable of 1–64 distinct task names. By default only those tasks
-    are selected. With include_downstream=True, the native engine includes all
-    transitive descendants of those tasks. Then, with include_upstream=True,
-    it adds only required predecessors without retained accepted success, and
-    does not expand downstream from these additions. Both options require bools.
+    are selected. With SQLite, include_downstream=True includes all transitive
+    descendants of those tasks. Then include_upstream=True adds only required
+    predecessors without retained accepted success and does not expand downstream
+    from these additions. Both options require bools.
 
-    To repair one task body, supply both repair_source (a trusted UTF-8 Python
-    file up to 64 KiB) and repair_task (one of the explicitly selected names).
+    To repair one SQLite task body, supply both repair_source (a trusted UTF-8
+    Python file up to 64 KiB) and repair_task (one of the explicitly selected names).
     Still pass the exact original file as source. The native engine verifies
     that only the named task body changed. Repair lineage adds a repair object
     with the task name and repair source_digest.
 
-    Pass either a fresh SQLite path as db or dry_run=True. Dry run creates no
-    target and returns version 1 with a rerun object describing the parent, the
-    two revisions, the effective task selection, and reused success receipts by
-    consumer and producer. Execution leaves the parent unchanged and returns
-    the task report with lineage; LocalRunIncomplete carries unfinished work.
+    With SQLite, pass the parent path as from_db and either a fresh SQLite path
+    as db or dry_run=True. Dry run creates no target and returns version 1 with a
+    rerun object describing the parent, the two revisions, the selection, and
+    reused success receipts by consumer and producer. Execution leaves the parent
+    unchanged and returns the task report with lineage; LocalRunIncomplete carries
+    unfinished work.
     For an artifact-enabled parent, pass its private artifact_root for either mode.
     When an explicitly selected artifact producer is scheduled to replace a
     missing artifact, both reports include a recomputed map keyed by producer.
@@ -988,6 +1038,8 @@ def rerun(
         from_db,
         tasks,
         db,
+        postgres=postgres,
+        target_database=target_database,
         dry_run=dry_run,
         workers=workers,
         include_downstream=include_downstream,
@@ -1002,4 +1054,5 @@ def rerun(
         require_rerun=True,
         dry_run=dry_run,
         allow_artifacts=artifact_root is not None,
+        allow_rerun_extensions=not postgres,
     )
