@@ -60,10 +60,12 @@ impl PostgresTasks {
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
         self.inspect_preview(|tx| {
             let tasks = read_tasks(tx, &self.deployment)?;
-            if tasks
-                .iter()
-                .any(|task| matches!(task.state, TaskState::InFlight))
-            {
+            if tasks.iter().any(|task| {
+                matches!(
+                    task.state,
+                    TaskState::InFlight | TaskState::RetryWaiting { .. }
+                )
+            }) {
                 return Ok(true);
             }
             for row in tx.query(
@@ -90,17 +92,25 @@ impl PostgresTasks {
         })
     }
 
-    fn inspect_preview<T>(
+    pub(super) fn inspect_preview<T>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.inspect(|tx| {
-            if preview_deployment(tx)? != self.deployment {
-                return Err(Rejection::Inactive.into());
-            }
+            require_preview(tx, &self.deployment)?;
             f(tx)
         })
     }
+}
+
+pub(super) fn require_preview(
+    tx: &mut Transaction<'_>,
+    expected: &Deployment,
+) -> Result<(), Error> {
+    if preview_deployment(tx)? != *expected {
+        return Err(Rejection::Inactive.into());
+    }
+    Ok(())
 }
 
 fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Error> {
@@ -195,14 +205,40 @@ fn read_tasks(
         let invocation: &str = row.try_get("invocation_state")?;
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
+        let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
+        let scheduled = row
+            .try_get::<_, Option<bool>>("scheduled")?
+            .unwrap_or(false);
+        let eligible = if scheduled {
+            let recorded = row.try_get("retry_recorded_ms")?;
+            let eligible = row.try_get("retry_eligible_ms")?;
+            if policy.and_then(|p| p.eligible_after(recorded)) != Some(eligible) {
+                return Err(Error::Invariant);
+            }
+            Some(eligible)
+        } else {
+            None
+        };
+        if epoch == 2 {
+            let deadline: i64 = row.try_get("deadline_ms")?;
+            if eligible.is_none_or(|at| deadline <= at) {
+                return Err(Error::Invariant);
+            }
+        }
         let state = match (epoch, invocation, attempt, commit) {
             (0, "ready", None, None) => TaskState::Queued,
-            (1, "active", Some("active"), None) if row.try_get::<_, i64>("deadline_ms")? > now => {
+            (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
+                eligible_at_ms: eligible.ok_or(Error::Invariant)?,
+            },
+            (1, "held" | "cancel_held", Some("retry_scheduled"), None) => TaskState::Held,
+            (1 | 2, "active", Some("active"), None)
+                if row.try_get::<_, i64>("deadline_ms")? > now =>
+            {
                 TaskState::InFlight
             }
-            (1, "active", Some("active"), None)
-            | (1, "held" | "cancel_held", Some("held"), None) => TaskState::Held,
-            (1, "complete", Some("complete"), Some(commit)) if valid_key(commit) => {
+            (1 | 2, "active", Some("active"), None)
+            | (1 | 2, "held" | "cancel_held", Some("held"), None) => TaskState::Held,
+            (1 | 2, "complete", Some("complete"), Some(commit)) if valid_key(commit) => {
                 let worker: String = row.try_get("worker")?;
                 let outcome: &str = row.try_get("outcome")?;
                 let bytes: Option<&[u8]> = row.try_get("bundle")?;
@@ -210,7 +246,9 @@ fn read_tasks(
                     return Err(Error::Invariant);
                 }
                 match (row.try_get::<_, bool>("succeeded")?, bytes) {
-                    (false, None) if outcome == failure => TaskState::Failed { worker },
+                    (false, None) if outcome == failure && (policy.is_none() || epoch == 2) => {
+                        TaskState::Failed { worker }
+                    }
                     (true, Some(bytes)) => {
                         let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
                         if !bundle.is_inline_ordinary() {

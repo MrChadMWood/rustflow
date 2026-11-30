@@ -43,6 +43,7 @@ CREATE TABLE flow_native_v1.invocation (
     placement bytea CHECK (octet_length(placement) BETWEEN 1 AND 8192),
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
+    ordinary_retry_delay_ms integer,
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
     protected_binding text CHECK (protected_binding IS NULL OR (scope_count > 0 AND octet_length(protected_binding) BETWEEN 1 AND 19209)),
     required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
@@ -59,12 +60,23 @@ CREATE TABLE flow_native_v1.invocation (
     CONSTRAINT invocation_protected_consumption CHECK (
         (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
     ),
-    -- Named to let attach refuse prototype layouts without cancellation.
-    CONSTRAINT invocation_state_v2 CHECK (state IN ('ready', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
+    CONSTRAINT invocation_ordinary_retry CHECK (
+        (state <> 'retry_waiting' OR (ordinary_retry_delay_ms IS NOT NULL AND epoch = 1))
+        AND (ordinary_retry_delay_ms IS NULL OR (
+            ordinary_retry_delay_ms BETWEEN 1 AND 60000 AND epoch <= 2
+            AND run = 'local-preview-v1' AND definition = revision
+            AND NOT retry_safe AND scope_count = 0 AND placement IS NULL
+            AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
+            AND consumption_contract IS NULL AND protected_consumption IS NULL
+            AND NOT gated_dispatch AND NOT once_only
+        ))
+    ),
+    -- Refuse readers that do not enforce the ordinary retry budget.
+    CONSTRAINT invocation_state_v3 CHECK (state IN ('ready', 'retry_waiting', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
-    WHERE state = 'ready' AND protected_binding IS NULL AND NOT once_only;
+    WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only;
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 
@@ -80,7 +92,17 @@ CREATE TABLE flow_native_v1.attempt (
     deadline_ms bigint NOT NULL,
     placement_revision bigint REFERENCES flow_native_v1.placement_policy (revision),
     dispatch_gate text CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
-    state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete')),
+    state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete', 'retry_scheduled')),
+    retry_recorded_ms bigint,
+    retry_eligible_ms bigint,
+    CONSTRAINT attempt_ordinary_retry CHECK (
+        CASE WHEN state = 'retry_scheduled' THEN
+            retry_recorded_ms IS NOT NULL AND retry_eligible_ms IS NOT NULL
+            AND retry_recorded_ms > 0 AND retry_recorded_ms < deadline_ms
+            AND retry_eligible_ms > retry_recorded_ms
+            AND epoch = 1 AND placement_revision IS NULL AND dispatch_gate IS NULL
+        ELSE retry_recorded_ms IS NULL AND retry_eligible_ms IS NULL END
+    ),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,
     UNIQUE (run, revision, task, epoch),
     UNIQUE (run, revision, task, id)

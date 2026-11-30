@@ -3,9 +3,10 @@ use std::{sync::Barrier, thread, time::Duration};
 use flow_model::{
     identity::blob_digest,
     native_task::{
-        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        Recovery, Rejection, TaskCommands,
+        Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, Recovery, Rejection, TaskCommands,
     },
+    ordinary_retry::RetryPolicy,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
@@ -303,10 +304,12 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
         PostgresTasks::open_local_preview(connect(url)),
         Err(Error::UnsupportedFormat)
     ));
-    assert_eq!(
-        call(PostgresTasks::attach(connect(url), other.clone())).deployment(),
-        &other
-    );
+    let mut native = call(PostgresTasks::attach(connect(url), other.clone()));
+    assert_eq!(native.deployment(), &other);
+    assert!(matches!(
+        native.submit_preview_retry(&task("new"), &[], Some(RetryPolicy { delay_ms: 1 })),
+        Err(Error::UnsupportedFormat)
+    ));
     let no_marker: bool = admin
         .query_one(
             "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NULL",
@@ -315,4 +318,340 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
         .unwrap()
         .get(0);
     assert!(no_marker);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn ordinary_retry_exact_restart_fences_and_restore() {
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_RETRY").expect("fresh retry fixture");
+    let mut admin = connect(url);
+    let mut first = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let one = call(first.register_worker("fixture-one"));
+    let root = task("root");
+    let target = task("target");
+    let child = task("child");
+    let dependencies = std::slice::from_ref(&root.id.task);
+    let policy = Some(RetryPolicy { delay_ms: 2_000 });
+    for delay_ms in [0, 60_001, u32::MAX] {
+        assert!(matches!(
+            first.submit_preview_retry(&target, &[], Some(RetryPolicy { delay_ms })),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+    }
+    let mut unsafe_task = task("unsafe");
+    unsafe_task.loss_policy = LossPolicy::RetrySafe;
+    assert!(matches!(
+        first.submit_preview_retry(&unsafe_task, &[], policy),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        first.submit_preview_retry(&target, dependencies, policy),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    call(first.submit_preview_retry(&root, &[], None));
+    call(first.submit_preview_retry(&target, dependencies, policy));
+    call(first.submit_preview_retry(&child, std::slice::from_ref(&target.id.task), None));
+    call(first.submit_preview_retry(&target, dependencies, policy));
+    assert!(matches!(
+        first.submit_after(&target, None, dependencies),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        first.submit_preview_retry(&root, &[], policy),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(call(first.claim(&target.id, &one, 60_000)).is_none());
+    let admitted = call(first.claim(&root.id, &one, 60_000)).unwrap();
+    assert!(!call(first.record_preview_retry(&admitted.fence)));
+    let root_bundle = succeed(&mut first, admitted, ReturnValue::Bool(false));
+    let admitted = call(first.claim(&target.id, &one, 60_000)).unwrap();
+    let failed = Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    assert!(matches!(
+        first.complete(&failed),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+
+    let record_together = Barrier::new(2);
+    thread::scope(|scope| {
+        let record = || {
+            let mut store = call(PostgresTasks::open_local_preview(connect(url)));
+            record_together.wait();
+            assert!(call(store.record_preview_retry(&admitted.fence)));
+        };
+        let peer = scope.spawn(record);
+        record();
+        peer.join().unwrap();
+    });
+    assert!(call(first.lookup(&failed.commit)).is_none());
+    assert!(
+        !admin
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = $1)",
+                &[&failed.commit],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    assert!(matches!(
+        first.complete(&failed),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        first.renew(&admitted.fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let mut fake = admitted.fence.clone();
+    fake.worker_incarnation = "wrong-worker".into();
+    assert!(matches!(
+        first.record_preview_retry(&fake),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    drop(first);
+
+    let mut reader = connect(url);
+    reader
+        .batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    let reader = call(PostgresTasks::open_local_preview(reader));
+    let mut second = call(PostgresTasks::open_local_preview(connect(url)));
+    let two = call(second.register_worker("fixture-two"));
+    let mut writer_lock = admin.transaction().unwrap();
+    writer_lock
+        .query_one(
+            "SELECT 1 FROM flow_native_v1.invocation WHERE task = 'target' FOR UPDATE",
+            &[],
+        )
+        .unwrap();
+    call(reader.verify_preview_retry(&target, dependencies, policy));
+    assert!(matches!(
+        reader.verify_preview_retry(&target, &[], policy),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        reader.verify_preview_retry(&target, dependencies, Some(RetryPolicy { delay_ms: 2_001 })),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        reader.verify_preview_retry(&target, dependencies, None),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut changed = target.clone();
+    changed.inputs = blob_digest(b"different inputs");
+    assert!(matches!(
+        reader.verify_preview_retry(&changed, dependencies, policy),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        reader.verify_preview_retry(&task("missing"), &[], policy),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    writer_lock.rollback().unwrap();
+    let tasks = call(reader.local_preview_snapshot());
+    let TaskState::RetryWaiting { eligible_at_ms } = state(&tasks, "target") else {
+        panic!("scheduled retry must be reported while waiting");
+    };
+    assert!(call(reader.local_preview_has_work()));
+    assert!(call(reader.ready(None, 64)).ready.is_empty());
+    assert!(call(second.claim(&target.id, &two, 60_000)).is_none());
+    assert!(call(second.claim(&child.id, &two, 60_000)).is_none());
+    assert_eq!(
+        call(second.recover_expired(&target.id)),
+        Recovery::NotExpired
+    );
+    let scheduled = admin.query_one(
+        "SELECT retry_recorded_ms, retry_eligible_ms FROM flow_native_v1.attempt WHERE task = 'target'",
+        &[],
+    ).unwrap();
+    assert_eq!(scheduled.get::<_, i64>(1), *eligible_at_ms);
+    assert_eq!(
+        scheduled.get::<_, i64>(1) - scheduled.get::<_, i64>(0),
+        2_000
+    );
+    let now: i64 = admin
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    thread::sleep(Duration::from_millis(
+        (eligible_at_ms - now).max(0) as u64 + 10,
+    ));
+    assert!(
+        matches!(state(&call(reader.local_preview_snapshot()), "target"), TaskState::RetryWaiting { eligible_at_ms: at } if at == eligible_at_ms)
+    );
+    assert_eq!(call(reader.ready(None, 64)).ready, vec![target.id.clone()]);
+
+    let race = Barrier::new(2);
+    let [a, b] = thread::scope(|scope| {
+        let mut peer = call(PostgresTasks::open_local_preview(connect(url)));
+        let worker = call(peer.register_worker("fixture-competitor"));
+        let a = scope.spawn(|| {
+            race.wait();
+            call(second.claim(&target.id, &two, 60_000))
+        });
+        race.wait();
+        let b = call(peer.claim(&target.id, &worker, 60_000));
+        [a.join().unwrap(), b]
+    });
+    let retry = match (a, b) {
+        (Some(admission), None) | (None, Some(admission)) => admission,
+        _ => panic!("exactly one second attempt must claim"),
+    };
+    assert_eq!(retry.fence.epoch, 2);
+    assert_ne!(retry.fence.attempt, admitted.fence.attempt);
+    assert_eq!(retry.invocation, admitted.invocation);
+    assert_eq!(retry.predecessors, admitted.predecessors);
+    assert_eq!(retry.predecessors[0].outcome, root_bundle.outcome_digest());
+    assert_eq!(
+        call(reader.lookup_bundle(&retry.predecessors[0].commit))
+            .unwrap()
+            .canonical_bytes(),
+        root_bundle.canonical_bytes()
+    );
+    let target_bundle = succeed(&mut second, retry, ReturnValue::Null);
+    assert!(call(second.record_preview_retry(&admitted.fence)));
+    assert!(call(second.lookup(&failed.commit)).is_none());
+    assert_eq!(call(second.ready(None, 64)).ready, vec![child.id]);
+    let tasks = call(reader.local_preview_snapshot());
+    assert!(
+        matches!(state(&tasks, "target"), TaskState::Succeeded {bundle, ..} if bundle.canonical_bytes() == target_bundle.canonical_bytes())
+    );
+
+    let exhausted = task("exhausted");
+    call(second.submit_preview_retry(&exhausted, &[], Some(RetryPolicy { delay_ms: 1 })));
+    let f1 = call(second.claim(&exhausted.id, &two, 60_000))
+        .unwrap()
+        .fence;
+    assert!(call(second.record_preview_retry(&f1)));
+    thread::sleep(Duration::from_millis(10));
+    let f2 = call(second.claim(&exhausted.id, &two, 60_000))
+        .unwrap()
+        .fence;
+    assert!(!call(second.record_preview_retry(&f2)));
+    let terminal = Completion {
+        commit: format!("local:{}", f2.attempt),
+        fence: f2,
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    call(second.complete(&terminal));
+    assert_eq!(
+        call(second.lookup(&terminal.commit)).unwrap().completion,
+        terminal
+    );
+    assert!(call(second.record_preview_retry(&f1)));
+    assert!(matches!(
+        second.record_preview_retry(&terminal.fence),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(second.claim(&exhausted.id, &two, 60_000)).is_none());
+
+    let cancelled = task("cancelled");
+    let restore = task("restore");
+    for item in [&cancelled, &restore] {
+        call(second.submit_preview_retry(item, &[], Some(RetryPolicy { delay_ms: 60_000 })));
+    }
+    let cancel_fence = call(second.claim(&cancelled.id, &two, 60_000))
+        .unwrap()
+        .fence;
+    assert!(call(second.record_preview_retry(&cancel_fence)));
+    assert_eq!(
+        call(second.cancel(&cancelled.id)),
+        Cancellation::HeldForRecovery
+    );
+    assert!(call(second.record_preview_retry(&cancel_fence)));
+    assert!(call(second.claim(&cancelled.id, &two, 60_000)).is_none());
+    let restore_fence = call(second.claim(&restore.id, &two, 60_000)).unwrap().fence;
+    assert!(call(second.record_preview_retry(&restore_fence)));
+
+    retry_refuses_lease_lost_during_lock(url, &mut second, &mut admin, &two);
+
+    // The fixture database itself is disposable and quarantined. Restore
+    // must reject audit drift and must not activate a retained queued retry.
+    let copied = second.deployment().clone();
+    call(PostgresTasks::stage_restore(&mut admin, &copied));
+    admin.execute("UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms + 1 WHERE task = 'restore'", &[]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute("UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms - 1 WHERE task = 'restore'", &[]).unwrap();
+    call(PostgresTasks::validate_restore(&mut admin, &copied));
+    let fresh = Deployment {
+        namespace: copied.namespace.clone(),
+        incarnation: "fresh-copy".into(),
+    };
+    call(PostgresTasks::activate_restore(&mut admin, &copied, &fresh));
+    let mut attached = call(PostgresTasks::attach(connect(url), fresh.clone()));
+    let new = call(attached.register_worker("restored-worker"));
+    assert!(call(attached.claim(&restore.id, &new, 60_000)).is_none());
+    assert!(matches!(
+        attached.record_preview_retry(&restore_fence),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(call(attached.recover_expired(&restore.id)), Recovery::Held);
+    assert!(matches!(
+        PostgresTasks::open_local_preview(connect(url)),
+        Err(Error::UnsupportedFormat)
+    ));
+    admin.batch_execute("ALTER TABLE flow_native_v1.invocation RENAME CONSTRAINT invocation_state_v3 TO invocation_state_v2").unwrap();
+    assert!(matches!(
+        PostgresTasks::attach(connect(url), fresh),
+        Err(Error::UnsupportedFormat)
+    ));
+}
+
+fn retry_refuses_lease_lost_during_lock(
+    url: &str,
+    store: &mut PostgresTasks,
+    admin: &mut Client,
+    worker: &str,
+) {
+    let lost = task("lost");
+    call(store.submit_preview_retry(&lost, &[], Some(RetryPolicy { delay_ms: 1 })));
+    let fence = call(store.claim(&lost.id, worker, 60_000)).unwrap().fence;
+    let mut recording = connect(url);
+    let pid: i32 = recording
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut peer = call(PostgresTasks::open_local_preview(recording));
+    let mut lock = admin.transaction().unwrap();
+    lock.query_one(
+        "SELECT 1 FROM flow_native_v1.invocation WHERE task = 'lost' FOR UPDATE",
+        &[],
+    )
+    .unwrap();
+    thread::scope(|scope| {
+        let record = scope.spawn(|| peer.record_preview_retry(&fence));
+        let start = std::time::Instant::now();
+        while !lock
+            .query_one("SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid])
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // The work was live when the command arrived. While the command is
+        // blocked, expire just this fixture lease before releasing the lock.
+        lock.execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'lost'",
+            &[],
+        )
+        .unwrap();
+        lock.commit().unwrap();
+        assert!(matches!(
+            record.join().unwrap(),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    });
+    assert_eq!(call(store.recover_expired(&lost.id)), Recovery::Held);
+    assert!(call(store.claim(&lost.id, worker, 60_000)).is_none());
 }

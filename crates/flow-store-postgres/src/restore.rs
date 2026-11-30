@@ -57,7 +57,7 @@ impl PostgresTasks {
         tx.batch_execute(
             "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
              UPDATE flow_native_v1.invocation SET state = 'held'
-             WHERE state = 'active' OR (state = 'ready' AND epoch > 0);",
+             WHERE state IN ('active', 'retry_waiting') OR (state = 'ready' AND epoch > 0);",
         )?;
         tx.execute(
             "UPDATE flow_native_v1.deployment SET incarnation = $1, active = true",
@@ -169,6 +169,7 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
         }
     }
     tx.batch_execute("CLOSE restored_cuts")?;
+    ordinary_retry::validate_restore(tx, copied)?;
     checkpoint::validate_capture_history(tx)?;
     bundle::validate_history(tx, &copied.namespace)?;
     write_scope::validate_history(tx)?;

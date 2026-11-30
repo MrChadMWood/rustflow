@@ -163,7 +163,8 @@ impl PostgresTasks {
         self.command(|tx| {
             let policy = placement::lock_head(tx, false)?;
             let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
-            let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready")
+            let Some(invocation) = lock_invocation(tx, id)?
+                .filter(|inv| matches!(inv.state.as_str(), "ready" | "retry_waiting"))
             else {
                 return Ok(None);
             };
@@ -226,6 +227,9 @@ impl PostgresTasks {
             if let Some(intent) = &consumption_intent
                 && !consumption::still_pending(tx, intent)?
             {
+                return Ok(None);
+            }
+            if !ordinary_retry::claimable(tx, &invocation, &self.deployment, policy, scoped)? {
                 return Ok(None);
             }
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;

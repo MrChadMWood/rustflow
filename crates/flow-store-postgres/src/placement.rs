@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    PreviewRetry(Option<RetryPolicy>),
     Once {
         gated: bool,
     },
@@ -85,6 +86,12 @@ impl PostgresTasks {
             )?;
         }
         let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
+        let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
+        let retry = match &pin {
+            Some(CompletionPin::PreviewRetry(retry)) => *retry,
+            _ => None,
+        };
+        let delay = retry.map(|policy| policy.delay_ms as i32);
         let (
             capture_contract,
             consumption_contract,
@@ -108,21 +115,28 @@ impl PostgresTasks {
                 gated_dispatch,
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
-            None => (None, None, None, None, false),
+            Some(CompletionPin::PreviewRetry(_)) | None => (None, None, None, None, false),
         };
         self.command(|tx| {
+            if preview {
+                local_preview::require_preview(tx, &self.deployment)?;
+                if lock_head(tx, false)?.is_some() {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
             let [run, rev, task] = params(&invocation.id);
             let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
             let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay],
             )?;
             if written == 0 {
                 let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
                 if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors || prior.gated_dispatch != gated_dispatch
                     || prior.once_only != once_only
+                    || prior.retry != retry || (preview && !prior.ordinary)
                     || !write_scope::matches_declaration(tx, &invocation.id, writes)?
                     || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
                     || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract

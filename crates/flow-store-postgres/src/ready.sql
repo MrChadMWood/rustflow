@@ -1,10 +1,19 @@
 -- Bound queued candidates before checking their predecessor evidence.
 WITH candidates AS MATERIALIZED (
-    SELECT run, revision, task, predecessors FROM flow_native_v1.invocation
-    WHERE state = 'ready' AND protected_binding IS NULL AND NOT once_only AND (run, revision, task) > ($1, $2, $3)
-    ORDER BY run, revision, task LIMIT $4
+    SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms
+    FROM flow_native_v1.invocation i
+    WHERE i.state IN ('ready', 'retry_waiting') AND i.protected_binding IS NULL AND NOT i.once_only
+      AND (i.run, i.revision, i.task) > ($1, $2, $3)
+    ORDER BY i.run, i.revision, i.task LIMIT $4
 )
-SELECT i.run, i.revision, i.task, NOT EXISTS (
+SELECT i.run, i.revision, i.task,
+ (i.state = 'ready' OR EXISTS (
+    SELECT 1 FROM flow_native_v1.attempt a
+    WHERE (a.run, a.revision, a.task, a.epoch) = (i.run, i.revision, i.task, i.epoch)
+      AND a.state = 'retry_scheduled'
+      AND a.retry_eligible_ms - i.ordinary_retry_delay_ms = a.retry_recorded_ms
+      AND a.retry_eligible_ms <= floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
+ )) AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.unnest(i.predecessors) p(task)
     WHERE NOT COALESCE((
         SELECT a.succeeded FROM flow_native_v1.acceptance a

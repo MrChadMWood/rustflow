@@ -1,0 +1,230 @@
+//! One explicit ordinary failure can spend the preview's immutable retry budget.
+
+use super::*;
+use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome, output_contract};
+
+impl PostgresTasks {
+    /// Pin an ordinary preview invocation, its predecessor set, and its optional
+    /// one-retry policy atomically. No later submit can change any of those pins.
+    pub fn submit_preview_retry(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<(), Error> {
+        validate(preview_invocation(invocation) && retry.is_none_or(|p| p.is_valid()))?;
+        self.submit_bound(
+            invocation,
+            None,
+            predecessors,
+            None,
+            None,
+            Some(placement::CompletionPin::PreviewRetry(retry)),
+        )
+    }
+
+    /// Compare exact retained pins in an active, read-only preview snapshot.
+    /// This neither adopts missing work nor changes scheduling state.
+    pub fn verify_preview_retry(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        retry: Option<RetryPolicy>,
+    ) -> Result<(), Error> {
+        validate(preview_invocation(invocation) && retry.is_none_or(|p| p.is_valid()))?;
+        let predecessors =
+            canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
+        self.inspect_preview(|tx| {
+            let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
+            let unplaced: bool = tx.query_one(
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)",
+                &[],
+            )?.try_get(0)?;
+            if !unplaced || !prior.ordinary || &prior.invocation != invocation
+                || prior.predecessors != predecessors || prior.retry != retry
+                || !write_scope::matches_declaration(tx, &invocation.id, None)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// Schedule the one retry for a known failure of a live, fenced preview
+    /// attempt. Exact replay acknowledges the retained decision, never a grant.
+    /// `false` allows terminal failure handling for a fresh fence with no budget.
+    pub fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool, Error> {
+        validate(valid_fence(fence) && fence.invocation.run == RUN)?;
+        self.command(|tx| {
+            if fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            local_preview::require_preview(tx, &self.deployment)?;
+            // Match claim's placement-before-invocation lock order.
+            if placement::lock_head(tx, false)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            let id = &fence.invocation;
+            let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+            if !invocation.ordinary
+                || !preview_invocation(&invocation.invocation)
+                || !write_scope::matches_declaration(tx, id, None)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+
+            if let Some(audit) = scheduled(tx, &invocation)? {
+                if fence.epoch == 1
+                    && audit.attempt == fence.attempt
+                    && audit.worker == fence.worker_incarnation
+                    && audit.deployment == fence.deployment.incarnation
+                {
+                    return Ok(true);
+                }
+            } else if invocation.epoch == 2 {
+                return Err(Error::Invariant);
+            }
+
+            // The invocation and active attempt are locked before sampling the
+            // clock; a lease may have elapsed while acquiring either lock.
+            let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+            let Some(policy) = invocation.retry.filter(|_| invocation.epoch == 1) else {
+                return Ok(false);
+            };
+            let eligible = policy.eligible_after(now).ok_or(Error::Invariant)?;
+            if tx.execute(
+                "UPDATE flow_native_v1.attempt
+                 SET state = 'retry_scheduled', retry_recorded_ms = $2, retry_eligible_ms = $3
+                 WHERE id = $1",
+                &[&attempt.id, &now, &eligible],
+            )? != 1
+            {
+                return Err(Error::Invariant);
+            }
+            set_invocation_state(tx, id, "retry_waiting")?;
+            Ok(true)
+        })
+    }
+}
+
+fn preview_invocation(invocation: &Invocation) -> bool {
+    invocation.is_valid()
+        && invocation.id.run == RUN
+        && invocation.id.revision == invocation.definition
+        && invocation.output_contract == output_contract()
+        && invocation.loss_policy == LossPolicy::Hold
+}
+
+pub(super) fn decode_policy(value: Option<i32>) -> Result<Option<RetryPolicy>, Error> {
+    value
+        .map(|delay| {
+            let policy = RetryPolicy {
+                delay_ms: u32::try_from(delay).map_err(|_| Error::Invariant)?,
+            };
+            policy.is_valid().then_some(policy).ok_or(Error::Invariant)
+        })
+        .transpose()
+}
+
+struct Scheduled {
+    attempt: String,
+    worker: String,
+    deployment: String,
+    eligible: i64,
+}
+
+fn scheduled(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+) -> Result<Option<Scheduled>, Error> {
+    let Some(policy) = invocation.retry else {
+        return Ok(None);
+    };
+    tx.query_opt(
+        "SELECT a.id, a.worker, w.deployment, a.retry_recorded_ms, a.retry_eligible_ms, a.deadline_ms
+         FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker = w.incarnation
+         WHERE (a.run, a.revision, a.task) = ($1, $2, $3) AND a.epoch = 1 AND a.state = 'retry_scheduled'",
+        &params(&invocation.invocation.id),
+    )?.map(|row| {
+        let recorded = row.try_get(3)?;
+        let eligible = row.try_get(4)?;
+        if policy.eligible_after(recorded) != Some(eligible) || recorded >= row.try_get(5)? {
+            return Err(Error::Invariant);
+        }
+        Ok(Scheduled {
+            attempt: row.try_get(0)?,
+            worker: row.try_get(1)?,
+            deployment: row.try_get(2)?,
+            eligible,
+        })
+    }).transpose()
+}
+
+// Called with the invocation locked; reads the immutable audit and uses a
+// fresh database clock, never the time of an earlier discovery page.
+pub(super) fn claimable(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+    deployment: &Deployment,
+    placement: Option<i64>,
+    scoped: bool,
+) -> Result<bool, Error> {
+    if invocation.retry.is_none() {
+        return Ok(invocation.state == "ready");
+    }
+    local_preview::require_preview(tx, deployment)?;
+    if scoped
+        || placement.is_some()
+        || !invocation.ordinary
+        || !preview_invocation(&invocation.invocation)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    match (invocation.state.as_str(), invocation.epoch) {
+        ("ready", 0) => Ok(true),
+        ("retry_waiting", 1) => {
+            let audit = scheduled(tx, invocation)?.ok_or(Error::Invariant)?;
+            if audit.deployment != deployment.incarnation {
+                return Err(Error::Invariant);
+            }
+            Ok(clock_ms(tx)? >= audit.eligible)
+        }
+        _ => Err(Error::Invariant),
+    }
+}
+
+pub(super) fn validate_completion(
+    invocation: &LockedInvocation,
+    completion: &Completion,
+    bundle: Option<&flow_model::result_bundle::ResultBundle>,
+) -> Result<(), Error> {
+    if invocation.retry.is_some()
+        && !(match completion.status {
+            OutcomeStatus::Failed => {
+                invocation.epoch == 2 && bundle.is_none() && completion.outcome == failed_outcome()
+            }
+            OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
+        })
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    if !tx
+        .query_one(
+            include_str!("ordinary_retry_restore.sql"),
+            &[
+                &copied.namespace,
+                &NAMESPACE,
+                &output_contract(),
+                &failed_outcome(),
+            ],
+        )?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(())
+}

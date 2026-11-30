@@ -109,7 +109,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
     tx.batch_execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
          SELECT a.bundle, coalesce(c.batch_digest, a.outcome), i.run, i.revision, i.task, i.output_contract,
-                i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL
+                i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL, i.ordinary_retry_delay_ms IS NOT NULL
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
          LEFT JOIN flow_native_v1.source_capture c ON c.commit_id = a.commit_id
          WHERE i.required_outputs IS NOT NULL OR a.bundled",
@@ -124,6 +124,13 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             let bundle = bytes
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
                 .transpose()?;
+            if row.try_get::<_, bool>(9)?
+                && !bundle
+                    .as_ref()
+                    .is_some_and(ResultBundle::is_inline_ordinary)
+            {
+                return Err(Error::Invariant);
+            }
             if row.try_get::<_, bool>(8)?
                 && !bundle
                     .as_ref()

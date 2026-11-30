@@ -7,6 +7,7 @@ use flow_model::native_task::{
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
+use flow_model::ordinary_retry::RetryPolicy;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
 mod bundle;
@@ -25,6 +26,7 @@ mod dispatch_gate;
 mod non_start;
 mod once;
 mod once_recovery;
+mod ordinary_retry;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -280,15 +282,18 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
                    AND conname = 'acceptance_bundle_v5' AND contype = 'c')
-               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+               AND 3 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.attempt')
-                   AND attname = 'dispatch_gate' AND NOT attisdropped)
-               AND 9 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                   AND attname IN ('dispatch_gate', 'retry_recorded_ms', 'retry_eligible_ms') AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.attempt')
+                   AND conname = 'attempt_ordinary_retry' AND contype = 'c')
+               AND 10 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only') AND NOT attisdropped)
-               AND 3 = (SELECT count(*) FROM pg_catalog.pg_constraint
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms') AND NOT attisdropped)
+               AND 4 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v2', 'invocation_protected_consumption', 'invocation_dispatch_route_v2') AND contype = 'c')",
+                   AND conname IN ('invocation_state_v3', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry') AND contype = 'c')",
             &[],
         )?
         .get(0);
@@ -361,6 +366,8 @@ struct LockedInvocation {
     protected: bool,
     gated_dispatch: bool,
     once_only: bool,
+    retry: Option<RetryPolicy>,
+    ordinary: bool,
 }
 
 fn lock_invocation(
@@ -377,30 +384,38 @@ fn read_invocation(
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
-                protected_binding IS NOT NULL, gated_dispatch, once_only
+                protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
+                NOT retry_safe AND scope_count = 0 AND placement IS NULL AND protected_binding IS NULL
+                AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
+                AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
         &params(id),
     )?;
-    Ok(row.map(|row| LockedInvocation {
-        invocation: Invocation {
-            id: id.clone(),
-            definition: row.get(0),
-            inputs: row.get(1),
-            output_contract: row.get(2),
-            loss_policy: if row.get(3) {
-                LossPolicy::RetrySafe
-            } else {
-                LossPolicy::Hold
+    row.map(|row| {
+        Ok(LockedInvocation {
+            invocation: Invocation {
+                id: id.clone(),
+                definition: row.get(0),
+                inputs: row.get(1),
+                output_contract: row.get(2),
+                loss_policy: if row.get(3) {
+                    LossPolicy::RetrySafe
+                } else {
+                    LossPolicy::Hold
+                },
             },
-        },
-        state: row.get(4),
-        epoch: row.get(5),
-        placement: row.get(6),
-        predecessors: row.get(7),
-        protected: row.get(8),
-        gated_dispatch: row.get(9),
-        once_only: row.get(10),
-    }))
+            state: row.get(4),
+            epoch: row.get(5),
+            placement: row.get(6),
+            predecessors: row.get(7),
+            protected: row.get(8),
+            gated_dispatch: row.get(9),
+            once_only: row.get(10),
+            retry: ordinary_retry::decode_policy(row.try_get(11)?)?,
+            ordinary: row.try_get(12)?,
+        })
+    })
+    .transpose()
 }
 
 struct LockedAttempt {
@@ -647,8 +662,8 @@ impl TaskCommands for PostgresTasks {
                     end_attempt(tx, id, &attempt.id, "held", "cancel_held")?;
                     Ok(Cancellation::HeldForRecovery)
                 }
-                "held" | "ready" => {
-                    // Loss recovery already ended this attempt; do not rewrite history.
+                "held" | "ready" | "retry_waiting" => {
+                    // The preceding transition ended this attempt; retain its history.
                     set_invocation_state(tx, id, "cancel_held")?;
                     Ok(Cancellation::HeldForRecovery)
                 }
