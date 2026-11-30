@@ -257,8 +257,8 @@ unusable; a committed transfer closes reconciliation against the old hold.
 Neither loss nor restore refunds a use. A reservation still requires a fresh
 acknowledged dispatch grant. PostgreSQL locks placement and worker authority,
 both ordered invocation rows, write anchors, and then the consumption progress
-scope. Ordinary claims never spend the audit. Only the separate trusted
-deliberate-repeat runtime selects this reservation port.
+scope. Ordinary claims never spend the audit. Within the runtime, only the
+separate trusted deliberate-repeat route uses this reservation port.
 
 Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the
