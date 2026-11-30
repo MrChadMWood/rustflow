@@ -1,4 +1,5 @@
 import dataclasses
+from copy import deepcopy
 import json
 import subprocess
 import unittest
@@ -29,6 +30,7 @@ from flow_sdk import (
     inbox_release_history,
     inspect_recovery_hold,
     list_recovery_holds,
+    once_recovery_history,
     reconcile_inbox,
     stop_and_release_inbox,
 )
@@ -43,6 +45,79 @@ def reply(*, data=None, code=None, rc=0):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class OnceRecoveryHistorySdk(unittest.TestCase):
+    invocation = {"run": "run", "revision": "rev", "task": "write"}
+
+    def audit(self, non_start=False):
+        hold = {"namespace": "space", "scopes": [{"kind": "asset", "asset": "orders", "partition": "day"}],
+                "summary": {"invocation": self.invocation.copy(), "attempt": "try", "epoch": 1,
+                            "generation": "9007199254740993", "reason": {"kind": "cancelled_after_admission"}}}
+        result = {"authority": {"namespace": "space", "incarnation": "live"},
+                  "original": hold, "replacement": self.invocation | {"run": "next"},
+                  "actor": "operator", "reason": "reviewed", "action": "deliberate_repeat",
+                  "evidence": {"risk": "possible_overlap_and_duplicate_effects"}}
+        if non_start:
+            sealed = deepcopy(hold)
+            sealed["summary"]["reason"] = {"kind": "prior_dispatch_unresolved"}
+            result.update(action="non_start", evidence={"authority": {"namespace": "space", "incarnation": "old"},
+                          "original": sealed, "actor": "sealer", "reason": "not-granted"})
+        return result
+
+    def read(self):
+        return once_recovery_history(Path("native.db"), **self.invocation, native_executable="/trusted/flow")
+
+    def test_both_evidence_variants_and_confirmed_miss(self):
+        for record in (self.audit(), self.audit(True), None):
+            data = {"invocation": self.invocation, "found": record is not None, "record": record}
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)) as native:
+                self.assertEqual(self.read(), record)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0], [
+                    "/trusted/flow", "recovery", "once-recovery", "native.db", "run", "rev", "write", "--json",
+                ])
+
+    def test_refuses_mismatched_audits_and_seals(self):
+        for path, replacement in (
+            (("original", "summary", "invocation", "run"), "wrong"),
+            (("original", "summary", "epoch"), 2),
+            (("replacement",), self.invocation),
+            (("evidence", "original", "summary", "attempt"), "other"),
+            (("evidence", "original", "summary", "generation"), "9007199254740992"),
+            (("evidence", "original", "scopes", 0, "partition"), "other"),
+            (("evidence", "authority", "namespace"), "other"),
+            (("evidence", "original", "summary", "reason"), {"kind": "accepted_failure", "commit": "failed"}),
+        ):
+            record = self.audit(True)
+            target = record
+            for field in path[:-1]:
+                target = target[field]
+            target[path[-1]] = replacement
+            with self.subTest(path=path), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+                "invocation": self.invocation, "found": True, "record": record,
+            })):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    self.read()
+
+    def test_read_failure_or_ambiguous_envelope_is_not_a_miss(self):
+        for code in ("READ_FAILED", "CORRUPT_STORE"):
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)):
+                with self.assertRaisesRegex(NativeCommandError, code):
+                    self.read()
+        miss = {"invocation": self.invocation, "found": False, "record": None}
+        duplicate = reply(data=miss)
+        duplicate.stdout = duplicate.stdout.replace(b'"found": false', b'"found": true, "found": false')
+        for response in (duplicate, reply(data=miss | {"found": 0}),
+                         reply(data=miss | {"invocation": self.invocation | {"task": "wrong"}}),
+                         reply(data=miss | {"found": True, "record": self.audit() | {"evidence": {}}})):
+            with patch("flow_sdk.client.subprocess.run", return_value=response):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    self.read()
+        with patch("flow_sdk.client.subprocess.run") as native:
+            with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                once_recovery_history("native.db", "bad run", "rev", "write")
+            native.assert_not_called()
 
 
 class LiveHoldDiscoverySdk(unittest.TestCase):

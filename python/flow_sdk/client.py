@@ -175,7 +175,7 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
             completed.stdout,
             object_pairs_hook=(
                 _unique_json_object
-                if action in ("list", "hold", "held-resolutions", "record-held-resolution")
+                if action in ("list", "hold", "held-resolutions", "record-held-resolution", "once-recovery")
                 else None
             ),
         )
@@ -534,6 +534,88 @@ def inspect_recovery_hold(
     raise ValueError("INVALID_NATIVE_RESPONSE")
 
 
+def once_recovery_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read an exact retained SQLite write-once audit, or a confirmed miss.
+
+    History is not a claimability check or permission to retry.
+    """
+    invocation = {
+        "run": _recovery_key(run),
+        "revision": _recovery_key(revision),
+        "task": _recovery_key(task),
+    }
+    data = _recovery_response(
+        _recovery_path(native_executable), "once-recovery", [_recovery_path(native_db), *invocation.values()]
+    )
+    if _has_fields(data, "invocation", "found", "record") and data["invocation"] == invocation:
+        record = data["record"]
+        if data["found"] is False and record is None:
+            return None
+        if data["found"] is True and _valid_once_recovery(record, invocation):
+            return record
+    raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
+def _valid_once_recovery(record: Any, invocation: dict[str, str]) -> bool:
+    if not _has_fields(record, "authority", "original", "replacement", "actor", "reason", "action", "evidence"):
+        return False
+    authority, original, replacement = record["authority"], record["original"], record["replacement"]
+    if (
+        not _valid_recovery_audit_actor(record)
+        or not _hold_details_generation(original, invocation, authority["namespace"])
+        or original["summary"]["epoch"] != 1
+        or not _has_fields(replacement, "run", "revision", "task")
+        or not all(_is_recovery_key(key) for key in replacement.values())
+        or replacement == invocation
+        or replacement["run"].startswith("trigger-run-v1:")
+    ):
+        return False
+    assets = [scope for scope in original["scopes"] if scope["kind"] == "asset"]
+    whole = {scope["asset"] for scope in assets if scope["partition"] is None}
+    if not assets or any(scope["partition"] is not None and scope["asset"] in whole for scope in assets):
+        return False
+    evidence = record["evidence"]
+    if record["action"] == "deliberate_repeat":
+        return evidence == {"risk": "possible_overlap_and_duplicate_effects"}
+    if (
+        record["action"] != "non_start"
+        or not _has_fields(evidence, "authority", "original", "actor", "reason")
+        or not _valid_recovery_audit_actor(evidence)
+        or evidence["authority"]["namespace"] != authority["namespace"]
+        or not _hold_details_generation(evidence["original"], invocation, authority["namespace"])
+    ):
+        return False
+    sealed, held = evidence["original"], original
+    sealed_summary, held_summary = sealed["summary"], held["summary"]
+    sealed_reason, held_reason = sealed_summary["reason"]["kind"], held_summary["reason"]["kind"]
+    return (
+        sealed["scopes"] == held["scopes"]
+        and all(sealed_summary[key] == held_summary[key] for key in ("attempt", "epoch", "generation"))
+        and (sealed_reason, held_reason) in (
+            ("prior_dispatch_unresolved", "prior_dispatch_unresolved"),
+            ("prior_dispatch_unresolved", "cancelled_after_admission"),
+            ("cancelled_after_admission", "cancelled_after_admission"),
+        )
+    )
+
+
+def _valid_recovery_audit_actor(record: dict[str, Any]) -> bool:
+    authority = record["authority"]
+    return (
+        _has_fields(authority, "namespace", "incarnation")
+        and all(_is_recovery_key(key) for key in authority.values())
+        and _is_recovery_key(record["actor"])
+        and _is_recovery_key(record["reason"])
+    )
+
+
 def held_resolution_history(
     native_db: str | os.PathLike[str],
     run: str,
@@ -570,10 +652,7 @@ def held_resolution_history(
             raise invalid
         authority = record["authority"]
         if (
-            not _has_fields(authority, "namespace", "incarnation")
-            or not all(_is_recovery_key(key) for key in authority.values())
-            or not _is_recovery_key(record["actor"])
-            or not _is_recovery_key(record["reason"])
+            not _valid_recovery_audit_actor(record)
             or record["action"] not in ("keep_held", "abandon")
             or (len(records) == 2 and record["action"] != ("keep_held", "abandon")[index])
         ):

@@ -140,6 +140,16 @@ The record is historical, not a claimability check or proof that the original
 operation stopped. The read does not record a decision, release exclusion, or
 authorize or dispatch a replacement.
 
+### Reading write-once recovery history
+
+`once_recovery_history(native_db, run, revision, task)` reads the retained
+SQLite audit by the **original** invocation. It returns the exact original
+hold, named replacement, operator decision, and either the linked non-start
+seal or the explicit acknowledgment of possible overlap and duplicate effects.
+Only a confirmed miss returns `None`; read failures and malformed replies
+raise. The audit can remain visible after use. It is neither a live hold check
+nor permission to retry, and the SDK does not mutate it.
+
 ### Discovering live recovery holds
 
 Use `list_recovery_holds` to scan live SQLite reservations in generation order.
