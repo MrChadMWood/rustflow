@@ -868,6 +868,186 @@ fn replacement_runtime_checks_pins_and_requires_both_acknowledgements() {
     }
 }
 
+#[test]
+fn deliberate_repeat_runtime_checks_pins_and_requires_both_acknowledgements() {
+    use flow_model::{
+        native_dispatch_gate::SealDispatchGate,
+        native_repeat::{DeliberateRepeatRequest, RepeatRisk},
+    };
+    use flow_runtime::{
+        destination_inbox::InboxWriter,
+        protected_consumption::{dispatch_deliberate_repeat, dispatch_gated},
+    };
+    use flow_store::destination_inbox::Inbox;
+
+    for fault in [None, Some(true), Some(false)] {
+        let (fixture, mut store) = Fixture::new();
+        let request = fixture.request();
+        let plan = store.plan_capture_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+        let original = invocation("original", plan.digest().into(), intent.contract_digest());
+        let replacement = invocation(
+            "replacement",
+            plan.digest().into(),
+            intent.contract_digest(),
+        );
+        let pins = store
+            .submit_gated_consumption(&original, &request, OPERATION, &fixture.writes)
+            .unwrap();
+        store
+            .submit_gated_consumption(&replacement, &request, OPERATION, &fixture.writes)
+            .unwrap();
+        let original_fence = store
+            .reserve_gated_consumption(&original.id, &fixture.worker, LEASE, &pins, &intent)
+            .unwrap()
+            .unwrap();
+        assert!(store.authorize_gated_dispatch(&original_fence).unwrap());
+        store.cancel(&original.id).unwrap();
+        let hold = store.inspect_hold(&original.id).unwrap().unwrap();
+        let decision = DeliberateRepeatRequest {
+            authority: store.deployment().clone(),
+            original: hold.clone(),
+            replacement: replacement.id.clone(),
+            actor: StableKey::new("operator").unwrap(),
+            reason: StableKey::new("accept-repeat-risk").unwrap(),
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        };
+        assert!(store.record_deliberate_repeat(&decision).unwrap());
+
+        let args = || Dispatch {
+            id: &replacement.id,
+            worker: &fixture.worker,
+            lease_ms: LEASE,
+            request: &request,
+            operation: OPERATION,
+            writes: &fixture.writes,
+        };
+        let mut observable = Destination::new(&fixture, false);
+        assert_eq!(
+            dispatch_gated(&mut store, &mut observable, args(), |_| true).unwrap(),
+            DispatchResult::NotAdmitted
+        );
+        if let Some(lose_claim) = fault {
+            gated_fault::check_repeat_ack_loss(store, &decision, args, lose_claim);
+            let mut reopened = fixture.reopen();
+            assert_eq!(reopened.inspect_hold(&original.id).unwrap(), None);
+            assert_eq!(
+                reopened
+                    .consumed_input(plan.scope(), &fixture.exact[0])
+                    .unwrap(),
+                None
+            );
+            reopened.cancel(&replacement.id).unwrap();
+            let replacement_hold = reopened.inspect_hold(&replacement.id).unwrap().unwrap();
+            assert_eq!(replacement_hold.writes, hold.writes);
+            assert_ne!(replacement_hold.summary.attempt, original_fence.attempt);
+            assert_eq!(
+                dispatch_deliberate_repeat(
+                    &mut reopened,
+                    &mut observable,
+                    &decision,
+                    args(),
+                    |_| true
+                )
+                .unwrap(),
+                DispatchResult::NotAdmitted
+            );
+            assert!(observable.calls.is_empty());
+            let seal = reopened.seal_dispatch_without_authorization(&SealDispatchGate {
+                authority: decision.authority.clone(),
+                hold: replacement_hold,
+                actor: decision.actor.clone(),
+                reason: StableKey::new("check-replacement-gate").unwrap(),
+            });
+            if lose_claim {
+                assert!(seal.unwrap()); // Reservation committed, but authorization was never requested.
+            } else {
+                assert!(seal.is_err()); // Lost response does not undo committed authorization.
+            }
+            continue;
+        }
+
+        let wrong_selection = CaptureSelectionRequest {
+            target_incarnation: "warehouse-v2",
+            ..fixture.request()
+        };
+        for mismatch in [
+            Dispatch {
+                request: &wrong_selection,
+                ..args()
+            },
+            Dispatch {
+                operation: "wrong-operation",
+                ..args()
+            },
+            Dispatch {
+                writes: &writes("wrong-target"),
+                ..args()
+            },
+        ] {
+            assert!(matches!(
+                dispatch_deliberate_repeat(
+                    &mut store,
+                    &mut observable,
+                    &decision,
+                    mismatch,
+                    |_| true
+                ),
+                Err(DispatchError::Claim(_))
+            ));
+        }
+        assert!(matches!(
+            dispatch_deliberate_repeat(&mut store, &mut observable, &decision, args(), |_| false),
+            Err(DispatchError::InputsUnavailable)
+        ));
+        assert_eq!(store.inspect_hold(&original.id).unwrap(), Some(hold));
+        assert!(observable.calls.is_empty());
+
+        let path = fixture.root.join("repeat-runtime.sqlite");
+        let scope = intent.scope_digest();
+        let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+        let mut writer = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+        let DispatchResult::Accepted(receipt) =
+            dispatch_deliberate_repeat(&mut store, &mut writer, &decision, args(), |selection| {
+                assert_eq!(selection, &plan);
+                fixture
+                    .artifacts
+                    .read_verified(&fixture.artifact, BYTES, deadline())
+                    .is_ok_and(|bytes| bytes == BATCH)
+            })
+            .unwrap()
+        else {
+            panic!("the exact deliberate repeat must be accepted");
+        };
+        assert_eq!(receipt.completion.fence.invocation, replacement.id);
+        assert_ne!(receipt.completion.fence.attempt, original_fence.attempt);
+        assert_eq!(inbox.effect_count().unwrap(), 1);
+        let mut reopened = fixture.reopen();
+        assert_eq!(reopened.inspect_hold(&original.id).unwrap(), None);
+        assert_eq!(
+            reopened
+                .lookup_deliberate_repeat(&original.id)
+                .unwrap()
+                .as_ref(),
+            Some(&decision)
+        );
+        assert_eq!(
+            reopened
+                .consumed_input(plan.scope(), &fixture.exact[0])
+                .unwrap()
+                .as_deref(),
+            Some(receipt.completion.commit.as_str())
+        );
+        // A destination that does not deduplicate makes an unintended replay visible.
+        assert_eq!(
+            dispatch_deliberate_repeat(&mut reopened, &mut observable, &decision, args(), |_| true)
+                .unwrap(),
+            DispatchResult::NotAdmitted
+        );
+        assert!(observable.calls.is_empty());
+    }
+}
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
