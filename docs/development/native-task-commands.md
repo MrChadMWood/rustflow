@@ -166,7 +166,9 @@ materialization IDs, stable logical consumer and authorized processing generatio
 a new group, policy or destination incarnation does not reset them. A trusted
 planner must supply canonical destination scopes and identities. This is a
 native command composition, not an external dispatcher or a policy gate on
-ordinary submissions.
+ordinary submissions. Historical consumption confirmed without protected
+admission does not retroactively create protected keys. An exact history
+selection is not proof that an input is still pending.
 
 ### Native hold inspection and assessed release (SQLite)
 
