@@ -76,9 +76,11 @@ succeed. Failure does not roll back effects already made by user code.
 
 ## Limits and verification
 
-This path does not provide protected execution, retries, selection or
-reprocessing, continuation, remote workers or PostgreSQL, asset publication,
-partitions, automation, or catalog support. Unsupported declarations such as
+This SQLite path does not provide protected execution, retries, selection or
+reprocessing, continuation, remote workers, asset publication, partitions,
+automation, or catalog support. For the same ordinary task subset on a local
+PostgreSQL database, see the [Unix-socket preview](postgres-preview.md).
+Unsupported declarations such as
 `@task(protected=True)` are rejected before run creation or task execution.
 The preview makes no non-Linux platform claim.
 

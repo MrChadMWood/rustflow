@@ -34,10 +34,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
-        "covers": "Clean Linux wheel installation; integer, False and None; static all-success dependency, durable read-only reopen, real failure and unsupported preflight.",
-        "limitations": "No tolerant join, retry, control-only edges, asset task, shared or portable platform qualification.",
-        "inputs": "A clean local wheel produced from the source commit under test."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl; TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py /absolute/path/to/preview.whl",
+        "covers": "Clean installed Linux wheel on SQLite and local PostgreSQL; exact signed integer, False and None; static required-success DAG, failure and passive reopen.",
+        "limitations": "No tolerant join, retry, control-only edges, asset task, cross-host or wider platform qualification.",
+        "inputs": "A clean local wheel produced from the source commit under test. PostgreSQL journey uses a disposable PostgreSQL 16 Unix socket."
       }
     },
     {
@@ -1178,10 +1178,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
-        "covers": "Two default local workers overlap and commit ordinary tasks in a fresh SQLite run.",
-        "limitations": "No shared PostgreSQL, persistent registration lifecycle, task-group profile or scheduling policy verification.",
-        "inputs": "A clean local wheel produced from the source commit under test."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl; TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py /absolute/path/to/preview.whl",
+        "covers": "Two default local workers overlap and commit ordinary tasks through SQLite and separate PostgreSQL Unix-socket sessions.",
+        "limitations": "No cross-host PostgreSQL, persistent registration lifecycle, named task-group profile or scheduling policy verification.",
+        "inputs": "A clean local wheel produced from the source commit under test. PostgreSQL journey uses a disposable PostgreSQL 16 Unix socket."
       }
     },
     {
@@ -1254,10 +1254,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl",
-        "covers": "Dependent ordinary task consumes exact retained False and None after two workers overlap.",
-        "limitations": "Local SQLite only; no group routes or cross-host execution.",
-        "inputs": "A clean local wheel produced from the source commit under test."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl; TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py /absolute/path/to/preview.whl",
+        "covers": "A dependent task consumes exact retained False and None from independent workers on SQLite and local PostgreSQL.",
+        "limitations": "Local ordinary workers only; no group routes or cross-host execution.",
+        "inputs": "A clean local wheel produced from the source commit under test. PostgreSQL journey uses a disposable PostgreSQL 16 Unix socket."
       }
     },
     {
