@@ -1,6 +1,7 @@
 //! Audited deliberate-repeat decision; recording never changes admission.
 use super::*;
 use flow_model::{
+    native_dispatch_gate::DispatchGate,
     native_hold::{HoldDetails, HoldReason, HoldSummary},
     native_non_start::GatedConsumptionPins,
     native_repeat::{
@@ -86,7 +87,7 @@ fn check_pins(
     let replacement = &request.replacement;
     let original = read_invocation(tx, id, false)?.ok_or(Rejection::Stale)?;
     let candidate = read_invocation(tx, replacement, false)?.ok_or(Rejection::Stale)?;
-    let row = tx.query_opt("SELECT w.deployment, NOT EXISTS(SELECT 1 FROM flow_native_v1.non_start_use u WHERE u.replacement_attempt = a.id)
+    let row = tx.query_opt("SELECT w.deployment, NOT EXISTS(SELECT 1 FROM flow_native_v1.non_start_use u WHERE u.replacement_attempt = a.id), a.dispatch_gate
         FROM flow_native_v1.attempt a JOIN flow_native_v1.write_reservation r USING (run,revision,task,epoch)
         JOIN flow_native_v1.worker w ON w.incarnation = a.worker
         WHERE a.id = $1 AND (a.run,a.revision,a.task,a.epoch,r.generation) = ($2,$3,$4,$5,$6)",
@@ -112,7 +113,13 @@ fn check_pins(
                 incarnation: row.try_get(0)?,
             },
             hold: &request.original,
-            gate: dispatch_gate::gate(tx, &summary.attempt)?,
+            // Recorders already hold the original invocation lock. Passive
+            // readers use one repeatable, read-only snapshot instead.
+            gate: row
+                .try_get::<_, Option<&str>>(2)?
+                .map(DispatchGate::parse)
+                .transpose()
+                .map_err(|_| Error::Invariant)?,
             pins: GatedConsumptionPins {
                 invocation: &original.invocation,
                 intent: &intent,
