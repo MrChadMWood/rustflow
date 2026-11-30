@@ -181,6 +181,7 @@ fn validate_history(conn: &Connection) -> Result<()> {
     super::held_resolution::validate_history(conn, &namespace)?;
     super::protected::validate_history(conn, &namespace)?;
     super::once::validate_history(conn, &namespace)?;
+    super::once_provenance::validate_history(conn, &namespace)?;
     super::once_recovery::validate_history(conn, &namespace)?;
     super::non_start::validate_history(conn, &namespace)?;
     super::repeat::validate_history(conn, &namespace)?;

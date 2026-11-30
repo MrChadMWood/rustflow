@@ -190,6 +190,9 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
+            if !super::once_provenance::matches_if_recorded(tx, completion, bundle.is_none() && capture.is_none() && confirmation.is_none())? {
+                return Err(Rejection::Conflict.into());
+            }
             if super::protected::gated_route(tx, &fence.invocation)?
                 && super::dispatch_gate::gate(tx, &fence.attempt)? != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized) {
                 return Err(Rejection::Conflict.into());

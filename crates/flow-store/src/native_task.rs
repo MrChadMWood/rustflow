@@ -27,6 +27,7 @@ pub use combined_reconciliation::CombinedReconciliationRecord;
 mod dispatch_gate;
 mod non_start;
 mod once;
+mod once_provenance;
 mod once_recovery;
 mod outbox;
 mod placement;
@@ -47,7 +48,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 42;
+const FORMAT_VERSION: i32 = 43;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
