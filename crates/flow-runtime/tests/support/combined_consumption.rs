@@ -11,11 +11,16 @@ use flow_runtime::{
         CombinedHoldObservation, dispatch_combined, observe_combined_hold,
     },
     destination_inbox::{InboxRecovery, InboxWriter},
+    operator_recovery::unix_combined::{
+        CombinedOperatorError, CombinedReconciliationSelection, CombinedReconciliationVerifier,
+        PeerCombinedReconciliationGrant, reconcile_selected,
+    },
 };
 use flow_store::{
     destination_inbox::Inbox,
     native_task::{CombinedConsumptionHold, CombinedReconciliationRecord},
 };
+use std::os::unix::net::UnixStream;
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -819,6 +824,17 @@ fn assert_combined_reconciliation_binds_evidence(
     );
 }
 
+struct OriginalEvidenceVerifier<F>(F);
+
+impl<F> CombinedReconciliationVerifier for OriginalEvidenceVerifier<F>
+where
+    F: FnMut(&ReconcileCombinedConsumption) -> Result<(), Error>,
+{
+    fn verify_original(&mut self, request: &ReconcileCombinedConsumption) -> Result<(), Error> {
+        (self.0)(request)
+    }
+}
+
 #[test]
 fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
     let (fixture, mut store) = Fixture::new();
@@ -875,7 +891,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     let finality_digest = |receipt: &ConsumptionConfirmation| {
         blob_digest(format!("fixture-terminal-delivery:{}", receipt.receipt_digest()).as_bytes())
     };
-    let mut request = ReconcileCombinedConsumption {
+    let request = ReconcileCombinedConsumption {
         authority: store.deployment().clone(),
         hold: held.hold.clone(),
         contract_digest: held.contract.digest(),
@@ -944,29 +960,6 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         assert_eq!(inbox.effect_count().unwrap(), 1);
     };
 
-    request.actor = StableKey::new("untrusted-operator").unwrap();
-    let verified = std::cell::Cell::new(false);
-    assert!(
-        store
-            .reconcile_combined_consumption(
-                &request,
-                |candidate| {
-                    verified.set(true);
-                    verify(candidate)
-                },
-                &fixture.artifacts,
-                OUTPUT_BYTES,
-                deadline(),
-            )
-            .is_err()
-    );
-    assert!(
-        verified.get(),
-        "the unauthorized actor must reach the trusted verifier"
-    );
-    assert_unaccepted();
-    request.actor = actor.clone();
-
     // Even independently authenticated evidence cannot accept the whole
     // result when the local artifacts cannot be verified within the budget.
     assert!(verify(&request));
@@ -1000,15 +993,131 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         .execute_batch("DROP TRIGGER fail_combined_resolution")
         .unwrap();
 
-    let accepted = store
-        .reconcile_combined_consumption(
-            &request,
-            verify,
-            &fixture.artifacts,
-            OUTPUT_BYTES,
-            deadline(),
-        )
-        .unwrap();
+    let (session, _peer) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let deployment = request.authority.clone();
+    let mut grant = PeerCombinedReconciliationGrant {
+        uid,
+        decision: request,
+    };
+    let selected = || CombinedReconciliationSelection {
+        deployment: deployment.clone(),
+        invocation: plan.id.clone(),
+        attempt: StableKey::new(&held.hold.summary.attempt).unwrap(),
+        hold_generation: held.hold.summary.generation,
+    };
+    let no_verify = |_: &ReconcileCombinedConsumption| -> Result<(), Error> {
+        panic!("denied requests and exact replays must not contact the verifier")
+    };
+    let assert_denied = |store: &mut SqliteTaskStore,
+                         grant: &mut PeerCombinedReconciliationGrant| {
+        let deny = |store: &mut SqliteTaskStore,
+                    grant: &PeerCombinedReconciliationGrant,
+                    selection: &CombinedReconciliationSelection| {
+            assert!(matches!(
+                reconcile_selected(
+                    &session,
+                    grant,
+                    store,
+                    selection,
+                    &mut OriginalEvidenceVerifier(no_verify),
+                    &fixture.artifacts,
+                    OUTPUT_BYTES,
+                    deadline(),
+                ),
+                Err(CombinedOperatorError::Denied)
+            ));
+        };
+        grant.uid = uid ^ 1;
+        deny(store, grant, &selected());
+        grant.uid = uid;
+        let mut wrong_deployment = selected();
+        wrong_deployment.deployment.incarnation = "different-incarnation".into();
+        let mut wrong_invocation = selected();
+        wrong_invocation.invocation.revision = "different-revision".into();
+        for selection in [
+            wrong_deployment,
+            wrong_invocation,
+            CombinedReconciliationSelection {
+                attempt: StableKey::new("different-attempt").unwrap(),
+                ..selected()
+            },
+            CombinedReconciliationSelection {
+                hold_generation: held.hold.summary.generation + 1,
+                ..selected()
+            },
+        ] {
+            deny(store, grant, &selection);
+        }
+    };
+    assert_denied(&mut store, &mut grant);
+    assert_unaccepted();
+
+    let assess =
+        |store: &mut SqliteTaskStore, grant: &PeerCombinedReconciliationGrant, calls: &mut u32| {
+            reconcile_selected(
+                &session,
+                grant,
+                store,
+                &selected(),
+                &mut OriginalEvidenceVerifier(|candidate: &ReconcileCombinedConsumption| {
+                    *calls += 1;
+                    verify(candidate)
+                        .then_some(())
+                        .ok_or(Error("ORIGINAL_EVIDENCE_NOT_VERIFIED"))
+                }),
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline(),
+            )
+        };
+    // The same confirmed receipt does not establish finality on its own.
+    let finality = std::mem::replace(
+        &mut grant.decision.finality_digest,
+        blob_digest(b"unverified finality assessment"),
+    );
+    let mut calls = 0;
+    assert!(matches!(
+        assess(&mut store, &grant, &mut calls),
+        Err(CombinedOperatorError::DecisionUnconfirmed)
+    ));
+    assert_eq!(calls, 1);
+    assert_unaccepted();
+    grant.decision.finality_digest = finality;
+
+    // A complete, readable bundle with the right pins can still be unoriginal.
+    let ProposedOutcome::Succeeded { outputs, .. } = grant.decision.bundle.proposal() else {
+        panic!("fixture must propose both materializations")
+    };
+    let mut outputs = outputs.clone();
+    outputs[0].coverage = Coverage::Materialized(
+        fixture
+            .artifacts
+            .install(&b"substituted output"[..], OUTPUT_BYTES, deadline())
+            .unwrap(),
+    );
+    let substitute = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs,
+        },
+    )
+    .unwrap();
+    let original = std::mem::replace(&mut grant.decision.bundle, substitute);
+    calls = 0;
+    assert!(matches!(
+        assess(&mut store, &grant, &mut calls),
+        Err(CombinedOperatorError::DecisionUnconfirmed)
+    ));
+    assert_eq!(calls, 1);
+    assert_unaccepted();
+    grant.decision.bundle = original;
+
+    calls = 0;
+    let accepted = assess(&mut store, &grant, &mut calls).unwrap();
+    assert_eq!(calls, 1);
     assert_eq!(
         accepted.receipt,
         plan.assert_accepted(&fixture, &inbox, &commit)
@@ -1017,34 +1126,45 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     assert_eq!(fence.attempt, held.hold.summary.attempt);
     assert_eq!(fence.epoch, held.hold.summary.epoch);
     assert_eq!(fence.worker_incarnation, fixture.worker);
-    assert_eq!(fence.deployment, request.authority);
+    assert_eq!(fence.deployment, grant.decision.authority);
     assert!(accepted.resolution_generation > held.hold.summary.generation);
     assert!(store.lookup_hold_release(&plan.id).unwrap().is_none());
 
-    let no_verify = |_: &ReconcileCombinedConsumption| -> bool { panic!("must not verify replay") };
+    assert_denied(&mut store, &mut grant);
     // The same budget that prevented fresh acceptance cannot block replay.
     assert_eq!(
-        store
-            .reconcile_combined_consumption(&request, no_verify, &fixture.artifacts, 1, deadline())
-            .unwrap(),
+        reconcile_selected(
+            &session,
+            &grant,
+            &mut store,
+            &selected(),
+            &mut OriginalEvidenceVerifier(no_verify),
+            &fixture.artifacts,
+            1,
+            deadline(),
+        )
+        .unwrap(),
         accepted
     );
     let finality = std::mem::replace(
-        &mut request.finality_digest,
+        &mut grant.decision.finality_digest,
         blob_digest(b"different finality"),
     );
-    assert!(
-        store
-            .reconcile_combined_consumption(
-                &request,
-                no_verify,
-                &fixture.artifacts,
-                OUTPUT_BYTES,
-                deadline(),
-            )
-            .is_err()
-    );
-    request.finality_digest = finality;
+    assert!(matches!(
+        reconcile_selected(
+            &session,
+            &grant,
+            &mut store,
+            &selected(),
+            &mut OriginalEvidenceVerifier(no_verify),
+            &fixture.artifacts,
+            OUTPUT_BYTES,
+            deadline(),
+        ),
+        Err(CombinedOperatorError::DecisionUnconfirmed)
+    ));
+    grant.decision.finality_digest = finality;
+    let request = grant.decision;
 
     let assert_history = |observer: &SqliteTaskStore| {
         let CombinedReconciliationRecord {
@@ -1125,6 +1245,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         Some(commit.as_str())
     );
     assert!(restored.inspect_hold(&plan.id).unwrap().is_none());
+    let no_verify = |_: &ReconcileCombinedConsumption| -> bool { panic!("must not verify replay") };
     assert!(
         restored
             .reconcile_combined_consumption(
