@@ -118,6 +118,17 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_reconciliation_restored /tmp/native-reconciliation.dump
 run_case native_reconciliation_restored protected_consumption_postgres reconciliation_restore_preserves_audit_and_original_attempt
 
+docker exec "$cid" createdb -U postgres native_repeat_source
+run_case native_repeat_source protected_consumption_postgres deliberate_repeat::postgres_audit_is_atomic_and_arbitrates_with_reconciliation
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-repeat.dump native_repeat_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_repeat_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_repeat_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_repeat_restored /tmp/native-repeat.dump
+run_case native_repeat_restored protected_consumption_postgres deliberate_repeat::postgres_restore_reads_repeat_audit_without_admission
+
 docker exec "$cid" createdb -U postgres native_hold_inspection
 run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
 

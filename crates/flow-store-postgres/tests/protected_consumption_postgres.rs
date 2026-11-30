@@ -37,6 +37,9 @@ const BUCKET: &str = "fixture-inputs";
 const VERSION: &str = "fixture-v1";
 const CONTENT: &[u8] = b"accepted input";
 
+#[path = "support/deliberate_repeat.rs"]
+mod deliberate_repeat;
+
 #[cfg(target_os = "linux")]
 #[path = "../../flow-runtime/tests/support/gated_fault.rs"]
 mod gated_fault;
