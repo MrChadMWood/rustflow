@@ -19,7 +19,10 @@ impl PostgresTasks {
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         validate_preview_plan(tasks)?;
-        validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+        let first = tasks[0].invocation;
+        validate(
+            ordinary_retry::preview_invocation(first) && first.output_contract == output_contract(),
+        )?;
         validate(
             expected.is_none_or(|revision| revision > 0)
                 && bindings.len() == tasks.len()

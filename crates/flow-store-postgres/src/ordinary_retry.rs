@@ -1,7 +1,9 @@
 //! One explicit ordinary failure can spend the preview's immutable retry budget.
 
 use super::*;
-use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome, output_contract};
+use flow_store::native_task::local_preview::{
+    NAMESPACE, RUN, artifact_output_contract, failed_outcome, output_contract, preview_artifact,
+};
 
 impl PostgresTasks {
     /// Pin an ordinary preview invocation, its predecessor set, and its optional
@@ -59,6 +61,8 @@ impl PostgresTasks {
             if !invocation.ordinary
                 || invocation.placement.is_some() != head.is_some()
                 || !preview_invocation(&invocation.invocation)
+                || (head.is_some()
+                    && invocation.invocation.output_contract == artifact_output_contract())
                 || !write_scope::matches_declaration(tx, id, None)?
             {
                 return Err(Rejection::Conflict.into());
@@ -122,7 +126,8 @@ pub(super) fn preview_invocation(invocation: &Invocation) -> bool {
     invocation.is_valid()
         && invocation.id.run == RUN
         && invocation.id.revision == invocation.definition
-        && invocation.output_contract == output_contract()
+        && (invocation.output_contract == output_contract()
+            || invocation.output_contract == artifact_output_contract())
         && invocation.loss_policy == LossPolicy::Hold
 }
 
@@ -188,6 +193,8 @@ pub(super) fn claimable(
         || invocation.placement.is_some() != placement.preview_revision()?.is_some()
         || !invocation.ordinary
         || !preview_invocation(&invocation.invocation)
+        || (invocation.placement.is_some()
+            && invocation.invocation.output_contract == artifact_output_contract())
     {
         return Err(Rejection::Conflict.into());
     }
@@ -212,7 +219,14 @@ pub(super) fn validate_completion(
     if invocation.retry.is_some()
         && !(match completion.status {
             OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
-            OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
+            OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
+                bundle.is_inline_ordinary()
+                    || invocation.ordinary
+                        && invocation.placement.is_none()
+                        && preview_invocation(&invocation.invocation)
+                        && invocation.invocation.output_contract == artifact_output_contract()
+                        && preview_artifact(bundle).is_some()
+            }),
         })
     {
         return Err(Rejection::Conflict.into());

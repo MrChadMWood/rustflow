@@ -72,12 +72,16 @@ fn local_preview_rerun_target_is_atomic_validated_and_not_restorable() {
     let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_RERUN_TARGET").expect("fresh fixture config");
     let mut admin = connect(url);
     let mut plan = link();
-    let mut unsupported = plan.clone();
-    unsupported.artifacts = true;
-    assert!(unsupported.validate().is_ok());
+    let mut invalid_history = plan.clone();
+    invalid_history.artifacts = true;
+    // Recomputed history is for exact artifact successes, not scalars.
+    invalid_history.recomputed.insert(
+        "consumer".into(),
+        plan.tasks[0].retained["producer"].clone(),
+    );
     assert!(matches!(
-        PostgresTasks::initialize_local_preview_rerun(connect(url), &unsupported),
-        Err(Error::Rejected(_))
+        PostgresTasks::initialize_local_preview_rerun(connect(url), &invalid_history),
+        Err(Error::Rejected(Rejection::Invalid))
     ));
     let repair = PreviewRepair {
         task: "consumer".into(),

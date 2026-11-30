@@ -3,7 +3,8 @@
 use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, failed_outcome, output_contract,
+    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome,
+    output_contract, preview_artifact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +149,8 @@ impl PostgresTasks {
     }
 
     /// Read exact retained results without changing expired claims or otherwise
-    /// making work runnable. Expired dispatches are displayed as held.
+    /// making work runnable. Expired dispatches are displayed as held. Artifact
+    /// results contain metadata only; this command does not read the CAS.
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>, Error> {
         self.inspect_preview(|tx| {
             let tasks = read_tasks(tx, &self.deployment, None)?;
@@ -282,6 +284,7 @@ fn read_tasks(
     }
     let now = clock_ms(tx)?;
     let contract = output_contract();
+    let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
     let rows = tx.query(
         include_str!("local_preview.sql"),
@@ -290,12 +293,14 @@ fn read_tasks(
             &i64::from(MAX_TASKS + 1),
             &deployment.incarnation,
             &head,
+            &artifact_contract,
         ],
     )?;
     if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
         return Err(Error::Invariant);
     }
     let mut revision = None;
+    let mut artifact_mode = None;
     let mut tasks = Vec::with_capacity(rows.len());
     let mut matched = required.is_none();
     for row in rows {
@@ -306,12 +311,15 @@ fn read_tasks(
         };
         let inputs: &str = row.try_get("inputs")?;
         let predecessors: Vec<String> = row.try_get("predecessors")?;
+        let artifacts: bool = row.try_get("artifacts")?;
         if !id.is_valid()
             || id.run != RUN
             || !valid_digest(&id.revision)
             || *revision.get_or_insert_with(|| id.revision.clone()) != id.revision
             || !valid_digest(inputs)
             || !row.try_get::<_, bool>("ordinary")?
+            || (artifacts && head.is_some())
+            || *artifact_mode.get_or_insert(artifacts) != artifacts
             || !valid_binding(&id, row.try_get("placement")?, head)?
             || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
         {
@@ -366,7 +374,9 @@ fn read_tasks(
                     (false, None) if outcome == failure => TaskState::Failed { worker },
                     (true, Some(bytes)) => {
                         let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
-                        if !bundle.is_inline_ordinary() {
+                        if !(bundle.is_inline_ordinary()
+                            || artifacts && preview_artifact(&bundle).is_some())
+                        {
                             return Err(Error::Invariant);
                         }
                         TaskState::Succeeded { worker, bundle }

@@ -1,4 +1,4 @@
-//! Atomically install a selected scalar graph and its retained-input link.
+//! Atomically install a selected preview graph and its retained-input link.
 
 use super::*;
 use flow_store::native_task::local_preview::PreviewRerun;
@@ -9,7 +9,9 @@ impl PostgresTasks {
     /// Create a linked rerun in a dedicated precreated database, atomically with
     /// its deployment and complete selected graph. The caller must have verified
     /// the link against an exact parent snapshot and verified any single-task
-    /// body repair pin. No parent access or dispatch.
+    /// body repair pin. For artifact plans the caller must verify the bytes of
+    /// required inputs; recomputed history is not a target input. No parent or
+    /// CAS access, and no dispatch.
     pub fn initialize_local_preview_rerun(
         mut client: Client,
         link: &PreviewRerun,
@@ -216,8 +218,8 @@ pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
-    validate(!link.artifacts && link.recomputed.is_empty())?;
-    // The shared manifest validates the selected repair task and its source digest.
+    // The shared manifest validates the mode, retained and recomputed records,
+    // and the selected repair task and its source digest.
     let revision = link.revision().map_err(|_| Rejection::Invalid)?;
     validate(revision != link.parent_revision)
 }

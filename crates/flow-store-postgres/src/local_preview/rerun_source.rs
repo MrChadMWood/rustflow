@@ -10,8 +10,9 @@ use serde_json::Value;
 
 impl PostgresTasks {
     /// Plan an explicit selection against the complete exact source DAG. This
-    /// pins omitted scalar and control predecessors without changing the source
-    /// or opening a target. This wrapper does not expand the selection.
+    /// pins omitted predecessor results and prior selected artifact successes
+    /// without changing the source or opening a target. Artifact pins contain
+    /// metadata only. This wrapper does not expand the selection.
     pub fn prepare_local_preview_rerun(
         &self,
         tasks: &[PreviewSubmission<'_>],
@@ -20,7 +21,7 @@ impl PostgresTasks {
         self.prepare_local_preview_rerun_with_selection(tasks, selected, false, false)
     }
 
-    /// Plan a scalar/control rerun with optional downstream and upstream
+    /// Plan a rerun with optional downstream and upstream
     /// expansion, using one read-only snapshot of the exact unlinked source DAG.
     pub fn prepare_local_preview_rerun_with_selection(
         &self,
@@ -117,6 +118,9 @@ fn pin_success(
         Some(ReturnValue::Null) => Value::Null,
         Some(ReturnValue::Bool(value)) => Value::Bool(*value),
         Some(ReturnValue::Integer(value)) => Value::from(*value),
+        Some(ReturnValue::Artifact(_)) => {
+            preview_artifact(bundle).ok_or(Error::Invariant)?.to_value()
+        }
         _ => return Err(Error::Invariant),
     };
     Ok(PreviewRetained {
