@@ -1,4 +1,6 @@
-//! Read-only operator inspection of a dedicated native database.
+//! Native recovery inspection and explicit socket-based reconciliation.
+#[cfg(target_os = "linux")]
+mod inbox_service;
 use super::{Output, Success};
 use flow_model::{
     Error, command,
@@ -137,6 +139,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
+    if matches!(action, "serve-inbox-once" | "reconcile-inbox") {
+        #[cfg(target_os = "linux")]
+        return inbox_service::execute(action, rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_INBOX_RECOVERY"));
+    }
     let (connection, rest) = connection(rest)?;
     let data = match action {
         "list" => {
@@ -185,13 +193,17 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         }
         _ => return Err(INVALID),
     };
-    Ok(Output {
+    Ok(output(data))
+}
+
+fn output(data: Value) -> Output {
+    Output {
         success: Success {
             data,
             outcomes: command::no_domain_outcomes(),
         },
         output_limit: Some(OUTPUT_LIMIT),
-    })
+    }
 }
 
 fn number<T: std::str::FromStr>(raw: &OsString) -> Result<T, Error> {

@@ -105,7 +105,7 @@ only for destinations where **all** writes use this inbox protocol and the
 deployment keeps the database and target incarnation bound together. Replacing
 or rolling back the database, or making out-of-band writes, is not supported as
 continuation under the same destination identity. This does not provide finality
-for arbitrary task side effects or enable public mutation.
+for arbitrary task side effects.
 
 The private Linux `operator_recovery::unix_inbox::serve_once` handler takes a
 stream accepted by a deployment-owned listener, an exact grant, the native
@@ -117,5 +117,55 @@ two-second read deadline and a write half-close). The selector contains only
 the server derives the commit key. The response is a status byte, not a receipt
 or a raw database error. After an ambiguous response, inspect reconciliation
 history rather than treating a retry as permission to act again. This handler
-does not provision a listener, load deployment configuration, or expose a
-public CLI/SDK mutation.
+does not provision a listener or load deployment configuration itself.
+
+On Linux, a deployment account provisions a one-request listener with
+`flow recovery serve-inbox-once CONFIG`. Use an absolute path to an owner-only
+regular JSON file, for example:
+
+```json
+{
+  "version": 1,
+  "socket": "/run/flow-recovery/operator.sock",
+  "native_db": "/srv/flow/native.sqlite",
+  "inbox_db": "/srv/flow/inbox.sqlite",
+  "peer_uid": 1001,
+  "actor": "primary-operator",
+  "reason": "inbox-committed",
+  "namespace": "orders",
+  "incarnation": "current-incarnation",
+  "run": "run-42",
+  "revision": "rev-3",
+  "task": "load",
+  "destination_scope": "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+  "writes": [{"kind": "resource", "name": "warehouse"}]
+}
+```
+
+The values must match the active deployment, invocation, destination and full
+write set. Asset scopes use `{"kind":"asset","name":"orders","partition":null}`
+for a whole asset, or a stable partition key. Both database files must already
+exist, be owner-only, and be in service-owned directories not writable by other
+accounts. Keep SQLite sidecars and backups private too. Do not put credentials in
+the config. Never replace an inbox under the same destination identity.
+
+Use a service-owned `0700` socket directory for same-UID access, or a service-owned
+setgid `2710` directory whose group permits traversal by the authorized peer. The
+socket is `0600` or `0660`, respectively. The kernel UID must still match `peer_uid`.
+Parent paths must not contain symlinks or permit untrusted replacement. Start the
+listener as the service account, then use the following from the operator account
+in the same trusted UID namespace:
+
+```sh
+flow recovery reconcile-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+```
+
+Use `flow recovery hold` through an authorized read path to identify the attempt
+and generation. The client opens only the explicit socket and checks the server
+UID before sending the request. The listener exits after one connection, including
+a refusal; successful service exit means it sent a status, not necessarily that
+it reconciled the hold. It never adopts an existing socket. After a forced stop,
+the service owner must verify a remaining socket is stale before removing it.
+For a lost response or store error, check `flow recovery reconciliation` through
+an authorized read path; don't infer failure or grant repeat authority. No other
+resolution actions or SDK mutation are exposed by this command.

@@ -47,8 +47,14 @@ where
     S: ProtectedConsumptionReconciliation + TaskCommands,
 {
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let result = if let Some(mut access) = UnixPeerAccess::authenticate(&stream, grant) {
-        match read_selection(&stream, grant) {
+    let access = UnixPeerAccess::authenticate(&stream, grant);
+    // Read a bounded frame even on denial so a well-behaved client's queued
+    // request does not race the refusal and get the connection reset instead.
+    // Never parse or act on a denied peer's request.
+    let mut buffer = [0; MAX_REQUEST + 1];
+    let frame = read_frame(&stream, &mut buffer);
+    let result = if let Some(mut access) = access {
+        match frame.and_then(|bytes| parse_selection(bytes, grant)) {
             Ok(selection) => reconcile_selected(store, &mut access, inbox, selection).map(|_| ()),
             Err(refusal) => Err(refusal),
         }
@@ -65,13 +71,12 @@ where
     }])
 }
 
-fn read_selection(
+fn read_frame<'a>(
     mut stream: &UnixStream,
-    grant: &PeerReconciliationGrant,
-) -> Result<ReconcileHeldSelection, OperatorRecoveryError> {
-    use OperatorRecoveryError::{Denied, InvalidSelection};
+    buffer: &'a mut [u8; MAX_REQUEST + 1],
+) -> Result<&'a [u8], OperatorRecoveryError> {
+    use OperatorRecoveryError::InvalidSelection;
     let deadline = Instant::now() + IO_TIMEOUT;
-    let mut buffer = [0; MAX_REQUEST + 1];
     let mut used = 0;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -88,11 +93,18 @@ fn read_selection(
             Err(_) => return Err(InvalidSelection),
         }
     }
-    if buffer[..used].iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+    Ok(&buffer[..used])
+}
+
+fn parse_selection(
+    bytes: &[u8],
+    grant: &PeerReconciliationGrant,
+) -> Result<ReconcileHeldSelection, OperatorRecoveryError> {
+    use OperatorRecoveryError::{Denied, InvalidSelection};
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(InvalidSelection);
     }
-    let selection: Selection =
-        serde_json::from_slice(&buffer[..used]).map_err(|_| InvalidSelection)?;
+    let selection: Selection = serde_json::from_slice(bytes).map_err(|_| InvalidSelection)?;
     if selection.version != 1 || selection.hold_generation <= 0 {
         return Err(InvalidSelection);
     }

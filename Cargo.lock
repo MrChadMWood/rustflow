@@ -183,6 +183,7 @@ dependencies = [
  "flow-store-postgres",
  "postgres",
  "rustix",
+ "serde",
  "serde_json",
 ]
 

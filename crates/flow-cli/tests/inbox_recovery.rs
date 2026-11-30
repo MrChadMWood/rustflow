@@ -1,0 +1,366 @@
+#![cfg(target_os = "linux")]
+
+use flow_model::{
+    identity::blob_digest,
+    native_consumption::{ProtectedConsumptionIntent, contract_digest, protected_admission},
+    native_selection::CaptureSelectionRequest,
+    native_task::{
+        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+    },
+    protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+use flow_store::{
+    destination_inbox::Inbox, native_artifacts::LocalArtifacts, native_task::SqliteTaskStore,
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    net::Shutdown,
+    num::NonZeroU64,
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+fn flow() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+    command.arg("recovery");
+    command
+}
+
+fn result(out: Output, ok: bool) -> Value {
+    assert_eq!(
+        out.status.success(),
+        ok,
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(out.stderr.is_empty());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start(config: &Path, socket: &Path, mode: u32) -> Server {
+    let mut server = Server(
+        flow()
+            .arg("serve-inbox-once")
+            .arg(config)
+            .arg("--json")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::symlink_metadata(socket).is_ok_and(|m| m.permissions().mode() & 0o7777 == mode) {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "service stopped before listening"
+        );
+        assert!(Instant::now() < deadline, "service did not become ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    server
+}
+
+fn journey(drop_reply: bool) {
+    const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+    const LEASE: u32 = 60_000;
+    let parent = Path::new("/tmp/opencode");
+    let parent = if parent.is_dir() {
+        parent.to_owned()
+    } else {
+        std::env::temp_dir()
+    }
+    .canonicalize()
+    .unwrap();
+    let scratch = parent.join(format!("rf-inbox-cli-{}-{drop_reply}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
+    let scratch = Scratch(scratch);
+    let db = scratch.0.join("native.sqlite");
+    let inbox_path = scratch.0.join("inbox.sqlite");
+    let config = scratch.0.join("config.json");
+    let socket = scratch.0.join("operator.sock");
+    let artifacts = LocalArtifacts::initialize(&scratch.0, NS).unwrap();
+    let b = b"accepted";
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let artifact = artifacts
+        .install(&b[..], b.len() as u64, deadline())
+        .unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NS).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let invocation = |task: &str, inputs, output_contract| Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs,
+        output_contract,
+        loss_policy: LossPolicy::Hold,
+    };
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
+        binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
+        asset: "orders".into(),
+    };
+    let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let bundle = ResultBundle::new(
+        NS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(artifact),
+            }],
+        },
+    )
+    .unwrap();
+    let capture = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: blob_digest(b"schema"),
+    };
+    let extract = invocation("extract", blob_digest(b"poll"), contract.digest());
+    store
+        .submit_capture_batch(&extract, &contract, "orders", 0)
+        .unwrap();
+    let claim = store.claim(&extract.id, &worker, LEASE).unwrap().unwrap();
+    store
+        .complete_local_capture_batch(
+            &Completion {
+                commit: "capture".into(),
+                fence: claim.fence,
+                status: OutcomeStatus::Succeeded,
+                outcome: capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap(),
+            },
+            &bundle,
+            &capture,
+            &artifacts,
+            b.len() as u64,
+            deadline(),
+        )
+        .unwrap();
+    let exact = [store.materializations("capture").unwrap()[0].id.clone()];
+    let request = CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "warehouse-v1",
+        generation: NonZeroU64::MIN,
+        policy: &blob_digest(b"policy"),
+        source: "orders",
+        cut: 1,
+        after: 0,
+        limit: 1,
+        readers: &[(capture.schema, blob_digest(b"reader"))].into(),
+        exact_inputs: Some(&exact),
+    };
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let operation = "load-operation";
+    let load = invocation(
+        "load",
+        plan.digest().into(),
+        contract_digest(&plan, operation).unwrap(),
+    );
+    let key = |s| StableKey::new(s).unwrap();
+    let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
+    store
+        .submit_protected_consumption(&load, &request, operation, &writes)
+        .unwrap();
+    store
+        .claim_protected(
+            &load.id,
+            &worker,
+            LEASE,
+            &protected_admission(&plan, operation, writes.clone()).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let scope = intent.scope_digest();
+    let mut inbox = Inbox::initialize(&inbox_path, &scope, &writes).unwrap();
+    let confirmation = inbox.apply(&intent, &writes).unwrap(); // No native acknowledgement recorded.
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    let deployment = store.deployment().clone();
+    drop(store);
+    let uid = rustix::process::geteuid().as_raw();
+    let document = json!({"version":1,"socket":socket,"native_db":db,"inbox_db":inbox_path,"peer_uid":uid,
+        "actor":"operator","reason":"inbox-committed","namespace":NS,"incarnation":deployment.incarnation,
+        "run":"run","revision":"rev","task":"load","destination_scope":scope,"writes":[{"kind":"resource","name":"warehouse"}]});
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&config)
+        .unwrap()
+        .write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    let client = |generation: i64| {
+        flow()
+            .arg("reconcile-inbox")
+            .arg(&socket)
+            .args([
+                &uid.to_string(),
+                NS,
+                &deployment.incarnation,
+                "run",
+                "rev",
+                "load",
+                &hold.summary.attempt,
+                &generation.to_string(),
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let history = || {
+        result(
+            flow()
+                .arg("reconciliation")
+                .arg(&db)
+                .args(["run", "rev", "load", "--json"])
+                .output()
+                .unwrap(),
+            true,
+        )
+    };
+    if !drop_reply {
+        let service = || {
+            flow()
+                .arg("serve-inbox-once")
+                .arg(&config)
+                .arg("--json")
+                .output()
+                .unwrap()
+        };
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            result(service(), false)["error"]["code"],
+            "INVALID_RECOVERY_CONFIG"
+        );
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut old_deployment = document.clone();
+        old_deployment["incarnation"] = json!("old-incarnation");
+        fs::write(&config, serde_json::to_vec(&old_deployment).unwrap()).unwrap();
+        assert_eq!(
+            result(service(), false)["error"]["code"],
+            "INVALID_RECOVERY_CONFIG"
+        );
+        assert!(!socket.exists());
+        fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+        fs::write(&socket, b"do not delete").unwrap();
+        assert_eq!(
+            result(service(), false)["error"]["code"],
+            "RECOVERY_ENDPOINT_UNAVAILABLE"
+        );
+        assert_eq!(fs::read(&socket).unwrap(), b"do not delete");
+        fs::remove_file(&socket).unwrap();
+        let mut server = start(&config, &socket, 0o600);
+        assert_eq!(
+            result(client(hold.summary.generation + 1), false)["error"]["code"],
+            "STALE_RECOVERY_SELECTION"
+        );
+        assert!(server.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        assert_eq!(history()["data"]["found"], false);
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o2710)).unwrap();
+        let mut other_peer = document.clone();
+        other_peer["peer_uid"] = json!(uid ^ 1);
+        fs::write(&config, serde_json::to_vec(&other_peer).unwrap()).unwrap();
+        let mut server = start(&config, &socket, 0o660);
+        assert_eq!(
+            result(client(hold.summary.generation), false)["error"]["code"],
+            "RECONCILIATION_DENIED"
+        );
+        assert!(server.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        assert_eq!(history()["data"]["found"], false);
+        fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut server = start(&config, &socket, 0o600);
+    if drop_reply {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        let bytes = serde_json::to_vec(&json!({"version":1,"namespace":NS,"incarnation":deployment.incarnation,
+            "run":"run","revision":"rev","task":"load","attempt":hold.summary.attempt,"hold_generation":hold.summary.generation})).unwrap();
+        stream.write_all(&bytes).unwrap();
+        stream.shutdown(Shutdown::Both).unwrap();
+        drop(stream);
+        assert!(!server.0.wait().unwrap().success());
+        let mut response = Vec::new();
+        server
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut response)
+            .unwrap();
+        let response: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(
+            response["error"]["code"],
+            "RECONCILIATION_UNKNOWN_CHECK_HISTORY"
+        );
+    } else {
+        assert_eq!(
+            result(client(hold.summary.generation), true)["data"]["reconciled"],
+            true
+        );
+        assert!(server.0.wait().unwrap().success());
+    }
+    assert!(!socket.exists());
+    let record = history();
+    assert_eq!(record["data"]["record"]["actor"], "operator");
+    assert_eq!(
+        record["data"]["record"]["destination_receipt_digest"],
+        confirmation.receipt_digest()
+    );
+    let mut replay = start(&config, &socket, 0o600);
+    assert_eq!(
+        result(client(hold.summary.generation), false)["error"]["code"],
+        "STALE_RECOVERY_SELECTION"
+    );
+    assert!(replay.0.wait().unwrap().success());
+    assert_eq!(history()["data"], record["data"]);
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+}
+
+#[test]
+fn cli_reconciles_the_selected_inbox_hold() {
+    journey(false);
+}
+
+#[test]
+fn lost_operator_reply_is_recoverable_from_passive_history() {
+    journey(true);
+}
