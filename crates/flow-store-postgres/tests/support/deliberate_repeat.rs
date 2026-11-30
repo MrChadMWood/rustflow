@@ -4,6 +4,12 @@ use flow_model::{
     native_repeat::{DeliberateRepeatRequest, RepeatRisk},
     protected_admission::ProtectedAdmission,
 };
+#[cfg(target_os = "linux")]
+use flow_runtime::operator_recovery::unix_repeat::{
+    PeerRepeatGrant, RepeatError, RepeatResult, RepeatSelection, record_selected,
+};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::UnixStream;
 
 const HELD: &str = "repeat-still-held";
 const AUDIT_FIRST: &str = "repeat-audit-first";
@@ -46,6 +52,83 @@ fn decision(
         reason: key("accept-duplicate-risk"),
         risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn repeat_selection(decision: &DeliberateRepeatRequest) -> RepeatSelection {
+    RepeatSelection {
+        deployment: decision.authority.clone(),
+        original: decision.original.summary.invocation.clone(),
+        attempt: key(&decision.original.summary.attempt),
+        hold_generation: decision.original.summary.generation,
+        replacement: decision.replacement.clone(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn assert_rejects_unbound_grants(store: &mut PostgresTasks, held: &DeliberateRepeatRequest) {
+    let (server, _client) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerRepeatGrant {
+        uid: uid ^ 1,
+        decision: held.clone(),
+    };
+    let select = || repeat_selection(held);
+    assert_eq!(
+        record_selected(&server, &grant, store, &select()),
+        Err(RepeatError::Denied)
+    );
+
+    grant.uid = uid;
+    for wrong in [
+        RepeatSelection {
+            deployment: deployment("unselected-repeat-incarnation"),
+            ..select()
+        },
+        RepeatSelection {
+            original: held.replacement.clone(),
+            ..select()
+        },
+        RepeatSelection {
+            attempt: key("unselected-repeat-attempt"),
+            ..select()
+        },
+        RepeatSelection {
+            hold_generation: held.original.summary.generation + 1,
+            ..select()
+        },
+        RepeatSelection {
+            replacement: held.original.summary.invocation.clone(),
+            ..select()
+        },
+    ] {
+        assert_eq!(
+            record_selected(&server, &grant, store, &wrong),
+            Err(RepeatError::Denied)
+        );
+    }
+
+    // This grant and selector agree, but their incarnation isn't attached.
+    grant.decision.authority = deployment("unattached-repeat-incarnation");
+    assert_eq!(
+        record_selected(&server, &grant, store, &repeat_selection(&grant.decision)),
+        Err(RepeatError::StaleSelection)
+    );
+    grant.decision.authority = held.authority.clone();
+
+    // All selector fields agree with the live row; only the grant's full write
+    // set differs, omitting one of the two held scopes.
+    grant.decision.original.writes = writes(&held.original.summary.invocation.run);
+    assert_eq!(
+        record_selected(&server, &grant, store, &select()),
+        Err(RepeatError::StaleSelection)
+    );
+    let original = &held.original.summary.invocation;
+    assert_eq!(store.lookup_deliberate_repeat(original).unwrap(), None);
+    assert_eq!(
+        store.inspect_hold(original).unwrap().as_ref(),
+        Some(&held.original)
+    );
 }
 
 fn seed_pair(
@@ -214,6 +297,9 @@ fn postgres_audit_is_atomic_and_arbitrates_with_reconciliation() {
     let before_replacement = invocation_state(&mut admin, &held.replacement.run);
     let before_outbox = store.pending_outcomes(10).unwrap();
 
+    #[cfg(target_os = "linux")]
+    assert_rejects_unbound_grants(&mut store, &held);
+
     let mut wrong = held.clone();
     wrong.original.summary.generation += 1;
     assert!(store.record_deliberate_repeat(&wrong).is_err());
@@ -282,6 +368,34 @@ fn postgres_audit_is_atomic_and_arbitrates_with_reconciliation() {
     );
     admin.batch_execute("DROP TRIGGER fail_deliberate_repeat ON flow_native_v1.deliberate_repeat; DROP FUNCTION public.fail_deliberate_repeat();").unwrap();
 
+    #[cfg(target_os = "linux")]
+    {
+        // Two authenticated peers select the same decision on separate PG
+        // connections. The replay must wait for the first writer's commit.
+        let grant = PeerRepeatGrant {
+            uid: rustix::process::geteuid().as_raw(),
+            decision: held.clone(),
+        };
+        let selection = repeat_selection(&held);
+        let record = |mut store: PostgresTasks| {
+            let (server, _client) = UnixStream::pair().unwrap();
+            record_selected(&server, &grant, &mut store, &selection)
+        };
+        assert_eq!(
+            race(
+                &mut admin,
+                &source,
+                "deliberate_repeat",
+                record,
+                record,
+                || {
+                    assert_eq!(reader.lookup_deliberate_repeat(original_id).unwrap(), None);
+                }
+            ),
+            (Ok(RepeatResult::Recorded), Ok(RepeatResult::Retained))
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(
         race(
             &mut admin,
