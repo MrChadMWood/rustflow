@@ -80,18 +80,35 @@ impl PostgresTasks {
             non_start::lock_pair(tx, id, replacement)?;
             let namespace = &self.deployment.namespace;
             if let Some(prior) = read_audit(tx, namespace, id)? {
-                return if &prior == request { Ok(false) } else { Err(Rejection::Conflict.into()) };
+                return if &prior == request {
+                    Ok(false)
+                } else {
+                    Err(Rejection::Conflict.into())
+                };
             }
             if hold::details(tx, namespace, id, false)?.as_ref() != Some(&request.original) {
                 return Err(Rejection::Stale.into());
             }
             let binding = check_binding(tx, request, true)?;
-            if tx.query_opt("SELECT 1 FROM flow_native_v1.once_recovery WHERE (run,revision,task) = ($1,$2,$3)", &params(replacement))?.is_some() {
+            if is_selected_replacement(tx, replacement)? {
                 return Err(Rejection::Conflict.into());
             }
-            if tx.execute("INSERT INTO flow_native_v1.once_recovery VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-                &[&request.original.summary.generation, &request.authority.incarnation, &request.actor.as_str(), &request.reason.as_str(),
-                  &action_label(&request.action), &reason_label(&request.original.summary.reason), &replacement.run, &replacement.revision, &replacement.task, &binding])? != 1 {
+            if tx.execute(
+                "INSERT INTO flow_native_v1.once_recovery VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                &[
+                    &request.original.summary.generation,
+                    &request.authority.incarnation,
+                    &request.actor.as_str(),
+                    &request.reason.as_str(),
+                    &action_label(&request.action),
+                    &reason_label(&request.original.summary.reason),
+                    &replacement.run,
+                    &replacement.revision,
+                    &replacement.task,
+                    &binding,
+                ],
+            )? != 1
+            {
                 return Err(Error::Invariant);
             }
             Ok(true)
@@ -106,6 +123,18 @@ impl PostgresTasks {
         validate(id.is_valid())?;
         self.inspect(|tx| read_audit(tx, &self.deployment.namespace, id))
     }
+}
+
+pub(super) fn is_selected_replacement(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<bool, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.once_recovery WHERE (run,revision,task) = ($1,$2,$3)",
+            &params(id),
+        )?
+        .is_some())
 }
 
 impl flow_model::once_recovery::OnceReplacementCommands for PostgresTasks {

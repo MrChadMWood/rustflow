@@ -173,7 +173,10 @@ impl PostgresTasks {
             if invocation.once_only != once_only || invocation.gated_dispatch != gated {
                 return Ok(None);
             }
-            if invocation.gated_dispatch && repeat::is_selected_replacement(tx, id)? {
+            if gated
+                && (repeat::is_selected_replacement(tx, id)?
+                    || (once_only && once_recovery::is_selected_replacement(tx, id)?))
+            {
                 return Ok(None);
             }
             let (retained, consumption_intent) = match (invocation.protected, protected) {

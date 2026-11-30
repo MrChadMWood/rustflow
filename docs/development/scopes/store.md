@@ -46,7 +46,7 @@ for a held reserved gate without releasing any guard or write scope. The
 trusted seal command supports this route; the existing consumption seal
 endpoint does not. Ungated once attempts cannot supply native seal evidence.
 
-SQLite `submit_planned_gated_once` binds a trusted planner's already resolved
+SQLite and PostgreSQL `submit_planned_gated_once` bind a trusted planner's already resolved
 input digest, definition and output contract, canonical same-run/revision
 required-success predecessors, and complete stable write set atomically.
 `recover_planned_gated_once` checks the exact expected pins by invocation ID
@@ -55,7 +55,7 @@ miss or another route and rejects changed pins on the gated once route. It
 does not reconstruct input bytes or report readiness. Required predecessor
 acceptance is checked under the existing native reservation transaction;
 neither ordinary readiness nor capture-recipe discovery exposes the task.
-Trusted `ready_gated_once` uses a separate SQLite partial index to scan bounded
+On SQLite, trusted `ready_gated_once` uses a separate partial index to scan bounded
 invocation pages. Unmet predecessors and named once-recovery replacements are
 filtered after the page cut; continue on `next` even when `ready` is empty.
 This is a live hint, not a cross-page snapshot or reservation check. Revisit

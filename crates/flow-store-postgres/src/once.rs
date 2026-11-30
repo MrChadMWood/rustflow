@@ -8,7 +8,7 @@ use flow_model::{
 impl PostgresTasks {
     /// Pin the write-once route and the complete trusted write declaration.
     pub fn submit_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<(), Error> {
-        self.submit_once_route(invocation, writes, false)
+        self.submit_once_route(invocation, &[], writes, false)
     }
 
     /// Pin a write-once invocation whose reservation cannot authorize dispatch.
@@ -17,12 +17,73 @@ impl PostgresTasks {
         invocation: &Invocation,
         writes: &WriteSet,
     ) -> Result<(), Error> {
-        self.submit_once_route(invocation, writes, true)
+        self.submit_planned_gated_once(invocation, &[], writes)
+    }
+
+    /// Bind exact trusted invocation pins, required-success predecessors and
+    /// the complete write set atomically on the gated once route.
+    pub fn submit_planned_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        self.submit_once_route(invocation, predecessors, writes, true)
+    }
+
+    /// Match expected planner pins in one active, read-only snapshot. This
+    /// neither checks readiness nor grants reservation or dispatch authority.
+    pub fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool, Error> {
+        let id = &invocation.id;
+        validate(
+            invocation.is_valid()
+                && invocation.loss_policy == LossPolicy::Hold
+                && !id
+                    .run
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+                && writes.namespace().as_str() == self.deployment.namespace,
+        )?;
+        OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
+        let predecessors = canonical_predecessors(id, predecessors).ok_or(Rejection::Invalid)?;
+        self.inspect(|tx| {
+            if tx
+                .query_opt(
+                    "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active",
+                    &[],
+                )?
+                .is_none()
+            {
+                return Err(Rejection::Inactive.into());
+            }
+            let Some(stored) = read_invocation(tx, id, false)? else {
+                return Ok(false);
+            };
+            if !stored.once_only || !stored.gated_dispatch {
+                return Ok(false);
+            }
+            if !stored.invocation.is_valid() {
+                return Err(Error::Invariant);
+            }
+            if &stored.invocation != invocation
+                || stored.predecessors != predecessors
+                || stored.placement.is_some()
+                || !write_scope::matches_declaration(tx, id, Some(writes))?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(true)
+        })
     }
 
     fn submit_once_route(
         &mut self,
         invocation: &Invocation,
+        predecessors: &[String],
         writes: &WriteSet,
         gated: bool,
     ) -> Result<(), Error> {
@@ -30,7 +91,7 @@ impl PostgresTasks {
         self.submit_bound(
             invocation,
             None,
-            &[],
+            predecessors,
             Some(writes),
             None,
             Some(placement::CompletionPin::Once { gated }),
