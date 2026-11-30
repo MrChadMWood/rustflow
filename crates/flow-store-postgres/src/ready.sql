@@ -1,7 +1,7 @@
 -- Bound queued candidates before checking their predecessor evidence.
 WITH candidates AS MATERIALIZED (
     SELECT run, revision, task, predecessors FROM flow_native_v1.invocation
-    WHERE state = 'ready' AND protected_binding IS NULL AND (run, revision, task) > ($1, $2, $3)
+    WHERE state = 'ready' AND protected_binding IS NULL AND NOT once_only AND (run, revision, task) > ($1, $2, $3)
     ORDER BY run, revision, task LIMIT $4
 )
 SELECT i.run, i.revision, i.task, NOT EXISTS (

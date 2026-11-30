@@ -50,6 +50,8 @@ CREATE TABLE flow_native_v1.invocation (
     consumption_contract text CHECK (consumption_contract IS NULL OR (required_outputs IS NULL AND NOT retry_safe AND scope_count > 0 AND consumption_contract COLLATE "C" ~ '^sha256:[a-f0-9]{64}$')),
     protected_consumption text CHECK (octet_length(protected_consumption) BETWEEN 1 AND 24576),
     gated_dispatch boolean NOT NULL DEFAULT false CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL),
+    once_only boolean NOT NULL DEFAULT false CHECK (NOT once_only OR
+        (scope_count > 0 AND NOT retry_safe AND protected_binding IS NULL AND consumption_contract IS NULL AND required_outputs IS NULL)),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
@@ -61,7 +63,7 @@ CREATE TABLE flow_native_v1.invocation (
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
-    WHERE state = 'ready' AND protected_binding IS NULL;
+    WHERE state = 'ready' AND protected_binding IS NULL AND NOT once_only;
 
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.
@@ -100,6 +102,15 @@ CREATE TABLE flow_native_v1.acceptance (
 
 CREATE INDEX attempt_expiry ON flow_native_v1.attempt (deadline_ms, run, revision, task)
     WHERE state = 'active';
+
+-- The schema has one coordination namespace. Empty slice denotes a whole asset.
+CREATE TABLE flow_native_v1.once_guard (
+    asset text COLLATE "C" NOT NULL CHECK (asset ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    slice text COLLATE "C" NOT NULL CHECK (slice ~ '^[a-zA-Z0-9_.:-]{0,128}$'),
+    attempt text COLLATE "C" NOT NULL REFERENCES flow_native_v1.attempt (id),
+    PRIMARY KEY (asset, slice)
+);
+CREATE INDEX once_guard_attempt ON flow_native_v1.once_guard (attempt);
 
 CREATE TABLE flow_native_v1.consumed_input (
     scope text COLLATE "C" NOT NULL CHECK (scope ~ '^sha256:[a-f0-9]{64}$'),

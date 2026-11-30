@@ -20,21 +20,23 @@ verification and staging/acceptance boundary.
 
 ### Write-once enforcement boundary
 
-SQLite's trusted `submit_once` and `claim_once` apply the
+SQLite and PostgreSQL provide trusted `submit_once` and `claim_once` to apply the
 [write-once identity model](model.md#write-once-admission-identities) to
 prebound scoped invocations. Native admission inserts structured guards
 owned by the original attempt in the same transaction as the reservation.
 Every native scoped claim checks overlap with retained guards, including
 ordinary and operation-scoped work; the exception for transferring a hold
 does not waive this check. Whole-asset and slice identities can conflict
-even when their digests differ.
+even when their digests differ. PostgreSQL checks overlap after acquiring the
+ordered per-asset write anchors, so the check sees guards committed by a claim
+that held an anchor first.
 
 Successful completion and assessed release can remove exclusion without
 removing guards. Inactive restore validates guards and their original
 declarations; fresh activation does not rekey them. The route requires a
 trusted submitter to bind the complete stable write set. It does not infer
 once-only history from earlier ordinary work, and adds no public planner,
-worker discovery, override route, or PostgreSQL enforcement.
+worker discovery, or override route.
 
 ### Protected required materializations
 

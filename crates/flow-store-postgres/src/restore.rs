@@ -174,6 +174,7 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
     write_scope::validate_history(tx)?;
     hold::validate_release_history(tx, &copied.namespace)?;
     protected::validate_history(tx, &copied.namespace)?;
+    once::validate_history(tx, &copied.namespace)?;
     non_start::validate_history(tx, &copied.namespace)?;
     repeat::validate_history(tx, &copied.namespace)?;
     held_resolution::validate_history(tx, &copied.namespace)?;

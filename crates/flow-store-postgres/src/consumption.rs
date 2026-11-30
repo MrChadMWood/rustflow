@@ -288,6 +288,7 @@ impl ProtectedConsumptionCommands for PostgresTasks {
                 intent: Some(intent),
                 gated: false,
             }),
+            false,
         )
     }
 

@@ -1,0 +1,113 @@
+//! Durable write-once guards, ordered by the common write-anchor protocol.
+use super::*;
+use flow_model::{
+    once_admission::OnceAdmission,
+    protected_admission::{StableKey, WriteScope, WriteSet},
+};
+
+impl PostgresTasks {
+    /// Pin the write-once route and the complete trusted write declaration.
+    pub fn submit_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<(), Error> {
+        OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(writes),
+            None,
+            Some(placement::CompletionPin::Once),
+        )
+    }
+
+    /// Claim the pinned route and retain all guards with the attempt and reservation.
+    pub fn claim_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>, Error> {
+        self.claim_inner(id, worker, lease_ms, None, true)
+    }
+}
+
+pub(super) fn blocks_claim(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+    Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
+        JOIN flow_native_v1.once_guard g ON g.asset = d.name AND (g.slice = d.slice OR g.slice = '' OR d.slice = '')
+        WHERE (d.run,d.revision,d.task) = ($1,$2,$3) AND d.kind = 'asset')", &params(id))?.try_get(0)?)
+}
+
+fn admission(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<OnceAdmission, Error> {
+    let key = |s: &str| StableKey::new(s).map_err(|_| Error::Invariant);
+    let mut scopes = Vec::new();
+    for row in write_scope::declaration(tx, id)? {
+        let (kind, name, slice): (&str, &str, &str) =
+            (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
+        scopes.push(match (kind, slice) {
+            ("asset", slice) => WriteScope::Asset {
+                asset: key(name)?,
+                partition: (!slice.is_empty()).then(|| key(slice)).transpose()?,
+            },
+            ("resource", "") => WriteScope::Resource(key(name)?),
+            _ => return Err(Error::Invariant),
+        });
+    }
+    let writes = WriteSet::new(key(namespace)?, &scopes).map_err(|_| Error::Invariant)?;
+    OnceAdmission::for_writes(&writes).map_err(|_| Error::Invariant)
+}
+
+pub(super) fn retain(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    namespace: &str,
+    attempt: &str,
+) -> Result<(), Error> {
+    let admission = admission(tx, id, namespace)?;
+    let insert = tx.prepare("INSERT INTO flow_native_v1.once_guard VALUES ($1,$2,$3)")?;
+    for target in admission.targets() {
+        tx.execute(
+            &insert,
+            &[
+                &target.asset().as_str(),
+                &target.partition().map_or("", StableKey::as_str),
+                &attempt,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
+    let invalid: bool = tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM flow_native_v1.once_guard g JOIN flow_native_v1.attempt a ON a.id = g.attempt
+        JOIN flow_native_v1.invocation i USING (run,revision,task)
+        WHERE NOT i.once_only OR a.epoch != 1 OR NOT EXISTS (
+            SELECT 1 FROM flow_native_v1.declared_write d WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
+              AND d.kind = 'asset' AND d.name = g.asset AND d.slice = g.slice)
+        UNION ALL SELECT 1 FROM flow_native_v1.once_guard whole JOIN flow_native_v1.once_guard slice USING (asset)
+            WHERE whole.slice = '' AND slice.slice != ''
+        UNION ALL SELECT 1 FROM flow_native_v1.invocation i WHERE i.once_only AND (i.epoch > 1 OR (i.epoch = 1 AND EXISTS (
+            SELECT 1 FROM flow_native_v1.declared_write d WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
+              AND d.kind = 'asset' AND NOT EXISTS (
+                SELECT 1 FROM flow_native_v1.once_guard g JOIN flow_native_v1.attempt a ON a.id = g.attempt
+                WHERE g.asset = d.name AND g.slice = d.slice
+                  AND (a.run,a.revision,a.task,a.epoch) = (i.run,i.revision,i.task,1)))))
+        )", &[])?.try_get(0)?;
+    if invalid {
+        return Err(Error::Invariant);
+    }
+    for row in tx.query(
+        "SELECT run, revision, task FROM flow_native_v1.invocation WHERE once_only",
+        &[],
+    )? {
+        let id = invocation_id(&row);
+        if !id.is_valid() {
+            return Err(Error::Invariant);
+        }
+        admission(tx, &id, namespace)?;
+    }
+    Ok(())
+}

@@ -109,6 +109,7 @@ impl PostgresTasks {
                 intent: None,
                 gated: false,
             }),
+            false,
         )
     }
 
@@ -130,6 +131,7 @@ impl PostgresTasks {
                 intent: Some(intent),
                 gated: true,
             }),
+            false,
         )
         .map(|value| value.map(|admission| admission.fence))
     }
@@ -140,6 +142,7 @@ impl PostgresTasks {
         worker_incarnation: &str,
         lease_ms: u32,
         protected: Option<ProtectedClaim<'_>>,
+        once_only: bool,
     ) -> Result<Option<Admission>, Error> {
         validate(
             id.is_valid()
@@ -156,7 +159,9 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
-            if invocation.gated_dispatch != protected.as_ref().is_some_and(|claim| claim.gated) {
+            if invocation.once_only != once_only
+                || invocation.gated_dispatch != protected.as_ref().is_some_and(|claim| claim.gated)
+            {
                 return Ok(None);
             }
             if invocation.gated_dispatch && repeat::is_selected_replacement(tx, id)? {
@@ -226,6 +231,9 @@ impl PostgresTasks {
                 policy,
                 scoped,
             )?;
+            if once_only {
+                once::retain(tx, id, &self.deployment.namespace, &attempt)?;
+            }
             Ok(Some(Admission {
                 fence: Fence {
                     deployment: self.deployment.clone(),

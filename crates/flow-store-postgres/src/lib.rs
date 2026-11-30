@@ -22,6 +22,7 @@ mod materialization;
 pub use flow_model::result_bundle::NativeMaterialization;
 mod dispatch_gate;
 mod non_start;
+mod once;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -199,6 +200,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_exclusion_release') IS NOT NULL
                AND to_regclass('flow_native_v1.consumption_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
+               AND to_regclass('flow_native_v1.once_guard') IS NOT NULL
                AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_use') IS NOT NULL
@@ -222,9 +224,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.attempt')
                    AND attname = 'dispatch_gate' AND NOT attisdropped)
-               AND 8 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 9 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only') AND NOT attisdropped)
                AND 2 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname IN ('invocation_state_v2', 'invocation_protected_consumption') AND contype = 'c')",
@@ -287,6 +289,7 @@ struct LockedInvocation {
     predecessors: Vec<String>,
     protected: bool,
     gated_dispatch: bool,
+    once_only: bool,
 }
 
 fn lock_invocation(
@@ -303,7 +306,7 @@ fn read_invocation(
 ) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
-                protected_binding IS NOT NULL, gated_dispatch
+                protected_binding IS NOT NULL, gated_dispatch, once_only
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
         &params(id),
     )?;
@@ -325,6 +328,7 @@ fn read_invocation(
         predecessors: row.get(7),
         protected: row.get(8),
         gated_dispatch: row.get(9),
+        once_only: row.get(10),
     }))
 }
 
@@ -523,7 +527,7 @@ impl TaskCommands for PostgresTasks {
         worker_incarnation: &str,
         lease_ms: u32,
     ) -> Result<Option<Admission>, Error> {
-        self.claim_inner(id, worker_incarnation, lease_ms, None)
+        self.claim_inner(id, worker_incarnation, lease_ms, None, false)
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Error> {
