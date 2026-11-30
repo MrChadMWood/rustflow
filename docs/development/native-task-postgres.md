@@ -455,8 +455,20 @@ ready. A distinct operation can claim the cleared scopes. Restore verifies the
 audit associations and shared sequence highwater while inactive; a new
 incarnation cannot replay the old authority's request.
 
+`PostgresTasks::lookup_hold_release(&InvocationId)` reads one retained decision
+by exact run, revision, and task in a read-only snapshot. It returns the original
+authority and hold (including the exact attempt and complete write set), actor,
+reason code, evidence digest, and both generations. No assessed decision returns
+`None`, including when ordinary success released the reservation. Lookup uses
+the same binding validation as restore and rejects inconsistent audit data.
+It works when attached to the staged inactive identity and, after activation,
+when attached to the new identity. Handles for the old identity are inactive
+after cutover. Lookup does not call the adapter, change store state, or grant
+authority to release or repeat anything.
+
 The disposable PostgreSQL fixture checks verifier/cancellation interleaving,
 real invocation lock contention, denial, deferred commit rollback, exact replay,
-distinct versus repeated/regrouped claims, and dump/restore with inconsistent
-audit history rejected. It does not establish physical stop or test a production
-operator adapter.
+distinct versus repeated/regrouped claims, and dump/restore. It checks that
+lookup cannot see an uncommitted decision, that it returns the original audit
+before and after restore activation, and that lookup and restore reject corrupt
+bindings. It does not establish physical stop or test a production operator adapter.

@@ -3,7 +3,8 @@ use super::*;
 use flow_model::{
     identity::blob_digest,
     native_hold::{
-        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldSummary, StoppedAndAssessed,
+        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldReleaseRecord, HoldSummary,
+        StoppedAndAssessed,
     },
     protected_admission::{MAX_WRITE_SCOPES, StableKey, WriteScope, WriteSet},
 };
@@ -42,6 +43,30 @@ impl PostgresTasks {
     pub fn inspect_hold(&self, id: &InvocationId) -> Result<Option<HoldDetails>, Error> {
         validate(id.is_valid())?;
         self.inspect(|tx| details(tx, &self.deployment.namespace, id, false))
+    }
+
+    /// Read the exact invocation's retained assessed release, if any. An
+    /// attached identity can read while staged inactive; after activation,
+    /// attach to the new identity to read the original authority's decision.
+    /// This neither resolves a hold nor authorizes another attempt.
+    pub fn lookup_hold_release(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<HoldReleaseRecord>, Error> {
+        validate(id.is_valid())?;
+        self.inspect(|tx| {
+            let row = tx.query_opt(
+                concat!(
+                    include_str!("hold_release_history.sql"),
+                    "WHERE (r.run, r.revision, r.task) = ($1, $2, $3)"
+                ),
+                &params(id),
+            )?;
+            match row {
+                Some(row) => decode_release(tx, &self.deployment.namespace, &row),
+                None => Ok(None),
+            }
+        })
     }
 
     /// Release the exact hold only after the trusted adapter verifies stop and
@@ -251,44 +276,79 @@ pub(super) fn validate_release_history(
     tx: &mut Transaction<'_>,
     namespace: &str,
 ) -> Result<(), Error> {
-    tx.batch_execute(
-        "DECLARE restored_releases NO SCROLL CURSOR FOR
-         SELECT r.run, r.revision, r.task, x.* FROM flow_native_v1.write_exclusion_release x
-         JOIN flow_native_v1.write_reservation r ON r.generation = x.hold_generation",
-    )?;
+    tx.batch_execute(concat!(
+        "DECLARE restored_releases NO SCROLL CURSOR FOR ",
+        include_str!("hold_release_history.sql"),
+        "WHERE x.hold_generation IS NOT NULL"
+    ))?;
     loop {
         let rows = tx.query("FETCH FORWARD 64 FROM restored_releases", &[])?;
         if rows.is_empty() {
             break;
         }
-        for row in rows {
-            let hold =
-                details(tx, namespace, &invocation_id(&row), true)?.ok_or(Error::Invariant)?;
-            if hold.summary.attempt != row.try_get::<_, &str>("attempt")?
-                || hold.summary.generation != row.try_get::<_, i64>("hold_generation")?
-            {
-                return Err(Error::Invariant);
-            }
-            let request = StoppedAndAssessed {
-                deployment: Deployment {
-                    namespace: namespace.into(),
-                    incarnation: row.try_get("authority")?,
-                },
-                hold,
-                actor: scope_key(row.try_get("actor")?)?,
-                reason: scope_key(row.try_get("reason")?)?,
-                evidence: row.try_get("evidence")?,
-            };
-            if !request.is_valid()
-                || fingerprint(&request, row.try_get("release_generation")?)
-                    != row.try_get::<_, &str>("fingerprint")?
-            {
-                return Err(Error::Invariant);
-            }
+        for row in &rows {
+            decode_release(tx, namespace, row)?.ok_or(Error::Invariant)?;
         }
     }
     tx.batch_execute("CLOSE restored_releases")?;
     Ok(())
+}
+
+fn decode_release(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    row: &Row,
+) -> Result<Option<HoldReleaseRecord>, Error> {
+    let released: bool = row.try_get("released")?;
+    let succeeded: bool = row.try_get("succeeded")?;
+    let Some(release_generation) = row.try_get::<_, Option<i64>>("release_generation")? else {
+        // Fenced success releases its reservation without an assessed decision.
+        return if released == succeeded {
+            Ok(None)
+        } else {
+            Err(Error::Invariant)
+        };
+    };
+    let hold_generation: i64 = row.try_get("hold_generation")?;
+    if !released
+        || succeeded
+        || !row.try_get::<_, bool>("authority_retained")?
+        || !row.try_get::<_, bool>("generation_valid")?
+    {
+        return Err(Error::Invariant);
+    }
+    let hold = details(tx, namespace, &invocation_id(row), true)?.ok_or(Error::Invariant)?;
+    if hold.summary.attempt != row.try_get::<_, &str>("attempt")?
+        || hold.summary.generation != hold_generation
+    {
+        return Err(Error::Invariant);
+    }
+    let request = StoppedAndAssessed {
+        deployment: Deployment {
+            namespace: namespace.into(),
+            incarnation: row.try_get("authority")?,
+        },
+        hold,
+        actor: scope_key(row.try_get("actor")?)?,
+        reason: scope_key(row.try_get("reason")?)?,
+        evidence: row.try_get("evidence")?,
+    };
+    if !request.is_valid()
+        || fingerprint(&request, release_generation) != row.try_get::<_, &str>("fingerprint")?
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(HoldReleaseRecord {
+        authority: request.deployment,
+        hold: request.hold,
+        receipt: HoldReleaseReceipt {
+            hold_generation,
+            release_generation,
+        },
+        actor: request.actor,
+        reason: request.reason,
+        evidence: request.evidence,
+    }))
 }
 
 fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {

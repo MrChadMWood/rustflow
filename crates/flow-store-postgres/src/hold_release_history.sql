@@ -1,0 +1,11 @@
+SELECT r.run, r.revision, r.task, r.released, x.*, coalesce(a.succeeded, false) AS succeeded,
+       EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation k
+               WHERE k.id = x.authority) AS authority_retained,
+       (x.release_generation > r.generation
+        AND x.release_generation <= (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+                                      FROM flow_native_v1.write_reservation_generation_seq)
+        AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation other
+                        WHERE other.generation = x.release_generation)) AS generation_valid
+FROM flow_native_v1.write_reservation r
+LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
