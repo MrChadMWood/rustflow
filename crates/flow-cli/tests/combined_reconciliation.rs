@@ -1,0 +1,359 @@
+#![cfg(target_os = "linux")]
+
+use flow_model::{
+    combined_reconciliation::ReconcileCombinedConsumption,
+    identity::blob_digest,
+    native_selection::CaptureSelectionRequest,
+    native_task::{
+        Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, TaskCommands,
+    },
+    protected_admission::StableKey,
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+use flow_store::{
+    destination_inbox::Inbox, native_artifacts::LocalArtifacts, native_task::SqliteTaskStore,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    num::NonZeroU64,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const NAMESPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+const LEASE_MS: u32 = 60_000;
+const BYTE_LIMIT: u64 = 128;
+const HISTORY: &str = "combined-reconciliation";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(case: &str) -> Self {
+        let parent = Path::new("/tmp/opencode");
+        let parent = if parent.is_dir() {
+            parent.to_owned()
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = parent.join(format!(
+            "rustflow-cli-combined-{}-{case}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+fn id(task: &str) -> InvocationId {
+    InvocationId {
+        run: "original-run".into(),
+        revision: "original-revision".into(),
+        task: task.into(),
+    }
+}
+
+fn key(value: &str) -> StableKey {
+    StableKey::new(value).unwrap()
+}
+
+fn slot(asset: &str, coordinate: &str, binding: &str) -> EmptyOutputSlot {
+    EmptyOutputSlot {
+        asset: asset.into(),
+        coordinate: format!("asset_coordinate:sha256:{}", coordinate.repeat(64)),
+        binding: format!("asset_binding:sha256:{}", binding.repeat(64)),
+    }
+}
+
+fn bundle(artifacts: &LocalArtifacts, outputs: &[(&EmptyOutputSlot, &[u8])]) -> ResultBundle {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: outputs
+                .iter()
+                .map(|(slot, payload)| OutputEvidence {
+                    coordinate: slot.coordinate.clone(),
+                    binding: slot.binding.clone(),
+                    coverage: Coverage::Materialized(
+                        artifacts.install(*payload, BYTE_LIMIT, deadline()).unwrap(),
+                    ),
+                })
+                .collect(),
+        },
+    )
+    .unwrap()
+}
+
+fn read(action: &str, db: &Path, id: &InvocationId, success: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .args(["recovery", action])
+        .arg(db)
+        .args([&id.run, &id.revision, &id.task, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.success(),
+        success,
+        "stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["schema_version"], 1);
+    assert_eq!(reply["operation_status"] == "OK", success);
+    reply
+}
+
+fn assert_miss(action: &str, db: &Path, id: &InvocationId) {
+    assert_eq!(
+        read(action, db, id, true)["data"],
+        json!({"invocation":id,"found":false,"record":null}),
+    );
+}
+
+#[test]
+fn combined_reconciliation_projects_exact_retained_history_without_live_evidence() {
+    let scratch = Scratch::new("history");
+    let db = scratch.0.join("native store.sqlite");
+    let inbox_path = scratch.0.join("destination.sqlite");
+    let artifacts = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+
+    let capture_slot = slot("captured-orders", "a", "b");
+    let capture_contract = MaterializedOutputContract::new(vec![capture_slot.clone()]).unwrap();
+    let capture_bundle = bundle(&artifacts, &[(&capture_slot, b"raw captured orders")]);
+    let capture = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: blob_digest(b"schema"),
+    };
+    let extract = Invocation {
+        id: id("extract"),
+        definition: blob_digest(b"extract definition"),
+        inputs: blob_digest(b"poll"),
+        output_contract: capture_contract.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    store
+        .submit_capture_batch(&extract, &capture_contract, "orders", 0)
+        .unwrap();
+    let claim = store
+        .claim(&extract.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    store
+        .complete_local_capture_batch(
+            &Completion {
+                commit: "capture".into(),
+                fence: claim.fence,
+                status: OutcomeStatus::Succeeded,
+                outcome: capture
+                    .batch_outcome_digest(&capture_bundle.outcome_digest())
+                    .unwrap(),
+            },
+            &capture_bundle,
+            &capture,
+            &artifacts,
+            BYTE_LIMIT,
+            deadline(),
+        )
+        .unwrap();
+    let exact = [store.materializations("capture").unwrap()[0].id.clone()];
+    let selection = CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "warehouse-v1",
+        generation: NonZeroU64::MIN,
+        policy: &blob_digest(b"policy"),
+        source: "orders",
+        cut: 1,
+        after: 0,
+        limit: 1,
+        readers: &[(capture.schema, blob_digest(b"reader"))].into(),
+        exact_inputs: Some(&exact),
+    };
+
+    let original = id("combined-load");
+    let orders = slot("loaded-orders", "c", "d");
+    let counts = slot("order-counts", "e", "f");
+    let outputs = MaterializedOutputContract::new(vec![orders.clone(), counts.clone()]).unwrap();
+    let writes = outputs.writes(NAMESPACE).unwrap();
+    let operation = "load-orders";
+    let contract = store
+        .plan_combined_consumption(&selection, operation, &outputs, &writes)
+        .unwrap();
+    store
+        .submit_planned_combined_consumption(
+            original.clone(),
+            blob_digest(b"load definition"),
+            std::slice::from_ref(&extract.id.task),
+            &selection,
+            operation,
+            &outputs,
+            &writes,
+        )
+        .unwrap();
+    let fence = store
+        .reserve_combined_consumption(&original, &worker, LEASE_MS, &selection, &contract)
+        .unwrap()
+        .unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    let intent = contract.intent();
+    let mut inbox = Inbox::initialize(&inbox_path, &intent.scope_digest(), &writes).unwrap();
+    let confirmation = inbox.apply(intent, &writes).unwrap();
+    let original_outputs = bundle(
+        &artifacts,
+        &[
+            (&orders, b"staged loaded orders"),
+            (&counts, b"staged order count"),
+        ],
+    );
+    // Keep both evidence halves but lose their original native completion.
+    assert_eq!(
+        store.cancel(&original).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = store.inspect_hold(&original).unwrap().unwrap();
+    assert_miss(HISTORY, &db, &original);
+    assert_eq!(store.inspect_hold(&original).unwrap(), Some(hold.clone()));
+    let finality_digest = blob_digest(
+        format!(
+            "terminal delivery for fixture: {}",
+            confirmation.receipt_digest()
+        )
+        .as_bytes(),
+    );
+    let request = ReconcileCombinedConsumption {
+        authority: store.deployment().clone(),
+        hold,
+        contract_digest: contract.digest(),
+        actor: key("operator"),
+        reason: key("verified-original-output"),
+        commit: key("accept-original"),
+        finality_digest,
+        confirmation,
+        bundle: original_outputs,
+    };
+    let accepted = store
+        .reconcile_combined_consumption(
+            &request,
+            |candidate| {
+                candidate.actor == request.actor
+                    && candidate.finality_digest == request.finality_digest
+                    && inbox.lookup(intent).unwrap().as_ref() == Some(&candidate.confirmation)
+                    && inbox.effect_count().unwrap() == 1
+            },
+            &artifacts,
+            BYTE_LIMIT,
+            deadline(),
+        )
+        .unwrap();
+    assert!(accepted.resolution_generation > request.hold.summary.generation);
+    assert_eq!(store.inspect_hold(&original).unwrap(), None);
+
+    // History must work with neither the inbox nor any payload bytes available.
+    drop(inbox);
+    fs::remove_file(&inbox_path).unwrap();
+    drop(artifacts);
+    fs::remove_dir_all(scratch.0.join(NAMESPACE)).unwrap();
+
+    let confirmation: Value = serde_json::from_str(&request.confirmation.canonical_json()).unwrap();
+    let bundle: Value = serde_json::from_slice(request.bundle.canonical_bytes()).unwrap();
+    assert!(confirmation.is_object() && bundle.is_object());
+    let expected = json!({"invocation":original,"found":true,"record":{
+        "authority":request.authority,
+        "original":{
+            "summary":{
+                "invocation":original,"attempt":fence.attempt,"epoch":fence.epoch,
+                "generation":request.hold.summary.generation.to_string(),
+                "reason":{"kind":"cancelled_after_admission"},
+            },
+            "namespace":NAMESPACE,
+            "scopes":[{"kind":"asset","asset":"loaded-orders","partition":null},
+                      {"kind":"asset","asset":"order-counts","partition":null}],
+        },
+        "actor":"operator","reason":"verified-original-output","commit":"accept-original",
+        "resolution_generation":accepted.resolution_generation.to_string(),
+        "contract_digest":request.contract_digest,"finality_digest":request.finality_digest,
+        "confirmation":confirmation,"bundle":bundle,
+        "outcome_digest":contract.outcome_digest(&request.confirmation, &request.bundle).unwrap(),
+    }});
+    let assert_hit = |db: &Path| assert_eq!(read(HISTORY, db, &original, true)["data"], expected);
+    assert_hit(&db);
+    for other in [
+        InvocationId {
+            run: "other-run".into(),
+            ..original.clone()
+        },
+        InvocationId {
+            revision: "other-revision".into(),
+            ..original.clone()
+        },
+        id("other-task"),
+        extract.id,
+    ] {
+        assert_miss(HISTORY, &db, &other);
+    }
+    assert_miss("reconciliation", &db, &original);
+
+    store.deactivate().unwrap();
+    let restored_path = scratch.0.join("inactive.sqlite");
+    let mut restored = SqliteTaskStore::restore_inactive(&db, &restored_path).unwrap();
+    assert_hit(&restored_path);
+    assert_ne!(restored.activate_restored().unwrap(), request.authority);
+    assert_hit(&restored_path);
+    drop(restored);
+
+    // Same-length, well-formed digest substitution damages only the retained
+    // audit binding. Close the last connection before modifying the file.
+    let original_digest = request.finality_digest.as_bytes();
+    let mut bytes = fs::read(&restored_path).unwrap();
+    let offsets: Vec<_> = bytes
+        .windows(original_digest.len())
+        .enumerate()
+        .filter_map(|(offset, bytes)| (bytes == original_digest).then_some(offset))
+        .collect();
+    let [offset] = offsets.as_slice() else {
+        panic!("expected exactly one persisted finality digest, got {offsets:?}");
+    };
+    bytes[*offset..*offset + original_digest.len()]
+        .copy_from_slice(blob_digest(b"corrupted finality pin").as_bytes());
+    fs::write(&restored_path, bytes).unwrap();
+    let corrupt = read(HISTORY, &restored_path, &original, false);
+    assert_eq!(corrupt["error"]["code"], "CORRUPT_STORE");
+    assert!(corrupt["data"].is_null(), "{corrupt}");
+    assert_miss(HISTORY, &restored_path, &id("other-task"));
+}
+
+#[test]
+fn combined_reconciliation_reports_read_failure_without_creating_a_database() {
+    let scratch = Scratch::new("missing");
+    let db = scratch.0.join("absent.sqlite");
+    let reply = read(HISTORY, &db, &id("combined-load"), false);
+    assert_eq!(reply["error"]["code"], "READ_FAILED");
+    assert!(reply["data"].is_null(), "{reply}");
+    assert!(!reply.to_string().contains("absent.sqlite"));
+    assert!(!db.exists());
+}
