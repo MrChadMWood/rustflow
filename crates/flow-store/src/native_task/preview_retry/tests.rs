@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::identity::blob_digest;
+use flow_model::native_task::Cancellation;
 use flow_model::result_bundle::{ProposedOutcome, ReturnValue};
 use std::{sync::Barrier, thread, time::Instant};
 
@@ -46,6 +47,63 @@ fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
         panic!("missing scheduled retry")
     };
     eligible_at_ms
+}
+
+#[test]
+fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
+    let scratch = Scratch::new("preview-cancelled-retry");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let task = invocation("task");
+    store
+        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 600 }))
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let first = claim(&mut store, &task, &worker);
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    let deadline = eligible(&store, "task");
+    assert_eq!(
+        store.cancel(&task.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    assert!(matches!(
+        store.local_preview_snapshot().unwrap()[0].state,
+        TaskState::Held
+    ));
+    let retained: i64 = store
+        .conn
+        .query_row(
+            "SELECT eligible_at_ms FROM preview_retry_failure",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, deadline);
+    let limit = Instant::now() + std::time::Duration::from_secs(3);
+    while now(&store.conn).unwrap() < deadline {
+        assert!(
+            Instant::now() < limit,
+            "store clock did not reach eligibility"
+        );
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(
+        store
+            .claim(&task.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .lookup(&failed(&first.fence).commit)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -130,7 +188,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert_eq!(eligible(&store, "child"), deadline);
-    assert!(store.local_preview_has_work().unwrap());
+    assert!(!store.local_preview_has_work().unwrap());
     assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
     assert!(
         store

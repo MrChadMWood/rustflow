@@ -44,10 +44,7 @@ impl SqliteTaskStore {
         let page = ready_page(&tx, include_str!("ready.sql"), None, MAX_TASKS)?;
         let active = !page.ready.is_empty()
             || tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch' AND deadline > ?1)
-                     OR EXISTS (SELECT 1 FROM invocation JOIN attempt USING (run, revision, task, epoch)
-                         JOIN preview_retry_failure USING (run, revision, task, epoch)
-                         WHERE invocation.state = 'ready' AND attempt.state = 'retry_failed')",
+                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch' AND deadline > ?1)",
                 [now(&tx)?],
                 |r| r.get::<_, bool>(0),
             )?;
