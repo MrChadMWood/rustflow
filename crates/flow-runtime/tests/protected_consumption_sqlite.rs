@@ -510,7 +510,7 @@ fn operator_reconciliation_requires_session_and_exact_scope_authority() {
     destination.apply_once(&intent, &plan);
     store.cancel(&load).unwrap();
     let hold = store.inspect_hold(&load).unwrap().unwrap();
-    let key = |value| StableKey::new(value).unwrap();
+    let key = |value: &str| StableKey::new(value).unwrap();
     let selection = ReconcileHeldSelection {
         deployment: store.deployment().clone(),
         invocation: load.clone(),
@@ -602,6 +602,37 @@ fn operator_reconciliation_requires_session_and_exact_scope_authority() {
             .is_none()
     );
     destination.final_outcome = true;
+    use flow_runtime::operator_recovery::unix_peer::{PeerReconciliationGrant, UnixPeerAccess};
+    let socket = fixture.root.join("operator.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerReconciliationGrant {
+        uid: uid ^ 1,
+        actor: key("kernel-peer-operator"),
+        deployment: selection.deployment.clone(),
+        invocation: load.clone(),
+        writes: fixture.writes.clone(),
+        destination_scope: blob_digest(b"different target incarnation"),
+        reason: selection.reason.clone(),
+    };
+    assert!(UnixPeerAccess::authenticate(&server, &grant).is_none());
+    grant.uid = uid;
+    let calls = destination.calls.len();
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut UnixPeerAccess::authenticate(&server, &grant).unwrap(),
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::Denied)
+    );
+    assert_eq!(destination.calls.len(), calls);
+    assert!(store.inspect_hold(&load).unwrap().is_some());
+    grant.destination_scope = intent.scope_digest();
+    let mut session = UnixPeerAccess::authenticate(&server, &grant).unwrap();
     let result = reconcile_selected(
         &mut store,
         &mut session,
@@ -613,7 +644,7 @@ fn operator_reconciliation_requires_session_and_exact_scope_authority() {
         .lookup_consumption_reconciliation(&load)
         .unwrap()
         .unwrap();
-    assert_eq!(history.actor.as_str(), "authenticated-operator");
+    assert_eq!(history.actor.as_str(), "kernel-peer-operator");
     assert_eq!(history.result, result);
     let calls = destination.calls.len();
     assert_eq!(

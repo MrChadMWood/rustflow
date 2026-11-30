@@ -9,6 +9,9 @@ use flow_model::{
     protected_admission::StableKey,
 };
 
+#[cfg(target_os = "linux")]
+pub mod unix_peer;
+
 /// The only values an operator transport needs to accept. This is not proof,
 /// and carries neither the actor nor a destination address or credentials.
 #[derive(Clone)]

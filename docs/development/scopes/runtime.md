@@ -79,3 +79,12 @@ but cannot begin resolution. After an ambiguous response, use authorized passive
 history and match the exact commit and original hold; do not reconstruct a
 mutation from a completed decision. Production session and adapter wiring remain
 separate work.
+
+On Linux, `operator_recovery::unix_peer::UnixPeerAccess` implements the session
+policy seam using kernel credentials from an accepted Unix stream. The service
+must supply the grant from trusted configuration, use that same connection to
+receive requests, and restrict the listener and UID namespace. A grant matches
+the expected deployment, invocation, full write set, pinned destination scope
+(including its incarnation), and reason code. The audit actor comes from the
+grant, not the request. This adapter does not start a listener or verify
+destination effects; it does not enable a public mutation command.
