@@ -7,9 +7,10 @@ use flow_model::{
         ProtectedConsumptionIntent,
     },
     native_hold::StoppedAndAssessed,
+    native_repeat::{DeliberateRepeatRequest, RepeatRisk},
     native_selection::CaptureSelectionRequest,
     native_task::EmptyCapture,
-    protected_admission::{WriteScope, WriteSet},
+    protected_admission::{ProtectedAdmission, WriteScope, WriteSet},
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
         ResultBundle,
@@ -658,6 +659,405 @@ impl Fixture {
             confirmation: self.confirmation.clone(),
         }
     }
+
+    fn repeat_request(&self, replacement: InvocationId) -> DeliberateRepeatRequest {
+        DeliberateRepeatRequest {
+            authority: self.store.deployment().clone(),
+            original: self
+                .store
+                .inspect_hold(&self.admission.invocation.id)
+                .unwrap()
+                .unwrap(),
+            replacement,
+            actor: key("repeat-operator"),
+            reason: key("repair-after-possible-dispatch"),
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        }
+    }
+
+    fn repeat_invocation(&self, run: &str) -> Invocation {
+        let mut invocation = self.admission.invocation.clone();
+        invocation.id.run = run.into();
+        invocation
+    }
+
+    fn submit_repeat(
+        &mut self,
+        invocation: &Invocation,
+        gated: bool,
+    ) -> (ProtectedAdmission, ProtectedConsumptionIntent) {
+        let readers = [(self.schema.clone(), blob_digest(b"reader"))].into();
+        let selection = selection_request(&self.ids, &self.policy, &readers);
+        let plan = self.store.plan_capture_inputs(&selection).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
+        let admission = if gated {
+            self.store
+                .submit_gated_consumption(invocation, &selection, "load", &self.writes)
+        } else {
+            self.store
+                .submit_protected_consumption(invocation, &selection, "load", &self.writes)
+        }
+        .unwrap();
+        (admission, intent)
+    }
+}
+
+fn deliberate_repeat_fixture() -> (Fixture, DeliberateRepeatRequest) {
+    let mut f = fixture_route(true);
+    assert!(
+        f.store
+            .authorize_gated_dispatch(&f.admission.fence)
+            .unwrap()
+    );
+    f.store.cancel(&f.admission.invocation.id).unwrap();
+    let replacement = f.repeat_invocation("repeat-replacement");
+    f.submit_repeat(&replacement, true);
+    let request = f.repeat_request(replacement.id);
+    (f, request)
+}
+
+#[test]
+fn deliberate_repeat_is_passive_and_preserves_exclusion() {
+    let (mut f, request) = deliberate_repeat_fixture();
+    let id = &request.original.summary.invocation;
+    let held = f.store.inspect_held_consumption(id).unwrap().unwrap();
+    let replacement = f.repeat_invocation(&request.replacement.run);
+    let (admission, intent) = f.submit_repeat(&replacement, true);
+    assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+    assert!(f.store.record_deliberate_repeat(&request).unwrap());
+    assert_eq!(
+        f.store.lookup_deliberate_repeat(id).unwrap().as_ref(),
+        Some(&request)
+    );
+    assert!(!f.store.record_deliberate_repeat(&request).unwrap());
+    assert_eq!(f.store.inspect_held_consumption(id).unwrap(), Some(held));
+    assert_eq!(f.store.lookup_hold_release(id).unwrap(), None);
+    assert_eq!(f.store.lookup_non_start_eligibility(id).unwrap(), None);
+    assert_eq!(f.store.lookup_consumption_reconciliation(id).unwrap(), None);
+    assert_eq!(f.store.pending_outcomes(10).unwrap(), ["captured"]);
+    assert_eq!(
+        f.store
+            .consumed_input(f.confirmation.scope(), &f.ids[0])
+            .unwrap(),
+        None
+    );
+    assert!(
+        f.store
+            .claim(&replacement.id, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.store
+            .reserve_gated_consumption(&replacement.id, &f.worker, 60_000, &admission, &intent)
+            .unwrap()
+            .is_none()
+    );
+    let scoped = invocation("other-writer", blob_digest(b"scoped"));
+    f.store.submit_scoped(&scoped, &f.writes).unwrap();
+    assert!(
+        f.store
+            .claim(&scoped.id, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn deliberate_repeat_concurrent_exact_recording_and_conflicting_replays() {
+    let (mut f, request) = deliberate_repeat_fixture();
+    let barrier = std::sync::Barrier::new(2);
+    let mut peer = SqliteTaskStore::open(&f.scratch.path().join("source")).unwrap();
+    std::thread::scope(|scope| {
+        let (request, barrier) = (&request, &barrier);
+        let rival = scope.spawn(move || {
+            barrier.wait();
+            peer.record_deliberate_repeat(request).unwrap()
+        });
+        barrier.wait();
+        assert_ne!(
+            f.store.record_deliberate_repeat(request).unwrap(),
+            rival.join().unwrap()
+        );
+    });
+
+    let competing = f.repeat_invocation("competing-replacement");
+    f.submit_repeat(&competing, true);
+    for changed in [
+        DeliberateRepeatRequest {
+            actor: key("different-actor"),
+            ..request.clone()
+        },
+        DeliberateRepeatRequest {
+            reason: key("different-reason"),
+            ..request.clone()
+        },
+        DeliberateRepeatRequest {
+            replacement: competing.id,
+            ..request.clone()
+        },
+    ] {
+        assert!(matches!(
+            f.store.record_deliberate_repeat(&changed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert_eq!(
+        f.store
+            .lookup_deliberate_repeat(&request.original.summary.invocation)
+            .unwrap(),
+        Some(request)
+    );
+}
+
+#[test]
+fn deliberate_repeat_rechecks_hold_pins_route_lifecycle_and_keys() {
+    let (mut f, request) = deliberate_repeat_fixture();
+    let id = &request.original.summary.invocation;
+    let mut stale = request.clone();
+    stale.original.summary.generation += 1;
+    assert!(f.store.record_deliberate_repeat(&stale).is_err());
+    stale.original = request.original.clone();
+    stale.original.writes = WriteSet::new(key(WS), &f.writes.scopes()[..1]).unwrap();
+    assert!(f.store.record_deliberate_repeat(&stale).is_err());
+
+    let mut altered_definition = f.repeat_invocation("altered-definition");
+    altered_definition.definition = blob_digest(b"not the original definition");
+    f.submit_repeat(&altered_definition, true);
+    let ungated = f.repeat_invocation("ungated-replacement");
+    f.submit_repeat(&ungated, false);
+    let cancelled = f.repeat_invocation("cancelled-replacement");
+    f.submit_repeat(&cancelled, true);
+    f.store.cancel(&cancelled.id).unwrap();
+    for replacement in [altered_definition.id, ungated.id, cancelled.id] {
+        assert!(
+            f.store
+                .record_deliberate_repeat(&DeliberateRepeatRequest {
+                    replacement,
+                    ..request.clone()
+                })
+                .is_err()
+        );
+        assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+    }
+
+    // An incomplete retained binding must fail even when both submitted
+    // invocations still have the exact same pins and the hold is untouched.
+    let attempt = &request.original.summary.attempt;
+    let removed: String = f
+        .store
+        .conn
+        .query_row(
+            "DELETE FROM protected_key WHERE kind = 'application' AND attempt = ?1 RETURNING key",
+            [attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(f.store.record_deliberate_repeat(&request).is_err());
+    assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+    f.store
+        .conn
+        .execute(
+            "INSERT INTO protected_key VALUES ('application', ?1, ?2)",
+            params![removed, attempt],
+        )
+        .unwrap();
+    assert!(f.store.record_deliberate_repeat(&request).unwrap());
+    assert_eq!(f.store.inspect_hold(id).unwrap(), Some(request.original));
+}
+
+#[test]
+fn deliberate_repeat_requires_retained_dispatch_authorization() {
+    let mut f = fixture_route(true);
+    f.store.cancel(&f.admission.invocation.id).unwrap();
+    let replacement = f.repeat_invocation("unstarted-replacement");
+    f.submit_repeat(&replacement, true);
+    let request = f.repeat_request(replacement.id);
+    let id = &request.original.summary.invocation;
+    assert!(f.store.record_deliberate_repeat(&request).is_err());
+    assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+    f.store
+        .seal_dispatch_without_authorization(&flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: request.authority.clone(),
+            hold: request.original.clone(),
+            actor: key("operator"),
+            reason: key("unstarted"),
+        })
+        .unwrap();
+    assert!(f.store.record_deliberate_repeat(&request).is_err());
+    assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+}
+
+#[test]
+fn deliberate_repeat_retains_the_accepted_failure() {
+    let mut f = fixture_route(true);
+    assert!(
+        f.store
+            .authorize_gated_dispatch(&f.admission.fence)
+            .unwrap()
+    );
+    let failed = Completion {
+        commit: "failed-after-authorization".into(),
+        fence: f.admission.fence.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"known failed after possible dispatch"),
+    };
+    f.store.complete(&failed).unwrap();
+    let replacement = f.repeat_invocation("failure-replacement");
+    f.submit_repeat(&replacement, true);
+    let request = f.repeat_request(replacement.id);
+    let id = &request.original.summary.invocation;
+    assert_eq!(
+        request.original.summary.reason,
+        HoldReason::AcceptedFailure {
+            commit: failed.commit.clone()
+        }
+    );
+    assert!(f.store.record_deliberate_repeat(&request).unwrap());
+    assert_eq!(
+        f.store.lookup_deliberate_repeat(id).unwrap().as_ref(),
+        Some(&request)
+    );
+    assert_eq!(
+        f.store.inspect_hold(id).unwrap().as_ref(),
+        Some(&request.original)
+    );
+    assert_eq!(
+        f.store.lookup(&failed.commit).unwrap().unwrap().completion,
+        failed
+    );
+}
+
+#[test]
+fn deliberate_repeat_and_reconciliation_arbitrate_after_verification() {
+    let (mut f, repeat) = deliberate_repeat_fixture();
+    let id = &repeat.original.summary.invocation;
+    let reconcile = f.request(&f.store);
+    let mut peer = SqliteTaskStore::open(&f.scratch.path().join("source")).unwrap();
+    // Commit the audit between reconciliation's read and write phases. It
+    // records intent to repeat but does not prevent accepting the original.
+    let accepted = f
+        .store
+        .reconcile_consumption(&reconcile, |_| {
+            assert!(peer.record_deliberate_repeat(&repeat).unwrap());
+            true
+        })
+        .unwrap();
+    assert_eq!(f.store.inspect_hold(id).unwrap(), None);
+    assert_eq!(
+        f.store.lookup("reconciled").unwrap(),
+        Some(accepted.receipt)
+    );
+    assert_eq!(
+        f.store
+            .consumed_input(f.confirmation.scope(), &f.ids[0])
+            .unwrap()
+            .as_deref(),
+        Some("reconciled")
+    );
+    assert_eq!(
+        f.store.lookup_deliberate_repeat(id).unwrap(),
+        Some(repeat.clone())
+    );
+    assert!(!f.store.record_deliberate_repeat(&repeat).unwrap());
+    f.store.deactivate().unwrap();
+    let restored = SqliteTaskStore::restore_inactive(
+        &f.scratch.path().join("source"),
+        &f.scratch.path().join("reconciled-restore"),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.lookup_deliberate_repeat(id).unwrap(),
+        Some(repeat.clone())
+    );
+    assert_eq!(restored.inspect_hold(id).unwrap(), None);
+
+    let (mut f, repeat) = deliberate_repeat_fixture();
+    let id = &repeat.original.summary.invocation;
+    let reconcile = f.request(&f.store);
+    let accepted = f.store.reconcile_consumption(&reconcile, |_| true).unwrap();
+    assert!(matches!(
+        f.store.record_deliberate_repeat(&repeat),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(f.store.lookup_deliberate_repeat(id).unwrap(), None);
+    assert_eq!(
+        f.store
+            .reconcile_consumption(&reconcile, |_| panic!("exact replay"))
+            .unwrap(),
+        accepted
+    );
+}
+
+#[test]
+fn deliberate_repeat_insert_rolls_back_and_restores_as_history_only() {
+    let (mut f, request) = deliberate_repeat_fixture();
+    let id = &request.original.summary.invocation;
+    let source = f.scratch.path().join("source");
+    let peer = SqliteTaskStore::open_read_only(&source).unwrap();
+    let held = peer.inspect_held_consumption(id).unwrap();
+    f.store.conn.execute_batch("CREATE TEMP TRIGGER fail_repeat AFTER INSERT ON deliberate_repeat BEGIN SELECT RAISE(ABORT, 'repeat fixture'); END;").unwrap();
+    assert!(matches!(
+        f.store.record_deliberate_repeat(&request),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(peer.lookup_deliberate_repeat(id).unwrap(), None);
+    assert_eq!(peer.inspect_held_consumption(id).unwrap(), held);
+    f.store
+        .conn
+        .execute_batch("DROP TRIGGER fail_repeat")
+        .unwrap();
+    assert!(f.store.record_deliberate_repeat(&request).unwrap());
+    assert_eq!(
+        peer.lookup_deliberate_repeat(id).unwrap().as_ref(),
+        Some(&request)
+    );
+    f.store.deactivate().unwrap();
+    assert!(matches!(
+        f.store.record_deliberate_repeat(&request),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+
+    let dest = f.scratch.path().join("restored");
+    let mut restored = SqliteTaskStore::restore_inactive(&source, &dest).unwrap();
+    assert_eq!(
+        restored.lookup_deliberate_repeat(id).unwrap().as_ref(),
+        Some(&request)
+    );
+    assert_eq!(restored.inspect_held_consumption(id).unwrap(), held);
+    assert!(restored.record_deliberate_repeat(&request).is_err());
+    assert_ne!(restored.activate_restored().unwrap(), request.authority);
+    let mut active = SqliteTaskStore::open(&dest).unwrap();
+    assert!(matches!(
+        active.record_deliberate_repeat(&request),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let mut reassigned = request.clone();
+    reassigned.authority = active.deployment().clone();
+    assert!(active.record_deliberate_repeat(&reassigned).is_err());
+    assert_eq!(
+        active.lookup_deliberate_repeat(id).unwrap().as_ref(),
+        Some(&request)
+    );
+    assert_eq!(active.inspect_held_consumption(id).unwrap(), held);
+
+    f.store
+        .conn
+        .execute(
+            "UPDATE deliberate_repeat SET reason = 'changed-after-recording'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        peer.lookup_deliberate_repeat(id),
+        Err(CommandError::Format)
+    ));
+    let corrupt = f.scratch.path().join("corrupt");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&source, &corrupt),
+        Err(CommandError::Format)
+    ));
+    assert!(!corrupt.exists());
 }
 
 fn assess(request: &ReconcileConsumption) -> StoppedAndAssessed {
