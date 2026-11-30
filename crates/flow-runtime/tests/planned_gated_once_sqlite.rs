@@ -4,6 +4,7 @@
 use flow_model::{
     identity::blob_digest,
     native_dispatch_gate::SealDispatchGate,
+    native_hold::HoldReason,
     native_repeat::RepeatRisk,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId,
@@ -14,7 +15,8 @@ use flow_model::{
 };
 use flow_runtime::{
     gated_once_worker::{
-        GatedOnceBinding, GatedOnceBody, RegisteredOnceError, run_registered_once,
+        GatedOnceBinding, GatedOnceBody, RegisteredOnceCommands, RegisteredOnceError,
+        run_registered_once,
     },
     native_worker::{
         GatedOnceCommands, GatedOncePlan, GatedOncePlanning, RunError, run_once_replacement,
@@ -469,18 +471,21 @@ fn waits_for_predecessor_and_inputs_then_accepts_false_and_retains_guards() {
 }
 
 #[derive(Clone, Copy)]
-enum LostReply {
-    Reservation,
-    Authorization,
+enum ReplyFault {
+    LostReservation,
+    LostAuthorization,
+    LostProvenance,
+    NonfreshProvenance,
 }
 
-// Execute the real transactions, but return a transport error after a commit.
-// Keep the fence on the test side; it must not be recovered by the runner.
+// Execute the real transactions, then lose the selected reply or return a real
+// nonfresh provenance acknowledgment. Retain exact requests as test evidence.
 struct DiscardReply<'a> {
     store: &'a mut SqliteTaskStore,
-    lost: LostReply,
+    fault: ReplyFault,
     fence: Option<Fence>,
     authorized: bool,
+    provenance: Option<Completion>,
 }
 
 fn discarded_reply() -> CommandError {
@@ -503,19 +508,24 @@ impl GatedOnceCommands for DiscardReply<'_> {
             .reserve_gated_once(id, worker, lease_ms)?
             .expect("the real reservation must commit");
         self.fence = Some(fence.clone());
-        match self.lost {
-            LostReply::Reservation => Err(discarded_reply()),
-            LostReply::Authorization => Ok(Some(fence)),
+        if matches!(self.fault, ReplyFault::LostReservation) {
+            Err(discarded_reply())
+        } else {
+            Ok(Some(fence))
         }
     }
 
     fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
-        assert!(matches!(self.lost, LostReply::Authorization));
+        assert!(!matches!(self.fault, ReplyFault::LostReservation));
         assert!(!self.authorized, "must not retry authorization");
         assert_eq!(self.fence.as_ref(), Some(fence));
         assert!(self.store.authorize_gated_dispatch(fence)?);
         self.authorized = true;
-        Err(discarded_reply())
+        if matches!(self.fault, ReplyFault::LostAuthorization) {
+            Err(discarded_reply())
+        } else {
+            Ok(true)
+        }
     }
 }
 
@@ -537,6 +547,33 @@ impl GatedOncePlanning for DiscardReply<'_> {
     ) -> Result<bool, Self::Error> {
         self.store
             .recover_planned_gated_once(invocation, predecessors, writes)
+    }
+}
+
+impl RegisteredOnceCommands for DiscardReply<'_> {
+    fn record_once_completion_provenance(
+        &mut self,
+        completion: &Completion,
+    ) -> Result<bool, Self::Error> {
+        assert!(self.authorized);
+        assert!(
+            self.provenance.is_none(),
+            "must not retry provenance recording"
+        );
+        assert_eq!(self.fence.as_ref(), Some(&completion.fence));
+        self.provenance = Some(completion.clone());
+        match self.fault {
+            ReplyFault::LostProvenance => {
+                assert!(self.store.record_once_completion_provenance(completion)?);
+                Err(discarded_reply())
+            }
+            ReplyFault::NonfreshProvenance => {
+                // Pre-record the exact request, then expose SQLite's real replay response.
+                assert!(self.store.record_once_completion_provenance(completion)?);
+                self.store.record_once_completion_provenance(completion)
+            }
+            _ => panic!("unexpected provenance recording after a lost reply"),
+        }
     }
 }
 
@@ -576,14 +613,14 @@ impl TaskCommands for DiscardReply<'_> {
         unreachable!()
     }
     fn complete(&mut self, _: &Completion) -> Result<Receipt, Self::Error> {
-        panic!("unexpected completion after a lost reply")
+        panic!("must not accept without a fresh provenance acknowledgment")
     }
     fn lookup(&self, _: &str) -> Result<Option<Receipt>, Self::Error> {
         unreachable!()
     }
 }
 
-fn check_lost_reply(lost: LostReply) {
+fn check_lost_reply(reply_fault: ReplyFault) {
     let f = Fixture::new();
     let mut store = f.open();
     f.finish_predecessor(&mut store);
@@ -593,18 +630,19 @@ fn check_lost_reply(lost: LostReply) {
     };
     let mut fault = DiscardReply {
         store: &mut store,
-        lost,
+        fault: reply_fault,
         fence: None,
         authorized: false,
+        provenance: None,
     };
     let result = run_registered_once(&mut fault, &f.binding(), &f.task.id, &mut body);
-    let error = match (lost, result) {
+    let error = match (reply_fault, result) {
         (
-            LostReply::Reservation,
+            ReplyFault::LostReservation,
             Err(RegisteredOnceError::Run(RunError::Claim(CommandError::Io(error)))),
         )
         | (
-            LostReply::Authorization,
+            ReplyFault::LostAuthorization,
             Err(RegisteredOnceError::Run(RunError::Authorization(CommandError::Io(error)))),
         ) => error,
         (_, other) => panic!("expected the discarded reply at its command boundary, got {other:?}"),
@@ -626,6 +664,10 @@ fn check_lost_reply(lost: LostReply) {
     let hold = store.inspect_hold(&f.task.id).unwrap().unwrap();
     assert_eq!(hold.summary.attempt, fence.attempt);
     assert_eq!(hold.writes, f.writes);
+    assert_eq!(
+        store.lookup_once_completion_provenance(&hold).unwrap(),
+        None
+    );
     let seal = SealDispatchGate {
         authority: store.deployment().clone(),
         hold,
@@ -633,14 +675,15 @@ fn check_lost_reply(lost: LostReply) {
         reason: key("probe-durable-gate"),
     };
     let sealed = store.seal_dispatch_without_authorization(&seal);
-    match lost {
-        LostReply::Reservation => assert!(sealed.unwrap()),
-        LostReply::Authorization => {
+    match reply_fault {
+        ReplyFault::LostReservation => assert!(sealed.unwrap()),
+        ReplyFault::LostAuthorization => {
             assert!(matches!(
                 sealed,
                 Err(CommandError::Rejected(Rejection::Conflict))
             ));
         }
+        _ => unreachable!(),
     }
 
     // A resource-only write has no once guard; the unresolved hold blocks it.
@@ -656,12 +699,131 @@ fn check_lost_reply(lost: LostReply) {
 
 #[test]
 fn discarded_reservation_reply_prevents_body_and_preparation() {
-    check_lost_reply(LostReply::Reservation);
+    check_lost_reply(ReplyFault::LostReservation);
 }
 
 #[test]
 fn discarded_authorization_reply_prevents_body_and_preparation() {
-    check_lost_reply(LostReply::Authorization);
+    check_lost_reply(ReplyFault::LostAuthorization);
+}
+
+fn check_unconfirmed_provenance(reply_fault: ReplyFault) {
+    let f = Fixture::new();
+    let mut store = f.open();
+    f.finish_predecessor(&mut store);
+    let mut body = RegisteredBody {
+        expected: Some(&f.task),
+        peer: Some(f.open()),
+        ..RegisteredBody::default()
+    };
+    let mut fault = DiscardReply {
+        store: &mut store,
+        fault: reply_fault,
+        fence: None,
+        authorized: false,
+        provenance: None,
+    };
+    let result = run_registered_once(&mut fault, &f.binding(), &f.task.id, &mut body);
+    let (request, source) = match result {
+        Err(RegisteredOnceError::ProvenanceUnconfirmed { request, source }) => (request, source),
+        other => panic!("expected unconfirmed provenance, got {other:?}"),
+    };
+    match (reply_fault, source) {
+        (ReplyFault::LostProvenance, Some(CommandError::Io(error))) => {
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        }
+        (ReplyFault::NonfreshProvenance, None) => (),
+        (_, other) => panic!("unexpected provenance error source: {other:?}"),
+    }
+    assert_eq!(fault.provenance.as_ref(), Some(request.as_ref()));
+    assert_eq!(body.fence.as_ref(), Some(&request.fence));
+    assert_eq!(body.loads, 1);
+    assert_eq!(request.status, OutcomeStatus::Succeeded);
+    assert_eq!(request.outcome, blob_digest(b"false"));
+    drop(store);
+
+    let mut store = f.open();
+    assert_eq!(store.lookup(&request.commit).unwrap(), None);
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.cancel(&f.task.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    drop(store);
+
+    let reader = SqliteTaskStore::open_read_only(&f.scratch.db()).unwrap();
+    let hold = reader.inspect_hold(&f.task.id).unwrap().unwrap();
+    assert_eq!(hold.summary.invocation, request.fence.invocation);
+    assert_eq!(hold.summary.attempt, request.fence.attempt);
+    assert_eq!(hold.summary.epoch, request.fence.epoch);
+    assert_eq!(hold.summary.reason, HoldReason::CancelledAfterAdmission);
+    assert_eq!(hold.writes, f.writes);
+    assert_eq!(
+        reader.lookup_once_completion_provenance(&hold).unwrap(),
+        Some(request.as_ref().clone())
+    );
+    let mut wrong_generation = hold.clone();
+    wrong_generation.summary.generation += 1;
+    let mut partial_scopes = hold.clone();
+    partial_scopes.writes = writes(&[asset("today"), resource()]);
+    for changed_hold in [wrong_generation, partial_scopes] {
+        assert_eq!(
+            reader
+                .lookup_once_completion_provenance(&changed_hold)
+                .unwrap(),
+            None
+        );
+    }
+
+    let mut store = f.open();
+    assert!(
+        run_registered_once(&mut store, &f.binding(), &f.task.id, &mut body)
+            .unwrap()
+            .is_none()
+    );
+    let repeat = invocation("new-run", "writer");
+    store
+        .submit_planned_gated_once(&repeat, &[], &f.writes)
+        .unwrap();
+    let repeat_binding = GatedOnceBinding {
+        invocation: &repeat,
+        predecessors: &[],
+        ..f.binding()
+    };
+    let mut repeat_body = RegisteredBody {
+        expected: Some(&repeat),
+        ..RegisteredBody::default()
+    };
+    assert!(
+        run_registered_once(&mut store, &repeat_binding, &repeat.id, &mut repeat_body)
+            .unwrap()
+            .is_none()
+    );
+    // The resource has no once guard; attribution must not release its hold.
+    let probe = invocation("resource-probe", "ordinary");
+    store.submit_scoped(&probe, &writes(&[resource()])).unwrap();
+    assert!(
+        store
+            .claim(&probe.id, &f.worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reader.lookup(&request.commit).unwrap(), None);
+    assert_eq!(reader.inspect_hold(&f.task.id).unwrap(), Some(hold));
+}
+
+#[test]
+fn discarded_provenance_reply_prevents_acceptance_and_retains_exact_evidence() {
+    check_unconfirmed_provenance(ReplyFault::LostProvenance);
+}
+
+#[test]
+fn nonfresh_provenance_reply_prevents_acceptance_and_retains_exact_evidence() {
+    check_unconfirmed_provenance(ReplyFault::NonfreshProvenance);
 }
 
 #[test]
