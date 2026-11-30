@@ -18,7 +18,10 @@ use flow_model::{
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
-use flow_runtime::native_worker::{OnceReplacementCommands, RunError, run_once_replacement};
+use flow_runtime::native_worker::{
+    GatedOnceCommands, GatedOncePlan, OnceReplacementCommands, RunError, run_gated_once,
+    run_once_replacement,
+};
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls, error::SqlState};
 
@@ -715,6 +718,31 @@ impl OnceReplacementCommands for ReplyFault<'_> {
     }
 }
 
+impl GatedOnceCommands for ReplyFault<'_> {
+    // Exercise the real transaction, then withhold its committed response.
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error> {
+        let fence = self
+            .store
+            .reserve_gated_once(id, worker, lease_ms)?
+            .expect("the reservation must commit before discarding the reply");
+        match self.lose {
+            LostReply::Reservation => Err(Error::Invariant),
+            LostReply::Authorization => Ok(Some(fence)),
+        }
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
+        assert!(matches!(self.lose, LostReply::Authorization));
+        assert!(self.store.authorize_gated_dispatch(fence)?);
+        Err(Error::Invariant)
+    }
+}
+
 impl TaskCommands for ReplyFault<'_> {
     type Error = Error;
 
@@ -1303,6 +1331,196 @@ fn once_replacement_runtime_requires_fresh_acknowledgments() {
         if matches!(lose, LostReply::Authorization) {
             assert!(!peer.authorize_gated_dispatch(&fence).unwrap());
         }
+    }
+}
+
+#[test]
+#[ignore = "run only on a disposable PostgreSQL fixture"]
+fn planned_gated_once_runtime_requires_fresh_acknowledgments() {
+    fn no_body(_: &Fence) -> bool {
+        panic!("unexpected first-attempt body");
+    }
+    fn no_prepare(_: &bool) -> Result<Vec<u8>, Infallible> {
+        panic!("unexpected outcome preparation");
+    }
+    #[track_caller]
+    fn assert_no_dispatch(
+        store: &mut PostgresTasks,
+        plan: &GatedOncePlan,
+        worker: &str,
+        inputs_available: impl FnOnce(&Invocation) -> bool,
+    ) {
+        assert!(
+            run_gated_once(
+                store,
+                plan,
+                worker,
+                LEASE_MS,
+                inputs_available,
+                no_body,
+                no_prepare
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    fn active_attempt(admin: &mut Client, id: &InvocationId, gate: &str) -> String {
+        let row = admin
+            .query_one(
+                "SELECT id, epoch, dispatch_gate, state FROM flow_native_v1.attempt
+                 WHERE (run, revision, task) = ($1, $2, $3)",
+                &[&id.run, &id.revision, &id.task],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(1), 1);
+        assert_eq!(row.get::<_, &str>(2), gate);
+        assert_eq!(row.get::<_, &str>(3), "active");
+        row.get(0)
+    }
+
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &source()).unwrap();
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    let worker = store.register_worker("planned-runtime-writer").unwrap();
+    let task = invocation("planned-runtime-acknowledged");
+    let mut upstream = invocation(&task.id.run);
+    upstream.id.task = "extract".into();
+    let predecessors = [upstream.id.task.clone()];
+    let full = declaration(&task.id.run);
+    store.submit(&upstream).unwrap();
+    store
+        .submit_planned_gated_once(&task, &predecessors, &full)
+        .unwrap();
+    drop(store);
+
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    let mut peer = PostgresTasks::attach(client(), source()).unwrap();
+    let plan = GatedOncePlan::recover(&store, &task, &predecessors, &full)
+        .unwrap()
+        .expect("exact trusted pins must recover after reconnect");
+    assert_no_dispatch(&mut store, &plan, &worker, |_| true);
+    let admission = store
+        .claim(&upstream.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    store
+        .complete(&Completion {
+            fence: admission.fence,
+            commit: "planned-runtime-extracted".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"extracted"),
+        })
+        .unwrap();
+
+    let mut checked = false;
+    assert_no_dispatch(&mut store, &plan, &worker, |pinned| {
+        assert_eq!(pinned, &task);
+        checked = true;
+        false
+    });
+    assert!(checked);
+
+    let mut body_fence = None;
+    let accepted = run_gated_once(
+        &mut store,
+        &plan,
+        &worker,
+        LEASE_MS,
+        |pinned| {
+            assert_eq!(pinned, &task);
+            true
+        },
+        |fence| {
+            assert_eq!(fence.invocation, task.id);
+            assert_eq!(fence.deployment, source());
+            assert_eq!(fence.worker_incarnation, worker);
+            assert_eq!(fence.epoch, 1);
+            // A separate connection must already see the committed grant.
+            assert_eq!(
+                active_attempt(&mut admin, &task.id, "authorized"),
+                fence.attempt
+            );
+            body_fence = Some(fence.clone());
+            false
+        },
+        |value| {
+            assert!(!value);
+            Ok::<_, Infallible>(b"false".to_vec())
+        },
+    )
+    .unwrap()
+    .expect("missing inputs must not spend the first attempt");
+    assert!(!accepted.value);
+    let completion = &accepted.receipt.completion;
+    assert_eq!(Some(&completion.fence), body_fence.as_ref());
+    assert_eq!(completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(completion.outcome, blob_digest(b"false"));
+    assert_eq!(
+        peer.lookup(&completion.commit).unwrap(),
+        Some(accepted.receipt)
+    );
+
+    // Completion releases live exclusion but preserves each asset's once guard.
+    for slice in ["today", "tomorrow"] {
+        let probe = invocation(&format!("planned-runtime-probe-{slice}"));
+        peer.submit_scoped(&probe, &writes(&[asset(&task.id.run, slice)]))
+            .unwrap();
+        assert!(peer.claim(&probe.id, &worker, LEASE_MS).unwrap().is_none());
+    }
+    let probe = invocation("planned-runtime-resource-probe");
+    peer.submit_scoped(&probe, &writes(&[resource(&task.id.run)]))
+        .unwrap();
+    assert!(peer.claim(&probe.id, &worker, LEASE_MS).unwrap().is_some());
+
+    for (name, lose, gate) in [
+        (
+            "planned-runtime-lost-reservation",
+            LostReply::Reservation,
+            "reserved",
+        ),
+        (
+            "planned-runtime-lost-authorization",
+            LostReply::Authorization,
+            "authorized",
+        ),
+    ] {
+        let task = invocation(name);
+        let full = declaration(name);
+        store.submit_planned_gated_once(&task, &[], &full).unwrap();
+        let plan = GatedOncePlan::recover(&store, &task, &[], &full)
+            .unwrap()
+            .unwrap();
+        let result = run_gated_once(
+            &mut ReplyFault {
+                store: &mut store,
+                lose,
+            },
+            &plan,
+            &worker,
+            LEASE_MS,
+            |_| true,
+            no_body,
+            no_prepare,
+        );
+        assert!(matches!(
+            (lose, result),
+            (
+                LostReply::Reservation,
+                Err(RunError::Claim(Error::Invariant))
+            ) | (
+                LostReply::Authorization,
+                Err(RunError::Authorization(Error::Invariant))
+            )
+        ));
+
+        // Both fault paths committed. A clean worker cannot obtain a new
+        // reservation or run either callback with the recovered pins.
+        let attempt = active_attempt(&mut admin, &task.id, gate);
+        let plan = GatedOncePlan::recover(&peer, &task, &[], &full)
+            .unwrap()
+            .unwrap();
+        assert_no_dispatch(&mut peer, &plan, &worker, |_| true);
+        assert_eq!(active_attempt(&mut admin, &task.id, gate), attempt);
     }
 }
 
