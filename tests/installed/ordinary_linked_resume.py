@@ -243,7 +243,7 @@ def check_linked_resume(root, flow, python, env, *, repaired):
         [flow, "resume", source, "--db", target],
     )
     refuse(
-        "PostgreSQL is not a linked backend",
+        "PostgreSQL requires an explicit connection setting",
         [flow, "resume-linked", source, "--postgres"],
     )
     source.unlink()

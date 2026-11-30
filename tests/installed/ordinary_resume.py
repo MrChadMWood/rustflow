@@ -106,15 +106,14 @@ def wait_for(marker, runner=None):
     raise AssertionError(f"missing or repeated barrier marker: {marker.name}")
 
 
-def lose_runner(run, cwd, env, flow, hold):
-    # The a_* roots and b_held sort before both z_* tasks in the native ready
-    # frontier. With one worker, the live barrier keeps all later work queued.
+def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held"):
+    # With one worker, the live barrier keeps all later work queued.
     release = cwd / "release"
     with subprocess.Popen(
         run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     ) as cli:
         try:
-            wait_for(cwd / "b_held.effect", cli)
+            wait_for(cwd / f"{held_task}.effect", cli)
             hold()
 
             # Kill only this installed CLI's native engine, not the Python
