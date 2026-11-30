@@ -26,6 +26,8 @@ pub struct HeldConsumption {
 }
 
 /// Read-only recovery port, deliberately independent of worker commands.
+/// Only an unreleased held or cancel-held attempt with a protected consumption
+/// intent is eligible. An immutable accepted failure is not a candidate.
 pub trait ProtectedConsumptionHistory {
     type Error;
 
