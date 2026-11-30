@@ -6,6 +6,9 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::artifact_verification::{S3VersionReader, verify_configured_s3_version};
+use flow_store::native_task::local_preview::{
+    NAMESPACE, RUN, artifact_output_contract, preview_artifact,
+};
 use std::time::Instant;
 
 fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
@@ -35,6 +38,37 @@ impl PostgresTasks {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         self.complete_inner(completion, None, Some(bundle))
+    }
+
+    /// Accept one bounded local byte return for an unplaced ordinary preview.
+    /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
+    #[cfg(target_os = "linux")]
+    pub fn complete_local_bundle(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        artifacts: &flow_store::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<Receipt, Error> {
+        validate(
+            self.deployment.namespace == NAMESPACE
+                && valid_fence(&completion.fence)
+                && completion.fence.invocation.run == RUN
+                && valid_key(&completion.commit)
+                && bundle.status() == completion.status
+                && bundle.outcome_digest() == completion.outcome,
+        )?;
+        let reference = preview_artifact(bundle).ok_or(Rejection::Invalid)?;
+        // Retained history needs no blob. The replay-only path cannot append
+        // a new acceptance even if the observed receipt is no longer present.
+        if self.lookup(&completion.commit)?.is_some() {
+            return self.replay_local_bundle(completion, bundle);
+        }
+        artifacts
+            .verify_durable(reference, byte_limit, deadline)
+            .map_err(Error::Artifact)?;
+        self.complete_verified_local_bundle(completion, bundle)
     }
 
     /// Bind one ordinary shared artifact return. The runtime must supply a
@@ -68,22 +102,62 @@ impl PostgresTasks {
     pub fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>, Error> {
         validate(valid_key(commit))?;
         self.inspect(|tx| {
-            tx.query_opt(
-                "SELECT a.bundle, coalesce(c.batch_digest, a.outcome)
+            let Some(row) = tx.query_opt(
+                "SELECT a.bundle, coalesce(c.batch_digest, a.outcome), a.run, a.revision, a.task,
+                        a.succeeded AND NOT a.captured AND NOT a.reconciled
+                          AND a.consumption IS NULL AND c.commit_id IS NULL
                  FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
                  WHERE a.commit_id = $1 AND a.bundled",
                 &[&commit],
-            )?
-            .map(|row| decode(&row, &self.deployment.namespace))
-            .transpose()
+            )? else {
+                return Ok(None);
+            };
+            let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
+            if preview_artifact(&bundle).is_some() {
+                let id = InvocationId {
+                    run: row.try_get(2)?,
+                    revision: row.try_get(3)?,
+                    task: row.try_get(4)?,
+                };
+                let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+                let head = placement::read_head_state(tx)?;
+                if !row.try_get::<_, bool>(5)?
+                    || !local_preview::has_marker(tx)?
+                    || head.revision.is_some()
+                    || head.installed_preview
+                {
+                    return Err(Error::Invariant);
+                }
+                validate_artifact_invocation(tx, &invocation).map_err(|err| match err {
+                    Error::Rejected(_) => Error::Invariant,
+                    other => other,
+                })?;
+            }
+            Ok(Some(bundle))
         })
     }
 }
 
-fn decode(row: &Row, namespace: &str) -> Result<ResultBundle, Error> {
-    let bytes: &[u8] = row.try_get(0)?;
-    let digest: &str = row.try_get(1)?;
-    decode_bytes(bytes, digest, namespace)
+/// The caller checks store identity and the acceptance shape. Definition and
+/// revision are separate pins for a linked preview, not interchangeable digests.
+pub(super) fn validate_artifact_invocation(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+) -> Result<(), Error> {
+    let pins = &invocation.invocation;
+    if !invocation.ordinary
+        || invocation.placement.is_some()
+        || !pins.is_valid()
+        || pins.id.run != RUN
+        || !valid_digest(&pins.id.revision)
+        || pins.output_contract != artifact_output_contract()
+        || !write_scope::matches_declaration(tx, &pins.id, None)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    // Admission and resume check graph pins. At acceptance, the exact fenced
+    // invocation's immutable output contract is the authority for its shape.
+    Ok(())
 }
 
 pub(super) fn decode_bytes(
@@ -94,6 +168,7 @@ pub(super) fn decode_bytes(
     let bundle = ResultBundle::parse(bytes).map_err(|_| Error::Invariant)?;
     if !(bundle.is_inline_ordinary()
         || s3_return(&bundle).is_some()
+        || preview_artifact(&bundle).is_some()
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
@@ -124,6 +199,10 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             let bundle = bytes
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
                 .transpose()?;
+            // Generic restore has no authority to recover a local CAS.
+            if bundle.as_ref().and_then(preview_artifact).is_some() {
+                return Err(Error::Invariant);
+            }
             if row.try_get::<_, bool>(9)?
                 && !bundle
                     .as_ref()

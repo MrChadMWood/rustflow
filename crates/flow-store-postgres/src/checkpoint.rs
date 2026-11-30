@@ -2,6 +2,9 @@ use super::*;
 use flow_model::native_consumption::ConsumptionConfirmation;
 use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture};
 use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
+use flow_store::native_task::local_preview::{
+    NAMESPACE, RUN, artifact_output_contract, failed_outcome, preview_artifact,
+};
 
 pub(super) fn read_contract(
     tx: &mut Transaction<'_>,
@@ -107,10 +110,50 @@ impl PostgresTasks {
         bundle: Option<&ResultBundle>,
         confirmation: Option<&ConsumptionConfirmation>,
     ) -> Result<Receipt, Error> {
+        self.accept_evidence(completion, capture, bundle, confirmation, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn complete_verified_local_bundle(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(completion, None, Some(bundle), None, true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn replay_local_bundle(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.command(|tx| {
+            replay_completion(
+                tx,
+                &self.deployment.namespace,
+                completion,
+                None,
+                Some(bundle.canonical_bytes()),
+                None,
+            )?
+            .ok_or(Error::Invariant)
+        })
+    }
+
+    fn accept_evidence(
+        &self,
+        completion: &Completion,
+        capture: Option<&EmptyCapture>,
+        bundle: Option<&ResultBundle>,
+        confirmation: Option<&ConsumptionConfirmation>,
+        verified_local: bool,
+    ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
-                && valid_digest(&completion.outcome),
+                && valid_digest(&completion.outcome)
+                && bundle.and_then(preview_artifact).is_some() == verified_local,
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
@@ -138,6 +181,14 @@ impl PostgresTasks {
             if let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
             }
+            if verified_local {
+                local_preview::require_preview(tx, &self.deployment)?;
+                // The unplaced route checks the head in claim lock order.
+                let head = placement::lock_head_state(tx, false)?;
+                if head.revision.is_some() || head.installed_preview {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
             let id = &completion.fence.invocation;
             let invocation = lock_invocation(tx, id)?;
             // A same-task completion may have committed while we waited on its lock.
@@ -158,16 +209,29 @@ impl PostgresTasks {
             }
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
-            ordinary_retry::validate_completion(invocation.as_ref().ok_or(Error::Invariant)?, completion, bundle)?;
-            if invocation.as_ref().ok_or(Error::Invariant)?.gated_dispatch
+            let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
+            if verified_local {
+                bundle::validate_artifact_invocation(tx, invocation)?;
+            } else if self.deployment.namespace == NAMESPACE
+                && id.run == RUN
+                && invocation.invocation.output_contract == artifact_output_contract()
+                && !(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Succeeded => bundle.is_some_and(ResultBundle::is_inline_ordinary),
+                    OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+                })
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            ordinary_retry::validate_completion(invocation, completion, bundle)?;
+            if invocation.gated_dispatch
                 && dispatch_gate::gate(tx, &attempt.id)? != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized) {
                 return Err(Rejection::Conflict.into());
             }
-            let protected_consumption = consumption::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation, completion, confirmation)?;
+            let protected_consumption = consumption::validate_completion(tx, &invocation.invocation, completion, confirmation)?;
             if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
-            coverage::validate_completion(tx, &invocation.as_ref().ok_or(Error::Invariant)?.invocation,
+            coverage::validate_completion(tx, &invocation.invocation,
                 completion, bundle, &self.deployment.namespace)?;
             if let Some((capture, _, _)) = &prepared
                 && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision

@@ -2,6 +2,7 @@
 
 use super::*;
 use flow_model::native_task::trigger_run_id;
+use flow_store::native_task::local_preview::{NAMESPACE, artifact_output_contract};
 
 impl PostgresTasks {
     /// After a successful pg_restore, disable commands on the isolated copy.
@@ -10,7 +11,7 @@ impl PostgresTasks {
     pub fn stage_restore(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
         let mut tx = transaction(client)?;
         let active = lock_deployment(&mut tx, copied)?;
-        Self::require_unlinked_preview_restore(&mut tx)?;
+        require_supported_restore(&mut tx, copied)?;
         if active {
             tx.execute("UPDATE flow_native_v1.deployment SET active = false", &[])?;
         }
@@ -86,9 +87,26 @@ fn lock_deployment(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<bool
 
 fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
     let active = lock_deployment(tx, copied)?;
-    PostgresTasks::require_unlinked_preview_restore(tx)?;
+    require_supported_restore(tx, copied)?;
     if active {
         return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    PostgresTasks::require_unlinked_preview_restore(tx)?;
+    // Generic SQL restore has no coordinated recovery protocol for the local
+    // CAS. The pinned route, not the presence of accepted bytes, is decisive.
+    if (copied.namespace == NAMESPACE || local_preview::has_marker(tx)?)
+        && tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE output_contract = $1)",
+                &[&artifact_output_contract()],
+            )?
+            .try_get::<_, bool>(0)?
+    {
+        return Err(Error::UnsupportedFormat);
     }
     Ok(())
 }
