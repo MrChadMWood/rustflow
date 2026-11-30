@@ -1600,7 +1600,12 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres",
+        "covers": "A fixed-delay, one-retry policy retains its original eligibility time and budget across runner shutdown and exact-source resume, including an early refusal to dispatch and terminal exhaustion.",
+        "limitations": "Installed Linux CPython preview on SQLite and PostgreSQL over a local Unix socket. Explicit RetryTask classification only; no jitter, exponential backoff, arbitrary retry policy or cross-host qualification.",
+        "inputs": "An exact source-built preview wheel; the PostgreSQL fixture requires a cached PostgreSQL 16 image and a disposable Unix-socket server."
+      }
     },
     {
       "acceptance_id": "R32-P07",
