@@ -56,6 +56,16 @@ verifier must establish original output provenance and destination finality
 for a fresh decision. This adapter does not provision a listener. After an
 unconfirmed response, inspect passive history without retrying automatically.
 
+`InboxCombinedVerifier` implements this verification for the dedicated SQLite
+inbox only. It compares the exact configured intent, scopes and confirmation
+with the inbox's read-only terminal evidence and checks the bound finality
+digest. A separate trusted `OriginalOutputProvenance` reader must authenticate
+the original attempt's recorded canonical bundle digest for the exact hold and
+contract. The verifier refuses missing or substituted provenance even when the
+proposed artifacts exist. RustFlow does not provision that provenance source,
+infer attribution from the artifact store, or extend inbox finality to writes
+outside the dedicated inbox protocol.
+
 `lookup_combined_reconciliation` reads the retained decision by exact original
 invocation, including on an inactive SQLite copy. It verifies the audit,
 full accepted bundle and confirmation, and the exact consumed-input links in

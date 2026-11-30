@@ -10,6 +10,8 @@ use flow_model::{
 };
 
 #[cfg(target_os = "linux")]
+pub mod inbox_combined;
+#[cfg(target_os = "linux")]
 pub mod unix_combined;
 #[cfg(target_os = "linux")]
 pub mod unix_eligibility;

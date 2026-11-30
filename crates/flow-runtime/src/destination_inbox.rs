@@ -44,6 +44,19 @@ impl InboxRecovery {
             _ => Err(UNCONFIRMED),
         }
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_exact_delivery(
+        &self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+        expected: &ConsumptionConfirmation,
+    ) -> Result<(), Error> {
+        if &self.writes != writes || !intent.matches_confirmation(expected) {
+            return Err(UNCONFIRMED);
+        }
+        self.verify(intent, expected)
+    }
 }
 
 impl DestinationLookup for InboxRecovery {
