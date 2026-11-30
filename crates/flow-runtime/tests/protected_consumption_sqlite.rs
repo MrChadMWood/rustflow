@@ -286,6 +286,61 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     assert_eq!(retained.authority, seal.authority);
     assert_eq!(retained.actor, seal.actor);
     assert_eq!(retained.reason, seal.reason);
+    let replacement = invocation(
+        "replacement",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let replacement_admission = store
+        .submit_gated_consumption(&replacement, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let decision = flow_model::native_non_start::NonStartEligibilityRequest {
+        authority: seal.authority.clone(),
+        original: load.id.clone(),
+        replacement: replacement.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("replace-unstarted").unwrap(),
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let mut peer = fixture.reopen();
+    std::thread::scope(|scope| {
+        let (barrier, decision) = (&barrier, &decision);
+        let rival = scope.spawn(move || {
+            barrier.wait();
+            peer.record_non_start_eligibility(decision).unwrap()
+        });
+        barrier.wait();
+        assert_ne!(
+            store.record_non_start_eligibility(decision).unwrap(),
+            rival.join().unwrap()
+        );
+    });
+    let conflicting = flow_model::native_non_start::NonStartEligibilityRequest {
+        reason: StableKey::new("different").unwrap(),
+        ..decision.clone()
+    };
+    assert!(store.record_non_start_eligibility(&conflicting).is_err());
+    assert!(
+        store
+            .reserve_gated_consumption(
+                &replacement.id,
+                &fixture.worker,
+                LEASE,
+                &replacement_admission,
+                &intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .lookup_non_start_eligibility(&load.id)
+            .unwrap()
+            .as_ref(),
+        Some(&decision)
+    );
     assert_eq!(
         seal_selected(&server, &grant, &mut fixture.reopen(), &selection),
         Ok(SealGateResult::Retained)
@@ -314,6 +369,14 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         Err(SealGateError::SealUnconfirmed)
     );
     assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
+    assert_eq!(
+        restored
+            .lookup_non_start_eligibility(&load.id)
+            .unwrap()
+            .as_ref(),
+        Some(&decision)
+    );
+    assert!(restored.record_non_start_eligibility(&decision).is_err());
     assert_eq!(
         restored.lookup_dispatch_gate_seal(&load.id).unwrap(),
         Some(retained)

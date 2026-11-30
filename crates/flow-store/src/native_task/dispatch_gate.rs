@@ -92,7 +92,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn read_seal(
+pub(super) fn read_seal(
     conn: &Connection,
     namespace: &str,
     id: &InvocationId,

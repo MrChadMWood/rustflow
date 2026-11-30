@@ -116,6 +116,18 @@ CREATE TABLE dispatch_gate_seal (
     original_hold_reason TEXT NOT NULL CHECK (original_hold_reason IN ('prior_dispatch_unresolved', 'cancelled_after_admission'))
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE non_start_eligibility (
+    attempt TEXT PRIMARY KEY REFERENCES dispatch_gate_seal (attempt),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
 -- The reservation references the exact attempt and its immutable declaration.
 -- The binding digest ties the receipt to the audit fields and exact hold,
 -- including the declaration and preserved historical hold reason.

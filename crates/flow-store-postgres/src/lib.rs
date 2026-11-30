@@ -20,6 +20,7 @@ pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, Retenti
 mod materialization;
 pub use flow_model::result_bundle::NativeMaterialization;
 mod dispatch_gate;
+mod non_start;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -197,6 +198,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.consumption_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
+               AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.dispatch_gate_seal')
                    AND attname = 'original_hold_reason' AND NOT attisdropped)
@@ -285,10 +287,18 @@ fn lock_invocation(
     tx: &mut Transaction<'_>,
     id: &InvocationId,
 ) -> Result<Option<LockedInvocation>, Error> {
+    read_invocation(tx, id, true)
+}
+
+fn read_invocation(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    lock: bool,
+) -> Result<Option<LockedInvocation>, Error> {
     let row = tx.query_opt(
-        "SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
+        &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch
-         FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3) FOR UPDATE",
+         FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
         &params(id),
     )?;
     Ok(row.map(|row| LockedInvocation {

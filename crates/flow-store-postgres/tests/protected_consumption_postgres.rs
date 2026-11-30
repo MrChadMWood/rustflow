@@ -475,6 +475,49 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     assert_eq!(retained.authority, seal.authority);
     assert_eq!(retained.actor, seal.actor);
 
+    let replacement = invocation("replacement", plan.digest(), intent.contract_digest());
+    let declaration = store
+        .submit_gated_consumption(&replacement, &request, OPERATION, &writes)
+        .unwrap();
+    let decision = flow_model::native_non_start::NonStartEligibilityRequest {
+        authority: source.clone(),
+        original: inv.id.clone(),
+        replacement: replacement.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("replace-unstarted").unwrap(),
+    };
+    let mut peer = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let (barrier, decision) = (&barrier, &decision);
+        let rival = scope.spawn(move || {
+            barrier.wait();
+            peer.record_non_start_eligibility(decision).unwrap()
+        });
+        barrier.wait();
+        assert_ne!(
+            store.record_non_start_eligibility(decision).unwrap(),
+            rival.join().unwrap()
+        );
+    });
+    let conflicting = flow_model::native_non_start::NonStartEligibilityRequest {
+        reason: StableKey::new("different").unwrap(),
+        ..decision.clone()
+    };
+    assert!(store.record_non_start_eligibility(&conflicting).is_err());
+    assert!(
+        store
+            .reserve_gated_consumption(&replacement.id, &worker, 60_000, &declaration, &intent)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.lookup_non_start_eligibility(&inv.id).unwrap(),
+        Some(decision)
+    );
+
     let other_inputs = [store.materializations("capture-accepted").unwrap()[1]
         .id
         .clone()];
@@ -556,8 +599,12 @@ fn seal_history_survives_postgres_restore() {
     let id = invocation("gated", "unused", String::new()).id;
     PostgresTasks::stage_restore(&mut admin, &source).unwrap();
     PostgresTasks::validate_restore(&mut admin, &source).unwrap();
-    let staged = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let mut staged = PostgresTasks::attach(client(), source.clone()).unwrap();
     let seal = staged.lookup_dispatch_gate_seal(&id).unwrap().unwrap();
+    let decision = staged.lookup_non_start_eligibility(&id).unwrap().unwrap();
+    assert_eq!(decision.authority, source);
+    assert_eq!(decision.replacement.run, "replacement");
+    assert!(staged.record_non_start_eligibility(&decision).is_err());
     assert_eq!(seal.authority, source);
     assert_eq!(seal.actor.as_str(), "operator");
     assert_eq!(seal.reason.as_str(), "sealed");
@@ -570,6 +617,10 @@ fn seal_history_survives_postgres_restore() {
     assert!(staged.lookup_dispatch_gate_seal(&id).is_err());
     let active = PostgresTasks::attach(client(), fresh).unwrap();
     assert_eq!(active.lookup_dispatch_gate_seal(&id).unwrap(), Some(seal));
+    assert_eq!(
+        active.lookup_non_start_eligibility(&id).unwrap(),
+        Some(decision)
+    );
 }
 
 #[test]

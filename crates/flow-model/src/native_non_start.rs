@@ -17,6 +17,7 @@ const INVALID: Error = Error("INVALID_NON_START_ELIGIBILITY");
 
 /// The authenticated operator selects one replacement, not a reusable retry
 /// token. The current authority may differ from the historical seal authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonStartEligibilityRequest {
     pub authority: Deployment,
     pub original: InvocationId,

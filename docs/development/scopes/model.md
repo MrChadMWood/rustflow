@@ -114,5 +114,6 @@ replacement per original attempt and no chained replacement.
 Restore must preserve the decision, its consumption and the original seal.
 Activation must not turn a historical decision into admission authority for an
 unclaimed replacement; rebinding across incarnations is not part of this slice.
-The model validates pins only. No persisted eligibility decision, claim exception,
-or public eligibility command is implemented yet.
+The model validates pins only. Both stores can record and inspect an audited
+decision, but the claim exception and public eligibility command are not yet
+implemented. Recording a decision does not make the replacement claimable.

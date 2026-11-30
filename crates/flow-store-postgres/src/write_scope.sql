@@ -38,6 +38,18 @@ CREATE TABLE flow_native_v1.dispatch_gate_seal (
     original_hold_reason text NOT NULL CHECK (original_hold_reason IN ('prior_dispatch_unresolved', 'cancelled_after_admission'))
 );
 
+CREATE TABLE flow_native_v1.non_start_eligibility (
+    attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.dispatch_gate_seal,
+    authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    actor text NOT NULL,
+    reason text NOT NULL,
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.

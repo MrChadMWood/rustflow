@@ -40,6 +40,14 @@ reconciliation. Generic assessed release remains disabled for the route; a
 seal does not authorize another attempt. Public submission does not select
 this route automatically.
 
+`record_non_start_eligibility` is a trusted native audit command for one exact,
+unclaimed gated replacement. It requires active authority, a matching seal and
+unreleased hold, unchanged consumption pins, complete write scopes, and intact
+protected keys. It changes neither invocation nor reservation state. Exact
+replay reports no new decision; conflicting requests are rejected. The audit is
+readable through `lookup_non_start_eligibility`, including on inactive restore;
+it is not admission authority. No claim consumes the decision yet.
+
 ### Reconciled consumption history
 
 The read-only SQLite operator CLI accepts an explicit native database file:

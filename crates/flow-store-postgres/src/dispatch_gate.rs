@@ -32,31 +32,52 @@ impl PostgresTasks {
         id: &InvocationId,
     ) -> Result<Option<DispatchGateSealRecord>, Error> {
         validate(id.is_valid())?;
-        self.inspect(|tx| {
-            let namespace = &self.deployment.namespace;
-            let row = tx.query_opt("SELECT a.id, a.dispatch_gate, s.hold_generation, s.authority, s.actor, s.reason, s.original_hold_reason, i.gated_dispatch
+        self.inspect(|tx| read_seal(tx, &self.deployment.namespace, id))
+    }
+}
+
+pub(super) fn read_seal(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    id: &InvocationId,
+) -> Result<Option<DispatchGateSealRecord>, Error> {
+    let row = tx.query_opt("SELECT a.id, a.dispatch_gate, s.hold_generation, s.authority, s.actor, s.reason, s.original_hold_reason, i.gated_dispatch
               FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
               LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
               WHERE (a.run,a.revision,a.task) = ($1,$2,$3) AND (a.dispatch_gate = 'sealed_without_authorization' OR s.attempt IS NOT NULL) LIMIT 2", &params(id))?;
-            let Some(row) = row else { return Ok(None); };
-            let incarnation: String = row.try_get(3)?;
-            if !valid_key(&incarnation) || !row.try_get::<_, bool>(7)?
-                || row.try_get::<_, Option<&str>>(1)? != Some(DispatchGate::SealedWithoutAuthorization.label()) {
-                return Err(Error::Invariant);
-            }
-            let mut original = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
-            if original.summary.attempt != row.try_get::<_, &str>(0)? || original.summary.generation != row.try_get::<_, i64>(2)? {
-                return Err(Error::Invariant);
-            }
-            original.summary.reason = retained_seal_hold_reason(row.try_get(6)?, &original.summary.reason).ok_or(Error::Invariant)?;
-            Ok(Some(DispatchGateSealRecord {
-                authority: Deployment { namespace: namespace.clone(), incarnation }, original,
-                actor: flow_model::protected_admission::StableKey::new(row.try_get(4)?).map_err(|_| Error::Invariant)?,
-                reason: flow_model::protected_admission::StableKey::new(row.try_get(5)?).map_err(|_| Error::Invariant)?,
-            }))
-        })
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let incarnation: String = row.try_get(3)?;
+    if !valid_key(&incarnation)
+        || !row.try_get::<_, bool>(7)?
+        || row.try_get::<_, Option<&str>>(1)?
+            != Some(DispatchGate::SealedWithoutAuthorization.label())
+    {
+        return Err(Error::Invariant);
     }
+    let mut original = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
+    if original.summary.attempt != row.try_get::<_, &str>(0)?
+        || original.summary.generation != row.try_get::<_, i64>(2)?
+    {
+        return Err(Error::Invariant);
+    }
+    original.summary.reason = retained_seal_hold_reason(row.try_get(6)?, &original.summary.reason)
+        .ok_or(Error::Invariant)?;
+    Ok(Some(DispatchGateSealRecord {
+        authority: Deployment {
+            namespace: namespace.into(),
+            incarnation,
+        },
+        original,
+        actor: flow_model::protected_admission::StableKey::new(row.try_get(4)?)
+            .map_err(|_| Error::Invariant)?,
+        reason: flow_model::protected_admission::StableKey::new(row.try_get(5)?)
+            .map_err(|_| Error::Invariant)?,
+    }))
+}
 
+impl PostgresTasks {
     /// True only for fresh committed authorization. Never dispatch after false
     /// or an error, including an ambiguous commit response.
     pub fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Error> {

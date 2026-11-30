@@ -18,6 +18,7 @@ mod hold;
 mod materialization;
 pub use materialization::NativeMaterialization;
 mod dispatch_gate;
+mod non_start;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -36,7 +37,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 26;
+const FORMAT_VERSION: i32 = 27;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
