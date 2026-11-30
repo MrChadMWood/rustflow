@@ -5,10 +5,13 @@ use flow_model::{
     native_task::{Admission, Deployment, Fence, ReadyPage, Receipt, Rejection},
 };
 use flow_runtime::{
-    combined_consumption::{CombinedConsumptionCommands, CombinedDispatch, dispatch_combined},
-    destination_inbox::InboxWriter,
+    combined_consumption::{
+        CombinedConsumptionCommands, CombinedDispatch, CombinedHoldBinding,
+        CombinedHoldObservation, dispatch_combined, observe_combined_hold,
+    },
+    destination_inbox::{InboxRecovery, InboxWriter},
 };
-use flow_store::destination_inbox::Inbox;
+use flow_store::{destination_inbox::Inbox, native_task::CombinedConsumptionHold};
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -452,6 +455,206 @@ fn combined_dispatch_does_not_retry_after_lost_acknowledgments() {
             evidence.contract.digest()
         );
         assert_eq!(restored_evidence.dispatch_gate, evidence.dispatch_gate);
+    }
+}
+
+struct TracedInboxLookup {
+    reader: InboxRecovery,
+    reject_verification: bool,
+    calls: Vec<&'static str>,
+}
+
+impl DestinationLookup for TracedInboxLookup {
+    fn lookup_original(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Option<ConsumptionConfirmation> {
+        self.calls.push("lookup");
+        self.reader.lookup_original(intent, writes)
+    }
+
+    fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error> {
+        self.calls.push("verify");
+        self.reader.verify_confirmation(confirmation)?;
+        if self.reject_verification {
+            return Err(Error("DESTINATION_VERIFICATION_UNAVAILABLE"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn combined_hold_observes_the_inbox_without_accepting_or_releasing() {
+    for lost in [
+        LostAck::Reservation,
+        LostAck::Authorization,
+        LostAck::Destination,
+    ] {
+        let (fixture, mut store) = Fixture::new();
+        let plan = Plan::submit(&fixture, &mut store);
+        let (inbox, mut writer) = plan.destination(&fixture);
+        let intent = plan.contract.intent();
+        let writes = plan.contract.writes();
+        let binding = || CombinedHoldBinding { intent, writes };
+        let mut reader = TracedInboxLookup {
+            reader: InboxRecovery::open(
+                &fixture.root.join("combined-inbox.sqlite"),
+                &intent.scope_digest(),
+                writes.clone(),
+            )
+            .unwrap(),
+            reject_verification: false,
+            calls: Vec::new(),
+        };
+        assert!(matches!(
+            observe_combined_hold(&store, &mut reader, &plan.id, binding()).unwrap(),
+            CombinedHoldObservation::NoHold
+        ));
+        assert!(reader.calls.is_empty());
+
+        writer.allow_apply = lost == LostAck::Destination;
+        writer.lose_ack = writer.allow_apply;
+        let mut fault = NativeAckFault {
+            store,
+            lost,
+            commit: None,
+            reserved: None,
+        };
+        let request = fixture.request();
+        let result = dispatch_combined(
+            &mut fault,
+            &mut writer,
+            plan.args(&fixture, &request),
+            |selection| fixture.pinned_input_available(selection),
+            |_| panic!("lost acknowledgment must not prepare outputs"),
+        );
+        assert!(matches!(
+            (lost, result),
+            (LostAck::Reservation, Err(DispatchError::Claim(_)))
+                | (LostAck::Authorization, Err(DispatchError::Authorization(_)))
+                | (LostAck::Destination, Ok(DispatchResult::Uncertain))
+        ));
+        drop(fault);
+        drop(writer);
+
+        let mut store = fixture.reopen();
+        assert_eq!(
+            store.cancel(&plan.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        let before = store
+            .inspect_combined_consumption_hold(&plan.id)
+            .unwrap()
+            .unwrap();
+        let assert_exact_hold = |held: &CombinedConsumptionHold| {
+            assert_eq!(held.hold, before.hold);
+            assert_eq!(held.dispatch_gate, before.dispatch_gate);
+            assert_eq!(held.contract.digest(), plan.contract.digest());
+        };
+        let assert_unresolved = |observation| {
+            let CombinedHoldObservation::Unresolved(held) = observation else {
+                panic!("expected unresolved combined hold after {lost:?} loss")
+            };
+            assert_exact_hold(&held);
+        };
+
+        let committed = lost == LostAck::Destination;
+        if committed {
+            // Both negative controls reach an authorized hold with a real receipt.
+            let other_policy = blob_digest(b"different load policy");
+            let other_selection = CaptureSelectionRequest {
+                policy: &other_policy,
+                ..request
+            };
+            let other_intent = ProtectedConsumptionIntent::for_selection(
+                &store.plan_capture_inputs(&other_selection).unwrap(),
+                OPERATION,
+            )
+            .unwrap();
+            let partial_writes =
+                WriteSet::new(writes.namespace().clone(), &writes.scopes()[..1]).unwrap();
+            for mismatch in [
+                CombinedHoldBinding {
+                    intent: &other_intent,
+                    writes,
+                },
+                CombinedHoldBinding {
+                    intent,
+                    writes: &partial_writes,
+                },
+            ] {
+                assert_unresolved(
+                    observe_combined_hold(&store, &mut reader, &plan.id, mismatch).unwrap(),
+                );
+                assert!(
+                    reader.calls.is_empty(),
+                    "mismatched pins must not contact the inbox"
+                );
+            }
+
+            reader.reject_verification = true;
+            assert_unresolved(
+                observe_combined_hold(&store, &mut reader, &plan.id, binding()).unwrap(),
+            );
+            assert_eq!(reader.calls, ["lookup", "verify"]);
+            reader.calls.clear();
+
+            reader.reject_verification = false;
+            let CombinedHoldObservation::Confirmed { held, confirmation } =
+                observe_combined_hold(&store, &mut reader, &plan.id, binding()).unwrap()
+            else {
+                panic!("verified inbox receipt must confirm the original consumption")
+            };
+            assert_exact_hold(&held);
+            assert_eq!(
+                inbox.lookup(intent).unwrap().as_ref(),
+                Some(confirmation.as_ref())
+            );
+            assert_eq!(reader.calls, ["lookup", "verify"]);
+        } else {
+            assert_unresolved(
+                observe_combined_hold(&store, &mut reader, &plan.id, binding()).unwrap(),
+            );
+            if lost == LostAck::Reservation {
+                assert!(reader.calls.is_empty());
+            } else {
+                assert_eq!(reader.calls, ["lookup"]);
+            }
+            assert!(inbox.lookup(intent).unwrap().is_none());
+        }
+
+        assert_eq!(inbox.effect_count().unwrap(), u64::from(committed));
+        assert_eq!(
+            store
+                .consumed_input(intent.scope(), &fixture.exact[0])
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+        assert!(store.lookup_hold_release(&plan.id).unwrap().is_none());
+        assert_exact_hold(
+            &store
+                .inspect_combined_consumption_hold(&plan.id)
+                .unwrap()
+                .unwrap(),
+        );
+        for (i, scope) in writes.scopes().iter().enumerate() {
+            let scoped =
+                WriteSet::new(writes.namespace().clone(), std::slice::from_ref(scope)).unwrap();
+            let contender = invocation(
+                &format!("observe-overlap-{i}"),
+                blob_digest(b"in"),
+                blob_digest(b"out"),
+            );
+            store.submit_scoped(&contender, &scoped).unwrap();
+            assert!(
+                store
+                    .claim(&contender.id, &fixture.worker, LEASE)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }
 
