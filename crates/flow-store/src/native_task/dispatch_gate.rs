@@ -138,6 +138,19 @@ fn read_seal(
     }))
 }
 
+impl flow_model::native_dispatch_gate::DispatchGateSealing for SqliteTaskStore {
+    fn inspect_hold_for_seal(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<flow_model::native_hold::HoldDetails>> {
+        self.inspect_hold(id)
+    }
+
+    fn seal_dispatch_without_authorization(&mut self, request: &SealDispatchGate) -> Result<bool> {
+        SqliteTaskStore::seal_dispatch_without_authorization(self, request)
+    }
+}
+
 impl flow_model::native_consumption::GatedConsumptionCommands for SqliteTaskStore {
     fn reserve_gated_consumption(
         &mut self,

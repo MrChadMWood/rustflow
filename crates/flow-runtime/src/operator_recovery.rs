@@ -15,6 +15,8 @@ pub mod unix_inbox;
 pub mod unix_inbox_stop;
 #[cfg(target_os = "linux")]
 pub mod unix_peer;
+#[cfg(target_os = "linux")]
+pub mod unix_seal;
 
 /// The only values an operator transport needs to accept. This is not proof,
 /// and carries neither the actor nor a destination address or credentials.

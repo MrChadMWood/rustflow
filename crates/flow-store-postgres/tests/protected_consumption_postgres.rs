@@ -423,6 +423,36 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
         actor: StableKey::new("operator").unwrap(),
         reason: StableKey::new("sealed").unwrap(),
     };
+    #[cfg(target_os = "linux")]
+    let seal = {
+        use flow_runtime::operator_recovery::unix_seal::{
+            PeerSealGrant, SealGateError, SealGateResult, SealGateSelection, seal_selected,
+        };
+        let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        let selection = SealGateSelection {
+            deployment: seal.authority.clone(),
+            invocation: inv.id.clone(),
+            attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+            hold_generation: hold.summary.generation,
+        };
+        let mut grant = PeerSealGrant {
+            uid: uid ^ 1,
+            decision: seal,
+        };
+        assert_eq!(
+            seal_selected(&server, &grant, &mut store, &selection),
+            Err(SealGateError::Denied)
+        );
+        assert!(store.lookup_dispatch_gate_seal(&inv.id).unwrap().is_none());
+        grant.uid = uid;
+        assert_eq!(
+            seal_selected(&server, &grant, &mut store, &selection),
+            Ok(SealGateResult::Sealed)
+        );
+        grant.decision
+    };
+    #[cfg(not(target_os = "linux"))]
     assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
     assert!(!store.seal_dispatch_without_authorization(&seal).unwrap());
     assert!(store.authorize_gated_dispatch(&fence).is_err());

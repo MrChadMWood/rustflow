@@ -8,7 +8,7 @@
 
 use crate::{
     native_hold::{HoldDetails, HoldReason},
-    native_task::{Deployment, valid_key},
+    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
     protected_admission::StableKey,
 };
 
@@ -18,6 +18,19 @@ pub struct SealDispatchGate {
     pub hold: HoldDetails,
     pub actor: StableKey,
     pub reason: StableKey,
+}
+
+/// Trusted service port. The mutation must recheck active authority and the
+/// entire hold even if the caller has just inspected it.
+pub trait DispatchGateSealing: TaskCommands {
+    fn inspect_hold_for_seal(&self, id: &InvocationId) -> Result<Option<HoldDetails>, Self::Error>;
+
+    /// True for a fresh seal; false for exact retained replay. Neither grants
+    /// permission to dispatch or changes the held reservation.
+    fn seal_dispatch_without_authorization(
+        &mut self,
+        request: &SealDispatchGate,
+    ) -> Result<bool, Self::Error>;
 }
 
 /// Passive history, not a grant, release, or permit for another attempt.

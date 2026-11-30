@@ -240,17 +240,55 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         actor: StableKey::new("operator").unwrap(),
         reason: StableKey::new("sealed").unwrap(),
     };
-    assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
+    use flow_runtime::operator_recovery::unix_seal::{
+        PeerSealGrant, SealGateError, SealGateResult, SealGateSelection, seal_selected,
+    };
+    let socket = fixture.root.join("seal-grant.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerSealGrant {
+        uid: uid ^ 1,
+        decision: seal,
+    };
+    let mut selection = SealGateSelection {
+        deployment: store.deployment().clone(),
+        invocation: load.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+    };
+    assert_eq!(
+        seal_selected(&server, &grant, &mut store, &selection),
+        Err(SealGateError::Denied)
+    );
+    grant.uid = uid;
+    selection.hold_generation += 1;
+    assert_eq!(
+        seal_selected(&server, &grant, &mut store, &selection),
+        Err(SealGateError::Denied)
+    );
+    selection.hold_generation -= 1;
+    grant.decision.hold.writes = writes("different-target");
+    assert_eq!(
+        seal_selected(&server, &grant, &mut store, &selection),
+        Err(SealGateError::StaleSelection)
+    );
+    grant.decision.hold = hold.clone();
+    assert!(store.lookup_dispatch_gate_seal(&load.id).unwrap().is_none());
+    assert_eq!(
+        seal_selected(&server, &grant, &mut store, &selection),
+        Ok(SealGateResult::Sealed)
+    );
+    let seal = &grant.decision;
     let retained = store.lookup_dispatch_gate_seal(&load.id).unwrap().unwrap();
     assert_eq!(retained.original, hold);
     assert_eq!(retained.authority, seal.authority);
     assert_eq!(retained.actor, seal.actor);
     assert_eq!(retained.reason, seal.reason);
-    assert!(
-        !fixture
-            .reopen()
-            .seal_dispatch_without_authorization(&seal)
-            .unwrap()
+    assert_eq!(
+        seal_selected(&server, &grant, &mut fixture.reopen(), &selection),
+        Ok(SealGateResult::Retained)
     );
     assert!(store.authorize_gated_dispatch(&failure.fence).is_err());
     let release = flow_model::native_hold::StoppedAndAssessed {
@@ -269,8 +307,12 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     );
     store.deactivate().unwrap();
     let copy = fixture.root.join("gated-inactive.sqlite");
-    let restored =
+    let mut restored =
         SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
+    assert_eq!(
+        seal_selected(&server, &grant, &mut restored, &selection),
+        Err(SealGateError::SealUnconfirmed)
+    );
     assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
     assert_eq!(
         restored.lookup_dispatch_gate_seal(&load.id).unwrap(),

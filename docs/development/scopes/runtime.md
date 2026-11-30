@@ -211,3 +211,15 @@ release` through an authorized read path and compare the original attempt and
 generation. An absent audit is not proof that the destination stop failed. An
 assessed release permits distinct work, not a repeated operation. See the
 [Python SDK equivalent](python.md#assessed-inbox-stop).
+
+### Non-start seal authorization
+
+The trusted Linux `operator_recovery::unix_seal::seal_selected` adapter uses a
+distinct deployment-owned grant. It authenticates the kernel UID on the stream
+that supplied the selector, checks the exact deployment, invocation, attempt
+and generation, and compares all retained hold details with the grant. The
+native command rechecks active authority and the full hold before mutating.
+No inbox or destination credentials are involved. If the result is unclear,
+inspect `flow recovery seal` rather than inferring that no seal committed.
+This adapter does not expose a socket listener or public mutation, release
+exclusion, or permit another attempt.

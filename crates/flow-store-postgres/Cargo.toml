@@ -17,5 +17,8 @@ serde_json.workspace = true
 flow-runtime = { path = "../flow-runtime" }
 serde.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

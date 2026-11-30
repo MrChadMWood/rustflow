@@ -110,6 +110,22 @@ impl PostgresTasks {
     }
 }
 
+impl flow_model::native_dispatch_gate::DispatchGateSealing for PostgresTasks {
+    fn inspect_hold_for_seal(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<flow_model::native_hold::HoldDetails>, Error> {
+        self.inspect_hold(id)
+    }
+
+    fn seal_dispatch_without_authorization(
+        &mut self,
+        request: &SealDispatchGate,
+    ) -> Result<bool, Error> {
+        PostgresTasks::seal_dispatch_without_authorization(self, request)
+    }
+}
+
 impl flow_model::native_consumption::GatedConsumptionCommands for PostgresTasks {
     fn reserve_gated_consumption(
         &mut self,
