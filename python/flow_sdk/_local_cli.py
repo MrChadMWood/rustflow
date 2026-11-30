@@ -6,6 +6,14 @@ import sys
 
 from . import local
 
+_RECOVERY_HELP = {
+    "recovery-status": "read the deployment namespace, incarnation and active state",
+    "recovery-deactivate": "deactivate the expected deployment",
+    "recovery-copy": "copy an inactive SQLite deployment to a fresh inactive database",
+    "recovery-validate": "validate the expected inactive deployment",
+    "recovery-activate": "activate the expected inactive deployment under a fresh incarnation",
+}
+
 
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, _message):
@@ -31,12 +39,38 @@ def _add_artifact_root(parser):
     )
 
 
+def _recover(options):
+    command = options.command
+    if command == "recovery-status":
+        return local.recovery_status(options.db, postgres=options.postgres)
+    if command == "recovery-copy":
+        return local.recovery_copy(
+            options.db,
+            options.target_db,
+            options.expect_incarnation,
+            artifact_root=options.artifact_root,
+        )
+    if command == "recovery-deactivate":
+        return local.recovery_deactivate(
+            options.expect_incarnation, options.db, postgres=options.postgres
+        )
+    operation = (
+        local.recovery_validate if command == "recovery-validate" else local.recovery_activate
+    )
+    return operation(
+        options.expect_incarnation,
+        options.db,
+        postgres=options.postgres,
+        artifact_root=options.artifact_root,
+    )
+
+
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
         description=(
             "Plan, run, resume, rerun, or inspect a local Python DAG, "
-            "cancel one task, or restore a missing artifact."
+            "cancel one task, restore a missing artifact, or recover a local deployment."
         ),
         allow_abbrev=False,
     )
@@ -170,10 +204,37 @@ def main(argv=None):
         required=True,
         help="original private artifact store",
     )
+    for verb, help_text in _RECOVERY_HELP.items():
+        recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        if verb == "recovery-copy":
+            recovery.add_argument(
+                "--db", metavar="PATH", required=True, help="inactive source SQLite database"
+            )
+            recovery.add_argument(
+                "--target-db", metavar="PATH", required=True, help="fresh target SQLite path"
+            )
+        else:
+            _add_backend(recovery, db_help="existing SQLite database")
+        if verb != "recovery-status":
+            recovery.add_argument(
+                "--expect-incarnation",
+                metavar="ID",
+                required=True,
+                help="existing incarnation from recovery-status",
+            )
+        if verb in ("recovery-copy", "recovery-validate", "recovery-activate"):
+            recovery.add_argument(
+                "--artifact-root",
+                metavar="ABS",
+                help="absolute path to the retained artifact store",
+            )
     options = parser.parse_args(argv)
     try:
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
+            return 0
+        if options.command in _RECOVERY_HELP:
+            print(json.dumps(_recover(options), separators=(",", ":")))
             return 0
         if options.command == "artifact-restore":
             report = local.restore_artifact(
@@ -243,6 +304,8 @@ def main(argv=None):
     except OSError:
         if options.command == "cancel":
             message = "cannot resolve database path"
+        elif options.command in _RECOVERY_HELP:
+            message = "cannot resolve recovery paths"
         elif options.command == "artifact-restore":
             message = "cannot resolve artifact restoration paths"
         else:

@@ -12,6 +12,32 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Local preview deployment recovery
+
+Use `flow recovery-status --db PATH` to read the current deployment, then
+`flow recovery-deactivate --db PATH --expect-incarnation ID` to fence its
+metadata. Deactivation does not physically stop a running task body or fence
+an independently writable copy.
+
+For SQLite, `flow recovery-copy --db PATH --target-db FRESH --expect-incarnation
+ID` takes an inactive source and leaves the target inactive. Use
+`flow recovery-validate --db FRESH --expect-incarnation ID` to verify the
+inactive target and `flow recovery-activate --db FRESH --expect-incarnation ID`
+to activate it deliberately under a fresh incarnation. Copy, validation and
+activation accept `--artifact-root ABS` to verify retained local artifact
+references; copying the database does not copy artifact bytes. For PostgreSQL,
+use `--postgres` instead of `--db PATH`, with the trusted local
+`RUSTFLOW_POSTGRES_DSN` configuration. `recovery-copy` is SQLite-only.
+
+The matching SDK functions are `recovery_status`, `recovery_deactivate`,
+`recovery_copy`, `recovery_validate` and `recovery_activate` in `flow_sdk.local`.
+They return the same version-1 report as the CLI: `version`, `namespace`,
+`incarnation` and `active`. Status can show either active state; successful
+deactivation, copy and validation report inactive, while activation reports the
+fresh active incarnation. An unusable mutation acknowledgement does not prove
+non-commit. Inspect status on the affected database (the target for copy) before
+taking further action. Neither the CLI nor the SDK automatically retries.
+
 ### Inbox reconciliation
 
 On Linux, the Python SDK calls the installed `flow` executable to reach the

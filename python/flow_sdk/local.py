@@ -20,6 +20,11 @@ __all__ = [
     "cancel",
     "inspect",
     "plan",
+    "recovery_activate",
+    "recovery_copy",
+    "recovery_deactivate",
+    "recovery_status",
+    "recovery_validate",
     "rerun",
     "resume",
     "resume_linked",
@@ -528,12 +533,17 @@ def _db_path(db, option="--db"):
     return _absolute_path(db, f"{option} requires a nonempty SQLite path")
 
 
-def _absolute_path(value, error):
+def _absolute_path(value, error, *, require_absolute=False):
     try:
         path = os.fspath(value)
     except TypeError:
         raise ValueError(error) from None
-    if type(path) is not str or not path or "\0" in path:
+    if (
+        type(path) is not str
+        or not path
+        or "\0" in path
+        or (require_absolute and not os.path.isabs(path))
+    ):
         raise ValueError(error)
     return os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
 
@@ -1060,6 +1070,121 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
             "local engine returned an invalid artifact restoration report"
         ) from None
     return report
+
+
+def _recovery(
+    command,
+    db,
+    *,
+    postgres=False,
+    expected_incarnation=None,
+    target_db=None,
+    artifact_root=None,
+):
+    args = [command, *_backend_args(db, postgres)]
+    status = command == "recovery-status"
+    activate = command == "recovery-activate"
+    if not status:
+        if not _native_key(expected_incarnation):
+            raise ValueError("expected_incarnation must be a valid deployment identity")
+        args.extend(("--expect-incarnation", expected_incarnation))
+    if command == "recovery-copy":
+        args.extend(("--target-db", _db_path(target_db, "--target-db")))
+    if artifact_root is not None:
+        root = _absolute_path(
+            artifact_root,
+            "--artifact-root requires an absolute path",
+            require_absolute=True,
+        )
+        args.extend(("--artifact-root", root))
+
+    unknown = (
+        "; outcome unknown, inspect recovery status before taking further action"
+        if command in ("recovery-deactivate", "recovery-copy", "recovery-activate")
+        else ""
+    )
+    result = _native((args, None), capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            f"no usable {command} report{unknown}"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {"version", "namespace", "incarnation", "active"}
+            or not _native_key(report["namespace"])
+            or not _native_key(report["incarnation"])
+            or type(report["active"]) is not bool
+        ):
+            raise ValueError
+        if activate:
+            if not report["active"] or report["incarnation"] == expected_incarnation:
+                raise ValueError
+        elif not status:
+            if report["active"] or report["incarnation"] != expected_incarnation:
+                raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            f"local engine returned an invalid {command} report{unknown}"
+        ) from None
+    return report
+
+
+def recovery_status(db=None, *, postgres=False):
+    """Read the existing deployment's version-1 namespace, incarnation and active state."""
+    return _recovery("recovery-status", db, postgres=postgres)
+
+
+def recovery_deactivate(expected_incarnation, db=None, *, postgres=False):
+    """Deactivate the expected deployment; this does not stop running task bodies.
+
+    An unusable acknowledgement does not establish non-commit. Never retry blindly.
+    """
+    return _recovery(
+        "recovery-deactivate", db, postgres=postgres, expected_incarnation=expected_incarnation
+    )
+
+
+def recovery_copy(db, target_db, expected_incarnation, *, artifact_root=None):
+    """Copy the expected inactive SQLite deployment to a fresh, inactive target.
+
+    The optional absolute artifact_root is for validation, not copying bytes.
+    An unusable acknowledgement does not establish non-commit. Never retry blindly.
+    """
+    return _recovery(
+        "recovery-copy",
+        db,
+        target_db=target_db,
+        expected_incarnation=expected_incarnation,
+        artifact_root=artifact_root,
+    )
+
+
+def recovery_validate(expected_incarnation, db=None, *, postgres=False, artifact_root=None):
+    """Validate the expected inactive deployment and its retained references."""
+    return _recovery(
+        "recovery-validate",
+        db,
+        postgres=postgres,
+        expected_incarnation=expected_incarnation,
+        artifact_root=artifact_root,
+    )
+
+
+def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact_root=None):
+    """Deliberately activate the expected inactive deployment under a fresh incarnation.
+
+    An unusable acknowledgement does not establish non-commit. Never retry blindly.
+    """
+    return _recovery(
+        "recovery-activate",
+        db,
+        postgres=postgres,
+        expected_incarnation=expected_incarnation,
+        artifact_root=artifact_root,
+    )
 
 
 def resume(
