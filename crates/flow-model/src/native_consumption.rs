@@ -165,6 +165,69 @@ mod protected_key_tests {
     use super::*;
 
     #[test]
+    fn reconciliation_binds_original_hold_and_distinguishes_current_authority() {
+        use crate::{
+            native_hold::{HoldDetails, HoldReason, HoldSummary},
+            native_task::{Deployment, InvocationId},
+            protected_admission::WriteScope,
+        };
+        let key = |value| StableKey::new(value).unwrap();
+        let scope =
+            ConsumptionScope::new("space", "consumer", "target", "original", NonZeroU64::MIN)
+                .unwrap();
+        let selection = blob_digest(b"selection");
+        let inputs = vec![format!("materialization:sha256:{}", "a".repeat(64))];
+        let request = ReconcileConsumption {
+            authority: Deployment {
+                namespace: "space".into(),
+                incarnation: "restored".into(),
+            },
+            held: HeldConsumption {
+                hold: HoldDetails {
+                    summary: HoldSummary {
+                        invocation: InvocationId {
+                            run: "run".into(),
+                            revision: "rev".into(),
+                            task: "load".into(),
+                        },
+                        attempt: "old".into(),
+                        epoch: 1,
+                        generation: 4,
+                        reason: HoldReason::PriorDispatchUnresolved,
+                    },
+                    writes: WriteSet::new(key("space"), &[WriteScope::Resource(key("target"))])
+                        .unwrap(),
+                },
+                intent: ProtectedConsumptionIntent {
+                    scope: scope.clone(),
+                    operation: "load".into(),
+                    selection: selection.clone(),
+                    inputs: inputs.clone(),
+                },
+            },
+            actor: key("operator"),
+            reason: key("verified"),
+            commit: key("resolved"),
+            confirmation: ConsumptionConfirmation {
+                scope,
+                operation: "load".into(),
+                selection_digest: selection,
+                receipt_digest: blob_digest(b"receipt"),
+                applied: inputs,
+                changed_rows: 0,
+            },
+        };
+        assert!(request.is_valid());
+        let digest = request.audit_digest(5);
+        assert_ne!(digest, request.audit_digest(6));
+        let mut changed = request;
+        changed.authority.incarnation = "another".into();
+        assert_ne!(digest, changed.audit_digest(5));
+        changed.confirmation.operation = "different".into();
+        assert!(!changed.is_valid());
+    }
+
+    #[test]
     fn retained_intent_detects_changed_progress_scope() {
         let intent = ProtectedConsumptionIntent {
             scope: ConsumptionScope::new(

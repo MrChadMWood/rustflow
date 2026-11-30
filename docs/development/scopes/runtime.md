@@ -53,3 +53,10 @@ deployment, original attempt and reservation generation, and exact pinned
 intent. It must not renew the attempt or turn the observation into a worker
 completion permit. An assessed release that wins the race must make the
 reconciliation stale rather than allowing it to overwrite the decision.
+
+`reconcile_held` uses that separate operator command, not worker completion.
+The trusted caller authenticates the actor; for a new decision it authorizes
+resolution of the exact hold and the lookup adapter verifies that the original
+operation is durably complete for all held scopes, including that it cannot
+produce later effects. A receipt by itself is not that guarantee. Exact replay
+can return the existing receipt without querying the destination again.

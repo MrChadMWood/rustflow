@@ -5,6 +5,7 @@ use flow_model::{
     native_consumption::{
         ConsumptionConfirmation, DestinationEvidence, HeldConsumption,
         ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        ProtectedConsumptionReconciliation, ReconcileConsumption, ReconciledConsumption,
         protected_admission,
     },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
@@ -70,6 +71,27 @@ pub fn lookup_held<S: ProtectedConsumptionHistory>(
             confirmation: Box::new(confirmation),
         },
         None => HeldLookup::Unresolved(held),
+    })
+}
+
+/// Accept a lookup observation through the audited store command. The caller
+/// must authenticate the actor and authorize resolution of the exact hold.
+/// The adapter must verify that the original operation is durably complete
+/// for every pinned scope; a receipt alone is not proof against late effects.
+/// Authenticate the caller before entry, including for exact replays, which
+/// may return an existing receipt without re-verification. This path only
+/// uses the read-only destination interface.
+pub fn reconcile_held<S: ProtectedConsumptionReconciliation>(
+    store: &mut S,
+    destination: &mut impl DestinationLookup,
+    request: &ReconcileConsumption,
+    authorize: impl FnOnce(&ReconcileConsumption) -> bool,
+) -> Result<ReconciledConsumption, S::Error> {
+    store.reconcile_consumption(request, |candidate| {
+        authorize(candidate)
+            && destination
+                .verify_confirmation(&candidate.confirmation)
+                .is_ok()
     })
 }
 
