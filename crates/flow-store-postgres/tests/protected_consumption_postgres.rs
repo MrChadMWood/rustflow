@@ -249,6 +249,14 @@ fn gated_runtime_requires_fresh_postgres_acknowledgement() {
             assert_eq!(inbox.effect_count().unwrap(), 1);
         }
     }
+
+    deliberate_repeat::check_runtime_dispatch(
+        store,
+        &mut admin,
+        &worker,
+        &request(&policy, &readers, Some(&[exact[0].id.clone()])),
+        &scratch.0,
+    );
 }
 
 // Substitute only the upstream object reader. The native capture, admission,

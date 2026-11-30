@@ -190,6 +190,123 @@ fn seed_pair_with(
     (decision(store.deployment(), hold), replacement_pins, intent)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn check_runtime_dispatch(
+    mut store: PostgresTasks,
+    admin: &mut Client,
+    worker: &str,
+    exact: &CaptureSelectionRequest<'_>,
+    scratch: &std::path::Path,
+) {
+    use flow_runtime::{
+        destination_inbox::InboxWriter,
+        protected_consumption::{Dispatch, DispatchResult, dispatch_deliberate_repeat},
+    };
+    use flow_store::destination_inbox::Inbox;
+
+    for (operation, fault) in [
+        ("runtime-repeat-success", None),
+        ("runtime-repeat-claim-loss", Some(true)),
+        ("runtime-repeat-grant-loss", Some(false)),
+    ] {
+        let selection = CaptureSelectionRequest {
+            consumer: operation,
+            ..*exact
+        };
+        let plan = store.plan_protected_inputs(&selection).unwrap();
+        let (decision, _, intent) = seed_pair(&mut store, worker, &selection, true);
+        assert!(store.record_deliberate_repeat(&decision).unwrap());
+        let original = &decision.original.summary;
+        let writes = &decision.original.writes;
+        let args = || Dispatch {
+            id: &decision.replacement,
+            worker,
+            lease_ms: 60_000,
+            request: &selection,
+            operation,
+            writes,
+        };
+
+        let (attempt, expected_gate) = if let Some(lose_claim) = fault {
+            // The shared fault adapter runs the actual commits but panics on
+            // any destination method (including lookup/verification and replay).
+            store = gated_fault::check_repeat_ack_loss(store, &decision, args, lose_claim);
+            assert_eq!(
+                store.cancel(&decision.replacement).unwrap(),
+                Cancellation::HeldForRecovery
+            );
+            let held = store
+                .inspect_held_consumption(&decision.replacement)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&held.hold.writes, writes);
+            assert_eq!(held.intent, intent);
+            for input in exact.exact_inputs.unwrap() {
+                assert_eq!(store.consumed_input(plan.scope(), input).unwrap(), None);
+            }
+            (
+                held.hold.summary.attempt,
+                if lose_claim { "reserved" } else { "authorized" },
+            )
+        } else {
+            let path = scratch.join(operation);
+            let scope = intent.scope_digest();
+            let inbox = Inbox::initialize(&path, &scope, writes).unwrap();
+            let mut writer = InboxWriter::open(&path, &scope, writes.clone()).unwrap();
+            let mut verified_inputs = false;
+            let DispatchResult::Accepted(receipt) =
+                dispatch_deliberate_repeat(&mut store, &mut writer, &decision, args(), |p| {
+                    assert_eq!(p.digest(), plan.digest());
+                    verified_inputs = true;
+                    true
+                })
+                .unwrap()
+            else {
+                panic!("the recorded repeat should dispatch and accept");
+            };
+            assert!(verified_inputs);
+            assert_eq!(receipt.completion.fence.invocation, decision.replacement);
+            for input in exact.exact_inputs.unwrap() {
+                assert_eq!(
+                    store
+                        .consumed_input(plan.scope(), input)
+                        .unwrap()
+                        .as_deref(),
+                    Some(receipt.completion.commit.as_str())
+                );
+            }
+            assert_eq!(
+                dispatch_deliberate_repeat(&mut store, &mut writer, &decision, args(), |_| true)
+                    .unwrap(),
+                DispatchResult::NotAdmitted
+            );
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+            (receipt.completion.fence.attempt, "authorized")
+        };
+
+        // An independent PostgreSQL connection observes the committed use
+        // link and distinguishes a lost reservation from a lost grant.
+        let row = admin
+            .query_one(
+                "SELECT a.id, a.dispatch_gate FROM flow_native_v1.deliberate_repeat_use u
+                 JOIN flow_native_v1.attempt a ON a.id = u.replacement_attempt
+                 WHERE u.attempt = $1",
+                &[&original.attempt],
+            )
+            .unwrap();
+        assert_ne!(attempt, original.attempt);
+        assert_eq!(row.get::<_, String>(0), attempt);
+        assert_eq!(row.get::<_, String>(1), expected_gate);
+        assert_eq!(store.inspect_hold(&original.invocation).unwrap(), None);
+        assert_eq!(
+            store
+                .lookup_deliberate_repeat(&original.invocation)
+                .unwrap(),
+            Some(decision)
+        );
+    }
+}
+
 // Pause the first writer inside its deferred trigger, after its insert but
 // before commit. Observe the second writer waiting on that actual backend.
 fn race<A: Send, B: Send>(
