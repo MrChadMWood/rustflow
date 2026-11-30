@@ -8,7 +8,7 @@ use flow_model::{
 use flow_runtime::{
     combined_consumption::{
         CombinedConsumptionCommands, CombinedDispatch, CombinedHoldBinding,
-        CombinedHoldObservation, dispatch_combined, observe_combined_hold,
+        CombinedHoldObservation, CombinedPlannerBinding, dispatch_combined, observe_combined_hold,
     },
     destination_inbox::{InboxRecovery, InboxWriter},
     operator_recovery::{
@@ -40,6 +40,14 @@ use std::{
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
 
+fn combined_slots() -> [EmptyOutputSlot; 2] {
+    [("loaded", "c", "d"), ("counts", "e", "f")].map(|(asset, co, bind)| EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", co.repeat(64)),
+        binding: format!("asset_binding:sha256:{}", bind.repeat(64)),
+        asset: asset.into(),
+    })
+}
+
 struct Plan {
     id: InvocationId,
     slots: [EmptyOutputSlot; 2],
@@ -49,12 +57,7 @@ struct Plan {
 
 impl Plan {
     fn submit(fixture: &Fixture, store: &mut SqliteTaskStore) -> Self {
-        let slots =
-            [("loaded", "c", "d"), ("counts", "e", "f")].map(|(asset, co, bind)| EmptyOutputSlot {
-                coordinate: format!("asset_coordinate:sha256:{}", co.repeat(64)),
-                binding: format!("asset_binding:sha256:{}", bind.repeat(64)),
-                asset: asset.into(),
-            });
+        let slots = combined_slots();
         let outputs = MaterializedOutputContract::new(slots.to_vec()).unwrap();
         let request = fixture.request();
         let writes = outputs.writes(WS).unwrap();
@@ -245,6 +248,219 @@ impl ProtectedDestination for TracedInbox {
             .expect("real inbox delivery");
         (!self.lose_ack).then_some(receipt)
     }
+}
+
+#[test]
+fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
+    let (fixture, mut store) = Fixture::new();
+    let deployment = store.deployment().clone();
+    let id = InvocationId {
+        run: "run".into(),
+        revision: "rev".into(),
+        task: "combined-planner-load".into(),
+    };
+    let definition = blob_digest(b"combined planner definition");
+    let request = fixture.request();
+    let predecessors = ["extract".into()];
+    let slots = combined_slots();
+    let outputs = MaterializedOutputContract::new(slots.to_vec()).unwrap();
+    let writes = outputs.writes(WS).unwrap();
+    let binding = CombinedPlannerBinding {
+        deployment: &deployment,
+        invocation: &id,
+        definition: &definition,
+        predecessors: &predecessors,
+        request: &request,
+        operation: OPERATION,
+        outputs: &outputs,
+        writes: &writes,
+    };
+
+    assert!(binding.check(&store).unwrap().is_none());
+    let extract = InvocationId {
+        task: "extract".into(),
+        ..id.clone()
+    };
+    assert!(
+        CombinedPlannerBinding {
+            invocation: &extract,
+            predecessors: &[],
+            ..binding
+        }
+        .check(&store)
+        .unwrap()
+        .is_none()
+    );
+    let other_deployment = Deployment {
+        incarnation: "different-incarnation".into(),
+        ..deployment.clone()
+    };
+    let foreign = CombinedPlannerBinding {
+        deployment: &other_deployment,
+        ..binding
+    };
+    assert!(matches!(
+        foreign.submit(&mut store),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(binding.check(&store).unwrap().is_none());
+    binding.submit(&mut store).unwrap();
+    drop(store);
+
+    let assert_unadmitted = || {
+        let db = rusqlite::Connection::open_with_flags(
+            fixture.root.join("coord.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let state: (String, i64, bool, bool) = db
+            .query_row(
+                "SELECT state, epoch,
+                    EXISTS (SELECT 1 FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)),
+                    EXISTS (SELECT 1 FROM write_reservation WHERE (run, revision, task) = (?1, ?2, ?3))
+                 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+                [&id.run, &id.revision, &id.task],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("ready".into(), 0, false, false));
+    };
+    assert_unadmitted();
+
+    let mut store = fixture.reopen();
+    let contract = binding.check(&store).unwrap().expect("exact retained plan");
+    let selection = store.plan_capture_inputs(&request).unwrap();
+    assert_eq!(
+        contract.intent(),
+        &ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap()
+    );
+    assert_eq!(
+        contract.outputs().canonical_json(),
+        outputs.canonical_json()
+    );
+    assert_eq!(contract.writes(), &writes);
+    assert!(matches!(
+        foreign.check(&store),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+
+    let changed_definition = blob_digest(b"another combined definition");
+    let changed_policy = blob_digest(b"another combined policy");
+    let changed_selection = CaptureSelectionRequest {
+        policy: &changed_policy,
+        ..request
+    };
+    let changed_recipe = CaptureSelectionRequest {
+        limit: request.limit + 1,
+        ..request
+    };
+    // A recipe can change even when it resolves to the same exact inputs.
+    assert_eq!(
+        store.plan_capture_inputs(&changed_recipe).unwrap().digest(),
+        selection.digest()
+    );
+    let mut changed_slots = slots.clone();
+    changed_slots[0].binding = format!("asset_binding:sha256:{}", "1".repeat(64));
+    let changed_outputs = MaterializedOutputContract::new(changed_slots.to_vec()).unwrap();
+    assert_eq!(changed_outputs.writes(WS).unwrap(), writes);
+    let partial_writes = WriteSet::new(writes.namespace().clone(), &writes.scopes()[..1]).unwrap();
+    for (pin, changed) in [
+        (
+            "definition",
+            CombinedPlannerBinding {
+                definition: &changed_definition,
+                ..binding
+            },
+        ),
+        (
+            "predecessors",
+            CombinedPlannerBinding {
+                predecessors: &[],
+                ..binding
+            },
+        ),
+        (
+            "selection",
+            CombinedPlannerBinding {
+                request: &changed_selection,
+                ..binding
+            },
+        ),
+        (
+            "recipe",
+            CombinedPlannerBinding {
+                request: &changed_recipe,
+                ..binding
+            },
+        ),
+        (
+            "operation",
+            CombinedPlannerBinding {
+                operation: "different-load",
+                ..binding
+            },
+        ),
+        (
+            "output slots",
+            CombinedPlannerBinding {
+                outputs: &changed_outputs,
+                ..binding
+            },
+        ),
+        (
+            "writes",
+            CombinedPlannerBinding {
+                writes: &partial_writes,
+                ..binding
+            },
+        ),
+    ] {
+        assert!(
+            matches!(
+                changed.check(&store),
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ),
+            "changed {pin} must conflict with the retained plan"
+        );
+    }
+
+    // The accepted extract predecessor and live worker allow the dedicated
+    // route below; an unmet predecessor or stale worker cannot mask a claim.
+    assert!(store.claim(&id, &fixture.worker, LEASE).unwrap().is_none());
+    assert!(
+        store
+            .claim_once(&id, &fixture.worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .reserve_gated_once(&id, &fixture.worker, LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert_unadmitted();
+
+    let plan = Plan {
+        id,
+        slots,
+        outputs,
+        contract,
+    };
+    let (inbox, mut destination) = plan.destination(&fixture);
+    destination.allow_apply = true;
+    let DispatchResult::Accepted(receipt) = dispatch_combined(
+        &mut store,
+        &mut destination,
+        plan.args(&fixture, &request),
+        |selection| fixture.pinned_input_available(selection),
+        |confirmation| Ok(plan.prepare(&fixture, confirmation)),
+    )
+    .unwrap() else {
+        panic!("the exact dedicated route must accept the planner's task")
+    };
+    assert_eq!(destination.calls, ["apply", "verify"]);
+    plan.assert_accepted(&fixture, &inbox, &receipt.completion.commit);
 }
 
 #[test]
