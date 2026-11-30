@@ -29,17 +29,65 @@ def E(c):
     return c + 1
 """
 
+BRANCHES = b"""
+
+
+@task(inputs={"b": "B"})
+def Extra(b):
+    record("Extra")
+    return b + 3
+
+
+@task(inputs={"c": "C", "d": "D"}, after=["Extra"])
+def E(c, d):
+    record("E")
+    return c + d
+
+
+@task(after=["B"])
+def Sibling():
+    record("Sibling")
+    return 45
+
+
+@task(after=["E"])
+def Tail():
+    record("Tail")
+    return 46
+
+
+@task(after=["Gate"])
+def Kept():
+    record("Kept")
+    return 47
+"""
+
 SDK = """\
 import json
 import sys
 
-from flow_sdk.local import rerun
+from flow_sdk.local import LocalCommandError, LocalRunIncomplete, rerun
 
-source, original, target, *tasks = sys.argv[1:]
-if target == "--dry-run":
-    report = rerun(source, original, tasks, dry_run=True, workers=2)
-else:
-    report = rerun(source, original, tasks, target, workers=2)
+source, original, target, *selection = sys.argv[1:]
+tasks = [arg for arg in selection if not arg.startswith("--")]
+options = {
+    keyword: True
+    for flag, keyword in (
+        ("--include-downstream", "include_downstream"),
+        ("--include-upstream", "include_upstream"),
+    )
+    if flag in selection
+}
+try:
+    if target == "--dry-run":
+        report = rerun(source, original, tasks, dry_run=True, workers=2, **options)
+    else:
+        report = rerun(source, original, tasks, target, workers=2, **options)
+except LocalRunIncomplete:
+    raise
+except LocalCommandError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
 print(json.dumps(report))
 """
 
@@ -128,6 +176,34 @@ def check_effects(cwd, expected):
     )
 
 
+def check_plan(dry, identity, revision, selected, reused):
+    require(
+        dry.keys() == {"version", "rerun"}
+        and type(dry["version"]) is int
+        and dry["version"] == 1,
+        "wrong dry-run envelope",
+    )
+    lineage = dry["rerun"]
+    require(
+        isinstance(lineage.get("revision"), str)
+        and lineage["revision"]
+        and lineage["revision"] != revision,
+        "dry-run did not propose a new revision",
+    )
+    require(
+        lineage
+        == {
+            "parent": identity,
+            "parent_revision": revision,
+            "revision": lineage["revision"],
+            "selected": selected,
+            "reused": reused,
+        },
+        f"unexpected selection or exact receipt set: {lineage}",
+    )
+    return lineage
+
+
 def check_selection(
     root, flow, python, env, name, value, *, sdk=False, transitive=False
 ):
@@ -212,29 +288,12 @@ def check_selection(
     dry = json.loads(
         invoke("CLI dry-run", [*cli(selected), "--dry-run", "--workers", "2"])
     )
-    require(
-        dry.keys() == {"version", "rerun"}
-        and type(dry["version"]) is int
-        and dry["version"] == 1,
-        "wrong dry-run envelope",
-    )
-    lineage = dry["rerun"]
-    require(
-        isinstance(lineage.get("revision"), str)
-        and lineage["revision"]
-        and lineage["revision"] != revision,
-        "dry-run did not propose a new revision",
-    )
-    require(
-        lineage
-        == {
-            "parent": identity,
-            "parent_revision": revision,
-            "revision": lineage["revision"],
-            "selected": selected,
-            "reused": {"B": {"A": receipts["A"], "Gate": receipts["Gate"]}},
-        },
-        f"dry-run did not pin the exact parent receipt: {lineage}",
+    lineage = check_plan(
+        dry,
+        identity,
+        revision,
+        selected,
+        {"B": {"A": receipts["A"], "Gate": receipts["Gate"]}},
     )
     sdk_call = [python, "-I", "-c", SDK, source, parent]
     require(
@@ -354,7 +413,146 @@ def check_accepted_success(root, flow, env):
     )
 
 
-def check_held(root, flow, env):
+def check_closure(root, flow, python, env):
+    cwd = root / "closure"
+    cwd.mkdir()
+    source, parent = cwd / "dag.py", cwd / "original.sqlite"
+    source.write_bytes((FIXTURES / "rerun.py").read_bytes() + BRANCHES)
+    (cwd / "value.json").write_text("null", encoding="utf-8")
+
+    def invoke(label, argv, *, code=0):
+        return command(label, argv, cwd, env, code=code)
+
+    blocked = dict.fromkeys(
+        ("C", "E", "Extra", "Sibling", "Tail"), ("blocked", NO_VALUE)
+    )
+    original = invoke(
+        "original branching failure",
+        [flow, "run", source, "--db", parent, "--workers", "2"],
+        code=1,
+    )
+    check_report(
+        original,
+        {
+            "A": ("succeeded", None),
+            "B": ("failed", NO_VALUE),
+            "D": ("succeeded", -9),
+            "Gate": ("succeeded", 17),
+            "Kept": ("succeeded", 47),
+            **blocked,
+        },
+    )
+    effects = dict.fromkeys(("A", "B", "D", "Gate", "Kept"), 1)
+    check_effects(cwd, effects)
+    retained = db_snapshot(parent, ignore_empty_wal=True)
+    identity, run, revision, receipts = facts(parent)
+    require(receipts.keys() == {"A", "D", "Gate", "Kept"}, "wrong original successes")
+    (cwd / "ready").touch()
+    imports = cwd / "source-imports"
+    cli = [flow, "rerun", source, "--from-db", parent, "--workers", "2"]
+    sdk = [python, "-I", "-c", SDK, source, parent]
+    down, up = "--include-downstream", "--include-upstream"
+    values = {
+        "B": 41,
+        "C": 42,
+        "E": 33,
+        "Extra": 44,
+        "Gate": 17,
+        "Kept": 47,
+        "Sibling": 45,
+        "Tail": 46,
+    }
+    reports = {parent: json.loads(original)}
+    for mode, seed, flags, selected in (
+        # C reaches E and Tail first; Extra is needed only by that expanded set.
+        # B arrives upstream of C, but B's other dependent Sibling must not run.
+        ("combined", "C", [down, up], ["B", "C", "Extra", "E", "Tail"]),
+        # Gate reaches both already successful Kept and the branching B subtree.
+        (
+            "downstream",
+            "Gate",
+            [down],
+            ["Gate", "Kept", "B", "C", "Extra", "Sibling", "E", "Tail"],
+        ),
+        # E needs missing C (data), Extra (control), and their common ancestor B.
+        ("upstream", "E", [up], ["B", "C", "Extra", "E"]),
+    ):
+        target = cwd / f"{mode}.sqlite"
+        before = imports.read_bytes()
+        require(before, "import probe missed the original branching DAG")
+        cli_case = [*cli, "--task", seed, *flags]
+        if mode == "combined":
+            invoke(
+                "downstream cannot add missing prerequisites",
+                [*cli, "--task", seed, down, "--db", target],
+                code=2,
+            )
+        dry = json.loads(invoke(f"CLI {mode} dry-run", [*cli_case, "--dry-run"]))
+        reused = {"B": {"A": receipts["A"]}, "E": {"D": receipts["D"]}}
+        if mode != "downstream":
+            reused["B"]["Gate"] = receipts["Gate"]
+        lineage = check_plan(dry, identity, revision, selected, reused)
+        require(
+            json.loads(invoke(f"SDK {mode} dry-run", [*sdk, "--dry-run", seed, *flags]))
+            == dry,
+            f"CLI and SDK {mode} plans disagree",
+        )
+        require(
+            not list(cwd.glob(f"{target.name}*")), f"{mode} planning touched target"
+        )
+        require(imports.read_bytes() == before, f"{mode} planning imported source")
+        require(
+            db_snapshot(parent, ignore_empty_wal=True) == retained,
+            f"{mode} planning wrote to parent",
+        )
+        check_effects(cwd, effects)
+
+        argv = (
+            [*sdk, target, seed, *flags]
+            if mode == "upstream"
+            else [*cli_case, "--db", target]
+        )
+        executed = json.loads(invoke(f"{mode} execution", argv))
+        reports[target] = executed.copy()
+        require(
+            executed.pop("rerun") == lineage,
+            f"{mode} execution disagreed with its plan",
+        )
+        check_report(
+            json.dumps(executed),
+            {name: ("succeeded", values[name]) for name in selected},
+        )
+        for name in selected:
+            effects[name] = effects.get(name, 0) + 1
+        check_effects(cwd, effects)
+        target_identity, target_run, target_revision, target_receipts = facts(target)
+        require(
+            target_run == run
+            and target_revision == lineage["revision"]
+            and target_identity["namespace"] == identity["namespace"]
+            and target_identity["incarnation"] != identity["incarnation"]
+            and target_receipts.keys() == set(selected),
+            f"{mode} execution wrote incorrect target history",
+        )
+        require(
+            db_snapshot(parent, ignore_empty_wal=True) == retained,
+            f"{mode} execution wrote to parent",
+        )
+
+    source.unlink()
+    for db, expected in reports.items():
+        actual = json.loads(
+            invoke("source-free closure inspect", [flow, "inspect", "--db", db])
+        )
+        require(actual == expected, f"closure inspect changed the report for {db.name}")
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained,
+        "closure inspect wrote to parent",
+    )
+    check_effects(cwd, effects)
+
+
+def check_held(root, flow, python, env):
     cwd = root / "held"
     cwd.mkdir()
     source, parent, target = (
@@ -395,6 +593,43 @@ def check_held(root, flow, env):
             env,
             code=2,
         )
+    # A alone is eligible; adding descendants would select held B and blocked C.
+    cli = [flow, "rerun", source, "--from-db", parent, "--task", "A"]
+    plain = json.loads(command("eligible seed", [*cli, "--dry-run"], cwd, env))
+    require(plain["rerun"]["selected"] == ["A"], "hold fixture has no eligible seed")
+    for mode in (["--dry-run"], ["--db", target]):
+        require(
+            not command(
+                "held downstream expansion refused",
+                [*cli, "--include-downstream", *mode],
+                cwd,
+                env,
+                code=2,
+            ),
+            "held downstream expansion returned a report",
+        )
+    for destination in ("--dry-run", target):
+        require(
+            not command(
+                "SDK held combined expansion refused",
+                [
+                    python,
+                    "-I",
+                    "-c",
+                    SDK,
+                    source,
+                    parent,
+                    destination,
+                    "A",
+                    "--include-downstream",
+                    "--include-upstream",
+                ],
+                cwd,
+                env,
+                code=2,
+            ),
+            "held combined expansion returned a report",
+        )
     require(not list(cwd.glob("target.sqlite*")), "held refusal touched the target")
     require(
         db_snapshot(parent, ignore_empty_wal=True) == retained,
@@ -432,7 +667,8 @@ def main():
             )
             check_selection(root, flow, python, env, "integer", 2**63 - 1)
             check_accepted_success(root, flow, env)
-            check_held(root, flow, env)
+            check_closure(root, flow, python, env)
+            check_held(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
