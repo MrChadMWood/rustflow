@@ -47,6 +47,13 @@ the exact hold and native progress before committing both evidence halves,
 the audit, and full scope release together. Exact replay does not repeat
 external verification. There is no public mutation endpoint or repeat route.
 
+`lookup_combined_reconciliation` reads the retained decision by exact original
+invocation, including on an inactive SQLite copy. It verifies the audit,
+full accepted bundle and confirmation, and the exact consumed-input links in
+one matching-incarnation snapshot. An exact miss is distinct from invalid
+retained history. This does not read artifact bytes or the destination, replay
+the decision, or grant authority. Legacy reconciliation lookup stays separate.
+
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input

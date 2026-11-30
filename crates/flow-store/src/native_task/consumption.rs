@@ -96,7 +96,10 @@ impl ProtectedConsumptionHistory for SqliteTaskStore {
     }
 }
 
-fn require_consumption_snapshot(conn: &Connection, deployment: &Deployment) -> Result<()> {
+pub(super) fn require_consumption_snapshot(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
     let matching: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
             params![deployment.namespace, deployment.incarnation], |row| row.get(0),

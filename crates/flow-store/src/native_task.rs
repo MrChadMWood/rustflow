@@ -21,6 +21,8 @@ mod materialization;
 pub use materialization::NativeMaterialization;
 #[cfg(target_os = "linux")]
 mod combined_reconciliation;
+#[cfg(target_os = "linux")]
+pub use combined_reconciliation::CombinedReconciliationRecord;
 mod dispatch_gate;
 mod non_start;
 mod once;

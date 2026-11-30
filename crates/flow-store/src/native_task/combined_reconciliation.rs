@@ -10,7 +10,27 @@ use flow_model::{
 };
 use std::time::Instant;
 
+/// Retained decision for the original invocation, not live authority.
+pub struct CombinedReconciliationRecord {
+    pub request: ReconcileCombinedConsumption,
+    pub result: ReconciledConsumption,
+}
+
 impl SqliteTaskStore {
+    /// Read the exact combined decision in one matching-incarnation snapshot,
+    /// including inactive stores. No destination or artifact bytes are read.
+    pub fn lookup_combined_reconciliation(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<CombinedReconciliationRecord>> {
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        consumption::require_consumption_snapshot(&tx, &self.deployment)?;
+        let record = read_history(&tx, &self.deployment.namespace, id)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     /// The caller must authenticate and authorize the exact request, even on
     /// replay. For fresh acceptance, `verify` independently verifies original
     /// destination finality and output provenance without side effects. Local
@@ -63,6 +83,59 @@ impl SqliteTaskStore {
             Ok(ReconciledConsumption { receipt: Receipt { completion }, resolution_generation })
         })
     }
+}
+
+fn read_history(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+) -> Result<Option<CombinedReconciliationRecord>> {
+    let (combined, reconciled, commit, generation) = conn.query_row(
+        "SELECT i.combined_plan IS NOT NULL, coalesce(a.reconciled,0), a.commit_id, r.generation
+         FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
+         LEFT JOIN write_reservation r USING (run,revision,task)
+         WHERE (i.run,i.revision,i.task) = (?1,?2,?3)",
+        params![id.run,id.revision,id.task],
+        |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<i64>>(3)?)),
+    ).optional()?.unwrap_or_default();
+    // Check either link before using the inner-join audit decoder so a broken
+    // reference cannot silently turn a retained row into a miss.
+    let mut links = conn.prepare(
+        "SELECT hold_generation,commit_id,finality_digest IS NOT NULL
+        FROM consumption_reconciliation WHERE hold_generation = ?1 OR commit_id = ?2",
+    )?;
+    let mut rows = links.query(params![generation, commit])?;
+    let Some(row) = rows.next()? else {
+        return if reconciled {
+            Err(CommandError::Format)
+        } else {
+            Ok(None)
+        };
+    };
+    let link = (
+        row.get::<_, i64>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, bool>(2)?,
+    );
+    if rows.next()?.is_some()
+        || !reconciled
+        || Some(link.0) != generation
+        || Some(link.1.as_str()) != commit.as_deref()
+        || link.2 != combined
+    {
+        return Err(CommandError::Format);
+    }
+    if !combined {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(&format!(
+        "{} WHERE q.hold_generation = ?1",
+        reconciliation::AUDIT
+    ))?;
+    let mut rows = stmt.query([link.0])?;
+    let row = rows.next()?.ok_or(CommandError::Format)?;
+    let (request, _, result) = decode_audit(conn, row, namespace)?;
+    Ok(Some(CombinedReconciliationRecord { request, result }))
 }
 
 fn prior_state(reason: &HoldReason) -> Result<&'static str> {
@@ -203,6 +276,16 @@ pub(super) fn decode_audit(
             .audit_digest(generation)
             .map_err(|_| CommandError::Format)?
             != row.get::<_, String>(7)?
+    {
+        return Err(CommandError::Format);
+    }
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM consumed_input WHERE commit_id = ?1",
+        [request.commit.as_str()],
+        |row| row.get(0),
+    )?;
+    if count != request.confirmation.applied().len() as i64
+        || !non_start::inputs_match_commit(conn, contract.intent(), Some(request.commit.as_str()))?
     {
         return Err(CommandError::Format);
     }
