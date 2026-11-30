@@ -13,7 +13,7 @@
     ]
   },
   "scope": "Source-authored acceptance specifications only. A null current_binding means no executable check is asserted here; it does not claim relevant code or tests are absent.",
-  "case_identity_notes": "A\u2013K, S01\u2013S24, W01\u2013W26 and WP01\u2013WP18 are source identifiers. P01\u2013P39 are local stable identifiers for the 39 ordered rows of PROTOCOLS.md section 6, whose exact labels are retained. R32 prefixes avoid collisions with superseded catalogs.",
+  "case_identity_notes": "A–K, S01–S24, W01–W26 and WP01–WP18 are source identifiers. P01–P39 are local stable identifiers for the 39 ordered rows of PROTOCOLS.md section 6, whose exact labels are retained. R32 prefixes avoid collisions with superseded catalogs.",
   "acceptance_cases": [
     {
       "acceptance_id": "R32-A",
@@ -248,8 +248,8 @@
       "acceptance_id": "R32-S01",
       "family": "SEMANTIC",
       "source_case_id": "S01",
-      "title": "A\u2192B\u2192C plus independent D",
-      "expected_result": "A\u2192B\u2192C plus independent D; B fails. Resume retries B/C as needed, preserves A/D successes and exact input lineage",
+      "title": "A→B→C plus independent D",
+      "expected_result": "A→B→C plus independent D; B fails. Resume retries B/C as needed, preserves A/D successes and exact input lineage",
       "source": {
         "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
         "heading": "12. Acceptance cases to add to v2",
@@ -285,8 +285,8 @@
       "acceptance_id": "R32-S03",
       "family": "SEMANTIC",
       "source_case_id": "S03",
-      "title": "Delete A\u2019s retained artifact before S02",
-      "expected_result": "Delete A\u2019s retained artifact before S02; selection blocks with a missing prerequisite or explicitly approved expansion",
+      "title": "Delete A’s retained artifact before S02",
+      "expected_result": "Delete A’s retained artifact before S02; selection blocks with a missing prerequisite or explicitly approved expansion",
       "source": {
         "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
         "heading": "12. Acceptance cases to add to v2",
@@ -397,8 +397,8 @@
       "acceptance_id": "R32-S09",
       "family": "SEMANTIC",
       "source_case_id": "S09",
-      "title": "UTC hourly\u2192daily, DST day, repeated/missing local hour, week boundary, leap February and short-month anchors map correctly",
-      "expected_result": "UTC hourly\u2192daily, DST day, repeated/missing local hour, week boundary, leap February and short-month anchors map correctly",
+      "title": "UTC hourly→daily, DST day, repeated/missing local hour, week boundary, leap February and short-month anchors map correctly",
+      "expected_result": "UTC hourly→daily, DST day, repeated/missing local hour, week boundary, leap February and short-month anchors map correctly",
       "source": {
         "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
         "heading": "12. Acceptance cases to add to v2",
@@ -432,8 +432,8 @@
       "acceptance_id": "R32-S11",
       "family": "SEMANTIC",
       "source_case_id": "S11",
-      "title": "Sparse date\u00d7region selection with static rename and time-window mapping",
-      "expected_result": "Sparse date\u00d7region selection with static rename and time-window mapping; no accidental Cartesian expansion",
+      "title": "Sparse date×region selection with static rename and time-window mapping",
+      "expected_result": "Sparse date×region selection with static rename and time-window mapping; no accidental Cartesian expansion",
       "source": {
         "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
         "heading": "12. Acceptance cases to add to v2",
@@ -1259,7 +1259,7 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl; TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
         "covers": "A dependent task consumes exact retained False and None from independent workers on SQLite and local PostgreSQL. Configured ordinary placement also exercises a dependent task consuming accepted scalar values across independently routed workers.",
         "limitations": "Local ordinary scalar/control workers only; no cross-host execution.",
         "inputs": "A clean local wheel produced from the source commit under test. PostgreSQL journey uses a disposable PostgreSQL 16 Unix socket."
