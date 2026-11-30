@@ -95,6 +95,13 @@ class CombinedReconciliationSdk(unittest.TestCase):
             self.assertNotIsInstance(error.exception, CombinedReconciliationUnknown)
             native.assert_called_once()
 
+    def test_unsupported_platform_is_not_uncertainty(self):
+        code = "UNSUPPORTED_COMBINED_RECONCILIATION"
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=3, status="UNSUPPORTED")):
+            with self.assertRaisesRegex(NativeCommandError, f"^{code}$") as error:
+                self.reconcile()
+            self.assertNotIsInstance(error.exception, CombinedReconciliationUnknown)
+
     def test_unusable_replies_never_confirm_or_retry(self):
         good = {"schema": 1, "confirmed": True}
         duplicate = reply(data=good)

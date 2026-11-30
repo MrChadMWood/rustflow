@@ -240,13 +240,15 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
         if action == "reconcile-combined":
+            unsupported = "UNSUPPORTED_COMBINED_RECONCILIATION"
+            expected = (3, "UNSUPPORTED") if code == unsupported else (2, "INVALID")
             if (
-                (completed.returncode, result.get("operation_status")) != (2, "INVALID")
+                (completed.returncode, result.get("operation_status")) != expected
                 or "data" not in result
                 or result["data"] is not None
             ):
                 raise unknown()
-            known.add("OPERATOR_DENIED")
+            known.update({"OPERATOR_DENIED", unsupported})
         elif action == "record-once-recovery":
             expected = (3, "UNSUPPORTED") if code == "UNSUPPORTED_ONCE_RECOVERY_RECORDING" else (2, "INVALID")
             if (
