@@ -62,3 +62,7 @@ On `DispatchSealUnknown`, use `dispatch_seal_history(native_db, run, revision, t
 through an authorized SQLite read path and compare the retained authority and
 original hold. Neither an absent audit nor an ambiguous response justifies an
 automatic retry. A committed seal leaves exclusion and repeat eligibility unchanged.
+
+`non_start_eligibility_history(native_db, run, revision, task)` reads a separate
+recorded replacement decision by the original invocation. It does not report
+whether a replacement may now claim, and does not grant dispatch authority.

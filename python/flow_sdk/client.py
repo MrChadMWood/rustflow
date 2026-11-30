@@ -272,6 +272,18 @@ def dispatch_seal_history(
     return _inbox_history("seal", native_db, run, revision, task, native_executable)
 
 
+def non_start_eligibility_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the decision for the original invocation, not current claim authority."""
+    return _inbox_history("eligibility", native_db, run, revision, task, native_executable)
+
+
 def _inbox_history(
     action: str,
     native_db: str | os.PathLike[str],

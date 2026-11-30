@@ -434,6 +434,35 @@ assert record['original']['summary']['generation'] == generation
             generation.to_string()
         );
         assert_eq!(audit["data"]["record"]["actor"], "eligibility-operator");
+        if let Some(python) = python {
+            let output = Command::new(python)
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import sys
+sdk, flow, db, attempt = sys.argv[1:]
+sys.path.insert(0, sdk)
+from flow_sdk import non_start_eligibility_history
+record = non_start_eligibility_history(db, 'run', 'rev', 'load', native_executable=flow)
+assert record['attempt'] == attempt
+assert record['replacement']['task'] == 'replacement'
+assert record['actor'] == 'eligibility-operator'
+"#,
+                ])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+                .arg(env!("CARGO_BIN_EXE_flow"))
+                .arg(&db)
+                .arg(&hold.summary.attempt)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
         assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
         assert_eq!(inbox.effect_count().unwrap(), 0);
