@@ -94,6 +94,7 @@ reader_methods! {
     fn inspect_hold(id: &InvocationId) -> Option<HoldDetails>;
     fn lookup_hold_release(id: &InvocationId) -> Option<HoldReleaseRecord>;
     fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
+    fn lookup_non_start_eligibility(id: &InvocationId) -> Option<flow_model::native_non_start::NonStartEligibilityRequest>;
     fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
 }
 
@@ -171,7 +172,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
-        "hold" | "release" | "reconciliation" | "seal" => {
+        "hold" | "release" | "reconciliation" | "seal" | "eligibility" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -189,6 +190,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                 "seal" => store.lookup_dispatch_gate_seal(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.original),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"decision":"sealed_without_authorization",
+                })),
+                "eligibility" => store.lookup_non_start_eligibility(&id)?.map(|record| json!({
+                    "authority":record.authority,"original":record.original,"attempt":record.attempt.as_str(),
+                    "hold_generation":record.hold_generation.to_string(),"replacement":record.replacement,
+                    "actor":record.actor.as_str(),"reason":record.reason.as_str(),
                 })),
                 "release" => store.lookup_hold_release(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.hold),"actor":record.actor.as_str(),

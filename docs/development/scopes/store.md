@@ -59,6 +59,7 @@ flow recovery hold native.sqlite RUN REVISION TASK --json
 flow recovery release native.sqlite RUN REVISION TASK --json
 flow recovery reconciliation native.sqlite RUN REVISION TASK --json
 flow recovery seal native.sqlite RUN REVISION TASK --json
+flow recovery eligibility native.sqlite RUN REVISION TASK --json
 ```
 
 `seal` reports a durable non-start seal with its original hold and operator
@@ -66,6 +67,9 @@ decision, even after cancellation or restore. It neither releases exclusion
 nor grants permission to dispatch. The separate Linux SQLite
 [`seal-non-start` command](runtime.md#non-start-seal-authorization) requires a
 deployment-owned operator grant.
+
+`eligibility` reads the decision by original invocation. It names the exact
+replacement but does not report that it can currently claim or dispatch.
 
 Continue with `next` even when a full page reports no holds: active reservations
 can fill the scan. A missing point record has `found: false`. Each command reads

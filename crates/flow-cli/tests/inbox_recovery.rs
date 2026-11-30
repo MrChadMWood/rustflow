@@ -397,6 +397,43 @@ assert record['original']['summary']['generation'] == generation
             hold.summary.attempt
         );
         let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+        let mut writer = SqliteTaskStore::open(&db).unwrap();
+        let replacement = invocation(
+            "replacement",
+            plan.digest().into(),
+            intent.contract_digest(),
+        );
+        writer
+            .submit_gated_consumption(&replacement, &request, operation, &writes)
+            .unwrap();
+        let decision = flow_model::native_non_start::NonStartEligibilityRequest {
+            authority: deployment.clone(),
+            original: load.id.clone(),
+            replacement: replacement.id.clone(),
+            attempt: key(&hold.summary.attempt),
+            hold_generation: generation,
+            actor: key("eligibility-operator"),
+            reason: key("replace-exact"),
+        };
+        assert!(writer.record_non_start_eligibility(&decision).unwrap());
+        let audit = result(
+            flow()
+                .arg("eligibility")
+                .arg(&db)
+                .args(["run", "rev", "load", "--json"])
+                .output()
+                .unwrap(),
+            true,
+        );
+        assert_eq!(
+            audit["data"]["record"]["replacement"],
+            json!(replacement.id)
+        );
+        assert_eq!(
+            audit["data"]["record"]["hold_generation"],
+            generation.to_string()
+        );
+        assert_eq!(audit["data"]["record"]["actor"], "eligibility-operator");
         assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
         assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
         assert_eq!(inbox.effect_count().unwrap(), 0);

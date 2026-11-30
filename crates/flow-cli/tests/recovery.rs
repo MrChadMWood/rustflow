@@ -109,6 +109,10 @@ fn native_recovery_reads_do_not_resolve_holds() {
     assert!(ok, "{seal}");
     assert_eq!(seal["data"]["found"], false);
     assert!(seal["data"]["record"].is_null());
+    let (ok, eligibility) = read(&db, "eligibility", &exact);
+    assert!(ok, "{eligibility}");
+    assert_eq!(eligibility["data"]["found"], false);
+    assert!(eligibility["data"]["record"].is_null());
     let hold = store.inspect_hold(&id).unwrap().unwrap();
     store
         .release_stopped_and_assessed(
