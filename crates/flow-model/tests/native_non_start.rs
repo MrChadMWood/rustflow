@@ -1,10 +1,13 @@
 use flow_model::{
     identity::blob_digest,
     native_consumption::ProtectedConsumptionIntent,
-    native_dispatch_gate::DispatchGateSealRecord,
+    native_dispatch_gate::{DispatchGate, DispatchGateSealRecord},
     native_hold::{HoldDetails, HoldReason, HoldSummary},
     native_non_start::{
         GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
+    },
+    native_repeat::{
+        DeliberateRepeatRequest, HeldRepeatOriginal, RepeatRisk, validate_deliberate_repeat,
     },
     native_task::{Deployment, Invocation, InvocationId, LossPolicy},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -195,4 +198,152 @@ fn a_changed_replacement_or_stale_seal_identity_is_refused() {
         commit: "commit".into(),
     };
     assert!(f.validate(f.replacement()).is_err());
+}
+
+impl Fixture {
+    fn repeat_request(&self) -> DeliberateRepeatRequest {
+        DeliberateRepeatRequest {
+            authority: self.request.authority.clone(),
+            original: self.seal.original.clone(),
+            replacement: self.replacement.id.clone(),
+            actor: key("repeat-operator"),
+            reason: key("explicit-repair"),
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        }
+    }
+
+    fn held_repeat(&self) -> HeldRepeatOriginal<'_> {
+        HeldRepeatOriginal {
+            authority: &self.request.authority,
+            hold: &self.seal.original,
+            gate: Some(DispatchGate::Authorized),
+            pins: self.original(),
+        }
+    }
+}
+
+#[test]
+fn deliberate_repeat_requires_retained_authorization_not_non_start() {
+    let mut f = Fixture::new();
+    for reason in [
+        HoldReason::PriorDispatchUnresolved,
+        HoldReason::CancelledAfterAdmission,
+        HoldReason::AcceptedFailure {
+            commit: "failed-commit".into(),
+        },
+    ] {
+        f.seal.original.summary.reason = reason;
+        let request = f.repeat_request();
+        assert_eq!(
+            validate_deliberate_repeat(&request, &f.held_repeat(), &f.replacement()),
+            Ok(())
+        );
+        for gate in [
+            None,
+            Some(DispatchGate::Reserved),
+            Some(DispatchGate::SealedWithoutAuthorization),
+        ] {
+            let original = HeldRepeatOriginal {
+                gate,
+                ..f.held_repeat()
+            };
+            assert!(validate_deliberate_repeat(&request, &original, &f.replacement()).is_err());
+        }
+    }
+}
+
+#[test]
+fn deliberate_repeat_binds_exact_hold_and_incarnation() {
+    let f = Fixture::new();
+    let mut request = f.repeat_request();
+    let validate =
+        |request: &_| validate_deliberate_repeat(request, &f.held_repeat(), &f.replacement());
+    request.authority.incarnation = "restored".into();
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.original.summary.generation += 1;
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.original.summary.epoch += 1;
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.authority.namespace = "other-space".into();
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.original.summary.attempt = "other-attempt".into();
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.original.summary.reason = HoldReason::PriorDispatchUnresolved;
+    assert!(validate(&request).is_err());
+    request = f.repeat_request();
+    request.replacement.run = "other-run".into();
+    assert!(validate(&request).is_err());
+}
+
+#[test]
+fn deliberate_repeat_cannot_change_destination_inputs_or_reduce_write_scopes() {
+    let f = Fixture::new();
+    let request = f.repeat_request();
+    let validate = |replacement: GatedConsumptionPins<'_>| {
+        validate_deliberate_repeat(&request, &f.held_repeat(), &replacement)
+    };
+    for altered in [
+        intent("warehouse-v2", "load", &[1, 2]),
+        intent("warehouse-v1", "load", &[2]),
+    ] {
+        let binding = altered.binding_pin().unwrap();
+        let mut invocation = f.replacement.clone();
+        invocation.output_contract = altered.contract_digest();
+        assert!(
+            validate(GatedConsumptionPins {
+                invocation: &invocation,
+                intent: &altered,
+                protected_binding: &binding,
+                ..f.replacement()
+            })
+            .is_err()
+        );
+    }
+    let writes = WriteSet::new(key("space"), &[WriteScope::Resource(key("warehouse"))]).unwrap();
+    assert!(
+        validate(GatedConsumptionPins {
+            writes: &writes,
+            ..f.replacement()
+        })
+        .is_err()
+    );
+    assert!(
+        validate(GatedConsumptionPins {
+            protected_binding: "different",
+            ..f.replacement()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn deliberate_repeat_rejects_self_trigger_and_changed_definition_even_when_named() {
+    let f = Fixture::new();
+    for replacement in [
+        f.original.clone(),
+        Invocation {
+            id: InvocationId {
+                run: "trigger-run-v1:synthetic".into(),
+                ..f.replacement.id.clone()
+            },
+            ..f.replacement.clone()
+        },
+        Invocation {
+            definition: blob_digest(b"changed"),
+            ..f.replacement.clone()
+        },
+    ] {
+        let mut request = f.repeat_request();
+        request.replacement = replacement.id.clone();
+        let pins = GatedConsumptionPins {
+            invocation: &replacement,
+            ..f.replacement()
+        };
+        assert!(validate_deliberate_repeat(&request, &f.held_repeat(), &pins).is_err());
+    }
 }

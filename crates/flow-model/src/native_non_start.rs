@@ -91,21 +91,36 @@ pub fn validate_non_start_eligibility(
         || seal_hold_reason_label(&hold.reason).is_none()
         || original.invocation.id != request.original
         || replacement.invocation.id != request.replacement
-        || request.original == request.replacement
-        || request.replacement.run.starts_with(TRIGGER_RUN_PREFIX)
+        || original.writes != &seal.original.writes
+    {
+        return Err(INVALID);
+    }
+    validate_exact_replacement_pins(namespace, original, replacement).ok_or(INVALID)
+}
+
+/// Verify common immutable pins, independent of the recovery decision or gate.
+pub(crate) fn validate_exact_replacement_pins(
+    namespace: &str,
+    original: &GatedConsumptionPins<'_>,
+    replacement: &GatedConsumptionPins<'_>,
+) -> Option<()> {
+    if original.invocation.id == replacement.invocation.id
+        || replacement
+            .invocation
+            .id
+            .run
+            .starts_with(TRIGGER_RUN_PREFIX)
         || original.invocation.definition != replacement.invocation.definition
         || original.intent != replacement.intent
-        || original.writes != &seal.original.writes
         || replacement.writes != original.writes
         || original.writes.namespace().as_str() != namespace
         || original.writes.scopes().is_empty()
     {
-        return Err(INVALID);
+        return None;
     }
     let intent = original.intent;
-    ProtectedConsumptionIntent::parse_retained(&intent.canonical_json(), namespace)
-        .map_err(|_| INVALID)?;
-    let binding = intent.binding_pin().map_err(|_| INVALID)?;
+    ProtectedConsumptionIntent::parse_retained(&intent.canonical_json(), namespace).ok()?;
+    let binding = intent.binding_pin().ok()?;
     let contract = intent.contract_digest();
     for pins in [original, replacement] {
         if !pins.invocation.is_valid()
@@ -114,8 +129,8 @@ pub fn validate_non_start_eligibility(
             || pins.invocation.output_contract != contract
             || pins.protected_binding != binding
         {
-            return Err(INVALID);
+            return None;
         }
     }
-    Ok(())
+    Some(())
 }

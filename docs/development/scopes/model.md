@@ -12,6 +12,24 @@ unknown, failed and successful meanings. Revise old wire shapes as needed for th
 initial release; update real producers/consumers/tests together. No old-reader
 compatibility or frozen-golden requirement overrides the adopted semantics.
 
+### Deliberate repeat after possible execution
+
+`native_repeat` defines a separate exact decision for a still-held gated
+attempt with retained dispatch authorization. The authenticated operator must
+explicitly accept possible overlap and duplicate effects for one named
+replacement. The validator binds the full hold and both invocations' immutable
+pins: definition, inputs, output contract, complete writes, protected keys, and
+destination intent including its incarnation. It rejects a reserved, sealed,
+or untracked gate. Known post-dispatch failure remains possible execution and
+retains its committed failure identity.
+
+This initial model is limited to the original deployment incarnation and does
+not cover previously released holds. Assessed release does not undo any
+effects already applied and is not repeat permission. A future backend must
+recheck current authority, retained gate and hold, protected keys, replacement
+route and lifecycle, and competing decisions atomically. Validation itself
+does not record a decision, clear a hold, consume keys, or grant dispatch.
+
 The [managed artifact reference format](../artifact-references.md) distinguishes
 byte identity from access, retention, and acceptance.
 The [proposed result bundle](../result-bundles.md) binds exact terminal content
