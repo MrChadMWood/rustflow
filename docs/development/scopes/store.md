@@ -142,6 +142,14 @@ accepted pins and both evidence halves from retained metadata without calling
 the destination or reading artifacts. There is no general worker wiring for
 this route; legacy reconciliation and replacement are not enabled.
 
+Trusted `inspect_combined_consumption_hold` reads the exact unresolved attempt,
+full scopes, original destination intent, required output contract and retained
+gate from one SQLite snapshot, including matching inactive restores. It checks
+the original attempt's protected keys without reading destination receipts or
+artifact bytes. `Reserved` and `Authorized` are native gate states, not proof
+that an effect did or did not occur, and neither grants fresh dispatch. A miss
+means no matching combined hold, not permission to release or retry.
+
 SQLite planned submissions also retain a bounded, canonical exact capture
 recipe in the invocation transaction. Restore validates that the recipe
 reconstructs the retained selection and protected intent from accepted

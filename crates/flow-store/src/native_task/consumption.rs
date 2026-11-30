@@ -7,9 +7,60 @@ use flow_model::{
         ProtectedConsumptionHistory, ProtectedConsumptionIntent, contract_digest,
         protected_admission,
     },
+    native_dispatch_gate::DispatchGate,
+    native_hold::{HoldDetails, HoldReason},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
 };
+
+/// Exact native evidence for a combined hold. The gate is retained metadata,
+/// not a statement about destination effects or a fresh dispatch grant.
+pub struct CombinedConsumptionHold {
+    pub hold: HoldDetails,
+    pub contract: CombinedConsumptionContract,
+    pub dispatch_gate: DispatchGate,
+}
+
+impl SqliteTaskStore {
+    /// Inspect an unresolved combined attempt without I/O to the destination
+    /// or CAS. Inactive copies are readable; stale incarnation handles are not.
+    pub fn inspect_combined_consumption_hold(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<CombinedConsumptionHold>> {
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_consumption_snapshot(&tx, &self.deployment)?;
+        let namespace = &self.deployment.namespace;
+        let Some(hold) = super::hold::read_details(&tx, id, namespace, false)? else {
+            return Ok(None);
+        };
+        let Some(raw) = read_combined_plan(&tx, id)? else {
+            return Ok(None);
+        };
+        let contract = checked_combined_plan(&tx, namespace, id, &raw)?;
+        let gate = dispatch_gate::gate(&tx, &hold.summary.attempt)?.ok_or(CommandError::Format)?;
+        if !protected::gated_route(&tx, id)?
+            || hold.writes != *contract.writes()
+            || !matches!(gate, DispatchGate::Reserved | DispatchGate::Authorized)
+            || (matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. })
+                && gate != DispatchGate::Authorized)
+        {
+            return Err(CommandError::Format);
+        }
+        let binding = contract
+            .intent()
+            .binding_pin()
+            .map_err(|_| CommandError::Format)?;
+        protected::validate_attempt_keys(&tx, &hold.summary.attempt, &binding, namespace)?;
+        tx.commit()?;
+        Ok(Some(CombinedConsumptionHold {
+            hold,
+            contract,
+            dispatch_gate: gate,
+        }))
+    }
+}
 
 const MAX_COMBINED_PLAN_BYTES: usize = 256 * 1024;
 
@@ -30,17 +81,22 @@ impl ProtectedConsumptionHistory for SqliteTaskStore {
     fn inspect_held_consumption(&self, id: &InvocationId) -> Result<Option<HeldConsumption>> {
         require(id.is_valid())?;
         let tx = self.conn.unchecked_transaction()?;
-        let matching: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
-            params![self.deployment.namespace, self.deployment.incarnation], |row| row.get(0),
-        )?;
-        if !matching {
-            return Err(Rejection::Inactive.into());
-        }
+        require_consumption_snapshot(&tx, &self.deployment)?;
         let result = read_held(&tx, id, &self.deployment.namespace)?;
         tx.commit()?;
         Ok(result)
     }
+}
+
+fn require_consumption_snapshot(conn: &Connection, deployment: &Deployment) -> Result<()> {
+    let matching: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![deployment.namespace, deployment.incarnation], |row| row.get(0),
+        )?;
+    if !matching {
+        return Err(Rejection::Inactive.into());
+    }
+    Ok(())
 }
 
 pub(super) fn read_held(

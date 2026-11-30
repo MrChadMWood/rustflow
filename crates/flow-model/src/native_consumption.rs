@@ -586,6 +586,10 @@ pub struct CombinedConsumptionContract {
 }
 
 impl CombinedConsumptionContract {
+    pub fn outputs(&self) -> &crate::result_bundle::MaterializedOutputContract {
+        &self.outputs
+    }
+
     pub fn for_selection(
         selection: &CaptureSelection,
         operation: &str,

@@ -11,6 +11,7 @@ use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 mod bundle;
 mod checkpoint;
 mod consumption;
+pub use consumption::CombinedConsumptionHold;
 #[cfg(target_os = "linux")]
 pub use consumption::{InputAvailability, PendingInputAvailability};
 mod coverage;
