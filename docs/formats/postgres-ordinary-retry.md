@@ -25,11 +25,10 @@ write-once tasks do not use this route.
   claim rechecks eligibility under the invocation lock using database time,
   then issues a fresh epoch-2 fence using the same pins and exact successful
   predecessor evidence. Preview inspection shows `RetryWaiting` until claim,
-  even if the delay has elapsed. While waiting, the retry still counts as work.
+  even if the delay has elapsed. A future retry does not keep the runner active.
 - A fresh live fence with no policy or no retry remaining gets `false` from
-  `record_preview_retry`. A retry-enabled first attempt cannot publish a
-  terminal failed receipt instead of using its available retry. After
-  exhaustion, normal terminal failure acceptance applies. Ordinary success
+  `record_preview_retry`. An unclassified failure is terminal even on an
+  opted-in task. After exhaustion, a classified failure is also terminal. Ordinary success
   can be accepted at either epoch and retains the exact inline result bundle.
 
 Lease expiry, cancellation and an ambiguous body outcome never schedule a

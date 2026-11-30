@@ -96,7 +96,9 @@ the credential check covers data handling, not password authentication.
 
 ## Limits
 
-This preview does not support cross-host workers, TCP or TLS, retry, resume or
+For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
+original task source. This preview does not support cross-host workers, TCP or
+TLS, general continuation or
 continuation, task group profiles, or protected operations. It does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.

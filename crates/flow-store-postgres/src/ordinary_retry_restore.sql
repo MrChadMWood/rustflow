@@ -20,6 +20,6 @@ SELECT NOT EXISTS (
                         AND (a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
            OR (c.attempt IS NOT NULL AND (c.captured OR c.reconciled OR c.consumption IS NOT NULL
                OR (c.succeeded AND NOT c.bundled)
-               OR (NOT c.succeeded AND (i.epoch <> 2 OR c.outcome <> $4::text))))
+               OR (NOT c.succeeded AND c.outcome <> $4::text)))
        ))
 )

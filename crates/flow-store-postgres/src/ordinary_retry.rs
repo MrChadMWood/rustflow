@@ -200,9 +200,7 @@ pub(super) fn validate_completion(
 ) -> Result<(), Error> {
     if invocation.retry.is_some()
         && !(match completion.status {
-            OutcomeStatus::Failed => {
-                invocation.epoch == 2 && bundle.is_none() && completion.outcome == failed_outcome()
-            }
+            OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
             OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
         })
     {

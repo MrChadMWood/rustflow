@@ -76,8 +76,9 @@ succeed. Failure does not roll back effects already made by user code.
 
 ## Limits and verification
 
-This SQLite path does not provide protected execution, retries, selection or
-reprocessing, continuation, remote workers, asset publication, partitions,
+This SQLite path supports [one opt-in ordinary retry](ordinary-retry.md). It
+does not provide protected execution, general selection or reprocessing,
+general continuation, remote workers, asset publication, partitions,
 automation, or catalog support. For the same ordinary task subset on a local
 PostgreSQL database, see the [Unix-socket preview](postgres-preview.md).
 Unsupported declarations such as

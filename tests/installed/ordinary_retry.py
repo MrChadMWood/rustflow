@@ -270,11 +270,44 @@ def check_loss(cwd, source, flow, storage, invoke, snapshot):
     require(marker.read_bytes() == b"lost\n", "held task executed again")
 
 
+def check_unclassified(cwd, source, flow, storage, invoke, snapshot):
+    expected = {"exhaust": ("failed", NO_VALUE)}
+    run = [flow, "run", source, *storage]
+    resume = [flow, "resume", source, *storage]
+    failed = check_report(invoke("unclassified first failure", run, code=1), expected)
+    sleep((SHORT_DELAY_MS + 75) / 1000)
+    require(
+        check_report(invoke("unclassified failure resume", resume, code=1), expected)
+        == failed,
+        "unclassified failure changed after its configured delay",
+    )
+    require(
+        (cwd / "attempts").read_bytes() == b"attempt\n", "unclassified failure retried"
+    )
+    retained = snapshot()
+    require(
+        check_report(
+            invoke("unclassified failure inspect", [flow, "inspect", *storage]),
+            expected,
+        )
+        == failed,
+        "unclassified terminal failure was not retained",
+    )
+    require(
+        snapshot() == retained, "unclassified failure inspection wrote to the store"
+    )
+
+
 def check_cases(root, flow, configure):
     for name, dag, check in (
         ("recover", RECOVER, check_recovery),
         ("exhaust", EXHAUST, check_exhaustion),
         ("lost", LOST, check_loss),
+        (
+            "unclassified",
+            EXHAUST.replace("raise RetryTask()", "raise ValueError()"),
+            check_unclassified,
+        ),
     ):
         cwd = root / name
         cwd.mkdir()

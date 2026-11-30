@@ -372,7 +372,10 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         outcome: failed_outcome(),
     };
     assert!(matches!(
-        first.complete(&failed),
+        first.complete(&Completion {
+            outcome: blob_digest(b"wrong failure"),
+            ..failed.clone()
+        }),
         Err(Error::Rejected(Rejection::Conflict))
     ));
 
@@ -455,7 +458,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     let TaskState::RetryWaiting { eligible_at_ms } = state(&tasks, "target") else {
         panic!("scheduled retry must be reported while waiting");
     };
-    assert!(call(reader.local_preview_has_work()));
+    assert!(!call(reader.local_preview_has_work()));
     assert!(call(reader.ready(None, 64)).ready.is_empty());
     assert!(call(second.claim(&target.id, &two, 60_000)).is_none());
     assert!(call(second.claim(&child.id, &two, 60_000)).is_none());
@@ -551,6 +554,23 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         Err(Error::Rejected(Rejection::Stale))
     ));
     assert!(call(second.claim(&exhausted.id, &two, 60_000)).is_none());
+
+    let nonretryable = task("nonretryable");
+    call(second.submit_preview_retry(&nonretryable, &[], policy));
+    let first_failure = call(second.claim(&nonretryable.id, &two, 60_000))
+        .unwrap()
+        .fence;
+    call(second.complete(&Completion {
+        commit: format!("local:{}", first_failure.attempt),
+        fence: first_failure,
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    }));
+    assert!(matches!(
+        state(&call(reader.local_preview_snapshot()), "nonretryable"),
+        TaskState::Failed { .. }
+    ));
+    assert!(call(second.claim(&nonretryable.id, &two, 60_000)).is_none());
 
     let cancelled = task("cancelled");
     let restore = task("restore");

@@ -62,7 +62,7 @@ Keep this venv separate from source-tree SDK experiments and other installations
 which provide a package called `flow_sdk` or a command named `flow`. The wheel
 runs static ordinary Python DAGs. The SQLite path uses a fresh local file; the
 PostgreSQL path uses a dedicated database over a local Unix socket. Protected
-operations, automatic retry, remote continuation, general reprocessing or
+operations, retry beyond one explicitly classified ordinary failure, remote continuation, general reprocessing or
 selection, automation, asset publication and cross-host PostgreSQL are not part
 of this artifact's supported interface.
 

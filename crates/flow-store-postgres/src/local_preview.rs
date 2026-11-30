@@ -60,12 +60,10 @@ impl PostgresTasks {
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
         self.inspect_preview(|tx| {
             let tasks = read_tasks(tx, &self.deployment)?;
-            if tasks.iter().any(|task| {
-                matches!(
-                    task.state,
-                    TaskState::InFlight | TaskState::RetryWaiting { .. }
-                )
-            }) {
+            if tasks
+                .iter()
+                .any(|task| matches!(task.state, TaskState::InFlight))
+            {
                 return Ok(true);
             }
             for row in tx.query(
@@ -246,9 +244,7 @@ fn read_tasks(
                     return Err(Error::Invariant);
                 }
                 match (row.try_get::<_, bool>("succeeded")?, bytes) {
-                    (false, None) if outcome == failure && (policy.is_none() || epoch == 2) => {
-                        TaskState::Failed { worker }
-                    }
+                    (false, None) if outcome == failure => TaskState::Failed { worker },
                     (true, Some(bytes)) => {
                         let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
                         if !bundle.is_inline_ordinary() {
