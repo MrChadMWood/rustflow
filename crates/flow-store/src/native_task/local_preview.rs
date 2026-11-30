@@ -85,7 +85,9 @@ impl SqliteTaskStore {
         })
     }
 
-    fn read_local_preview(tx: &Connection) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
+    pub(super) fn read_local_preview(
+        tx: &Connection,
+    ) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
         let at = now(tx)?;
         let contract = output_contract();
         let mut revision = None;

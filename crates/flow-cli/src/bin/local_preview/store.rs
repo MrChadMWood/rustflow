@@ -1,7 +1,6 @@
 use super::{Error, Result};
 use flow_model::{
-    native_task::{Cancellation, Completion, Deployment, Fence, Invocation, Receipt, TaskCommands},
-    ordinary_retry::RetryPolicy,
+    native_task::{Cancellation, Completion, Deployment, Fence, Receipt, TaskCommands},
     preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
 };
@@ -26,12 +25,7 @@ use std::{
 // Ordinary preview operations not already on the native task command port.
 pub(super) trait PreviewStore: TaskCommands {
     fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
-    fn verify_preview_retry(
-        &self,
-        invocation: &Invocation,
-        tasks: &[String],
-        retry: Option<RetryPolicy>,
-    ) -> Result<()>;
+    fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
     fn complete_bundle(
@@ -50,13 +44,8 @@ macro_rules! impl_preview_store {
                 <$store>::submit_local_preview_plan(self, tasks).map_err(Into::into)
             }
 
-            fn verify_preview_retry(
-                &self,
-                invocation: &Invocation,
-                tasks: &[String],
-                retry: Option<RetryPolicy>,
-            ) -> Result<()> {
-                <$store>::verify_preview_retry(self, invocation, tasks, retry).map_err(Into::into)
+            fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
+                <$store>::verify_local_preview_plan(self, tasks).map_err(Into::into)
             }
 
             fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool> {

@@ -4,6 +4,28 @@ use super::{local_preview::*, *};
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 
 impl SqliteTaskStore {
+    /// Compare the complete retained graph in one read-only snapshot.
+    pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
+        validate_preview_plan(tasks)?;
+        for task in tasks {
+            validate_request(&self.deployment, task.invocation, task.retry)?;
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let placed: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM placement_policy)", [], |r| {
+                r.get(0)
+            })?;
+        if placed || Self::read_local_preview(&tx)?.1.len() != tasks.len() {
+            return Err(Rejection::Conflict.into());
+        }
+        for task in tasks {
+            verify_pins(&tx, task.invocation, task.predecessors, task.retry)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Register a complete ordinary preview graph in one native transaction.
     /// This is creation only; resume verifies retained pins instead of submitting.
     pub fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
@@ -63,17 +85,9 @@ impl SqliteTaskStore {
         validate_request(&self.deployment, invocation, retry)?;
         let keys =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
-        let keys = serde_json::to_string(&keys).map_err(|_| Rejection::Invalid)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let stored = read_invocation(&tx, &invocation.id)?.ok_or(Rejection::Stale)?;
-        if &stored.invocation != invocation
-            || stored.predecessors != keys
-            || stored.retry != retry
-            || !ordinary_route(&tx, &invocation.id)?
-        {
-            return Err(Rejection::Conflict.into());
-        }
+        verify_pins(&tx, invocation, &keys, retry)?;
         tx.commit()?;
         Ok(())
     }
@@ -126,6 +140,24 @@ impl SqliteTaskStore {
             Ok(true)
         })
     }
+}
+
+fn verify_pins(
+    tx: &Connection,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+) -> Result<()> {
+    let keys = serde_json::to_string(predecessors).map_err(|_| Rejection::Invalid)?;
+    let stored = read_invocation(tx, &invocation.id)?.ok_or(Rejection::Stale)?;
+    if &stored.invocation != invocation
+        || stored.predecessors != keys
+        || stored.retry != retry
+        || !ordinary_route(tx, &invocation.id)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 fn validate_request(

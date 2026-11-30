@@ -239,32 +239,21 @@ fn run<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
+    let tasks = graph
+        .entries
+        .iter()
+        .map(|entry| PreviewSubmission {
+            invocation: &entry.invocation,
+            predecessors: &entry.predecessors,
+            retry: entry.task.retry,
+        })
+        .collect::<Vec<_>>();
     match mode {
-        Mode::Run => {
-            let tasks = graph
-                .entries
-                .iter()
-                .map(|entry| PreviewSubmission {
-                    invocation: &entry.invocation,
-                    predecessors: &entry.predecessors,
-                    retry: entry.task.retry,
-                })
-                .collect::<Vec<_>>();
-            store.submit_local_preview_plan(&tasks)?;
-        }
+        Mode::Run => store.submit_local_preview_plan(&tasks)?,
         Mode::Resume => {
-            // Verified read-only before registering workers or making any claims.
-            // Each worker attaches to this exact retained deployment.
-            if store.snapshot()?.len() != graph.entries.len() {
-                return Err(Error::ResumeMismatch);
-            }
-            for entry in &graph.entries {
-                store.verify_preview_retry(
-                    &entry.invocation,
-                    &entry.predecessors,
-                    entry.task.retry,
-                )?;
-            }
+            store
+                .verify_local_preview_plan(&tasks)
+                .map_err(|_| Error::ResumeMismatch)?;
         }
     }
 
