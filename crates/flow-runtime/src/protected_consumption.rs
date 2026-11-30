@@ -14,13 +14,14 @@ use flow_model::{
 };
 use std::fmt;
 
-/// Trusted, read-only lookup and verification. `None` means no usable
-/// receipt, not proof of non-start. Keep raw receipts and destination secrets
-/// out of the returned evidence.
+/// Trusted, read-only lookup and verification for the exact retained intent
+/// and complete write set. `None` means no usable receipt, not proof of
+/// non-start. Keep raw receipts and destination secrets out of the evidence.
 pub trait DestinationLookup {
     fn lookup_original(
         &mut self,
         intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
     ) -> Option<ConsumptionConfirmation>;
     fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error>;
 }
@@ -32,6 +33,7 @@ pub trait ProtectedDestination: DestinationLookup {
         &mut self,
         intent: &ProtectedConsumptionIntent,
         selection: &CaptureSelection,
+        writes: &WriteSet,
     ) -> Option<ConsumptionConfirmation>;
 }
 
@@ -66,7 +68,7 @@ pub fn lookup_held<S: ProtectedConsumptionHistory>(
         return Ok(HeldLookup::NoHeldConsumption);
     };
     let confirmation = destination
-        .lookup_original(&held.intent)
+        .lookup_original(&held.intent, &held.hold.writes)
         .filter(|confirmation| {
             held.intent.matches_confirmation(confirmation)
                 && destination.verify_confirmation(confirmation).is_ok()
@@ -186,11 +188,11 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
     }
 
     let confirmation = destination
-        .apply_once(&intent, &selection)
+        .apply_once(&intent, &selection, dispatch.writes)
         .filter(|candidate| intent.matches_confirmation(candidate))
         .or_else(|| {
             destination
-                .lookup_original(&intent)
+                .lookup_original(&intent, dispatch.writes)
                 .filter(|candidate| intent.matches_confirmation(candidate))
         });
     let Some(confirmation) = confirmation else {

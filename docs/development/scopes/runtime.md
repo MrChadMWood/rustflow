@@ -88,3 +88,21 @@ the expected deployment, invocation, full write set, pinned destination scope
 (including its incarnation), and reason code. The audit actor comes from the
 grant, not the request. This adapter does not start a listener or verify
 destination effects; it does not enable a public mutation command.
+
+### SQLite materialization inbox destination
+
+The inbox is a narrowly scoped destination: its effect is durable delivery of
+exact materialization IDs into an append-only table, not a merge of artifact
+contents. Deployment configuration pins one destination scope (including target
+incarnation) and one complete write set to a dedicated database. The worker
+passes its admitted write set to the adapter. The inbox commits the delivery
+rows and terminal record together and refuses conflicting operations. An exact
+duplicate reads the original receipt without adding delivery rows.
+
+`InboxRecovery` opens a separately provisioned read-only connection and checks
+the retained intent, receipt, deliveries and full write set. This is finality
+only for destinations where **all** writes use this inbox protocol and the
+deployment keeps the database and target incarnation bound together. Replacing
+or rolling back the database, or making out-of-band writes, is not supported as
+continuation under the same destination identity. This does not provide finality
+for arbitrary task side effects or enable public mutation.

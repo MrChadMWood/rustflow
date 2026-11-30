@@ -101,7 +101,7 @@ where
         .map_err(|_| StaleSelection)?;
 
     let confirmation = destination
-        .lookup_original(&held.intent)
+        .lookup_original(&held.intent, &held.hold.writes)
         .filter(|candidate| held.intent.matches_confirmation(candidate))
         .ok_or(UnresolvedDestination)?;
     let request = ReconcileConsumption {

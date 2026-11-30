@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #[cfg(target_os = "linux")]
 mod candidate_slot;
+pub mod destination_inbox;
 pub mod driver_authority;
 #[cfg(unix)]
 pub mod ipc;

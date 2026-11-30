@@ -209,7 +209,7 @@ impl Fixture {
     fn dispatch(
         &self,
         store: &mut SqliteTaskStore,
-        destination: &mut Destination,
+        destination: &mut impl ProtectedDestination,
         id: &InvocationId,
         lease_ms: u32,
     ) -> Result<DispatchResult, DispatchError<CommandError>> {
@@ -296,6 +296,7 @@ impl ProtectedDestination for Destination {
         &mut self,
         intent: &ProtectedConsumptionIntent,
         selection: &CaptureSelection,
+        _: &WriteSet,
     ) -> Option<ConsumptionConfirmation> {
         self.calls.push(("apply", intent.operation().into()));
         // An independent reader can see the reservation before any effect.
@@ -328,6 +329,7 @@ impl DestinationLookup for Destination {
     fn lookup_original(
         &mut self,
         intent: &ProtectedConsumptionIntent,
+        _: &WriteSet,
     ) -> Option<ConsumptionConfirmation> {
         self.calls.push(("lookup", intent.operation().into()));
         self.saved_receipt(intent.operation())
@@ -370,7 +372,7 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
         .claim_protected(&load, &fixture.worker, LEASE, &declaration)
         .unwrap()
         .unwrap();
-    destination.apply_once(&intent, &selection);
+    destination.apply_once(&intent, &selection, &fixture.writes);
     assert_eq!(
         lookup_held(&store, &mut destination, &load).unwrap(),
         HeldLookup::NoHeldConsumption
@@ -428,6 +430,7 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
         fn lookup_original(
             &mut self,
             _: &ProtectedConsumptionIntent,
+            _: &WriteSet,
         ) -> Option<ConsumptionConfirmation> {
             self.0.take()
         }
@@ -507,7 +510,7 @@ fn operator_reconciliation_requires_session_and_exact_scope_authority() {
         .claim_protected(&load, &fixture.worker, LEASE, &declaration)
         .unwrap()
         .unwrap();
-    destination.apply_once(&intent, &plan);
+    destination.apply_once(&intent, &plan, &fixture.writes);
     store.cancel(&load).unwrap();
     let hold = store.inspect_hold(&load).unwrap().unwrap();
     let key = |value: &str| StableKey::new(value).unwrap();
@@ -656,6 +659,199 @@ fn operator_reconciliation_requires_session_and_exact_scope_authority() {
 }
 
 #[test]
+fn inbox_dispatch_accepts_only_the_retained_delivery() {
+    use flow_runtime::destination_inbox::InboxWriter;
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let scope = plan.scope().digest();
+    let path = fixture.root.join("inbox.sqlite");
+    drop(Inbox::initialize(&path, &scope, &fixture.writes).unwrap());
+    let mut writer = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+    let DispatchResult::Accepted(receipt) = fixture
+        .dispatch(&mut store, &mut writer, &load, LEASE)
+        .unwrap()
+    else {
+        panic!("durable inbox delivery should be accepted");
+    };
+    let inbox = Inbox::open_reader(&path, &scope, &fixture.writes).unwrap();
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    assert_eq!(
+        store
+            .consumed_input(plan.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_deref(),
+        Some(receipt.completion.commit.as_str())
+    );
+}
+
+#[test]
+fn inbox_dispatch_cannot_accept_a_fallback_receipt_for_different_writes() {
+    use flow_runtime::destination_inbox::InboxWriter;
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let scope = intent.scope_digest();
+    let other = writes("different-target");
+    let path = fixture.root.join("other-inbox.sqlite");
+    let mut inbox = Inbox::initialize(&path, &scope, &other).unwrap();
+    let unrelated_receipt = inbox.apply(&intent, &other).unwrap();
+    assert!(intent.matches_confirmation(&unrelated_receipt));
+    let mut writer = InboxWriter::open(&path, &scope, other).unwrap();
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut writer, &load, LEASE)
+            .unwrap(),
+        DispatchResult::Uncertain
+    );
+    store.cancel(&load).unwrap();
+    assert!(matches!(
+        lookup_held(&store, &mut writer, &load).unwrap(),
+        HeldLookup::Unresolved(_)
+    ));
+    assert!(store.inspect_hold(&load).unwrap().is_some());
+    assert_eq!(
+        store
+            .consumed_input(plan.scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+}
+
+#[test]
+fn inbox_commit_without_ack_reconciles_and_delayed_delivery_is_a_noop() {
+    use flow_runtime::destination_inbox::{InboxRecovery, InboxWriter};
+    use flow_runtime::operator_recovery::{
+        ReconcileHeldSelection, reconcile_selected,
+        unix_peer::{PeerReconciliationGrant, UnixPeerAccess},
+    };
+    use flow_store::destination_inbox::Inbox;
+
+    struct LostAck(InboxWriter);
+    impl DestinationLookup for LostAck {
+        fn lookup_original(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+            _: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            None
+        }
+        fn verify_confirmation(&mut self, _: &ConsumptionConfirmation) -> Result<(), Error> {
+            panic!("destination connection was lost")
+        }
+    }
+    impl ProtectedDestination for LostAck {
+        fn apply_once(
+            &mut self,
+            intent: &ProtectedConsumptionIntent,
+            selection: &CaptureSelection,
+            writes: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            assert!(self.0.apply_once(intent, selection, writes).is_some());
+            None
+        }
+    }
+
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let inbox_path = fixture.root.join("inbox.sqlite");
+    let scope = intent.scope_digest();
+    drop(Inbox::initialize(&inbox_path, &scope, &fixture.writes).unwrap());
+    assert!(
+        InboxRecovery::open(
+            &inbox_path,
+            &blob_digest(b"wrong scope"),
+            fixture.writes.clone()
+        )
+        .is_err()
+    );
+    let mut destination =
+        LostAck(InboxWriter::open(&inbox_path, &scope, fixture.writes.clone()).unwrap());
+    assert_eq!(
+        fixture
+            .dispatch(&mut store, &mut destination, &load, LEASE)
+            .unwrap(),
+        DispatchResult::Uncertain
+    );
+    drop(destination);
+    store.cancel(&load).unwrap();
+    let mut reader = InboxRecovery::open(&inbox_path, &scope, fixture.writes.clone()).unwrap();
+    let hold = store.inspect_hold(&load).unwrap().unwrap();
+    let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+    let reason = StableKey::new("inbox-terminal").unwrap();
+    let grant = PeerReconciliationGrant {
+        uid: rustix::process::geteuid().as_raw(),
+        deployment: store.deployment().clone(),
+        invocation: load.clone(),
+        writes: fixture.writes.clone(),
+        destination_scope: scope.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: reason.clone(),
+    };
+    let selection = ReconcileHeldSelection {
+        deployment: store.deployment().clone(),
+        invocation: load.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+        reason,
+        commit: StableKey::new("inbox-reconciled").unwrap(),
+    };
+    let outcome = reconcile_selected(
+        &mut store,
+        &mut UnixPeerAccess::authenticate(&server, &grant).unwrap(),
+        &mut reader,
+        selection,
+    )
+    .unwrap();
+    let confirmation = reader.lookup_original(&intent, &fixture.writes).unwrap();
+    assert!(
+        reader
+            .lookup_original(&intent, &writes("different-target"))
+            .is_none()
+    );
+    assert!(reader.verify_confirmation(&confirmation).is_err());
+    assert_eq!(
+        outcome.receipt.completion.outcome,
+        confirmation.outcome_digest()
+    );
+    assert_eq!(outcome.receipt.completion.commit, "inbox-reconciled");
+    assert!(store.inspect_hold(&load).unwrap().is_none());
+    assert_eq!(
+        store
+            .consumed_input(plan.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_deref(),
+        Some("inbox-reconciled")
+    );
+    let mut delayed = InboxWriter::open(&inbox_path, &scope, fixture.writes.clone()).unwrap();
+    assert!(
+        delayed
+            .apply_once(&intent, &plan, &writes("different-target"))
+            .is_none()
+    );
+    assert_eq!(
+        delayed.apply_once(&intent, &plan, &fixture.writes),
+        Some(confirmation)
+    );
+    let regrouped = ProtectedConsumptionIntent::for_selection(&plan, "another-operation").unwrap();
+    assert!(
+        delayed
+            .apply_once(&regrouped, &plan, &fixture.writes)
+            .is_none()
+    );
+    let state = Inbox::open_reader(&inbox_path, &scope, &fixture.writes).unwrap();
+    assert_eq!(state.effect_count().unwrap(), 1);
+}
+
+#[test]
 fn held_receipt_reconciles_after_restore_without_new_dispatch() {
     let (fixture, mut store) = Fixture::new();
     let load = fixture.submit(&mut store);
@@ -668,7 +864,7 @@ fn held_receipt_reconciles_after_restore_without_new_dispatch() {
         .unwrap()
         .unwrap()
         .fence;
-    destination.apply_once(&intent, &selection);
+    destination.apply_once(&intent, &selection, &fixture.writes);
     store.cancel(&load).unwrap();
     store.deactivate().unwrap();
     let copy = fixture.root.join("reconciliation.sqlite");
