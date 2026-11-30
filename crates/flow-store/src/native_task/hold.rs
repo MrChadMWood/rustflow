@@ -322,7 +322,7 @@ pub(super) fn read_details(
     namespace: &str,
     historical: bool,
 ) -> Result<Option<HoldDetails>> {
-    read_details_inner(conn, id, namespace, historical, false)
+    read_details_inner(conn, id, namespace, historical, false, false)
 }
 
 pub(super) fn read_sealed_details(
@@ -330,7 +330,15 @@ pub(super) fn read_sealed_details(
     id: &InvocationId,
     namespace: &str,
 ) -> Result<Option<HoldDetails>> {
-    read_details_inner(conn, id, namespace, false, true)
+    read_details_inner(conn, id, namespace, false, true, true)
+}
+
+pub(super) fn read_once_recovery_details(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<Option<HoldDetails>> {
+    read_details_inner(conn, id, namespace, true, false, true)
 }
 
 fn read_details_inner(
@@ -339,6 +347,7 @@ fn read_details_inner(
     namespace: &str,
     assessed: bool,
     transferred: bool,
+    once_transferred: bool,
 ) -> Result<Option<HoldDetails>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count, a.state
@@ -346,10 +355,17 @@ fn read_details_inner(
          WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND (r.released = 0 OR (?4 AND EXISTS(
              SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)) OR (?5 AND EXISTS(
              SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
-             WHERE s.hold_generation = r.generation)) OR ((?4 OR ?5) AND EXISTS(
+             WHERE s.hold_generation = r.generation)) OR (?6 AND EXISTS(
              SELECT 1 FROM once_recovery_use u WHERE u.hold_generation = r.generation)))"
     ))?;
-    let mut rows = stmt.query(params![id.run, id.revision, id.task, assessed, transferred])?;
+    let mut rows = stmt.query(params![
+        id.run,
+        id.revision,
+        id.task,
+        assessed,
+        transferred,
+        once_transferred
+    ])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };

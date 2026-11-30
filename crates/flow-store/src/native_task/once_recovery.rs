@@ -336,7 +336,7 @@ fn read_audit(
         return Ok(None);
     };
     let mut original: HoldDetails =
-        hold::read_details(conn, id, namespace, true)?.ok_or(CommandError::Format)?;
+        hold::read_once_recovery_details(conn, id, namespace)?.ok_or(CommandError::Format)?;
     if original.summary.generation != row.get::<_, i64>(0)? {
         return Err(CommandError::Format);
     }
@@ -406,7 +406,7 @@ mod tests {
     use flow_model::protected_admission::WriteSet;
 
     #[test]
-    fn once_audit_rolls_back_and_tamper_refuses_restore() {
+    fn once_audit_and_use_roll_back_and_tamper_refuses_restore() {
         let scratch = Scratch::new("once-audit");
         let source = scratch.path().join("source");
         let mut store = SqliteTaskStore::initialize(&source, "space").unwrap();
@@ -455,14 +455,62 @@ mod tests {
             store.record_once_recovery(&request),
             Err(CommandError::Sqlite(_))
         ));
-        let peer = SqliteTaskStore::open(&source).unwrap();
+        let mut peer = SqliteTaskStore::open(&source).unwrap();
         assert_eq!(peer.lookup_once_recovery(&original.id).unwrap(), None);
-        assert_eq!(peer.inspect_hold(&original.id).unwrap(), Some(hold));
+        assert_eq!(peer.inspect_hold(&original.id).unwrap(), Some(hold.clone()));
         store.conn.execute_batch("DROP TRIGGER fail_audit").unwrap();
         assert!(store.record_once_recovery(&request).unwrap());
         assert_eq!(
             peer.lookup_once_recovery(&original.id).unwrap(),
-            Some(request)
+            Some(request.clone())
+        );
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_transfer AFTER UPDATE OF released ON write_reservation
+            WHEN NEW.released = 1 BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            store.reserve_once_recovery(&request, &worker, 60_000),
+            Err(CommandError::Sqlite(_))
+        ));
+        assert_eq!(peer.inspect_hold(&original.id).unwrap(), Some(hold));
+        assert!(
+            use_link(&peer.conn, request.original.summary.generation)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            read_invocation(&peer.conn, &replacement.id)
+                .unwrap()
+                .unwrap()
+                .epoch,
+            0
+        );
+        store
+            .conn
+            .execute_batch("DROP TRIGGER fail_transfer")
+            .unwrap();
+        // Discard the successful reservation response. Another connection
+        // cannot recover authority by issuing the exact command again.
+        assert!(
+            store
+                .reserve_once_recovery(&request, &worker, 60_000)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            peer.reserve_once_recovery(&request, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        let (attempt, _) = use_link(&peer.conn, request.original.summary.generation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            dispatch_gate::gate(&peer.conn, &attempt).unwrap(),
+            Some(DispatchGate::Reserved)
         );
         store.deactivate().unwrap();
         let good = scratch.path().join("valid");
