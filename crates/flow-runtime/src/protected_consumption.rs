@@ -35,6 +35,13 @@ pub trait ProtectedDestination: DestinationLookup {
     ) -> Option<ConsumptionConfirmation>;
 }
 
+/// Stronger than receipt lookup: verify that the original operation is
+/// durably complete for every pinned scope and cannot produce late effects.
+/// This method is read-only and never applies work or requests a retry.
+pub trait DestinationReconciliation {
+    fn verify_final_outcome(&mut self, request: &ReconcileConsumption) -> Result<(), Error>;
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeldLookup {
     NoHeldConsumption,
@@ -83,15 +90,12 @@ pub fn lookup_held<S: ProtectedConsumptionHistory>(
 /// uses the read-only destination interface.
 pub fn reconcile_held<S: ProtectedConsumptionReconciliation>(
     store: &mut S,
-    destination: &mut impl DestinationLookup,
+    destination: &mut impl DestinationReconciliation,
     request: &ReconcileConsumption,
     authorize: impl FnOnce(&ReconcileConsumption) -> bool,
 ) -> Result<ReconciledConsumption, S::Error> {
     store.reconcile_consumption(request, |candidate| {
-        authorize(candidate)
-            && destination
-                .verify_confirmation(&candidate.confirmation)
-                .is_ok()
+        authorize(candidate) && destination.verify_final_outcome(candidate).is_ok()
     })
 }
 
