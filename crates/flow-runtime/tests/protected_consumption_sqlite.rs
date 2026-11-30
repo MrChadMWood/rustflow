@@ -376,7 +376,10 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
         held.hold.summary.reason,
         HoldReason::CancelledAfterAdmission
     );
-    assert_eq!(store.inspect_hold(&load).unwrap(), Some(held.hold));
+    assert_eq!(
+        store.inspect_hold(&load).unwrap().as_ref(),
+        Some(&held.hold)
+    );
     assert_eq!(
         store
             .consumed_input(confirmation.scope(), &fixture.exact[0])
@@ -384,11 +387,32 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
         None
     );
     assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+    let mut store = store;
+    store.deactivate().unwrap();
+    let copy = fixture.root.join("restored.sqlite");
+    let mut staged =
+        SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
+    let expected = HeldLookup::Confirmed { held, confirmation };
+    assert_eq!(
+        lookup_held(&staged, &mut destination, &load).unwrap(),
+        expected
+    );
+    staged.activate_restored().unwrap();
+    assert!(lookup_held(&staged, &mut destination, &load).is_err());
+    let live = SqliteTaskStore::open(&copy).unwrap();
+    assert_eq!(
+        lookup_held(&live, &mut destination, &load).unwrap(),
+        expected
+    );
     assert_eq!(destination.effects().len(), 1);
     assert_eq!(
         destination.calls,
         [
             ("apply", OPERATION.into()),
+            ("lookup", OPERATION.into()),
+            ("verify", OPERATION.into()),
+            ("lookup", OPERATION.into()),
+            ("verify", OPERATION.into()),
             ("lookup", OPERATION.into()),
             ("verify", OPERATION.into())
         ]
