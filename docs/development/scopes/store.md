@@ -55,7 +55,13 @@ miss or another route and rejects changed pins on the gated once route. It
 does not reconstruct input bytes or report readiness. Required predecessor
 acceptance is checked under the existing native reservation transaction;
 neither ordinary readiness nor capture-recipe discovery exposes the task.
-This adds no public planner, worker polling, or dispatch route.
+Trusted `ready_gated_once` uses a separate SQLite partial index to scan bounded
+invocation pages. Unmet predecessors and named once-recovery replacements are
+filtered after the page cut; continue on `next` even when `ready` is empty.
+This is a live hint, not a cross-page snapshot or reservation check. Revisit
+earlier keys in a fresh sweep and match the exact trusted planner pins before
+attempting reservation. Only a fresh acknowledged gate grant permits execution.
+There is no public planner, general worker polling, or dispatch wiring here.
 
 Both stores' trusted `record_once_recovery` records an exact non-start or
 risk-accepted deliberate-repeat decision for one named gated once invocation.

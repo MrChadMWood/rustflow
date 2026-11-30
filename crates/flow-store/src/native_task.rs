@@ -41,7 +41,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 37;
+const FORMAT_VERSION: i32 = 38;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -182,6 +182,23 @@ impl SqliteTaskStore {
 }
 
 impl SqliteTaskStore {
+    /// Scan gated write-once candidates separately from ordinary work and
+    /// capture recipes. Filtered candidates count toward the cursor. This is
+    /// only a hint: recover exact planner pins and arbitrate reservation
+    /// separately, then obtain a fresh gate grant before possible dispatch.
+    pub fn ready_gated_once(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let page = ready_page(
+            &tx,
+            include_str!("native_task/ready_gated_once.sql"),
+            after,
+            limit,
+        )?;
+        tx.commit()?;
+        Ok(page)
+    }
+
     /// Scan planned gated candidates in invocation order. Unmet predecessors
     /// and selected replacements consume scan slots but are not returned.
     /// This is a hint: reservation rechecks readiness and authority.
