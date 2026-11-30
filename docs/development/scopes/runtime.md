@@ -15,7 +15,7 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
-For a first-attempt SQLite write-once task, trusted workers use
+For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input
 availability through a read-only caller callback, then requires both a fresh

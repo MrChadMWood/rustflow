@@ -133,6 +133,32 @@ impl PostgresTasks {
     }
 }
 
+impl flow_model::once_admission::GatedOnceCommands for PostgresTasks {
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Error> {
+        PostgresTasks::reserve_gated_once(self, id, worker, lease_ms)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Error> {
+        PostgresTasks::authorize_gated_dispatch(self, fence)
+    }
+}
+
+impl flow_model::once_admission::GatedOncePlanning for PostgresTasks {
+    fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool, Error> {
+        PostgresTasks::recover_planned_gated_once(self, invocation, predecessors, writes)
+    }
+}
+
 pub(super) fn blocks_claim(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
     Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.once_guard g ON g.asset = d.name AND (g.slice = d.slice OR g.slice = '' OR d.slice = '')

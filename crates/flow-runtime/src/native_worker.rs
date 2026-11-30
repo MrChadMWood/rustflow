@@ -11,6 +11,7 @@ use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, Invocation, InvocationId, OutcomeStatus, ReadyPage,
     Receipt, Rejection, TaskCommands, valid_key,
 };
+pub use flow_model::once_admission::{GatedOnceCommands, GatedOncePlanning};
 use flow_model::once_recovery::OnceRecoveryRequest;
 pub use flow_model::once_recovery::OnceReplacementCommands;
 use flow_model::protected_admission::WriteSet;
@@ -28,35 +29,7 @@ pub fn discover_gated_tasks(
     store.ready_planned_gated(after, limit)
 }
 
-/// First-attempt command port. A fence or positive grant must acknowledge a
-/// fresh commit, not a replay. Neither command may leave a transaction open.
-pub trait GatedOnceCommands: TaskCommands {
-    fn reserve_gated_once(
-        &mut self,
-        id: &InvocationId,
-        worker: &str,
-        lease_ms: u32,
-    ) -> Result<Option<Fence>, Self::Error>;
-
-    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error>;
-}
-
-impl GatedOnceCommands for SqliteTaskStore {
-    fn reserve_gated_once(
-        &mut self,
-        id: &InvocationId,
-        worker: &str,
-        lease_ms: u32,
-    ) -> Result<Option<Fence>, Self::Error> {
-        SqliteTaskStore::reserve_gated_once(self, id, worker, lease_ms)
-    }
-
-    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
-        SqliteTaskStore::authorize_gated_dispatch(self, fence)
-    }
-}
-
-/// Exact trusted planner pins matched on an active SQLite incarnation. This
+/// Exact trusted planner pins matched on an active deployment incarnation. This
 /// value is neither readiness nor dispatch authority.
 pub struct GatedOncePlan {
     deployment: Deployment,
@@ -66,12 +39,12 @@ pub struct GatedOncePlan {
 impl GatedOncePlan {
     /// The expected invocation, predecessor set and writes must come from
     /// trusted configuration. The store retains them immutably for this ID.
-    pub fn recover(
-        store: &SqliteTaskStore,
+    pub fn recover<S: GatedOncePlanning>(
+        store: &S,
         invocation: &Invocation,
         predecessors: &[String],
         writes: &WriteSet,
-    ) -> Result<Option<Self>, CommandError> {
+    ) -> Result<Option<Self>, S::Error> {
         Ok(store
             .recover_planned_gated_once(invocation, predecessors, writes)?
             .then(|| Self {

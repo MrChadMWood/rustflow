@@ -123,6 +123,32 @@ impl SqliteTaskStore {
     }
 }
 
+impl flow_model::once_admission::GatedOnceCommands for SqliteTaskStore {
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        SqliteTaskStore::reserve_gated_once(self, id, worker, lease_ms)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool> {
+        SqliteTaskStore::authorize_gated_dispatch(self, fence)
+    }
+}
+
+impl flow_model::once_admission::GatedOncePlanning for SqliteTaskStore {
+    fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool> {
+        SqliteTaskStore::recover_planned_gated_once(self, invocation, predecessors, writes)
+    }
+}
+
 pub(super) fn route(conn: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT once_only FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",

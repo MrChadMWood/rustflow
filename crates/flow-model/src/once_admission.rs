@@ -8,6 +8,31 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+use crate::native_task::{Fence, Invocation, InvocationId, TaskCommands};
+
+/// First-attempt replies must acknowledge fresh commits, never replay. No
+/// transaction may remain open across runtime callbacks.
+pub trait GatedOnceCommands: TaskCommands {
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error>;
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error>;
+}
+
+/// Match complete trusted pins in an active snapshot, without granting authority.
+pub trait GatedOncePlanning: GatedOnceCommands {
+    fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool, Self::Error>;
+}
+
 /// One exact identity. A whole asset and each of its partitions have distinct
 /// identities even though their write scopes overlap.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
