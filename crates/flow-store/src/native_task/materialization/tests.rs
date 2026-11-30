@@ -1298,6 +1298,56 @@ fn assert_combined_acceptance(
         crate::native_task::dispatch_gate::gate(&observer.conn, &fence.attempt).unwrap(),
         Some(DispatchGate::Reserved)
     );
+    // A separate consumption-only claim on a disjoint resource can run,
+    // but it cannot accept progress over the combined route's retained keys.
+    let legacy = Invocation {
+        id: InvocationId {
+            task: "combined-legacy-contender".into(),
+            ..id.clone()
+        },
+        definition: blob_digest(b"legacy-contender"),
+        inputs: confirmed.selection_digest().into(),
+        output_contract: confirmed.contract_digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    let legacy_writes = flow_model::protected_admission::WriteSet::new(
+        writes.namespace().clone(),
+        &[flow_model::protected_admission::WriteScope::Resource(
+            flow_model::protected_admission::StableKey::new("legacy-disjoint").unwrap(),
+        )],
+    )
+    .unwrap();
+    peer.submit_consumption(&legacy, request, confirmed.operation(), &legacy_writes)
+        .unwrap();
+    let legacy_completion = Completion {
+        fence: peer
+            .claim(&legacy.id, worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "combined-legacy-contender".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmed.outcome_digest(),
+    };
+    let legacy_evidence = flow_model::native_consumption::DestinationEvidence {
+        scope: confirmed.scope(),
+        operation: confirmed.operation(),
+        selection_digest: confirmed.selection_digest(),
+        receipt_digest: confirmed.receipt_digest(),
+        applied: confirmed.applied(),
+        changed_rows: confirmed.changed_rows(),
+    };
+    assert!(matches!(
+        peer.complete_consumption(&legacy_completion, request, &legacy_evidence, |_| Ok(())),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(
+        observer
+            .lookup(&legacy_completion.commit)
+            .unwrap()
+            .is_none()
+    );
+    peer.cancel(&legacy.id).unwrap();
     let cmd = Completion {
         fence,
         commit: "combined-confirmed".into(),
