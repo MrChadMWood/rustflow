@@ -6,9 +6,10 @@ use std::{
 
 use flow_model::{
     identity::blob_digest,
+    native_hold::{HoldPage, HoldReason},
     native_task::{
-        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        Recovery, Rejection, TaskCommands,
+        Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
+        MAX_DISCOVERY_PAGE, OutcomeStatus, Recovery, Rejection, TaskCommands,
     },
     protected_admission::{
         ApplicationBinding, ExactInputVersion, InputVersionKind, OperationBinding,
@@ -345,12 +346,239 @@ fn assert_rollback_then_hold(
 }
 
 #[test]
+#[ignore = "run through tools/test-native-postgres.sh"]
+fn hold_inspection_pages_reservations_without_resolving() {
+    let dep = deployment();
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &dep).unwrap();
+    let mut store = PostgresTasks::attach(client(), dep.clone()).unwrap();
+    let mut read_only = client();
+    read_only
+        .batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    let reader = PostgresTasks::attach(read_only, dep.clone()).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    for (after, limit) in [
+        (None, 0),
+        (None, MAX_DISCOVERY_PAGE + 1),
+        (Some(0), 1),
+        (Some(-1), 1),
+    ] {
+        assert!(matches!(
+            reader.list_holds(after, limit),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert!(matches!(
+        reader.inspect_hold(&invocation("", "invalid").id),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(reader.list_holds(None, 1).unwrap(), HoldPage::default());
+
+    let active = invocation("run", "z-active");
+    let failure = invocation("run", "failure");
+    let cancelled = invocation("run", "cancelled");
+    let lost = invocation("run", "lost");
+    let success = invocation("run", "a-success");
+    let writes = WriteSet::new(
+        key(&dep.namespace),
+        &[
+            WriteScope::Resource(key("warehouse")),
+            WriteScope::Asset {
+                asset: key("orders"),
+                partition: Some(key("daily")),
+            },
+            WriteScope::Asset {
+                asset: key("audit"),
+                partition: None,
+            },
+        ],
+    )
+    .unwrap();
+    let protected = ProtectedAdmission::new(
+        OperationBinding {
+            namespace: key(&dep.namespace),
+            operation: key("publish-orders"),
+        },
+        &[],
+        writes.clone(),
+    )
+    .unwrap();
+    let claim = |store: &mut PostgresTasks, inv: &Invocation| {
+        let scopes = [WriteScope::Resource(key(&inv.id.task))];
+        store
+            .submit_scoped(inv, &WriteSet::new(key(&dep.namespace), &scopes).unwrap())
+            .unwrap();
+        store.claim(&inv.id, &worker, 60_000).unwrap().unwrap()
+    };
+    let active_claim = claim(&mut store, &active);
+    let success_claim = claim(&mut store, &success);
+    complete(&mut store, success_claim);
+    store.submit_protected(&failure, &protected).unwrap();
+    let failed_claim = store
+        .claim_protected(&failure.id, &worker, 60_000, &protected)
+        .unwrap()
+        .unwrap();
+    store
+        .complete(&Completion {
+            commit: "failed-commit".into(),
+            fence: failed_claim.fence.clone(),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(b"failure"),
+        })
+        .unwrap();
+
+    let first = reader.list_holds(None, 1).unwrap();
+    assert_eq!(first.scanned, 1);
+    assert!(first.holds.is_empty());
+    let active_generation = first.next.unwrap();
+    let expire = |admin: &mut Client, admission: &Admission| {
+        admin
+            .execute(
+                "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+                &[&admission.fence.attempt],
+            )
+            .unwrap();
+    };
+    expire(&mut admin, &active_claim);
+    assert_eq!(reader.list_holds(None, 1).unwrap(), first);
+    assert!(reader.inspect_hold(&active.id).unwrap().is_none());
+    assert!(reader.inspect_hold(&success.id).unwrap().is_none());
+    assert!(
+        reader
+            .inspect_hold(&invocation("other-run", "failure").id)
+            .unwrap()
+            .is_none()
+    );
+
+    let cancelled_claim = claim(&mut store, &cancelled);
+    let lost_claim = claim(&mut store, &lost);
+    assert_eq!(
+        store.cancel(&cancelled.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    expire(&mut admin, &lost_claim);
+    assert_eq!(store.recover_expired(&lost.id).unwrap(), Recovery::Held);
+
+    let page = reader.list_holds(Some(active_generation), 2).unwrap();
+    assert_eq!(page.scanned, 2);
+    let [failed, cancelled] = page.holds.as_slice() else {
+        panic!("expected failure then cancellation");
+    };
+    assert_eq!(page.next, Some(cancelled.generation));
+    assert!(active_generation < failed.generation && failed.generation < cancelled.generation);
+    assert_eq!(
+        failed.reason,
+        HoldReason::AcceptedFailure {
+            commit: "failed-commit".into()
+        }
+    );
+    assert_eq!(cancelled.reason, HoldReason::CancelledAfterAdmission);
+    let last = reader.list_holds(page.next, 2).unwrap();
+    assert_eq!(last.scanned, 1);
+    assert_eq!(last.next, None);
+    let [lost] = last.holds.as_slice() else {
+        panic!("expected loss hold");
+    };
+    assert_eq!(lost.reason, HoldReason::LeaseLoss);
+    assert!(cancelled.generation < lost.generation);
+    for (hold, claim) in [
+        (failed, failed_claim),
+        (cancelled, cancelled_claim),
+        (lost, lost_claim),
+    ] {
+        assert_eq!(hold.invocation, claim.fence.invocation);
+        assert_eq!(hold.attempt, claim.fence.attempt);
+        assert_eq!(hold.epoch, claim.fence.epoch);
+        assert_eq!(
+            reader
+                .inspect_hold(&hold.invocation)
+                .unwrap()
+                .unwrap()
+                .summary,
+            *hold
+        );
+    }
+    let details = reader.inspect_hold(&failure.id).unwrap().unwrap();
+    assert_eq!(details.writes, writes);
+
+    // Partial declarations must not be presented as the entire hold.
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET scope_count = 4 WHERE task = 'failure'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.inspect_hold(&failure.id),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET scope_count = 3 WHERE task = 'failure'",
+            &[],
+        )
+        .unwrap();
+
+    let contender = invocation("other-run", "overlap");
+    store.submit_scoped(&contender, &writes).unwrap();
+    assert!(
+        store
+            .claim(&contender.id, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.recover_expired(&active.id).unwrap(), Recovery::Held);
+    let fresh = reader.list_holds(None, MAX_DISCOVERY_PAGE).unwrap();
+    assert_eq!((fresh.scanned, fresh.next), (4, None));
+    assert_eq!(fresh.holds.len(), 4);
+    assert_eq!(fresh.holds[0].invocation, active.id);
+    assert_eq!(fresh.holds[0].generation, active_generation);
+    assert_eq!(fresh.holds[0].reason, HoldReason::LeaseLoss);
+
+    // Verify that a bounded continuation can use the unreleased-only index.
+    admin.batch_execute("SET enable_seqscan = off").unwrap();
+    let explain = format!("EXPLAIN {}", include_str!("../src/list_holds.sql"));
+    let plan: Vec<String> = admin
+        .query(&explain, &[&active_generation, &2_i64])
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("Index Scan using write_reservation_unreleased")),
+        "{plan:?}"
+    );
+}
+
+#[test]
 #[ignore = "run only via the disposable pg_dump/pg_restore fixture"]
 fn restore_retains_admission_and_hold() {
     let copied = deployment();
     let mut admin = client();
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    let inactive = PostgresTasks::attach(client(), copied.clone()).unwrap();
+    let retained = inactive
+        .inspect_hold(&invocation("next-run", "next").id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.summary.reason, HoldReason::LeaseLoss);
+    assert_eq!(
+        retained.writes,
+        *binding("operation-2", &["B2"], &["auxiliary"]).writes()
+    );
+    assert_eq!(
+        inactive.list_holds(None, 10).unwrap().holds.as_slice(),
+        std::slice::from_ref(&retained.summary)
+    );
+    assert!(
+        inactive
+            .inspect_hold(&invocation("original-run", "first").id)
+            .unwrap()
+            .is_none()
+    );
     // Even invocations that have not acquired keys must restore with a
     // canonical binding for this namespace.
     let raw: String = admin
@@ -391,6 +619,18 @@ fn restore_retains_admission_and_hold() {
     admin.execute("INSERT INTO flow_native_v1.protected_key VALUES ('application',$1,'original-run','rev','first',1)", &[&deleted]).unwrap();
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
     let mut store = PostgresTasks::attach(client(), fresh).unwrap();
+    assert!(matches!(
+        inactive.list_holds(None, 10),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        inactive.inspect_hold(&retained.summary.invocation),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        store.inspect_hold(&retained.summary.invocation).unwrap(),
+        Some(retained)
+    );
     let worker = store.register_worker("restored-worker").unwrap();
 
     let group = binding("operation-2", &["B1", "B2"], &["spread"]);

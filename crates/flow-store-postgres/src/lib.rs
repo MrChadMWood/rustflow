@@ -14,6 +14,7 @@ mod catalog_task;
 mod checkpoint;
 mod consumption;
 mod coverage;
+mod hold;
 mod retention_gap;
 pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod materialization;
@@ -188,6 +189,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
+               AND to_regclass('flow_native_v1.write_reservation_unreleased') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute

@@ -194,6 +194,31 @@ admission primitive only: no external adapter dispatch, repeat override, or
 operator resolution is provided, and it does not prove physical at-most-once
 execution.
 
+## Read-only hold inspection
+
+`list_holds(after, limit)` scans an indexed window of 1–256 unreleased write
+reservations in ascending generation order, then reports lease-loss holds,
+cancellation holds after admission, and accepted failures (with their commit
+IDs). Active reservations, including expired leases not yet processed by
+recovery, count against `scanned` but are not holds in this view. Successful
+completion has already released its reservation. Use `None` for the first
+page and continue strictly after the positive `next` generation on every full
+page, even if no holds were returned. Pages are separate snapshots; restart
+at `None` for a fresh sweep because holds can appear behind the cursor. The
+cursor is not a change watermark.
+
+`inspect_hold(id)` reads the exact run, revision, and task, returning the hold's
+attempt, epoch, generation, reason, and complete canonical write set in one
+snapshot. An invocation with no matching unreleased hold returns `None`.
+Both calls work under the matching inactive deployment identity as well as an
+active one. Neither processes expiry, releases exclusion, grants repeat
+permission, or determines whether an external process stopped.
+
+The disposable `protected_postgres` fixture checks empty full pages, skipped
+successful reservations, hold reasons and scopes, and inspection before and
+after restore activation. The schema requires the unreleased-generation
+index; initialize a fresh database rather than attaching an earlier prototype.
+
 ## Task cancellation
 
 `cancel` takes the same invocation row lock as claim, renewal, recovery, and

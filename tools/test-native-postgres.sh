@@ -85,6 +85,9 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_protected_restored /tmp/native-protected.dump
 run_case native_protected_restored protected_postgres restore_retains_admission_and_hold
 
+docker exec "$cid" createdb -U postgres native_hold_inspection
+run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
+
 # The seed process exits before the cut (no source workers or other writers).
 # Only this fixture owns the credentials; do not route anything to the clone.
 docker exec "$cid" createdb -U postgres native_restore_source

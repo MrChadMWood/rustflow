@@ -26,3 +26,5 @@ CREATE TABLE flow_native_v1.write_reservation (
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES flow_native_v1.attempt (run, revision, task, epoch)
 );
+CREATE INDEX write_reservation_unreleased ON flow_native_v1.write_reservation (generation)
+    WHERE NOT released;
