@@ -111,6 +111,41 @@ pub struct ReconciledConsumption {
     pub resolution_generation: i64,
 }
 
+/// Immutable historical decision, not current authority or a dispatch permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumptionReconciliationRecord {
+    pub authority: crate::native_task::Deployment,
+    pub original: HeldConsumption,
+    pub actor: StableKey,
+    pub reason: StableKey,
+    pub confirmation: ConsumptionConfirmation,
+    pub result: ReconciledConsumption,
+}
+
+impl ConsumptionReconciliationRecord {
+    /// Assemble the history view from an already validated retained audit.
+    pub fn from_retained(request: ReconcileConsumption, result: ReconciledConsumption) -> Self {
+        Self {
+            authority: request.authority,
+            original: request.held,
+            actor: request.actor,
+            reason: request.reason,
+            confirmation: request.confirmation,
+            result,
+        }
+    }
+}
+
+/// Passive reconciliation history; reads do not replay operator commands.
+pub trait ConsumptionReconciliationHistory {
+    type Error;
+
+    fn lookup_consumption_reconciliation(
+        &self,
+        id: &crate::native_task::InvocationId,
+    ) -> Result<Option<ConsumptionReconciliationRecord>, Self::Error>;
+}
+
 /// Trusted operator mutation. Verification runs outside the write transaction;
 /// implementations must recheck the exact held reservation before writing.
 pub trait ProtectedConsumptionReconciliation: ProtectedConsumptionHistory {
