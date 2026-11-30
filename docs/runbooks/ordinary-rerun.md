@@ -29,10 +29,30 @@ the DAG, dispatching work, or creating a target. The JSON envelope has
 
 In this example `reused.B.A` names the original success of `A`. `C` has no
 reused receipt for `B`: it needs the newly accepted `B` result from the target.
-Selecting `C` alone is refused because omitted `B` has no accepted success.
-Nothing implicitly adds prerequisites or descendants. An omitted prerequisite
-must have an exact compatible retained success; `False`, `None`, and signed
-64-bit integer results retain their types and values.
+Selecting `C` alone without expansion is refused because omitted `B` has no
+accepted success. By default, only the named tasks are selected. An omitted
+prerequisite must have an exact compatible retained success; `False`, `None`,
+and signed 64-bit integer results retain their types and values.
+
+## Expand the selection explicitly
+
+Use `--include-downstream` to add all transitive descendants of the named
+tasks. Use `--include-upstream` to add required predecessors that lack accepted
+success, recursively, stopping at accepted results that can be reused. Both
+value and control-only edges participate. For the example above, either command
+selects `B` and `C` and reuses `A`:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --task B --include-downstream --dry-run
+flow rerun dag.py --from-db original.sqlite --task C --include-upstream --dry-run
+```
+
+When both flags are set, downstream expansion uses only the named tasks as
+starting points. Upstream completion follows afterward; it does not pull in
+other descendants of a newly added ancestor. Check `rerun.selected` for the
+effective task set and `rerun.reused` for the exact omitted prerequisites.
+Execute with the same flags and a fresh `--db` in place of `--dry-run`; execution
+checks the original again rather than treating the dry-run output as authority.
 
 Select tasks that have an accepted success or failure, or are still queued
 and proven permanently blocked by an accepted failure (possibly through
@@ -69,6 +89,8 @@ from flow_sdk import local
 plan = local.rerun("dag.py", "original.sqlite", ["B", "C"], dry_run=True)
 report = local.rerun("dag.py", "original.sqlite", ["B", "C"],
                      db="rerun.sqlite", workers=2)
+expanded = local.rerun("dag.py", "original.sqlite", ["C"],
+                       include_upstream=True, dry_run=True)
 ```
 
 Use either CLI or SDK execution for a given fresh target. Source drift, an
@@ -78,10 +100,10 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-This path does not support code fixes, automatic selection expansion, chaining
-from a linked rerun, resuming a linked target, artifacts, protected tasks, or
-cross-host execution. For continuing eligible work in an original ordinary run, see
-[ordinary resume](ordinary-resume.md).
+This path does not support code fixes, forcing all upstream tasks to rerun,
+chaining from a linked rerun, resuming a linked target, artifacts, protected
+tasks, or cross-host execution. For continuing eligible work in an original
+ordinary run, see [ordinary resume](ordinary-resume.md).
 
 ## Verify the exact wheel
 
@@ -93,7 +115,7 @@ python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
 
 The journey installs offline in a fresh private venv and runs outside the
 checkout. It checks CLI and SDK dry-run and execution, exact retained scalar
-inputs and receipt identities, transitive failure-blocked work, source-free
+inputs and receipt identities, explicit and expanded selection, source-free
 inspection, and unchanged parent database bytes. Once-only task markers and a
 passive import probe check that unselected tasks do not run, and that planning
 and refusals do not import the DAG. PostgreSQL refusal needs no PostgreSQL server.

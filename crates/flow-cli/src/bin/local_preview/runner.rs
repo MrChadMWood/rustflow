@@ -55,7 +55,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... [--include-downstream] [--include-upstream] (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
@@ -105,6 +105,8 @@ enum Args {
         from_db: PathBuf,
         db: Option<PathBuf>,
         selected: Vec<String>,
+        include_downstream: bool,
+        include_upstream: bool,
         python: PathBuf,
         workers: usize,
     },
@@ -196,6 +198,7 @@ impl Args {
     fn parse_rerun(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let (mut from_db, mut db, mut python, mut workers) = (None, None, None, None);
         let mut dry = false;
+        let (mut include_downstream, mut include_upstream) = (false, false);
         let mut names = BTreeSet::new();
         let mut selected = Vec::new();
         while let Some(flag) = args.next() {
@@ -204,6 +207,8 @@ impl Args {
                 Some("--from-db") if from_db.is_none() => from_db = Some(PathBuf::from(value()?)),
                 Some("--db") if db.is_none() && !dry => db = Some(PathBuf::from(value()?)),
                 Some("--dry-run") if db.is_none() && !dry => dry = true,
+                Some("--include-downstream") if !include_downstream => include_downstream = true,
+                Some("--include-upstream") if !include_upstream => include_upstream = true,
                 Some("--python") if python.is_none() => {
                     let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
@@ -233,9 +238,62 @@ impl Args {
             from_db: from_db.ok_or(Error::Usage)?,
             db,
             selected,
+            include_downstream,
+            include_upstream,
             python: python.ok_or(Error::Usage)?,
             workers: workers.ok_or(Error::Usage)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod selection_args_tests {
+    use super::*;
+
+    fn args(verb: &str, options: &[&str]) -> Result<Args> {
+        let python = std::env::current_exe().unwrap();
+        Args::parse(
+            std::iter::once(verb.into())
+                .chain(options.iter().copied().map(OsString::from))
+                .chain([
+                    "--python".into(),
+                    python.into_os_string(),
+                    "--workers".into(),
+                    "1".into(),
+                ]),
+        )
+    }
+
+    #[test]
+    fn expansion_flags_only_apply_to_rerun_and_cannot_be_repeated() {
+        let rerun = ["--from-db", "original.sqlite", "--task", "B", "--dry-run"];
+        let flags = ["--include-downstream", "--include-upstream"];
+        assert!(matches!(
+            args("rerun", &rerun),
+            Ok(Args::Rerun {
+                include_downstream: false,
+                include_upstream: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            args("rerun", &[rerun.as_slice(), &flags].concat()),
+            Ok(Args::Rerun {
+                include_downstream: true,
+                include_upstream: true,
+                ..
+            })
+        ));
+        for flag in flags {
+            assert!(matches!(
+                args("rerun", &[rerun.as_slice(), &[flag, flag]].concat()),
+                Err(Error::Usage)
+            ));
+            assert!(matches!(
+                args("resume", &["--db", "original.sqlite", flag]),
+                Err(Error::Usage)
+            ));
+        }
     }
 }
 
@@ -260,6 +318,8 @@ fn command() -> Result<u8> {
             from_db,
             db,
             selected,
+            include_downstream,
+            include_upstream,
             python,
             workers,
         } => {
@@ -271,7 +331,12 @@ fn command() -> Result<u8> {
                 .map(|db| store::rerun_target(&from_db, db))
                 .transpose()?;
             let source = store::open_sqlite_read_only(&from_db)?;
-            let link = source.prepare_local_preview_rerun(&original.submissions(), &selected)?;
+            let link = source.prepare_local_preview_rerun_with_selection(
+                &original.submissions(),
+                &selected,
+                include_downstream,
+                include_upstream,
+            )?;
             let Some(db) = db else {
                 write_response(&DryRunReport {
                     version: 1,
