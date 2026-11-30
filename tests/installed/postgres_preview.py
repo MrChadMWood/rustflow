@@ -248,10 +248,11 @@ def check_overlap(journey):
     # Keep the G1 rendezvous and scalar dependencies. Gate completion on the
     # observer so it can sample the DB while *both* bodies are still active.
     needle = "    while not Path(peer).exists():"
+    imports = "from pathlib import Path\n"
     require(dag.count(needle) == 1, "shared overlap fixture changed")
+    require(dag.count(imports) == 1, "shared overlap fixture imports changed")
     source.write_text(
-        "import os\n"
-        + dag.replace(
+        dag.replace(imports, "import os\n" + imports, 1).replace(
             needle,
             f"    if {DSN!r} in os.environ:\n"
             '        Path("dsn-inherited.effect").touch()\n'
