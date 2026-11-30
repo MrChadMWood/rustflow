@@ -145,9 +145,11 @@ authorize or dispatch a replacement.
 On Linux with SQLite, `reconcile_combined_consumption` sends the exact original
 hold selector to a deployment-owned private Unix socket. The server, not the
 SDK, supplies the grant, original-output provenance, and inbox evidence. A
-confirmation does not grant dispatch or repeat authority. If the decision is
-unconfirmed, inspect `combined_reconciliation_history` by original invocation;
-do not retry automatically or treat an absent reply as non-commit.
+confirmation (`None` on return) does not grant dispatch or repeat authority.
+If the call raises `CombinedReconciliationUnknown`, inspect
+`combined_reconciliation_history` by original invocation and compare the
+retained deployment, attempt, and hold generation. A history miss does not
+prove non-commit. Do not retry automatically.
 
 On Linux with SQLite, `record_once_recovery` sends only the exact hold and
 replacement selector to the [one-shot audit endpoint](runtime.md#recording-a-write-once-recovery-audit).
