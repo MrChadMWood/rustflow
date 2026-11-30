@@ -569,12 +569,9 @@ impl<'a> Graph<'a> {
 
     fn selected(&self, link: &PreviewRerun, repair: Option<(&str, &'a str)>) -> Result<Self> {
         match (&link.repair, repair) {
-            (None, None) => (),
+            (None, None) => {}
             (Some(pin), Some((task, source)))
-                if pin.task == task && pin.source_digest == blob_digest(source.as_bytes()) =>
-            {
-                ()
-            }
+                if pin.task == task && pin.source_digest == blob_digest(source.as_bytes()) => {}
             _ => return Err(Error::RepairMismatch),
         }
         let mut by_name = BTreeMap::new();
