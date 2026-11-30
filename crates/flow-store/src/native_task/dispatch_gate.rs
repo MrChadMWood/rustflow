@@ -81,6 +81,7 @@ impl SqliteTaskStore {
                 return Err(Rejection::Stale.into());
             }
             if !protected::gated_route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
+            if super::consumption::read_combined_plan(tx, &hold.invocation)?.is_some() { return Err(Rejection::Conflict.into()); }
             if !allow_once && once::route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
             let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
             let args = params![hold.attempt, hold.generation, deployment.incarnation, request.actor.as_str(), request.reason.as_str(), original_reason];

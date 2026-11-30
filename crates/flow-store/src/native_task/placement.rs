@@ -103,8 +103,11 @@ impl SqliteTaskStore {
         ) = match pin {
             Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None, false, None),
             Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None, false, None),
-            Some(CompletionPin::Protected(binding) | CompletionPin::Combined { binding, .. }) => {
+            Some(CompletionPin::Protected(binding)) => {
                 (None, None, Some(binding), None, false, None)
+            }
+            Some(CompletionPin::Combined { binding, .. }) => {
+                (None, None, Some(binding), None, true, None)
             }
             Some(CompletionPin::ProtectedConsumption {
                 binding,

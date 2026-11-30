@@ -127,9 +127,15 @@ Trusted `submit_planned_combined_consumption` can stage these pins atomically
 with the exact capture recipe, required-success predecessors, and full scope
 declaration. Exact replay preserves the same staged invocation. No readiness
 scan or native claim can execute it, and it has no hold to reconcile or replace.
-Inactive restore validates the staged pins against retained capture metadata
-without calling the destination or reading artifacts. Combined dispatch and
-atomic acceptance remain separate work.
+`complete_local_combined_consumption` requires the authorized fence, exact
+destination confirmation and every pinned local output. It verifies the
+receipt and durable artifact bytes outside SQL, then atomically accepts both
+halves under one composite digest, with consumption progress, outbox event
+and release of the complete write set. Exact replay checks both halves and
+does not repeat external verification. Inactive restore validates staged and
+accepted pins and both evidence halves from retained metadata without calling
+the destination or reading artifacts. There is still no claim or dispatch
+route for these plans; legacy reconciliation and replacement are not enabled.
 
 SQLite planned submissions also retain a bounded, canonical exact capture
 recipe in the invocation transaction. Restore validates that the recipe

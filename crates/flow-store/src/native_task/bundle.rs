@@ -98,20 +98,46 @@ impl SqliteTaskStore {
     /// distinguishes an absent commit from a completion without a bundle.
     pub fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>> {
         require(valid_key(commit))?;
-        let stored: Option<(Vec<u8>, bool, String)> = self
-            .conn
+        let tx = self.conn.unchecked_transaction()?;
+        let stored = tx
             .query_row(
-                "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest)
-                 FROM accepted a LEFT JOIN source_capture c USING (commit_id)
+                "SELECT a.run,a.revision,a.task,a.bundle,a.succeeded,coalesce(c.batch_digest,a.digest),i.combined_plan,a.consumption
+                 FROM accepted a JOIN invocation i USING (run,revision,task)
+                 LEFT JOIN source_capture c USING (commit_id)
                  WHERE a.commit_id = ?1 AND a.bundle IS NOT NULL",
                 [commit],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((super::read_id(row)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, bool>(4)?,
+                    row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?)),
             )
             .optional()?;
-        let Some((bytes, succeeded, digest)) = stored else {
+        let Some((id, bytes, succeeded, digest, plan, consumption)) = stored else {
             return Ok(None);
         };
-        decode_retained_bundle(&bytes, succeeded, &digest, &self.deployment.namespace).map(Some)
+        let namespace = &self.deployment.namespace;
+        let bundle = if let Some(plan) = plan {
+            let raw = consumption.ok_or(CommandError::Format)?;
+            let confirmation =
+                flow_model::native_consumption::ConsumptionConfirmation::parse_retained(
+                    &raw, namespace,
+                )
+                .map_err(|_| CommandError::Format)?;
+            super::consumption::decode_combined_bundle(
+                &tx,
+                namespace,
+                &id,
+                &plan,
+                &bytes,
+                &digest,
+                &confirmation,
+            )?
+        } else {
+            if consumption.is_some() {
+                return Err(CommandError::Format);
+            }
+            decode_retained_bundle(&bytes, succeeded, &digest, namespace)?
+        };
+        tx.commit()?;
+        Ok(Some(bundle))
     }
 
     pub(super) fn complete_prepared(
@@ -168,8 +194,29 @@ impl SqliteTaskStore {
                 && super::dispatch_gate::gate(tx, &fence.attempt)? != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized) {
                 return Err(Rejection::Conflict.into());
             }
-            super::consumption::validate_completion(tx, completion, confirmation)?;
-            super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
+            if let Some(plan) = super::consumption::read_combined_plan(tx, &fence.invocation)? {
+                if capture.is_some() { return Err(Rejection::Conflict.into()); }
+                match (completion.status, bundle, confirmation) {
+                    (OutcomeStatus::Succeeded, Some(bundle), Some(confirmation)) => {
+                        let contract = super::consumption::checked_combined_plan(tx, &deployment.namespace, &fence.invocation, &plan)?;
+                        if super::materialization::local_outputs(bundle).is_none()
+                            || contract.outcome_digest(confirmation, bundle).ok().as_deref() != Some(&completion.outcome)
+                        { return Err(Rejection::Conflict.into()); }
+                        let scope = confirmation.scope().digest();
+                        for input in confirmation.applied() {
+                            if super::consumption::lookup_input(tx, &scope, input)?.is_some() {
+                                return Err(Rejection::Conflict.into());
+                            }
+                        }
+                    }
+                    (OutcomeStatus::Failed, None, None) => (),
+                    _ => return Err(Rejection::Conflict.into()),
+                }
+            } else {
+                if bundle.is_some() && confirmation.is_some() { return Err(Rejection::Conflict.into()); }
+                super::consumption::validate_completion(tx, completion, confirmation)?;
+                super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
+            }
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
             super::write_scope::finish(tx, completion)?;

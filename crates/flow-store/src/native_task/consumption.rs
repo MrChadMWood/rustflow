@@ -528,63 +528,96 @@ fn validate_combined_plans(conn: &Connection, namespace: &str) -> Result<()> {
     while let Some(row) = rows.next()? {
         let id = read_id(row)?;
         let raw: String = row.get(3)?;
-        if raw.len() > MAX_COMBINED_PLAN_BYTES {
-            return Err(CommandError::Format);
-        }
-        let pins: CombinedPlanPins =
-            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
-        if serde_json::to_string(&pins).ok().as_deref() != Some(&raw) {
-            return Err(CommandError::Format);
-        }
-        let CombinedPlanPins {
-            recipe,
-            intent,
-            outputs,
-            invocation: pinned_id,
-            definition,
-            predecessors,
-        } = pins;
-        let format = |_| CommandError::Format;
-        let recipe = ExactCaptureRequest::parse_retained(&recipe).map_err(format)?;
-        let intent =
-            ProtectedConsumptionIntent::parse_retained(&intent, namespace).map_err(format)?;
-        let outputs = flow_model::result_bundle::MaterializedOutputContract::parse(&outputs)
-            .map_err(format)?;
-        let writes = outputs.writes(namespace).map_err(format)?;
-        let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
-            .map_err(|error| match error {
-                CommandError::Rejected(_) | CommandError::Selection(_) => CommandError::Format,
-                other => other,
-            })?;
-        let combined = CombinedConsumptionContract::for_selection(
-            &selection,
-            intent.operation(),
-            &outputs,
-            &writes,
-        )
-        .map_err(format)?;
-        let stored = read_invocation(conn, &id)?.ok_or(CommandError::Format)?;
-        if !id.is_valid()
-            || pinned_id != id
-            || definition != stored.invocation.definition
-            || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
-            || serde_json::to_string(&predecessors).ok().as_deref() != Some(&stored.predecessors)
-            || combined.intent() != &intent
-            || stored.invocation.inputs != intent.selection_digest()
-            || stored.invocation.output_contract != combined.digest()
-            || protected::read_binding(conn, &id)?.as_deref()
-                != Some(&intent.binding_pin().map_err(format)?)
-            || !write_scope::matches_declaration(conn, &id, Some(&writes))?
-        {
-            return Err(CommandError::Format);
-        }
-        let count: i64 = conn.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2 AND task IN (SELECT value FROM json_each(?3))",
-            params![id.run, id.revision, stored.predecessors], |row| row.get(0))?;
-        if count != predecessors.len() as i64 {
-            return Err(CommandError::Format);
-        }
+        checked_combined_plan(conn, namespace, &id, &raw)?;
     }
     Ok(())
+}
+
+pub(super) fn checked_combined_plan(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+    raw: &str,
+) -> Result<CombinedConsumptionContract> {
+    if raw.len() > MAX_COMBINED_PLAN_BYTES {
+        return Err(CommandError::Format);
+    }
+    let pins: CombinedPlanPins = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+    if serde_json::to_string(&pins).ok().as_deref() != Some(raw) {
+        return Err(CommandError::Format);
+    }
+    let CombinedPlanPins {
+        recipe,
+        intent,
+        outputs,
+        invocation: pinned_id,
+        definition,
+        predecessors,
+    } = pins;
+    let format = |_| CommandError::Format;
+    let recipe = ExactCaptureRequest::parse_retained(&recipe).map_err(format)?;
+    let intent = ProtectedConsumptionIntent::parse_retained(&intent, namespace).map_err(format)?;
+    let outputs =
+        flow_model::result_bundle::MaterializedOutputContract::parse(&outputs).map_err(format)?;
+    let writes = outputs.writes(namespace).map_err(format)?;
+    let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
+        .map_err(|error| match error {
+            CommandError::Rejected(_) | CommandError::Selection(_) => CommandError::Format,
+            other => other,
+        })?;
+    let combined = CombinedConsumptionContract::for_selection(
+        &selection,
+        intent.operation(),
+        &outputs,
+        &writes,
+    )
+    .map_err(format)?;
+    let stored = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
+    if !id.is_valid()
+        || &pinned_id != id
+        || definition != stored.invocation.definition
+        || canonical_predecessors(id, &predecessors).as_ref() != Some(&predecessors)
+        || serde_json::to_string(&predecessors).ok().as_deref() != Some(&stored.predecessors)
+        || combined.intent() != &intent
+        || stored.invocation.inputs != intent.selection_digest()
+        || stored.invocation.output_contract != combined.digest()
+        || protected::read_binding(conn, id)?.as_deref()
+            != Some(&intent.binding_pin().map_err(format)?)
+        || !write_scope::matches_declaration(conn, id, Some(&writes))?
+    {
+        return Err(CommandError::Format);
+    }
+    let count: i64 = conn.query_row("SELECT count(*) FROM invocation WHERE run = ?1 AND revision = ?2 AND task IN (SELECT value FROM json_each(?3))",
+            params![id.run, id.revision, stored.predecessors], |row| row.get(0))?;
+    if count != predecessors.len() as i64 {
+        return Err(CommandError::Format);
+    }
+    Ok(combined)
+}
+
+pub(super) fn decode_combined_bundle(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+    plan: &str,
+    bytes: &[u8],
+    digest: &str,
+    confirmation: &ConsumptionConfirmation,
+) -> Result<flow_model::result_bundle::ResultBundle> {
+    let bundle =
+        flow_model::result_bundle::ResultBundle::parse(bytes).map_err(|_| CommandError::Format)?;
+    let contract = checked_combined_plan(conn, namespace, id, plan)?;
+    if bundle.canonical_bytes() != bytes
+        || super::materialization::local_outputs(&bundle).is_none()
+        || contract
+            .outcome_digest(confirmation, &bundle)
+            .ok()
+            .as_deref()
+            != Some(digest)
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(bundle)
 }
 
 fn checked_gated_recipe(
@@ -751,7 +784,9 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let invalid: bool = conn.query_row("SELECT EXISTS (
         SELECT 1 FROM invocation WHERE consumption_contract IS NOT NULL AND consumption_contract != output_contract
         UNION ALL SELECT 1 FROM accepted a JOIN invocation i USING (run,revision,task)
-            WHERE (a.consumption IS NOT NULL) != (a.succeeded = 1 AND i.consumption_contract IS NOT NULL)
+            WHERE (a.consumption IS NOT NULL) != (a.succeeded = 1 AND (i.consumption_contract IS NOT NULL OR i.combined_plan IS NOT NULL))
+               OR (a.consumption IS NOT NULL AND (a.bundle IS NOT NULL) != (i.combined_plan IS NOT NULL))
+               OR (i.combined_plan IS NOT NULL AND (a.reconciled OR (a.bundle IS NOT NULL) != a.succeeded))
         UNION ALL SELECT 1 FROM consumed_input c JOIN accepted a USING (commit_id) WHERE a.consumption IS NULL)", [], |row| row.get(0))?;
     if invalid {
         return Err(CommandError::Format);
@@ -780,7 +815,8 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         )?;
     }
     let mut query = conn.prepare("SELECT a.commit_id, a.consumption, a.digest, i.inputs, i.consumption_contract,
-        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id), i.protected_binding, i.protected_consumption
+        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id), i.protected_binding, i.protected_consumption,
+        i.combined_plan, a.bundle, i.run, i.revision, i.task
         FROM accepted a JOIN invocation i USING (run,revision,task) WHERE a.consumption IS NOT NULL")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -788,24 +824,45 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         let raw: String = row.get(1)?;
         let confirmation = ConsumptionConfirmation::parse_retained(&raw, namespace)
             .map_err(|_| CommandError::Format)?;
-        if confirmation.outcome_digest() != row.get::<_, String>(2)?
-            || confirmation.selection_digest() != row.get::<_, String>(3)?
-            || confirmation.contract_digest() != row.get::<_, String>(4)?
-            || confirmation.applied().len() as i64 != row.get::<_, i64>(5)?
+        if confirmation.applied().len() as i64 != row.get::<_, i64>(5)?
             || row.get::<_, Option<String>>(6)?.is_some_and(|binding| {
                 confirmation.protected_binding_pin().ok().as_deref() != Some(&binding)
             })
         {
             return Err(CommandError::Format);
         }
-        let inconsistent = match row.get::<_, Option<String>>(7)? {
-            Some(raw) => !ProtectedConsumptionIntent::parse_retained(&raw, namespace)
-                .map_err(|_| CommandError::Format)?
-                .matches_confirmation(&confirmation),
-            None => protected_overlap(conn, &confirmation)?,
-        };
-        if inconsistent {
-            return Err(CommandError::Format);
+        let digest: String = row.get(2)?;
+        if let Some(plan) = row.get::<_, Option<String>>(8)? {
+            let id = InvocationId {
+                run: row.get(10)?,
+                revision: row.get(11)?,
+                task: row.get(12)?,
+            };
+            decode_combined_bundle(
+                conn,
+                namespace,
+                &id,
+                &plan,
+                &row.get::<_, Vec<u8>>(9)?,
+                &digest,
+                &confirmation,
+            )?;
+        } else {
+            if confirmation.outcome_digest() != digest
+                || confirmation.selection_digest() != row.get::<_, String>(3)?
+                || confirmation.contract_digest() != row.get::<_, String>(4)?
+            {
+                return Err(CommandError::Format);
+            }
+            let inconsistent = match row.get::<_, Option<String>>(7)? {
+                Some(raw) => !ProtectedConsumptionIntent::parse_retained(&raw, namespace)
+                    .map_err(|_| CommandError::Format)?
+                    .matches_confirmation(&confirmation),
+                None => protected_overlap(conn, &confirmation)?,
+            };
+            if inconsistent {
+                return Err(CommandError::Format);
+            }
         }
         let scope = confirmation.scope().digest();
         for input in confirmation.applied() {

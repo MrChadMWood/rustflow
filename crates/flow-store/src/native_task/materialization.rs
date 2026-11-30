@@ -16,6 +16,71 @@ pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> 
 }
 
 impl SqliteTaskStore {
+    /// Verify both evidence halves outside SQL, then accept them together.
+    /// The verifier is read-only and must confirm the original destination
+    /// operation; this command never applies or retries it.
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_local_combined_consumption(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        confirmation: &flow_model::native_consumption::ConsumptionConfirmation,
+        verify: impl FnOnce(
+            &flow_model::native_consumption::ConsumptionConfirmation,
+        ) -> std::result::Result<(), flow_model::Error>,
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<Receipt> {
+        require(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && completion.status == OutcomeStatus::Succeeded
+                && local_outputs(bundle).is_some(),
+        )?;
+        if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_none() {
+            {
+                let tx = self.conn.unchecked_transaction()?;
+                require_active(&tx, &self.deployment)?;
+                let fence = &completion.fence;
+                active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+                if super::dispatch_gate::gate(&tx, &fence.attempt)?
+                    != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized)
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                let raw = consumption::read_combined_plan(&tx, &fence.invocation)?
+                    .ok_or(Rejection::Conflict)?;
+                let contract = consumption::checked_combined_plan(
+                    &tx,
+                    &self.deployment.namespace,
+                    &fence.invocation,
+                    &raw,
+                )?;
+                if contract
+                    .outcome_digest(confirmation, bundle)
+                    .ok()
+                    .as_deref()
+                    != Some(&completion.outcome)
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                tx.commit()?;
+            }
+            verify_local_outputs(bundle, artifacts, byte_limit, deadline)?;
+            verify(confirmation).map_err(|_| {
+                CommandError::Selection(flow_model::Error("DESTINATION_CONFIRMATION_FAILED"))
+            })?;
+            if std::time::Instant::now() >= deadline {
+                return Err(CommandError::Artifact(flow_model::Error(
+                    "DEADLINE_EXCEEDED",
+                )));
+            }
+        }
+        self.complete_evidence(completion, Some(bundle), None, Some(confirmation))
+    }
+
     /// Pin required artifact-producing outputs and their whole-asset scopes.
     pub fn submit_materialized_outputs(
         &mut self,
@@ -145,17 +210,7 @@ impl SqliteTaskStore {
                 && local_outputs(bundle).is_some(),
         )?;
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_none() {
-            let mut remaining = byte_limit;
-            for reference in bundle.artifacts() {
-                remaining = remaining
-                    .checked_sub(reference.byte_count())
-                    .ok_or(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))?;
-            }
-            for reference in bundle.artifacts() {
-                artifacts
-                    .verify_durable(reference, reference.byte_count(), deadline)
-                    .map_err(CommandError::Artifact)?;
-            }
+            verify_local_outputs(bundle, artifacts, byte_limit, deadline)?;
         }
         self.complete_prepared(completion, Some(bundle), capture)
     }
@@ -168,6 +223,27 @@ impl SqliteTaskStore {
         };
         Ok(NativeMaterialization::from_accepted_bundle(commit, &bundle))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_local_outputs(
+    bundle: &ResultBundle,
+    artifacts: &crate::native_artifacts::LocalArtifacts,
+    byte_limit: u64,
+    deadline: std::time::Instant,
+) -> Result<()> {
+    let mut remaining = byte_limit;
+    for reference in bundle.artifacts() {
+        remaining = remaining
+            .checked_sub(reference.byte_count())
+            .ok_or(CommandError::Artifact(flow_model::Error("RESOURCE_LIMIT")))?;
+    }
+    for reference in bundle.artifacts() {
+        artifacts
+            .verify_durable(reference, reference.byte_count(), deadline)
+            .map_err(CommandError::Artifact)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

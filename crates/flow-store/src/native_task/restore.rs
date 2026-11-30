@@ -190,7 +190,8 @@ fn validate_history(conn: &Connection) -> Result<()> {
     super::retention_gap::validate_history(conn, &namespace)?;
     let mut bundles = conn.prepare(
         "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest), c.batch_digest IS NOT NULL
-            FROM accepted a LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1",
+            FROM accepted a JOIN invocation i USING (run,revision,task)
+            LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1 AND i.combined_plan IS NULL",
     )?;
     let mut rows = bundles.query([])?;
     while let Some(row) = rows.next()? {

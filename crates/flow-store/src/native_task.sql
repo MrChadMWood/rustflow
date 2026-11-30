@@ -41,7 +41,7 @@ CREATE TABLE invocation (
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
     protected_consumption TEXT CHECK ((protected_consumption IS NOT NULL) = (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
         AND (protected_consumption IS NULL OR (length(protected_consumption) BETWEEN 1 AND 24576 AND json_valid(protected_consumption)))),
-    gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL OR once_only = 1)),
+    gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL OR once_only = 1 OR combined_plan IS NOT NULL)),
     gated_recipe TEXT CHECK (gated_recipe IS NULL OR
         (gated_dispatch = 1 AND protected_consumption IS NOT NULL AND length(CAST(gated_recipe AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(gated_recipe))),
     once_only INTEGER NOT NULL DEFAULT 0 CHECK (once_only IN (0, 1) AND (once_only = 0 OR
@@ -50,7 +50,7 @@ CREATE TABLE invocation (
     combined_plan TEXT CHECK (combined_plan IS NULL OR (
         length(CAST(combined_plan AS BLOB)) BETWEEN 1 AND 262144 AND json_valid(combined_plan)
         AND protected_binding IS NOT NULL AND consumption_contract IS NULL AND required_outputs IS NULL
-        AND gated_dispatch = 0 AND once_only = 0 AND epoch = 0 AND state IN ('ready', 'cancelled')
+        AND gated_dispatch = 1 AND once_only = 0 AND epoch <= 1
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
@@ -239,8 +239,8 @@ CREATE TABLE accepted (
     bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 65536)),
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
-    consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND bundle IS NULL AND length(consumption) BETWEEN 1 AND 196608)),
-    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL)),
+    consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND length(consumption) BETWEEN 1 AND 196608)),
+    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL AND bundle IS NULL)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;

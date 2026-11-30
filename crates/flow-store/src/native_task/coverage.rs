@@ -144,7 +144,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let mut stmt = conn.prepare(
         "SELECT i.run,i.revision,i.task,i.output_contract,i.required_outputs,
         a.succeeded,a.bundle FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
-        WHERE i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL",
+        WHERE i.combined_plan IS NULL AND (i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL)",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
