@@ -175,6 +175,14 @@ These reads work on an inactive restore. They do not establish that external
 work stopped, release exclusion, or grant repeat authority. They are native
 library calls, not yet CLI/SDK commands.
 
+`lookup_hold_release(id)` reads a retained stopped-and-assessed record by
+exact invocation. It returns the original hold and complete scope set, the
+release generation and accepting deployment identity, and the actor, reason
+code and assessment digest. Successful completion alone does not create this
+record. The same lookup works after reopen or restore with the matching
+deployment identity, even while inactive. Reopen after fresh activation; the
+old handle is fenced. Lookup neither replays the decision nor calls a verifier.
+
 `release_stopped_and_assessed(request, authorize)` is for a trusted operator
 adapter, not direct operator input. The adapter must authenticate the actor,
 verify that the exact historical operation and delayed requests cannot affect

@@ -2,7 +2,8 @@
 use super::*;
 use flow_model::{
     native_hold::{
-        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldSummary, StoppedAndAssessed,
+        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldReleaseRecord, HoldSummary,
+        StoppedAndAssessed,
     },
     protected_admission::{MAX_WRITE_SCOPES, StableKey, WriteScope, WriteSet},
 };
@@ -13,6 +14,15 @@ const JOINS: &str = "
     JOIN invocation i USING (run, revision, task)
     JOIN attempt a ON (a.run,a.revision,a.task,a.epoch) = (r.run,r.revision,r.task,r.epoch)
     LEFT JOIN accepted c ON (c.run,c.revision,c.task,c.epoch) = (r.run,r.revision,r.task,r.epoch)";
+
+const AUDIT_COLUMNS: &str = "r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state,
+    c.commit_id, c.succeeded, i.scope_count, h.release_generation, h.authority, h.actor,
+    h.reason, h.evidence, h.binding_digest, a.state, r.released,
+    EXISTS(SELECT 1 FROM deployment_history d
+        LEFT JOIN deployment_history next ON next.sequence = d.sequence + 1
+        WHERE d.incarnation = h.authority AND h.release_generation > d.generation_floor
+          AND (next.sequence IS NULL OR h.release_generation <= next.generation_floor)),
+    EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= h.release_generation)";
 
 fn summary(row: &Row<'_>) -> Result<Option<HoldSummary>> {
     let reason = match row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)? {
@@ -76,6 +86,35 @@ impl SqliteTaskStore {
         require(id.is_valid())?;
         let tx = self.conn.unchecked_transaction()?;
         let result = read_details(&tx, id, &self.deployment.namespace, false)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Read the historical assessed release for this invocation, if any.
+    /// Matching inactive stores can read history; an old handle cannot read
+    /// through a later activation. This does not replay the release command.
+    pub fn lookup_hold_release(&self, id: &InvocationId) -> Result<Option<HoldReleaseRecord>> {
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        let matches: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation],
+            |row| row.get(0),
+        )?;
+        if !matches {
+            return Err(Rejection::Inactive.into());
+        }
+        let result = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {AUDIT_COLUMNS} FROM write_reservation r
+                 JOIN hold_release h ON h.hold_generation = r.generation {JOINS}
+                 WHERE (r.run,r.revision,r.task) = (?1,?2,?3)"
+            ))?;
+            let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
+            rows.next()?
+                .map(|row| decode_release(&tx, row, &self.deployment.namespace))
+                .transpose()?
+        };
         tx.commit()?;
         Ok(result)
     }
@@ -199,30 +238,49 @@ fn match_release(
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count,
-                h.release_generation,h.authority,h.actor,h.reason,h.evidence,h.binding_digest,a.state
+        "SELECT {AUDIT_COLUMNS}
          FROM hold_release h JOIN write_reservation r ON r.generation = h.hold_generation {JOINS}"
     ))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let hold = details(conn, row, namespace, 16)?.ok_or(CommandError::Format)?;
-        let request = StoppedAndAssessed {
-            deployment: Deployment {
-                namespace: namespace.to_owned(),
-                incarnation: row.get(11)?,
-            },
-            hold,
-            actor: StableKey::new(&row.get::<_, String>(12)?).map_err(|_| CommandError::Format)?,
-            reason: StableKey::new(&row.get::<_, String>(13)?).map_err(|_| CommandError::Format)?,
-            evidence: row.get(14)?,
-        };
-        if !request.is_valid()
-            || binding_digest(&request, row.get(10)?) != row.get::<_, String>(15)?
-        {
-            return Err(CommandError::Format);
-        }
+        decode_release(conn, row, namespace)?;
     }
     Ok(())
+}
+
+fn decode_release(conn: &Connection, row: &Row<'_>, namespace: &str) -> Result<HoldReleaseRecord> {
+    if !row.get::<_, bool>(17)? || !row.get::<_, bool>(18)? || !row.get::<_, bool>(19)? {
+        return Err(CommandError::Format);
+    }
+    let hold = details(conn, row, namespace, 16)?.ok_or(CommandError::Format)?;
+    let receipt = HoldReleaseReceipt {
+        hold_generation: hold.summary.generation,
+        release_generation: row.get(10)?,
+    };
+    let request = StoppedAndAssessed {
+        deployment: Deployment {
+            namespace: namespace.to_owned(),
+            incarnation: row.get(11)?,
+        },
+        hold,
+        actor: StableKey::new(&row.get::<_, String>(12)?).map_err(|_| CommandError::Format)?,
+        reason: StableKey::new(&row.get::<_, String>(13)?).map_err(|_| CommandError::Format)?,
+        evidence: row.get(14)?,
+    };
+    if !request.is_valid()
+        || receipt.release_generation <= receipt.hold_generation
+        || binding_digest(&request, receipt.release_generation) != row.get::<_, String>(15)?
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(HoldReleaseRecord {
+        authority: request.deployment,
+        hold: request.hold,
+        actor: request.actor,
+        reason: request.reason,
+        evidence: request.evidence,
+        receipt,
+    })
 }
 
 fn read_details(

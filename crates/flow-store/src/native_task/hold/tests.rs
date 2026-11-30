@@ -94,6 +94,7 @@ fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
                     .unwrap();
                 if task == "success" {
                     assert!(observer.inspect_hold(&id).unwrap().is_none());
+                    assert!(observer.lookup_hold_release(&id).unwrap().is_none());
                     continue;
                 }
                 HoldReason::AcceptedFailure {
@@ -387,6 +388,7 @@ fn restore_preserves_the_release_and_allocator_but_fences_old_authority() {
     };
     let accepted = store.complete(&completion).unwrap();
     let request = request(&store, &failed);
+    assert!(store.lookup_hold_release(&failed).unwrap().is_none());
     assert!(matches!(
         store.release_stopped_and_assessed(&request, |_| {
             peer.deactivate().unwrap();
@@ -412,6 +414,18 @@ fn restore_preserves_the_release_and_allocator_but_fences_old_authority() {
     let receipt = store
         .release_stopped_and_assessed(&request, |_| true)
         .unwrap();
+    let record = HoldReleaseRecord {
+        authority: request.deployment.clone(),
+        hold: request.hold.clone(),
+        actor: request.actor.clone(),
+        reason: request.reason.clone(),
+        evidence: request.evidence.clone(),
+        receipt,
+    };
+    assert_eq!(
+        store.lookup_hold_release(&failed).unwrap().as_ref(),
+        Some(&record)
+    );
     assert_eq!(
         store.cancel(&failed).unwrap(),
         Cancellation::AlreadyAccepted
@@ -429,19 +443,20 @@ fn restore_preserves_the_release_and_allocator_but_fences_old_authority() {
 
     let mut restored = SqliteTaskStore::restore_inactive(&source, &copy).unwrap();
     assert_eq!(
-        restored
-            .conn
-            .query_row(
-                "SELECT release_generation FROM hold_release WHERE hold_generation = ?1",
-                [receipt.hold_generation],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        receipt.release_generation
+        restored.lookup_hold_release(&failed).unwrap().as_ref(),
+        Some(&record)
     );
     assert!(restored.inspect_hold(&failed).unwrap().is_none());
     restored.activate_restored().unwrap();
     let mut live = SqliteTaskStore::open(&copy).unwrap();
+    assert!(matches!(
+        restored.lookup_hold_release(&failed),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        live.lookup_hold_release(&failed).unwrap().as_ref(),
+        Some(&record)
+    );
     assert!(matches!(
         restored.release_stopped_and_assessed(&request, |_| panic!("fenced handle")),
         Err(CommandError::Rejected(Rejection::Inactive))
@@ -485,6 +500,10 @@ fn restore_preserves_the_release_and_allocator_but_fences_old_authority() {
             ],
         )
         .unwrap();
+    assert!(matches!(
+        store.lookup_hold_release(&failed),
+        Err(CommandError::Format)
+    ));
     assert!(matches!(
         SqliteTaskStore::restore_inactive(&source, &scratch.path().join("forged")),
         Err(CommandError::Format)
