@@ -100,6 +100,7 @@ reader_methods! {
     fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
     fn lookup_non_start_eligibility(id: &InvocationId) -> Option<flow_model::native_non_start::NonStartEligibilityRequest>;
     fn lookup_deliberate_repeat(id: &InvocationId) -> Option<flow_model::native_repeat::DeliberateRepeatRequest>;
+    fn lookup_once_recovery(id: &InvocationId) -> Option<flow_model::once_recovery::OnceRecoveryRequest>;
     fn lookup_held_resolutions(id: &InvocationId) -> Vec<(HeldResolutionRequest, i64)>;
     fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
 }
@@ -185,7 +186,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
         "hold" | "release" | "reconciliation" | "seal" | "eligibility" | "deliberate-repeat"
-        | "held-resolutions" => {
+        | "held-resolutions" | "once-recovery" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -233,6 +234,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                         "actor":record.actor.as_str(),"reason":record.reason.as_str(),
                         "replacement":record.replacement,"risk":risk})
                 }),
+                "once-recovery" => store.lookup_once_recovery(&id)?.map(once_recovery),
                 _ => store.lookup_consumption_reconciliation(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.original.hold),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"resolution_generation":record.result.resolution_generation.to_string(),
@@ -255,6 +257,30 @@ fn output(data: Value) -> Output {
         },
         output_limit: Some(OUTPUT_LIMIT),
     }
+}
+
+fn once_recovery(record: flow_model::once_recovery::OnceRecoveryRequest) -> Value {
+    use flow_model::once_recovery::OnceRecoveryAction;
+    let (action, evidence) = match record.action {
+        OnceRecoveryAction::NonStart { seal } => (
+            "non_start",
+            json!({
+                "authority":seal.authority,"original":details(&seal.original),
+                "actor":seal.actor.as_str(),"reason":seal.reason.as_str(),
+            }),
+        ),
+        OnceRecoveryAction::DeliberateRepeat { risk } => {
+            let risk = match risk {
+                RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects => {
+                    "possible_overlap_and_duplicate_effects"
+                }
+            };
+            ("deliberate_repeat", json!({"risk":risk}))
+        }
+    };
+    json!({"authority":record.authority,"original":details(&record.original),
+        "replacement":record.replacement,"actor":record.actor.as_str(),"reason":record.reason.as_str(),
+        "action":action,"evidence":evidence})
 }
 
 fn number<T: std::str::FromStr>(raw: &OsString) -> Result<T, Error> {

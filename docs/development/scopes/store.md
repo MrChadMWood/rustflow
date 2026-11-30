@@ -55,6 +55,21 @@ spends the decision, or grants dispatch. PostgreSQL locks the original and
 replacement invocations in stable order for recording; history uses a
 nonlocking read-only snapshot.
 
+Inspect one retained decision by the **original** invocation:
+
+```text
+flow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
+flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK --json
+```
+
+The PostgreSQL form requires a trusted local Unix socket and read-only role.
+The record includes the authority, original hold with its full write scopes,
+named replacement, actor, reason, and either the retained non-start seal or
+the explicit repeat-risk acknowledgment. A successful `found: false` with
+`record: null` means no audit matches; read errors are not misses. History
+survives use and is not a claimability check, permission to retry, or evidence
+that an external effect has stopped.
+
 In both stores, the separate trusted `reserve_once_recovery` spends an exact audit at
 most once. In one transaction it checks live authority and hold, abandonment,
 worker readiness, full original guard ownership and other exclusions. It
