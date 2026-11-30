@@ -1,9 +1,10 @@
 """Console entry point for the Linux local preview."""
 
 import argparse
+import json
 import sys
 
-from .local import LocalCommandError, _inspect_request, _native, _run_request
+from . import local
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -25,10 +26,14 @@ def _add_backend(parser, *, db_help):
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
-        description="Run, resume, or inspect a trusted local Python DAG.",
+        description="Plan, run, resume, or inspect a trusted local Python DAG.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser(
+        "plan", help="show the static DAG without running it", allow_abbrev=False
+    )
+    plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     for verb, help_text, db_help in (
         ("run", "run a local Python DAG", "new SQLite database"),
         ("resume", "continue an existing local Python DAG", "existing SQLite database"),
@@ -45,8 +50,11 @@ def main(argv=None):
     _add_backend(inspect, db_help="existing SQLite database")
     options = parser.parse_args(argv)
     try:
+        if options.command == "plan":
+            print(json.dumps(local.plan(options.source), separators=(",", ":")))
+            return 0
         if options.command in ("run", "resume"):
-            request = _run_request(
+            request = local._run_request(
                 options.source,
                 options.db,
                 options.workers,
@@ -54,15 +62,16 @@ def main(argv=None):
                 command=options.command,
             )
         else:
-            request = _inspect_request(options.db, postgres=options.postgres)
-        status = _native(request, capture=False).returncode
+            request = local._inspect_request(options.db, postgres=options.postgres)
+        status = local._native(request, capture=False).returncode
         return status if status >= 0 else 128 - status
-    except (ValueError, LocalCommandError) as exc:
+    except (ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
     except OSError:
-        print(
-            "flow: cannot read local source or resolve database path", file=sys.stderr
-        )
+        message = "cannot read local source"
+        if options.command != "plan":
+            message += " or resolve database path"
+        print(f"flow: {message}", file=sys.stderr)
     return 2
 
 
