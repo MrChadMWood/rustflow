@@ -22,6 +22,35 @@ mod protected_key_tests {
     use super::*;
 
     #[test]
+    fn retained_intent_detects_changed_progress_scope() {
+        let intent = ProtectedConsumptionIntent {
+            scope: ConsumptionScope::new(
+                "space",
+                "consumer",
+                "target",
+                "incarnation-1",
+                NonZeroU64::MIN,
+            )
+            .unwrap(),
+            operation: "op".into(),
+            selection: blob_digest(b"selection"),
+            inputs: vec![format!("materialization:sha256:{}", "a".repeat(64))],
+        };
+        let raw = intent.canonical_json();
+        assert_eq!(
+            ProtectedConsumptionIntent::parse_retained(&raw, "space").unwrap(),
+            intent
+        );
+        assert!(
+            ProtectedConsumptionIntent::parse_retained(
+                &raw.replace("incarnation-1", "incarnation-2"),
+                "space"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn protected_keys_ignore_target_replacement_but_not_authorized_generation() {
         let inputs = [
             format!("materialization:sha256:{}", "a".repeat(64)),
@@ -213,7 +242,19 @@ impl ProtectedConsumptionIntent {
     }
 
     pub fn canonical_json(&self) -> String {
-        serde_json::to_string(self).expect("bounded protected consumption intent")
+        #[derive(Serialize)]
+        struct Retained<'a> {
+            #[serde(flatten)]
+            intent: &'a ProtectedConsumptionIntent,
+            digest: String,
+        }
+        let body = serde_json::to_vec(&("rustflow/protected-consumption-intent/v1", self))
+            .expect("bounded protected consumption intent");
+        serde_json::to_string(&Retained {
+            intent: self,
+            digest: blob_digest(&body),
+        })
+        .expect("bounded retained intent")
     }
 
     pub fn parse_retained(raw: &str, namespace: &str) -> Result<Self, Error> {
