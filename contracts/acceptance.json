@@ -77,9 +77,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl",
-        "covers": "Bounded SQLite preview: rerun explicit or expanded selections, bind exact retained scalar and control receipts, repair one named task body without changing its contract, preserve original history, and inspect lineage without source.",
-        "limitations": "No general code changes, forced upstream recomputation, artifact reuse, chained reruns, linked-target resume, protected or cross-host execution, or PostgreSQL reruns. Not the complete failure and selective re-execution journey.",
+        "command": "python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl",
+        "covers": "Bounded SQLite preview: rerun explicit or expanded selections, bind exact retained scalar and control receipts, repair one named task body without changing its contract, continue a linked target with exact sources after runner loss, and preserve original history.",
+        "limitations": "No general code changes, forced upstream recomputation, artifact reuse, chained reruns, hold resolution, protected or cross-host execution, or PostgreSQL reruns. Not the complete failure and selective re-execution journey.",
         "inputs": "A matching source-pinned Linux CPython preview wheel."
       }
     },

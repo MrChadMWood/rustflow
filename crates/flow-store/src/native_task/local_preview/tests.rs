@@ -428,6 +428,39 @@ fn named_cancel_and_bundle_acceptance_arbitrate_across_connections() {
 }
 
 #[test]
+fn expiry_after_scan_keeps_runner_alive_until_hold_is_durable() {
+    let scratch = Scratch::new("preview-expiry-after-scan");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let target = task("target");
+    store.submit_preview_retry(&target, &[], None).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    store
+        .claim(&target.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert!(store.expired(MAX_TASKS).unwrap().is_empty());
+    store
+        .conn
+        .execute("UPDATE attempt SET deadline = 1", [])
+        .unwrap();
+    assert!(store.local_preview_has_work().unwrap());
+    assert_eq!(
+        store.expired(MAX_TASKS).unwrap().as_slice(),
+        std::slice::from_ref(&target.id)
+    );
+    assert_eq!(store.recover_expired(&target.id).unwrap(), Recovery::Held);
+    assert!(!store.local_preview_has_work().unwrap());
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT state FROM attempt", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "held"
+    );
+}
+
+#[test]
 fn named_cancel_fences_an_acknowledged_dispatch_and_preserves_held_state() {
     let scratch = Scratch::new("preview-cancel-live-dispatch");
     let path = scratch.path().join("tasks.db");

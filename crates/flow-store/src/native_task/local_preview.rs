@@ -39,8 +39,8 @@ pub enum TaskState {
 }
 
 impl SqliteTaskStore {
-    /// Ready work, a scheduled retry (even if not yet due), or an unexpired
-    /// claim that may make more work ready, in one read snapshot.
+    /// Ready work, a scheduled retry (even if not yet due), or a dispatch
+    /// that may finish or still needs expiry recovery, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -48,8 +48,10 @@ impl SqliteTaskStore {
         let page = ready_page(&tx, include_str!("ready.sql"), None, MAX_TASKS)?;
         let active = !page.ready.is_empty()
             || tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch' AND deadline > ?1)",
-                [now(&tx)?],
+                // A claim can expire between the runner's expiry scan and
+                // this exit check. Keep it alive to persist the hold.
+                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
+                [],
                 |r| r.get::<_, bool>(0),
             )?;
         tx.commit()?;

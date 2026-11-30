@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, require
@@ -16,11 +17,11 @@ from ordinary_repair import replace_once, snapshot
 from ordinary_rerun import check_plan, facts, install
 from ordinary_resume import lose_runner
 
-OLD_TAIL = b'''\
+OLD_TAIL = b"""\
     if Path("fail-original").exists():
         raise ValueError("original consumer deliberately fails")
     return 41
-'''
+"""
 NEW_TAIL = b"    return 73\n"
 
 SDK = """\
@@ -132,9 +133,7 @@ def check_linked_resume(root, flow, python, env, *, repaired):
             ),
             f"{label} target refusal returned a report",
         )
-    require(
-        not list(cwd.glob(f"{missing.name}*")), "refusal created a missing target"
-    )
+    require(not list(cwd.glob(f"{missing.name}*")), "refusal created a missing target")
     require(
         invalid.read_bytes() == b"not a RustFlow store\n"
         and list(cwd.glob(f"{invalid.name}*")) == [invalid],
@@ -273,9 +272,18 @@ def check_linked_resume(root, flow, python, env, *, repaired):
         "zz_child": ("succeeded", finished + 1),
     }
     continuation = [*sdk_resume, edit] if repaired else resume
-    resumed = check_linked(
-        invoke("resume linked target", continuation, code=1), expected
-    )
+    if repaired:
+        resumed = check_linked(
+            invoke("resume linked target", continuation, code=1), expected
+        )
+    else:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            calls = [
+                workers.submit(invoke, "concurrent linked resume", continuation, code=1)
+                for _ in range(2)
+            ]
+            resumed, peer = [check_linked(call.result(), expected) for call in calls]
+        require(resumed == peer, "concurrent resumes disagreed on accepted state")
     require(
         all(resumed["tasks"][name] == interrupted["tasks"][name] for name in retained),
         "resume changed an accepted task or a cancellation barrier",
@@ -345,7 +353,9 @@ def main():
         subprocess.TimeoutExpired,
         ValueError,
     ) as error:
-        print(f"FAIL installed ordinary linked resume (SQLite): {error}", file=sys.stderr)
+        print(
+            f"FAIL installed ordinary linked resume (SQLite): {error}", file=sys.stderr
+        )
         return 1
 
     print(f"PASS installed ordinary linked resume (SQLite): {wheel}")

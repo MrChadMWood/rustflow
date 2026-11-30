@@ -147,6 +147,11 @@ before workers register. Accepted, cancelled and held work is not reset; only
 the pending frontier and eligible declared retries can run. Loss of a runner
 does not prove that an earlier task body physically stopped.
 
+Keep one authoritative SQLite target at a stable path, including its WAL
+sidecars. Do not replace it or run a raw copy of an active target. Exact source
+checks do not authenticate files against someone who can rewrite the database,
+or pin the interpreter, working directory, or external state.
+
 This path does not support general code changes, forcing all upstream tasks to
 rerun, chaining from a linked rerun, artifacts, protected tasks, or cross-host
 execution. For continuing an original ordinary run, see [ordinary resume](ordinary-resume.md).
