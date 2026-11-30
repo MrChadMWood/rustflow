@@ -7,6 +7,8 @@ use flow_model::{
 };
 use std::os::unix::net::UnixStream;
 
+pub mod wire;
+
 /// Exact selection only. Deployment identifies the target, not the actor's
 /// authority. The selection cannot choose the action or supply evidence.
 pub struct OnceRecoverySelection {

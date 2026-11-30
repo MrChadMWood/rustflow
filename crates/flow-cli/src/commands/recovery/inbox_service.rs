@@ -7,7 +7,9 @@ use flow_model::{
     },
     native_non_start::NonStartEligibilityRequest,
     native_repeat::{DeliberateRepeatRequest, RepeatRisk},
-    native_task::{Deployment, InvocationId, TaskCommands, valid_digest},
+    native_task::{Deployment, InvocationId, TRIGGER_RUN_PREFIX, TaskCommands, valid_digest},
+    once_admission::OnceAdmission,
+    once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::{
@@ -22,6 +24,10 @@ use flow_runtime::{
             trusted_parents,
         },
         unix_inbox_stop::{InboxStop, InboxStopGrant},
+        unix_once::{
+            OnceRecoveryError, OnceRecoveryResult, OnceRecoverySelection, PeerOnceRecoveryGrant,
+            wire,
+        },
         unix_peer::PeerReconciliationGrant,
         unix_repeat::{PeerRepeatGrant, RepeatSelection},
         unix_seal::PeerSealGrant,
@@ -44,6 +50,7 @@ use std::{
 const CONFIG: Error = Error("INVALID_RECOVERY_CONFIG");
 const ENDPOINT: Error = Error("RECOVERY_ENDPOINT_UNAVAILABLE");
 const UNKNOWN: Error = Error("RECONCILIATION_UNKNOWN_CHECK_HISTORY");
+const ONCE_UNKNOWN: Error = Error("ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY");
 const MAX_CONFIG: u64 = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -68,6 +75,125 @@ struct Config {
     eligibility: Option<EligibilityConfig>,
     repeat: Option<RepeatConfig>,
     held_resolution: Option<HeldResolutionConfig>,
+    once_recovery: Option<OnceRecoveryConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OnceRecoveryConfig {
+    attempt: String,
+    hold_generation: i64,
+    epoch: i64,
+    hold_reason: AuditHoldReason,
+    failure_commit: Option<String>,
+    replacement_run: String,
+    replacement_revision: String,
+    replacement_task: String,
+    action: OnceActionConfig,
+}
+
+impl OnceRecoveryConfig {
+    fn bind(
+        self,
+        authority: Deployment,
+        invocation: InvocationId,
+        writes: WriteSet,
+        actor: StableKey,
+        reason: StableKey,
+    ) -> Result<OnceRecoveryRequest, Error> {
+        let replacement = InvocationId {
+            run: self.replacement_run,
+            revision: self.replacement_revision,
+            task: self.replacement_task,
+        };
+        if !replacement.is_valid()
+            || replacement == invocation
+            || replacement.run.starts_with(TRIGGER_RUN_PREFIX)
+            || self.epoch != 1
+            || self.hold_generation <= 0
+            || OnceAdmission::for_writes(&writes).is_err()
+        {
+            return Err(CONFIG);
+        }
+        let original = HoldDetails {
+            summary: HoldSummary {
+                invocation,
+                attempt: config_key(&self.attempt)?.as_str().into(),
+                generation: self.hold_generation,
+                epoch: self.epoch,
+                reason: self.hold_reason.bind(self.failure_commit)?,
+            },
+            writes,
+        };
+        let action = self.action.bind(&authority, &original)?;
+        Ok(OnceRecoveryRequest {
+            authority,
+            original,
+            replacement,
+            actor,
+            reason,
+            action,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum OnceActionConfig {
+    NonStart {
+        seal_incarnation: String,
+        seal_hold_reason: SealHoldReason,
+        seal_actor: String,
+        seal_reason: String,
+    },
+    DeliberateRepeat {
+        risk: RepeatRiskConfig,
+    },
+}
+
+impl OnceActionConfig {
+    fn bind(
+        self,
+        authority: &Deployment,
+        original: &HoldDetails,
+    ) -> Result<OnceRecoveryAction, Error> {
+        use flow_model::native_dispatch_gate::{retained_seal_hold_reason, seal_hold_reason_label};
+
+        match self {
+            Self::NonStart {
+                seal_incarnation,
+                seal_hold_reason,
+                seal_actor,
+                seal_reason,
+            } => {
+                config_key(&seal_incarnation)?;
+                let mut sealed = original.clone();
+                sealed.summary.reason = seal_hold_reason.into();
+                if seal_hold_reason_label(&sealed.summary.reason)
+                    .and_then(|label| retained_seal_hold_reason(label, &original.summary.reason))
+                    .is_none()
+                {
+                    return Err(CONFIG);
+                }
+                Ok(OnceRecoveryAction::NonStart {
+                    seal: Box::new(DispatchGateSealRecord {
+                        authority: Deployment {
+                            namespace: authority.namespace.clone(),
+                            incarnation: seal_incarnation,
+                        },
+                        original: sealed,
+                        actor: config_key(&seal_actor)?,
+                        reason: config_key(&seal_reason)?,
+                    }),
+                })
+            }
+            Self::DeliberateRepeat {
+                risk: RepeatRiskConfig::PossibleOverlapAndDuplicateEffects,
+            } => Ok(OnceRecoveryAction::DeliberateRepeat {
+                risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+            }),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -186,11 +312,12 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
             | "serve-seal-once"
             | "serve-eligibility-once"
             | "serve-repeat-once"
-            | "serve-held-resolution-once",
+            | "serve-held-resolution-once"
+            | "serve-once-recovery-once",
             [config],
         ) => serve(Path::new(config), action),
         (
-            "record-eligibility" | "record-deliberate-repeat",
+            "record-eligibility" | "record-deliberate-repeat" | "record-once-recovery",
             [
                 socket,
                 uid,
@@ -224,7 +351,34 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
                     task: stable(replacement_task)?.into(),
                 },
             };
-            if action == "record-deliberate-repeat" {
+            if action == "record-once-recovery" {
+                if selection.hold_generation <= 0
+                    || selection.original == selection.replacement
+                    || selection.replacement.run.starts_with(TRIGGER_RUN_PREFIX)
+                {
+                    return Err(INVALID);
+                }
+                let result = wire::request(
+                    Path::new(socket),
+                    number(uid)?,
+                    &OnceRecoverySelection {
+                        deployment: selection.deployment,
+                        invocation: selection.original,
+                        attempt: selection.attempt,
+                        hold_generation: selection.hold_generation,
+                        replacement: selection.replacement,
+                    },
+                )
+                .map_err(|error| match error {
+                    OnceRecoveryError::Denied => Error("ONCE_RECOVERY_DENIED"),
+                    OnceRecoveryError::StaleSelection => Error("ONCE_RECOVERY_STALE_SELECTION"),
+                    OnceRecoveryError::ReadRejected => Error("ONCE_RECOVERY_READ_REJECTED"),
+                    OnceRecoveryError::DecisionUnconfirmed => ONCE_UNKNOWN,
+                })?;
+                Ok(
+                    json!({"once_recovery_recorded":true,"retained":result == OnceRecoveryResult::Retained}),
+                )
+            } else if action == "record-deliberate-repeat" {
                 let EligibilitySelection {
                     deployment,
                     original,
@@ -306,7 +460,13 @@ pub(super) fn execute(action: &str, args: &[OsString]) -> Result<Value, Error> {
     }
 }
 
+fn config_key(value: &str) -> Result<StableKey, Error> {
+    StableKey::new(value).map_err(|_| CONFIG)
+}
+
 fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
+    use config_key as key;
+
     let uid = rustix::process::geteuid().as_raw();
     trusted_parents(config_path, uid).map_err(|_| CONFIG)?;
     private_metadata(&fs::symlink_metadata(config_path).map_err(|_| CONFIG)?, uid)?;
@@ -330,19 +490,18 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     let eligibility_mode = mode == "serve-eligibility-once";
     let repeat_mode = mode == "serve-repeat-once";
     let held_mode = mode == "serve-held-resolution-once";
-    let inbox_mode = !seal_mode && !eligibility_mode && !repeat_mode && !held_mode;
+    let once_mode = mode == "serve-once-recovery-once";
+    let inbox_mode = !seal_mode && !eligibility_mode && !repeat_mode && !held_mode && !once_mode;
     if (mode == "serve-inbox-stop-once") != config.stop.is_some()
         || seal_mode != config.seal.is_some()
         || eligibility_mode != config.eligibility.is_some()
         || repeat_mode != config.repeat.is_some()
         || held_mode != config.held_resolution.is_some()
+        || once_mode != config.once_recovery.is_some()
         || inbox_mode != config.inbox_db.is_some()
         || inbox_mode != config.destination_scope.is_some()
     {
         return Err(CONFIG);
-    }
-    fn key(value: &str) -> Result<StableKey, Error> {
-        StableKey::new(value).map_err(|_| CONFIG)
     }
     let invocation = InvocationId {
         run: config.run,
@@ -394,7 +553,12 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     if store.deployment() != &deployment || store.check_reconciliation_authority().is_err() {
         return Err(CONFIG);
     }
-    let action = if let Some(selection) = config.held_resolution {
+    let action = if let Some(selection) = config.once_recovery {
+        ServeAction::Once(Box::new(PeerOnceRecoveryGrant {
+            uid: config.peer_uid,
+            decision: selection.bind(deployment, invocation, writes, actor, reason)?,
+        }))
+    } else if let Some(selection) = config.held_resolution {
         let decision = HeldResolutionRequest {
             authority: deployment,
             hold: HoldDetails {
@@ -584,7 +748,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
         ino: created.ino(),
     };
     fs::set_permissions(&socket.path, fs::Permissions::from_mode(mode)).map_err(|_| ENDPOINT)?;
-    let (stream, _) = listener.accept().map_err(|_| ENDPOINT)?;
+    let (mut stream, _) = listener.accept().map_err(|_| ENDPOINT)?;
     match action {
         ServeAction::Reconcile(mut endpoint) => {
             serve_once(stream, &endpoint.1, &mut store, &mut endpoint.0).map_err(|_| UNKNOWN)?
@@ -601,6 +765,9 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
             .map_err(|_| Error("DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"))?,
         ServeAction::Held(grant) => serve_held_resolution_once(stream, &grant, &mut store)
             .map_err(|_| Error("HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY"))?,
+        ServeAction::Once(grant) => {
+            wire::serve_one(&mut stream, &grant, &mut store).map_err(|_| ONCE_UNKNOWN)?
+        }
     }
     Ok(json!({"served":true}))
 }
@@ -612,6 +779,7 @@ enum ServeAction {
     Eligibility(Box<PeerEligibilityGrant>),
     Repeat(Box<PeerRepeatGrant>),
     Held(Box<PeerHeldResolutionGrant>),
+    Once(Box<PeerOnceRecoveryGrant>),
 }
 
 impl From<SealHoldReason> for HoldReason {

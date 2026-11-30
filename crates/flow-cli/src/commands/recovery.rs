@@ -148,6 +148,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
+    if matches!(action, "serve-once-recovery-once" | "record-once-recovery") {
+        #[cfg(target_os = "linux")]
+        return inbox_service::execute(action, rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_ONCE_RECOVERY_RECORDING"));
+    }
     if matches!(
         action,
         "serve-inbox-once"

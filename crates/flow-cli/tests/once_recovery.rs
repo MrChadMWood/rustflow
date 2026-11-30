@@ -12,14 +12,24 @@ use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
-    fs,
-    os::unix::fs::DirBuilderExt,
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    net::Shutdown,
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const SPACE: &str = "once-cli-fixture";
 const LEASE_MS: u32 = 60_000;
+const TIMEOUT: Duration = Duration::from_secs(5);
+const SERVICE: &str = "serve-once-recovery-once";
+const RECORD: &str = "record-once-recovery";
 
 struct Scratch(PathBuf);
 
@@ -65,14 +75,13 @@ fn invocation(id: &InvocationId) -> Invocation {
     }
 }
 
-fn read(db: &Path, id: &InvocationId, success: bool) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
-        .args(["recovery", "once-recovery"])
-        .arg(db)
-        .args([&id.run, &id.revision, &id.task])
-        .arg("--json")
-        .output()
-        .unwrap();
+fn flow(action: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+    command.args(["recovery", action]);
+    command
+}
+
+fn result(output: Output, success: bool) -> Value {
     assert_eq!(
         output.status.success(),
         success,
@@ -84,6 +93,18 @@ fn read(db: &Path, id: &InvocationId, success: bool) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn read(db: &Path, id: &InvocationId, success: bool) -> Value {
+    result(
+        flow("once-recovery")
+            .arg(db)
+            .args([&id.run, &id.revision, &id.task])
+            .arg("--json")
+            .output()
+            .unwrap(),
+        success,
+    )
+}
+
 fn assert_miss(db: &Path, id: &InvocationId) {
     assert_eq!(
         read(db, id, true)["data"],
@@ -93,20 +114,36 @@ fn assert_miss(db: &Path, id: &InvocationId) {
 
 #[test]
 fn sqlite_once_recovery_reads_exact_non_start_and_seal_evidence() {
-    history_journey("non_start", true, None);
+    recovery_journey("non_start", true, Journey::Store);
 }
 
 #[test]
 fn sqlite_once_recovery_reads_exact_repeat_and_duplicate_effects_risk() {
-    history_journey("deliberate_repeat", false, None);
+    recovery_journey("deliberate_repeat", false, Journey::Store);
+}
+
+#[test]
+fn cli_records_and_replays_non_start_without_authorizing_dispatch() {
+    recovery_journey("non_start", true, Journey::Cli);
+}
+
+#[test]
+fn cli_records_and_replays_deliberate_repeat_without_authorizing_dispatch() {
+    recovery_journey("deliberate_repeat", false, Journey::Cli);
+}
+
+#[test]
+fn cli_reports_lost_committed_reply_and_finds_audit_in_history() {
+    recovery_journey("non_start", true, Journey::LostReply);
+    recovery_journey("deliberate_repeat", false, Journey::LostReply);
 }
 
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
 fn sdk_reads_once_recovery_history_through_native_cli() {
     let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
-    history_journey("non_start", true, Some(&python));
-    history_journey("deliberate_repeat", false, Some(&python));
+    recovery_journey("non_start", true, Journey::Sdk(&python));
+    recovery_journey("deliberate_repeat", false, Journey::Sdk(&python));
 }
 
 fn assert_sdk_history(python: &OsStr, db: &Path, expected_record: &Value) {
@@ -162,13 +199,21 @@ assert not absent.exists()
     );
 }
 
-fn history_journey(action_label: &str, non_start: bool, python: Option<&OsStr>) {
-    let case = if python.is_some() {
-        format!("sdk-{action_label}")
-    } else {
-        action_label.to_owned()
+enum Journey<'a> {
+    Store,
+    Sdk(&'a OsStr),
+    Cli,
+    LostReply,
+}
+
+fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
+    let mode = match journey {
+        Journey::Store => "store",
+        Journey::Sdk(_) => "sdk",
+        Journey::Cli => "cli",
+        Journey::LostReply => "lost",
     };
-    let scratch = Scratch::new(&case);
+    let scratch = Scratch::new(&format!("{mode}-{action_label}"));
     let db = scratch.0.join("native store.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, SPACE).unwrap();
     let authority = store.deployment().clone();
@@ -249,7 +294,15 @@ fn history_journey(action_label: &str, non_start: bool, python: Option<&OsStr>) 
         reason: key("operator-reviewed"),
         action,
     };
-    assert!(store.record_once_recovery(&decision).unwrap());
+    let seal_before = store.lookup_dispatch_gate_seal(&original).unwrap();
+    match journey {
+        Journey::Store | Journey::Sdk(_) => {
+            assert!(store.record_once_recovery(&decision).unwrap());
+        }
+        Journey::Cli | Journey::LostReply => {
+            record_through_socket(&db, &decision, matches!(journey, Journey::LostReply))
+        }
+    }
     let expected = json!({"invocation":original,"found":true,"record":{
         "authority":authority,"original":original_view,"replacement":replacement,
         "actor":"recovery-operator","reason":"operator-reviewed",
@@ -264,20 +317,34 @@ fn history_journey(action_label: &str, non_start: bool, python: Option<&OsStr>) 
     ] {
         assert_miss(&db, &wrong);
     }
-    if let Some(python) = python {
+    if let Journey::Sdk(python) = journey {
         assert_sdk_history(python, &db, &expected["record"]);
     }
 
-    // Reading the audit neither releases the hold nor gives an ordinary
-    // reservation permission to start. The trusted command can still spend it.
+    // Recording and reading the audit neither release the hold nor give an
+    // ordinary reservation permission to start.
     assert_eq!(store.inspect_hold(&original).unwrap(), Some(hold));
     assert_eq!(store.lookup_hold_release(&original).unwrap(), None);
+    assert_eq!(
+        store.lookup_dispatch_gate_seal(&original).unwrap(),
+        seal_before
+    );
+    // The resource carries no once guard; an ordinary claim on it exercises
+    // the live write exclusion independently of the asset's durable guard.
+    let overlap = invocation_id("resource-overlap", "rev", "task");
+    let resource = WriteSet::new(key(SPACE), &[WriteScope::Resource(key("export"))]).unwrap();
+    store
+        .submit_scoped(&invocation(&overlap), &resource)
+        .unwrap();
+    assert!(store.claim(&overlap, &worker, LEASE_MS).unwrap().is_none());
     assert!(
         store
             .reserve_gated_once(&replacement, &worker, LEASE_MS)
             .unwrap()
             .is_none()
     );
+    // Only the distinct trusted spend may reserve the replacement. It also
+    // revalidates that all asset guards are still owned by the original.
     let replacement_fence = store
         .reserve_once_recovery(&decision, &worker, LEASE_MS)
         .unwrap()
@@ -285,6 +352,260 @@ fn history_journey(action_label: &str, non_start: bool, python: Option<&OsStr>) 
     assert_eq!(replacement_fence.invocation, replacement);
     assert_eq!(store.inspect_hold(&original).unwrap(), None);
     assert_eq!(read(&db, &original, true)["data"], expected);
+}
+
+struct Process(Child);
+
+impl Process {
+    fn spawn(command: &mut Command) -> Self {
+        Self(
+            command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn finish(&mut self) -> Output {
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "CLI process did not exit");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        self.0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut stdout)
+            .unwrap();
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_service(config: &Path, socket: &Path) -> Process {
+    let mut server = Process::spawn(flow(SERVICE).arg(config).arg("--json"));
+    let deadline = Instant::now() + TIMEOUT;
+    while !fs::symlink_metadata(socket).is_ok_and(|m| m.permissions().mode() & 0o7777 == 0o600) {
+        if server.0.try_wait().unwrap().is_some() {
+            let output = server.finish();
+            panic!("service exited before listening: {output:?}");
+        }
+        assert!(Instant::now() < deadline, "service did not become ready");
+        thread::sleep(Duration::from_millis(10));
+    }
+    server
+}
+
+fn request(action: &str, socket: &Path, args: &[&str]) -> Command {
+    let mut command = flow(action);
+    command.arg(socket).args(args).arg("--json");
+    command
+}
+
+fn record_through_socket(db: &Path, decision: &OnceRecoveryRequest, lost_reply: bool) {
+    let socket = db.with_file_name("once.sock");
+    let config = db.with_file_name("operator.json");
+    let authority = &decision.authority;
+    let hold = &decision.original.summary;
+    let id = &hold.invocation;
+    let replacement = &decision.replacement;
+    let uid = rustix::process::geteuid().as_raw();
+    let action = match &decision.action {
+        OnceRecoveryAction::NonStart { seal } => json!({
+            "kind":"non_start", "seal_incarnation":seal.authority.incarnation,
+            "seal_hold_reason":"cancelled_after_admission",
+            "seal_actor":seal.actor.as_str(), "seal_reason":seal.reason.as_str(),
+        }),
+        OnceRecoveryAction::DeliberateRepeat { .. } => json!({
+            "kind":"deliberate_repeat", "risk":"possible_overlap_and_duplicate_effects",
+        }),
+    };
+    let document = json!({
+        "version":1, "socket":socket, "native_db":db, "peer_uid":uid,
+        "actor":decision.actor.as_str(), "reason":decision.reason.as_str(),
+        "namespace":authority.namespace, "incarnation":authority.incarnation,
+        "run":id.run, "revision":id.revision, "task":id.task,
+        "writes":[{"kind":"asset","name":"orders","partition":"today"},
+                  {"kind":"resource","name":"export"}],
+        "once_recovery":{
+            "attempt":hold.attempt, "hold_generation":hold.generation, "epoch":hold.epoch,
+            "hold_reason":"cancelled_after_admission", "replacement_run":replacement.run,
+            "replacement_revision":replacement.revision, "replacement_task":replacement.task,
+            "action":action,
+        },
+    });
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&config)
+        .unwrap();
+    file.write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    drop(file);
+
+    if !lost_reply {
+        let refuses_config = |action| {
+            let mut service = Process::spawn(flow(action).arg(&config).arg("--json"));
+            let reply = result(service.finish(), false);
+            assert_eq!(reply["error"]["code"], "INVALID_RECOVERY_CONFIG");
+            assert!(!socket.exists());
+            assert_miss(db, id);
+        };
+        refuses_config("serve-repeat-once");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        refuses_config(SERVICE);
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let uid = uid.to_string();
+    let generation = hold.generation.to_string();
+    let exact: [&str; 11] = [
+        &uid,
+        authority.namespace.as_str(),
+        &authority.incarnation,
+        &id.run,
+        &id.revision,
+        &id.task,
+        &hold.attempt,
+        &generation,
+        &replacement.run,
+        &replacement.revision,
+        &replacement.task,
+    ];
+    if lost_reply {
+        let mut server = start_service(&config, &socket);
+        let selector = json!({
+            "namespace":authority.namespace, "incarnation":authority.incarnation,
+            "run":id.run, "revision":id.revision, "task":id.task,
+            "attempt":hold.attempt, "hold_generation":hold.generation,
+            "replacement_run":replacement.run, "replacement_revision":replacement.revision,
+            "replacement_task":replacement.task,
+        });
+        drop_committed_reply(&socket, &exact, selector);
+        result(server.finish(), true);
+        assert!(!socket.exists());
+        return; // Discover the outcome via a separate passive read, never a resubmission.
+    }
+
+    let mut server = start_service(&config, &socket);
+    let mut wrong_mode = Process::spawn(&mut request("record-deliberate-repeat", &socket, &exact));
+    result(wrong_mode.finish(), false);
+    result(server.finish(), true);
+    assert!(!socket.exists());
+    assert_miss(db, id);
+
+    let wrong_generation = (hold.generation + 1).to_string();
+    for (field, value) in [
+        (2, "other-incarnation"),
+        (3, "other-run"),
+        (6, "other-attempt"),
+        (7, wrong_generation.as_str()),
+        (10, "other-task"),
+    ] {
+        let mut wrong = exact;
+        wrong[field] = value;
+        let mut server = start_service(&config, &socket);
+        let reply = result(
+            Process::spawn(&mut request(RECORD, &socket, &wrong)).finish(),
+            false,
+        );
+        assert_eq!(reply["error"]["code"], "ONCE_RECOVERY_DENIED");
+        result(server.finish(), true);
+        assert!(!socket.exists());
+        assert_miss(db, id);
+    }
+
+    let record = |retained| {
+        let mut server = start_service(&config, &socket);
+        let reply = result(
+            Process::spawn(&mut request(RECORD, &socket, &exact)).finish(),
+            true,
+        );
+        assert_eq!(
+            reply["data"],
+            json!({"once_recovery_recorded":true,"retained":retained})
+        );
+        result(server.finish(), true);
+        assert!(!socket.exists());
+        read(db, id, true)["data"].clone()
+    };
+    let first = record(false);
+    assert_eq!(first["found"], true);
+    assert_eq!(record(true), first);
+}
+
+fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value) {
+    let proxy = socket.with_file_name("proxy.sock");
+    let listener = UnixListener::bind(&proxy).unwrap();
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut client = Process::spawn(&mut request(RECORD, &proxy, exact));
+    let deadline = Instant::now() + TIMEOUT;
+    let downstream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                assert!(
+                    client.0.try_wait().unwrap().is_none(),
+                    "client exited before connecting"
+                );
+                assert!(Instant::now() < deadline, "client did not connect");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("accept proxy connection: {err}"),
+        }
+    };
+    downstream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut frame = Vec::new();
+    (&downstream).take(2049).read_to_end(&mut frame).unwrap();
+    let mut wire: Value = serde_json::from_slice(&frame).unwrap();
+    assert!(wire.as_object_mut().unwrap().remove("version").is_some());
+    assert_eq!(wire, selector, "client must send only the exact selector");
+
+    let mut upstream = UnixStream::connect(socket).unwrap();
+    upstream.set_write_timeout(Some(TIMEOUT)).unwrap();
+    upstream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    upstream.write_all(&frame).unwrap();
+    upstream.shutdown(Shutdown::Write).unwrap();
+    // Consume the actual service reply, then give the client EOF without a byte.
+    let mut swallowed = Vec::new();
+    upstream.take(64).read_to_end(&mut swallowed).unwrap();
+    assert!(!swallowed.is_empty(), "service did not send a reply");
+    drop(downstream);
+    let reply = result(client.finish(), false);
+    assert_eq!(
+        reply["error"]["code"],
+        "ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock,
+        "client retried"
+    );
 }
 
 #[test]

@@ -103,7 +103,7 @@ operation is durably complete for all held scopes, including that it cannot
 produce later effects. A receipt by itself is not that guarantee. Exact replay
 can return the existing receipt without querying the destination again.
 
-### Operator service boundary
+### Recording a write-once recovery audit
 
 On Linux, `operator_recovery::unix_once::record_selected` binds one exact
 write-once audit to the kernel UID of the accepted Unix connection and a
@@ -112,7 +112,57 @@ hold generation and replacement; the grant supplies the action, actor,
 reason, complete scopes and seal or repeat-risk acceptance. A live hold
 comparison is followed by the native transactional audit check. An
 unconfirmed recording is not proof of non-commit; consult passive history.
-The adapter cannot reserve or dispatch work and does not create a listener.
+The adapter cannot reserve or dispatch work. The separate Linux SQLite CLI
+endpoint below uses this adapter; there is no PostgreSQL mutation listener.
+
+```text
+flow recovery serve-once-recovery-once CONFIG --json
+flow recovery record-once-recovery SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+flow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
+```
+
+Use a separate owner-only version-1 config with `socket`, `native_db`,
+`peer_uid`, `namespace`, `incarnation`, the original `run`, `revision`, `task`,
+`actor`, `reason`, and the complete `writes` (use `name` for configured asset
+and resource names). Use the same file and directory rules as the inbox
+service below, but omit its inbox, destination and action grants. Include a
+single `once_recovery` object, for example:
+
+```json
+{
+  "attempt": "original-attempt",
+  "hold_generation": 42,
+  "epoch": 1,
+  "hold_reason": "cancelled_after_admission",
+  "replacement_run": "replacement-run",
+  "replacement_revision": "revision",
+  "replacement_task": "task",
+  "action": {
+    "kind": "deliberate_repeat",
+    "risk": "possible_overlap_and_duplicate_effects"
+  }
+}
+```
+
+Use the live hold's exact reason: `prior_dispatch_unresolved`,
+`cancelled_after_admission`, or `accepted_failure` (the last requires the
+exact `failure_commit`). For established non-start, use an `action` with
+`kind: "non_start"`, and the exact `seal_incarnation`, `seal_hold_reason`,
+`seal_actor`, and `seal_reason` from retained seal history. The seal's
+namespace, invocation, attempt, epoch, generation, and scopes must match the
+hold. Missing authorization or a missing receipt is not non-start evidence.
+
+The endpoint handles one connection, refuses other protocol modes, and checks
+both the peer UID and the full selector. `once_recovery_recorded: true`
+acknowledges a fresh record (`retained: false`) or an exact replay while the
+hold still matches (`retained: true`). Neither transfers exclusion nor
+authorizes dispatch. After a lost reply or
+`ONCE_RECOVERY_UNKNOWN_CHECK_HISTORY`, use `once-recovery` on the original
+invocation and compare the retained decision. An unconfirmed reply does not
+establish non-commit; do not retry automatically. After the hold changes or
+resolves, use passive history rather than this recording endpoint.
+
+### Operator service boundary
 
 `operator_recovery::reconcile_selected` is the transport-facing orchestration
 seam, not a deployed authentication service or a CLI mutation. An operator
