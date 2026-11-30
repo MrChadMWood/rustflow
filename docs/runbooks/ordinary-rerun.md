@@ -160,6 +160,31 @@ preflight checks accepted artifacts needed by queued or retry-waiting tasks,
 not unrelated terminal outputs. The local CAS has no automatic collection or
 cross-host availability guarantee.
 
+### Restore missing bytes from an exact backup
+
+If an accepted artifact is missing and you have an independent copy of its
+bytes, restore it explicitly before retrying the rerun:
+
+```sh
+flow artifact-restore A /private/backup/a.bin --db original.sqlite \
+  --artifact-root /absolute/private/cas
+```
+
+The SDK equivalent is `local.restore_artifact("A", "/private/backup/a.bin",
+"original.sqlite", artifact_root="/absolute/private/cas")`. Name a task with
+its own accepted artifact result in the specified SQLite database. The command
+does not run code, change SQL history, or need the DAG source. It compares the
+regular backup file against the retained length and SHA-256 before publishing
+the bytes in the existing local artifact namespace. It acknowledges the exact
+reference; it does not report the backup path or contents.
+
+A corrupt or unsafe object already at the destination is refused, not replaced.
+Keep it for diagnosis and arrange an offline storage repair before restoring
+into that slot. No backup means no restoration: this command never reruns a
+producer or substitutes different bytes. A missing acknowledgement is not proof
+of non-installation; repeating the same exact restore is safe and does not run
+tasks. This command has no PostgreSQL or remote artifact path.
+
 Keep one authoritative SQLite target at a stable path, including its WAL
 sidecars. Do not replace it or run a raw copy of an active target. Exact source
 checks do not authenticate files against someone who can rewrite the database,

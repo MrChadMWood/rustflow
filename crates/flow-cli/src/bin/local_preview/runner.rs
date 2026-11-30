@@ -17,7 +17,8 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    io::{self, Write},
+    io::{self, Read, Write},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -60,7 +61,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local resume-linked --db PATH --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... [--include-downstream] [--include-upstream] (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local resume-linked --db PATH --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... [--include-downstream] [--include-upstream] (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE --db PATH --artifact-root ABSOLUTE_PATH"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
@@ -109,6 +110,12 @@ impl From<PreviewRerunError> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 enum Args {
+    RestoreArtifact {
+        task: String,
+        file: PathBuf,
+        db: PathBuf,
+        root: PathBuf,
+    },
     Rerun {
         from_db: PathBuf,
         db: Option<PathBuf>,
@@ -149,6 +156,7 @@ impl Args {
             Some("run") => (Some(Mode::Run), None),
             Some("resume") => (Some(Mode::Resume), None),
             Some("resume-linked") => (Some(Mode::LinkedResume), None),
+            Some("artifact-restore") => return Self::parse_artifact_restore(args),
             Some("rerun") => return Self::parse_rerun(args),
             Some("inspect") => (None, None),
             Some("cancel") => {
@@ -217,6 +225,38 @@ impl Args {
         } else {
             Ok(Self::Inspect { backend })
         }
+    }
+
+    fn parse_artifact_restore(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let task = args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .filter(|name| wire::identifier(name))
+            .ok_or(Error::Usage)?;
+        let file = args
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or(Error::Usage)?
+            .into();
+        let (mut db, mut root) = (None, None);
+        while let Some(flag) = args.next() {
+            let mut value = || {
+                args.next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or(Error::Usage)
+            };
+            match flag.to_str() {
+                Some("--db") if db.is_none() => db = Some(value()?.into()),
+                Some("--artifact-root") if root.is_none() => root = Some(absolute_path(value()?)?),
+                _ => return Err(Error::Usage),
+            }
+        }
+        Ok(Self::RestoreArtifact {
+            task,
+            file,
+            db: db.ok_or(Error::Usage)?,
+            root: root.ok_or(Error::Usage)?,
+        })
     }
 
     fn parse_rerun(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
@@ -384,6 +424,12 @@ pub fn main() -> ExitCode {
 
 fn command() -> Result<u8> {
     match Args::parse(std::env::args_os().skip(1))? {
+        Args::RestoreArtifact {
+            task,
+            file,
+            db,
+            root,
+        } => restore_artifact(&task, &file, &db, &root),
         Args::Inspect { backend } => {
             let (snapshot, link) = backend.snapshot()?;
             report(snapshot, link.as_ref())?;
@@ -526,6 +572,70 @@ fn command() -> Result<u8> {
             }
         }
     }
+}
+
+fn restore_artifact(task: &str, path: &Path, db: &Path, root: &Path) -> Result<u8> {
+    let (snapshot, _) = Backend::Sqlite(db.into()).snapshot()?;
+    let artifact = snapshot
+        .into_iter()
+        .find(|row| row.name == task)
+        .and_then(|row| match row.state {
+            TaskState::Succeeded { bundle, .. } => preview_artifact(&bundle).cloned(),
+            _ => None,
+        })
+        .ok_or(Error::Artifact)?;
+    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let bytes = read_artifact_backup(path, artifact.byte_count())?;
+    cas.restore_exact(&artifact, &bytes, MAX_ARTIFACT_BYTES, deadline)
+        .map_err(|_| Error::Artifact)?;
+    write_response(
+        &serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()}),
+    )?;
+    Ok(0)
+}
+
+fn read_artifact_backup(path: &Path, count: u64) -> Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, PROC_SUPER_MAGIC, fstatfs, open, openat};
+    // Check a pinned descriptor before opening for I/O: no device opens or
+    // FIFO reads, and no pathname replacement between the check and read.
+    let entry = std::fs::File::from(
+        open(
+            path,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| Error::Artifact)?,
+    );
+    let meta = entry.metadata().map_err(|_| Error::Artifact)?;
+    if !meta.is_file() || meta.len() != count || count > MAX_ARTIFACT_BYTES {
+        return Err(Error::Artifact);
+    }
+    let proc = open(
+        "/proc/self/fd",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| Error::Artifact)?;
+    if fstatfs(&proc).map_err(|_| Error::Artifact)?.f_type != PROC_SUPER_MAGIC {
+        return Err(Error::Artifact);
+    }
+    let input = openat(
+        &proc,
+        entry.as_raw_fd().to_string(),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| Error::Artifact)?;
+    let mut bytes = Vec::new();
+    std::fs::File::from(input)
+        .take(count + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Artifact)?;
+    if bytes.len() as u64 != count {
+        return Err(Error::Artifact);
+    }
+    Ok(bytes)
 }
 
 fn artifact_store(
