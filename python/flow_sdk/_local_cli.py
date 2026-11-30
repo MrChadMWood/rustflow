@@ -66,7 +66,17 @@ def main(argv=None):
         metavar="NAME",
         required=True,
         action="append",
-        help="exact task name (repeatable)",
+        help="task name (repeatable; selection is exact unless expanded)",
+    )
+    rerun.add_argument(
+        "--include-downstream",
+        action="store_true",
+        help="include all transitive descendants of the named tasks",
+    )
+    rerun.add_argument(
+        "--include-upstream",
+        action="store_true",
+        help="then add required predecessors without retained accepted success",
     )
     destination = rerun.add_mutually_exclusive_group(required=True)
     destination.add_argument(
@@ -108,6 +118,8 @@ def main(argv=None):
                 options.db,
                 dry_run=options.dry_run,
                 workers=options.workers,
+                include_downstream=options.include_downstream,
+                include_upstream=options.include_upstream,
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)

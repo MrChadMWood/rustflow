@@ -617,6 +617,119 @@ class LocalRerun(unittest.TestCase):
                     self.assertEqual(call.kwargs["input"], frame)
                 self.assertIsNone(cli.kwargs["stdout"])
 
+    def test_cli_and_sdk_forward_expansion_flags_without_expanding_the_seeds(self):
+        _, frame = local._run_request(self.source, self.target, 1)
+        for downstream, upstream in ((True, False), (False, True), (True, True)):
+            flags = []
+            tasks = {"b": self.executed["tasks"]["b"]}
+            if downstream:
+                flags.append("--include-downstream")
+                tasks["c"] = self.executed["tasks"]["c"]
+            if upstream:
+                flags.append("--include-upstream")
+                tasks["source"] = {"status": "succeeded", "value": False}
+            # The native engine supplies the effective selection and receipts.
+            dry_report = {
+                **self.dry,
+                "rerun": {
+                    **self.lineage,
+                    "selected": sorted(tasks),
+                    "reused": {} if upstream else self.lineage["reused"],
+                },
+            }
+            for dry, destination, report in (
+                (True, ["--dry-run"], dry_report),
+                (False, ["--db", str(self.target)], {**dry_report, "tasks": tasks}),
+            ):
+                with (
+                    self.subTest(dry_run=dry, flags=flags),
+                    patch(
+                        "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                    ) as native,
+                ):
+                    self.assertEqual(
+                        local.rerun(
+                            self.source,
+                            self.parent,
+                            ["b"],
+                            db=None if dry else self.target,
+                            dry_run=dry,
+                            include_downstream=downstream,
+                            include_upstream=upstream,
+                        ),
+                        report,
+                    )
+                    self.assertEqual(
+                        _local_cli.main(self.cli + ["--task", "b", *flags, *destination]),
+                        0,
+                    )
+                    sdk, cli = native.call_args_list
+                    for call in (sdk, cli):
+                        self.assertEqual(
+                            call.args[0],
+                            [
+                                local._NATIVE,
+                                "rerun",
+                                "--from-db",
+                                str(self.parent),
+                                "--task",
+                                "b",
+                                *flags,
+                                *destination,
+                                "--python",
+                                os.path.abspath(sys.executable),
+                                "--workers",
+                                "1",
+                            ],
+                        )
+                        self.assertEqual(call.kwargs["input"], frame)
+
+    def test_expansion_options_are_rerun_only_and_require_bools(self):
+        sentinel = "do-not-echo-this-value"
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for option in ("include_downstream", "include_upstream"):
+                for destination in ({"dry_run": True}, {"db": self.target}):
+                    for value in (0, 1, None, sentinel):
+                        with (
+                            self.subTest(option=option, value=value, **destination),
+                            self.assertRaisesRegex(
+                                ValueError, f"{option} must be True or False"
+                            ) as failure,
+                        ):
+                            local.rerun(
+                                self.source,
+                                self.parent,
+                                ["b"],
+                                **destination,
+                                **{option: value},
+                            )
+                        self.assertNotIn(sentinel, str(failure.exception))
+                flag = "--" + option.replace("_", "-")
+                rerun = self.cli + self.selection + ["--dry-run"]
+                db = ["--db", str(self.target)]
+                for args in (
+                    [*rerun, f"{flag}={sentinel}"],
+                    [*rerun, flag[:-1]],
+                    ["plan", str(self.source), flag],
+                    ["run", str(self.source), *db, flag],
+                    ["resume", str(self.source), *db, flag],
+                    ["inspect", *db, flag],
+                    ["cancel", "b", *db, flag],
+                ):
+                    with (
+                        self.subTest(args=args),
+                        contextlib.redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as failure,
+                    ):
+                        _local_cli.main(args)
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertNotIn(sentinel, stderr.getvalue())
+            native.assert_not_called()
+            read_source.assert_not_called()
+
     def test_bad_arguments_never_read_source_or_launch(self):
         sentinel = "do-not-echo-this-credential"
         valid = self.selection + ["--db", str(self.target)]

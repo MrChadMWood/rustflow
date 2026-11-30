@@ -474,9 +474,15 @@ def _task_selection(names):
     )
 
 
-def _rerun_request(source, from_db, tasks, db, *, dry_run, workers):
+def _rerun_request(
+    source, from_db, tasks, db, *, dry_run, workers, include_downstream, include_upstream
+):
     if type(dry_run) is not bool or (db is not None) == dry_run:
         raise ValueError("select exactly one of db or dry_run=True")
+    if type(include_downstream) is not bool:
+        raise ValueError("include_downstream must be True or False")
+    if type(include_upstream) is not bool:
+        raise ValueError("include_upstream must be True or False")
     names = ()
     if not isinstance(tasks, (str, bytes, bytearray)):
         try:
@@ -488,6 +494,10 @@ def _rerun_request(source, from_db, tasks, db, *, dry_run, workers):
     arguments = ["--from-db", _db_path(from_db, "--from-db")]
     for name in names:
         arguments.extend(("--task", name))
+    if include_downstream:
+        arguments.append("--include-downstream")
+    if include_upstream:
+        arguments.append("--include-upstream")
     arguments.extend(["--dry-run"] if dry_run else ["--db", _db_path(db)])
     return _execution_request("rerun", source, arguments, workers)
 
@@ -706,15 +716,30 @@ def resume(source, db=None, *, workers=1, postgres=False):
     )
 
 
-def rerun(source, from_db, tasks, db=None, *, dry_run=False, workers=1):
-    """Select exact tasks from an ordinary SQLite run using the original source.
+def rerun(
+    source,
+    from_db,
+    tasks,
+    db=None,
+    *,
+    dry_run=False,
+    workers=1,
+    include_downstream=False,
+    include_upstream=False,
+):
+    """Select tasks from an ordinary SQLite run using the original source.
 
-    Pass an iterable of 1–64 distinct task names, and either a fresh SQLite
-    path as db or dry_run=True. Dry run creates no target and returns version 1
-    with a rerun object describing the parent, the two revisions, the selected
-    tasks, and reused success receipts by consumer and producer. Execution
-    leaves the parent unchanged and returns the task report with lineage;
-    LocalRunIncomplete carries the report for unfinished work.
+    Pass an iterable of 1–64 distinct task names. By default only those tasks
+    are selected. With include_downstream=True, the native engine includes all
+    transitive descendants of those tasks. Then, with include_upstream=True,
+    it adds only required predecessors without retained accepted success, and
+    does not expand downstream from these additions. Both options require bools.
+
+    Pass either a fresh SQLite path as db or dry_run=True. Dry run creates no
+    target and returns version 1 with a rerun object describing the parent, the
+    two revisions, the effective task selection, and reused success receipts by
+    consumer and producer. Execution leaves the parent unchanged and returns
+    the task report with lineage; LocalRunIncomplete carries unfinished work.
 
     The SDK checks the 512 KiB frame, lineage shape, bounded task names and
     native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not
@@ -723,7 +748,14 @@ def rerun(source, from_db, tasks, db=None, *, dry_run=False, workers=1):
     that nothing ran.
     """
     request = _rerun_request(
-        source, from_db, tasks, db, dry_run=dry_run, workers=workers
+        source,
+        from_db,
+        tasks,
+        db,
+        dry_run=dry_run,
+        workers=workers,
+        include_downstream=include_downstream,
+        include_upstream=include_upstream,
     )
     return _report(
         _native(request, capture=True),
