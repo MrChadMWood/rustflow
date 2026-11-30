@@ -6,8 +6,24 @@ import sys
 from .local import LocalCommandError, _inspect_request, _native, _run_request
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, _message):
+        # argparse can include rejected values (such as a misplaced DSN).
+        super().error("invalid command arguments; see --help")
+
+
+def _add_backend(parser, *, db_help):
+    backend = parser.add_mutually_exclusive_group(required=True)
+    backend.add_argument("--db", metavar="PATH", help=db_help)
+    backend.add_argument(
+        "--postgres",
+        action="store_true",
+        help="local PostgreSQL via the RUSTFLOW_POSTGRES_DSN environment variable",
+    )
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="flow",
         description="Run and inspect a trusted local Python DAG.",
         allow_abbrev=False,
@@ -15,20 +31,20 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run a local Python DAG", allow_abbrev=False)
     run.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    run.add_argument("--db", required=True, metavar="PATH", help="new SQLite database")
+    _add_backend(run, db_help="new SQLite database")
     run.add_argument("--workers", type=int, choices=(1, 2), default=1)
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
     )
-    inspect.add_argument(
-        "--db", required=True, metavar="PATH", help="existing SQLite database"
-    )
+    _add_backend(inspect, db_help="existing SQLite database")
     options = parser.parse_args(argv)
     try:
         if options.command == "run":
-            request = _run_request(options.source, options.db, options.workers)
+            request = _run_request(
+                options.source, options.db, options.workers, postgres=options.postgres
+            )
         else:
-            request = _inspect_request(options.db)
+            request = _inspect_request(options.db, postgres=options.postgres)
         status = _native(request, capture=False).returncode
         return status if status >= 0 else 128 - status
     except (ValueError, LocalCommandError) as exc:

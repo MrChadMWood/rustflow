@@ -1,4 +1,4 @@
-"""Focused checks for the G1 Python planner, frontend, and real worker process."""
+"""Focused checks for the local Python planner, frontend, and real worker process."""
 
 import contextlib
 import io
@@ -129,12 +129,136 @@ class LocalPlanning(unittest.TestCase):
 
 
 class LocalCommands(unittest.TestCase):
+    def test_cli_requires_one_backend_and_does_not_echo_invalid_values(self):
+        sentinel = "do-not-echo-this-dsn"
+        invalid_selectors = [
+            [],
+            ["--db", "db", "--postgres"],
+            ["--postgres", "--db", "db"],
+            [f"--postgres={sentinel}"],
+            ["--postgres", sentinel],
+            ["--postgres", "--dsn", sentinel],
+            ["--postgre"],
+            ["--db"],
+        ]
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for command in (["run", "unread.py"], ["inspect"]):
+                for selector in invalid_selectors:
+                    with (
+                        self.subTest(command=command, selector=selector),
+                        contextlib.redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as failure,
+                    ):
+                        _local_cli.main(command + selector)
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertNotIn(sentinel, stderr.getvalue())
+            native.assert_not_called()
+            read_source.assert_not_called()
+
+    def test_sdk_requires_one_backend_before_reading_source(self):
+        invalid_selectors = [
+            ({}, "exactly one"),
+            ({"db": "db", "postgres": True}, "exactly one"),
+            ({"postgres": 1}, "True or False"),
+            ({"postgres": "never-print-this-dsn"}, "True or False"),
+            ({"db": ""}, "nonempty SQLite path"),
+            ({"db": "wrong\0path"}, "nonempty SQLite path"),
+        ]
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for command, args in [(local.run, ("unread.py",)), (local.inspect, ())]:
+                for selector, diagnostic in invalid_selectors:
+                    with (
+                        self.subTest(command=command.__name__, selector=selector),
+                        self.assertRaisesRegex(ValueError, diagnostic) as failure,
+                    ):
+                        command(*args, **selector)
+                    self.assertNotIn("never-print-this-dsn", str(failure.exception))
+            native.assert_not_called()
+            read_source.assert_not_called()
+
+    def test_postgres_is_valueless_and_reuses_the_sqlite_plan_and_report(self):
+        report = {
+            "version": 1,
+            "tasks": {
+                "source": {"status": "succeeded", "value": False},
+                "empty": {"status": "succeeded", "value": None},
+                "join": {"status": "succeeded", "value": 42, "worker": "worker-1"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "dag.py"
+            db = Path(folder) / "db"
+            source.write_text(
+                _VALID
+                + "@task\ndef empty(): return None\n"
+                + '@task(inputs={"flag":"source", "empty":"empty"})\n'
+                + "def join(*, flag, empty):\n"
+                + "    return 42 if flag is False and empty is None else 0\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
+                patch(
+                    "flow_sdk.local.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        [], 0, json.dumps(report).encode()
+                    ),
+                ) as native,
+            ):
+                sqlite = local.run(source, db, workers=2)
+                self.assertEqual(sqlite, report)
+                self.assertEqual(local.run(source, workers=2, postgres=True), sqlite)
+                self.assertEqual(
+                    _local_cli.main(
+                        ["run", str(source), "--postgres", "--workers", "2"]
+                    ),
+                    0,
+                )
+                sqlite_call, pg_call, cli_call = native.call_args_list
+                expected_pg_args = [
+                    local._NATIVE,
+                    "run",
+                    "--postgres",
+                    "--python",
+                    os.path.abspath(sys.executable),
+                    "--workers",
+                    "2",
+                ]
+                self.assertEqual(pg_call.args[0], expected_pg_args)
+                self.assertEqual(cli_call.args[0], expected_pg_args)
+                self.assertEqual(
+                    sqlite_call.args[0],
+                    expected_pg_args[:2] + ["--db", str(db)] + expected_pg_args[3:],
+                )
+                for call in (pg_call, cli_call):
+                    self.assertEqual(call.kwargs["input"], sqlite_call.kwargs["input"])
+                    self.assertNotIn("env", call.kwargs)  # Inherit; don't read or copy.
+
+                native.reset_mock()
+                source.unlink()
+                self.assertEqual(local.inspect(db), report)
+                self.assertEqual(local.inspect(postgres=True), report)
+                self.assertEqual(_local_cli.main(["inspect", "--postgres"]), 0)
+                sqlite_call, pg_call, cli_call = native.call_args_list
+                self.assertEqual(sqlite_call.args[0][1:], ["inspect", "--db", str(db)])
+                for call in (pg_call, cli_call):
+                    self.assertEqual(call.args[0][1:], ["inspect", "--postgres"])
+                    self.assertIsNone(call.kwargs["input"])
+                    self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+
     def test_cli_help_invalid_flags_and_native_exit(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(SystemExit) as help_exit:
                 _local_cli.main(["run", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
         self.assertIn("--workers {1,2}", output.getvalue())
+        self.assertIn("(--db PATH | --postgres)", output.getvalue())
         with (
             contextlib.redirect_stderr(io.StringIO()),
             patch("flow_sdk.local.subprocess.run") as native,
@@ -184,9 +308,10 @@ class LocalCommands(unittest.TestCase):
                     [], 1, json.dumps(bad).encode()
                 ),
             ):
-                with self.assertRaises(local.LocalRunIncomplete) as failure:
-                    local.run(source, "db")
-                self.assertEqual(failure.exception.report, bad)
+                for selector in ({"db": "db"}, {"postgres": True}):
+                    with self.assertRaises(local.LocalRunIncomplete) as failure:
+                        local.run(source, **selector)
+                    self.assertEqual(failure.exception.report, bad)
             with patch(
                 "flow_sdk.local.subprocess.run",
                 return_value=subprocess.CompletedProcess(
@@ -200,8 +325,9 @@ class LocalCommands(unittest.TestCase):
                 "flow_sdk.local.subprocess.run",
                 return_value=subprocess.CompletedProcess([], 2, b"secret"),
             ):
-                with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
-                    local.inspect("db")
+                for selector in ({"db": "db"}, {"postgres": True}):
+                    with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
+                        local.inspect(**selector)
 
 
 class LocalWorker(unittest.TestCase):

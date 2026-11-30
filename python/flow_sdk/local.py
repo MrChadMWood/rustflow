@@ -336,10 +336,21 @@ def _db_path(db):
     return os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
 
 
-def _run_request(source, db, workers):
+def _backend_args(db, postgres):
+    if type(postgres) is not bool:
+        raise ValueError("postgres must be True or False")
+    if (db is not None) == postgres:
+        raise ValueError("select exactly one of db or postgres=True")
+    if postgres:
+        # Only the native engine reads and validates RUSTFLOW_POSTGRES_DSN.
+        return ["--postgres"]
+    return ["--db", _db_path(db)]
+
+
+def _run_request(source, db, workers, *, postgres=False):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
-    db = _db_path(db)
+    backend = _backend_args(db, postgres)
     source = _read_source(source)
     _, tasks = _plan(source)
     frame = _encode(
@@ -356,8 +367,7 @@ def _run_request(source, db, workers):
     # Keep the venv executable path, even when it is a symlink to the base interpreter.
     return [
         "run",
-        "--db",
-        db,
+        *backend,
         "--python",
         os.path.abspath(sys.executable),
         "--workers",
@@ -365,8 +375,8 @@ def _run_request(source, db, workers):
     ], frame
 
 
-def _inspect_request(db):
-    return ["inspect", "--db", _db_path(db)], None
+def _inspect_request(db, *, postgres=False):
+    return ["inspect", *_backend_args(db, postgres)], None
 
 
 def _native(request, *, capture):
@@ -427,17 +437,22 @@ def _report(result, *, running):
     return report
 
 
-def run(source, db, *, workers=1):
-    """Plan a trusted UTF-8 source file and run it in a new local SQLite database.
+def run(source, db=None, *, workers=1, postgres=False):
+    """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
+    PostgreSQL requires a dedicated fresh local database configured in the
+    native engine's process environment. Select exactly one backend.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. This command does not retry.
     """
     return _report(
-        _native(_run_request(source, db, workers), capture=True), running=True
+        _native(_run_request(source, db, workers, postgres=postgres), capture=True),
+        running=True,
     )
 
 
-def inspect(db):
-    """Read the decoded native report without executing tasks or loading source."""
-    return _report(_native(_inspect_request(db), capture=True), running=False)
+def inspect(db=None, *, postgres=False):
+    """Read a SQLite or PostgreSQL report without executing tasks or loading source."""
+    return _report(
+        _native(_inspect_request(db, postgres=postgres), capture=True), running=False
+    )

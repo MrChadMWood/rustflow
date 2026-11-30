@@ -1,7 +1,7 @@
 # Local Python DAG preview
 
-The Linux preview runs one static Python DAG through the bundled native SQLite
-engine. Save this example as `example.py`:
+The Linux preview runs one static Python DAG through the bundled native engine
+using either SQLite or local PostgreSQL. Save this example as `example.py`:
 
 ```python
 from flow_sdk.local import task
@@ -26,12 +26,12 @@ flow run example.py --db example.sqlite --workers 2
 flow inspect --db example.sqlite
 ```
 
-Use a new database path for `run`. The default is one worker; two workers can
-make independent progress. Every binding names a task whose persisted return is
-required for the dependent task to run. The source declarations can appear in
-any order. `None`, booleans and signed 64-bit integers are successful returns;
-`False` does not mean failure. An ordinary exception or an unsupported return
-type fails the attempt and blocks work that requires its success.
+For SQLite, use a new database path for `run`. The default is one worker; two
+workers can make independent progress. Every binding names a task whose persisted
+return is required for the dependent task to run. The source declarations can
+appear in any order. `None`, booleans and signed 64-bit integers are successful
+returns; `False` does not mean failure. An ordinary exception or an unsupported
+return type fails the attempt and blocks work that requires its success.
 
 Both commands report JSON on stdout with `version: 1` and a `tasks` object
 keyed by function name. A task has `status` (`succeeded`, `failed`, `blocked`,
@@ -56,8 +56,41 @@ except LocalRunIncomplete as exc:
 stored = inspect("example.sqlite")
 ```
 
-A refused declaration raises `ValueError`. A native command that cannot provide
-a usable result raises `LocalCommandError`. Neither case causes an automatic retry.
+A refused declaration or invalid backend selection raises `ValueError`. A native
+command that cannot provide a usable result raises `LocalCommandError`. Neither
+case causes an automatic retry.
+
+## Local PostgreSQL 16
+
+Start PostgreSQL 16 on the same Linux host and precreate a fresh, dedicated
+database for this one run. Use a trusted local server, socket directory, role,
+and database; the role must be able to create RustFlow's tables in that database.
+`run` does not create the database itself. It refuses a database with an existing
+run and does not adopt, replace, or resume that run. Use `inspect` to read the
+existing report, or precreate another dedicated database for a new run.
+
+Supply `RUSTFLOW_POSTGRES_DSN` in the trusted process environment. The native
+engine checks that the connection uses a single local Unix socket, specified by
+an absolute socket directory. TCP is not supported, including loopback. For
+example, with a local role that does not require a password:
+
+```sh
+export RUSTFLOW_POSTGRES_DSN='host=/run/postgresql dbname=rustflow_preview user=flow_preview'
+flow run example.py --postgres --workers 2
+flow inspect --postgres
+```
+
+`--postgres` takes no value. On both commands, choose exactly one of `--db PATH`
+and `--postgres`. Do not pass the DSN as a command argument, put it in source,
+or print it in logs; connection failures are reported without the DSN. If your
+DSN contains a credential, provide it through a trusted environment setup, not
+by typing it into shell history.
+
+In the SDK, use `run("example.py", workers=2, postgres=True)` and
+`inspect(postgres=True)` without `db`. Setting the environment variable does not
+select PostgreSQL. Planning, task values, report format, and exit semantics are
+the same as for SQLite. Two workers use separate database sessions; inspection
+needs the database server, but not the source or an active RustFlow process.
 
 ## Static source rules
 
@@ -96,5 +129,5 @@ place secrets in source or returned values.
 
 This preview excludes protected operations, retries, resume and continuation,
 selection and reprocessing, task groups, assets and artifact publication,
-partitions, checks, scheduling and automation, remote workers, and non-Linux
-operation. It is not the full r3.2 Python API.
+partitions, checks, scheduling and automation, cross-host PostgreSQL, TLS, remote
+workers, and non-Linux operation. It is not the full r3.2 Python API.
