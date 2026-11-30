@@ -27,7 +27,7 @@ from pathlib import Path
 DIST = "rustflow_local_preview"
 TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-PYTHON_MODULES = ("local.py", "_local_cli.py", "_local_worker.py")
+PYTHON_MODULES = ("local.py", "_local_cli.py", "_local_worker.py", "_local_repair.py")
 NATIVE = "flow_sdk/_bin/flow-local"
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
