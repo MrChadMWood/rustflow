@@ -18,6 +18,17 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Protected required materializations
+
+SQLite trusted planners can pin a non-subsettable materialization contract and
+protected operation/application keys together with
+`submit_protected_materialized_outputs`. The admission write set must match the
+whole-asset scopes derived from every required slot. Ordinary claims cannot
+take this route. Successful acceptance requires all exact artifact outputs;
+uncertainty holds the complete write set. A valid whole-hold stop assessment
+can release exclusion, not the original protected repeat keys. This is not the
+gated destination-consumption contract or a public multi-output planner.
+
 ### Gated protected consumption reservation
 
 SQLite planned submissions also retain a bounded, canonical exact capture

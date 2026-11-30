@@ -1,6 +1,7 @@
 //! Bounded native materializations backed by the canonical accepted bundle.
 use super::*;
 use flow_model::native_task::EmptyCapture;
+use flow_model::protected_admission::ProtectedAdmission;
 pub use flow_model::result_bundle::NativeMaterialization;
 use flow_model::result_bundle::{
     Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle,
@@ -22,6 +23,32 @@ impl SqliteTaskStore {
         contract: &MaterializedOutputContract,
     ) -> Result<()> {
         self.submit_materialized(invocation, contract, None)
+    }
+
+    /// Pin one indivisible materialization contract and its protected admission.
+    /// The trusted planner resolves the full output set and stable repeat keys.
+    /// Only an explicit protected claim can take this route; it is not the
+    /// separately gated destination-consumption protocol.
+    pub fn submit_protected_materialized_outputs(
+        &mut self,
+        invocation: &Invocation,
+        contract: &MaterializedOutputContract,
+        admission: &ProtectedAdmission,
+    ) -> Result<()> {
+        let writes = contract
+            .writes(&self.deployment.namespace)
+            .map_err(|_| Rejection::Invalid)?;
+        require(invocation.output_contract == contract.digest() && admission.writes() == &writes)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(&writes),
+            Some(&contract.canonical_json()),
+            Some(placement::CompletionPin::Protected(
+                &admission.binding_pin(),
+            )),
+        )
     }
 
     /// Pin the required outputs and the expected source revision together.

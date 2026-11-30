@@ -55,6 +55,58 @@ fn invocation(run: &str) -> Invocation {
 }
 
 #[test]
+fn protected_materialized_submission_requires_the_complete_contract_and_writes() {
+    use flow_model::result_bundle::{EmptyOutputSlot, MaterializedOutputContract};
+    let scratch = Scratch::new("protected-output-pins");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("source"), "workspace").unwrap();
+    let slot = |hex: &str, asset: &str| EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", hex.repeat(64)),
+        binding: format!("asset_binding:sha256:{}", hex.repeat(64)),
+        asset: asset.into(),
+    };
+    let a = slot("a", "left");
+    let partial = MaterializedOutputContract::new(vec![a.clone()]).unwrap();
+    let full = MaterializedOutputContract::new(vec![a, slot("b", "right")]).unwrap();
+    let base = declaration("produce-pair", &[], "unused");
+    let admission = |contract: &MaterializedOutputContract| {
+        ProtectedAdmission::new(
+            base.operation().clone(),
+            base.applications(),
+            contract.writes("workspace").unwrap(),
+        )
+        .unwrap()
+    };
+    let mut task = invocation("pair");
+    task.output_contract = full.digest();
+    for (contract, protection) in [
+        (&full, admission(&partial)),
+        (&partial, admission(&partial)),
+    ] {
+        assert!(matches!(
+            store.submit_protected_materialized_outputs(&task, contract, &protection),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    let protection = admission(&full);
+    store
+        .submit_protected_materialized_outputs(&task, &full, &protection)
+        .unwrap();
+    store
+        .submit_protected_materialized_outputs(&task, &full, &protection)
+        .unwrap();
+    assert!(matches!(
+        store.submit_protected(&task, &protection),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.submit_materialized_outputs(&task, &full),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(store.ready(None, 1).unwrap().ready.is_empty());
+}
+
+#[test]
 fn full_size_protected_binding_can_be_admitted() {
     let scratch = Scratch::new("protected-max");
     let namespace = "n".repeat(128);
