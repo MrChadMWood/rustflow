@@ -11,6 +11,7 @@ use flow_model::{
 use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -92,16 +93,82 @@ fn assert_miss(db: &Path, id: &InvocationId) {
 
 #[test]
 fn sqlite_once_recovery_reads_exact_non_start_and_seal_evidence() {
-    history_journey("non_start", true);
+    history_journey("non_start", true, None);
 }
 
 #[test]
 fn sqlite_once_recovery_reads_exact_repeat_and_duplicate_effects_risk() {
-    history_journey("deliberate_repeat", false);
+    history_journey("deliberate_repeat", false, None);
 }
 
-fn history_journey(action_label: &str, non_start: bool) {
-    let scratch = Scratch::new(action_label);
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_reads_once_recovery_history_through_native_cli() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    history_journey("non_start", true, Some(&python));
+    history_journey("deliberate_repeat", false, Some(&python));
+}
+
+fn assert_sdk_history(python: &OsStr, db: &Path, expected_record: &Value) {
+    let output = Command::new(python)
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import json
+from pathlib import Path
+import sys
+
+sdk, flow, db, expected = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13), sys.version
+sys.path.insert(0, sdk)
+from flow_sdk import NativeCommandError, once_recovery_history
+
+db = Path(db)
+flow = Path(flow)
+expected = json.loads(expected)
+original = expected["original"]["summary"]["invocation"]
+record = once_recovery_history(db, **original, native_executable=flow)
+assert record == expected, (record, expected)
+
+for field in ("run", "revision", "task"):
+    wrong = {**original, field: "missing-" + field}
+    assert once_recovery_history(db, **wrong, native_executable=flow) is None, wrong
+assert once_recovery_history(db, **expected["replacement"], native_executable=flow) is None
+
+absent = db.with_name("absent.sqlite")
+try:
+    once_recovery_history(absent, **original, native_executable=flow)
+except NativeCommandError as error:
+    assert str(error) == "READ_FAILED", error
+else:
+    raise AssertionError("a database read failure must not be returned as a miss")
+assert not absent.exists()
+"#,
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(db)
+        .arg(expected_record.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "SDK audit {}: stdout: {}; stderr: {}",
+        expected_record["action"],
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+fn history_journey(action_label: &str, non_start: bool, python: Option<&OsStr>) {
+    let case = if python.is_some() {
+        format!("sdk-{action_label}")
+    } else {
+        action_label.to_owned()
+    };
+    let scratch = Scratch::new(&case);
     let db = scratch.0.join("native store.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, SPACE).unwrap();
     let authority = store.deployment().clone();
@@ -196,6 +263,9 @@ fn history_journey(action_label: &str, non_start: bool) {
         replacement.clone(),
     ] {
         assert_miss(&db, &wrong);
+    }
+    if let Some(python) = python {
+        assert_sdk_history(python, &db, &expected["record"]);
     }
 
     // Reading the audit neither releases the hold nor gives an ordinary
