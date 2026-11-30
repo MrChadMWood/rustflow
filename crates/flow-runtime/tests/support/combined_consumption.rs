@@ -1,5 +1,6 @@
 use super::*;
 use flow_model::{
+    combined_reconciliation::ReconcileCombinedConsumption,
     native_consumption::CombinedConsumptionContract,
     native_dispatch_gate::DispatchGate,
     native_task::{Admission, Deployment, Fence, ReadyPage, Receipt, Rejection},
@@ -612,6 +613,14 @@ fn combined_hold_observes_the_inbox_without_accepting_or_releasing() {
                 Some(confirmation.as_ref())
             );
             assert_eq!(reader.calls, ["lookup", "verify"]);
+            assert_combined_reconciliation_binds_evidence(
+                &fixture,
+                &store,
+                &plan,
+                &held,
+                *confirmation,
+                &other_selection,
+            );
         } else {
             assert_unresolved(
                 observe_combined_hold(&store, &mut reader, &plan.id, binding()).unwrap(),
@@ -656,6 +665,149 @@ fn combined_hold_observes_the_inbox_without_accepting_or_releasing() {
             );
         }
     }
+}
+
+fn assert_combined_reconciliation_binds_evidence(
+    fixture: &Fixture,
+    store: &SqliteTaskStore,
+    plan: &Plan,
+    held: &CombinedConsumptionHold,
+    confirmation: ConsumptionConfirmation,
+    other_selection: &CaptureSelectionRequest<'_>,
+) {
+    let active = store.deployment();
+    let contract = &held.contract;
+    let gate = held.dispatch_gate;
+    assert_eq!(gate, DispatchGate::Authorized);
+    // Supply fixture output evidence separately; the inbox cannot recover it.
+    let bundle = plan.prepare(fixture, &confirmation);
+    let mut request = ReconcileCombinedConsumption {
+        authority: active.clone(),
+        hold: held.hold.clone(),
+        contract_digest: contract.digest(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("confirmed-combined-inbox").unwrap(),
+        commit: StableKey::new("reconciled-combined-load").unwrap(),
+        // Stand-in for a trusted finality assessment of the terminal inbox
+        // delivery. The model binds this pin; it does not establish finality.
+        finality_digest: blob_digest(
+            format!(
+                "test inbox terminal delivery: {}",
+                confirmation.receipt_digest()
+            )
+            .as_bytes(),
+        ),
+        confirmation,
+        bundle,
+    };
+    let generation = held.hold.summary.generation + 1;
+    let audit_at = |request: &ReconcileCombinedConsumption| {
+        request
+            .validate(active, &held.hold, gate, contract)?
+            .audit_digest(generation)
+    };
+    let validated = request
+        .validate(active, &held.hold, gate, contract)
+        .unwrap();
+    let outcome = contract
+        .outcome_digest(&request.confirmation, &request.bundle)
+        .unwrap();
+    assert_eq!(validated.outcome_digest(), outcome);
+    let audit = validated.audit_digest(generation).unwrap();
+    assert_eq!(audit, audit_at(&request).unwrap());
+    assert!(
+        validated
+            .audit_digest(held.hold.summary.generation)
+            .is_err()
+    );
+    assert_ne!(audit, validated.audit_digest(generation + 1).unwrap());
+
+    for wrong_gate in [
+        DispatchGate::Reserved,
+        DispatchGate::SealedWithoutAuthorization,
+    ] {
+        assert!(
+            request
+                .validate(active, &held.hold, wrong_gate, contract)
+                .is_err()
+        );
+    }
+    let mut wrong_hold = held.hold.clone();
+    wrong_hold.summary.generation += 1;
+    assert!(
+        request
+            .validate(active, &wrong_hold, gate, contract)
+            .is_err()
+    );
+    wrong_hold = held.hold.clone();
+    let writes = contract.writes();
+    wrong_hold.writes = WriteSet::new(writes.namespace().clone(), &writes.scopes()[..1]).unwrap();
+    assert!(
+        request
+            .validate(active, &wrong_hold, gate, contract)
+            .is_err()
+    );
+    let mut wrong_authority = active.clone();
+    wrong_authority.incarnation = "different-incarnation".into();
+    assert!(
+        request
+            .validate(&wrong_authority, &held.hold, gate, contract)
+            .is_err()
+    );
+
+    // Same full writes and output slots, but a different pinned consumption policy.
+    let changed_contract = store
+        .plan_combined_consumption(other_selection, OPERATION, &plan.outputs, contract.writes())
+        .unwrap();
+    assert_eq!(changed_contract.writes(), contract.writes());
+    assert_ne!(changed_contract.digest(), contract.digest());
+    assert!(
+        request
+            .validate(active, &held.hold, gate, &changed_contract)
+            .is_err()
+    );
+    let contract_digest =
+        std::mem::replace(&mut request.contract_digest, changed_contract.digest());
+    let rejected = |request: &ReconcileCombinedConsumption| {
+        request
+            .validate(active, &held.hold, gate, contract)
+            .is_err()
+    };
+    assert!(rejected(&request));
+    request.contract_digest = contract_digest;
+
+    let finality = std::mem::take(&mut request.finality_digest);
+    assert!(rejected(&request));
+    request.finality_digest = blob_digest(b"another finality assessment");
+    let reassessed = request
+        .validate(active, &held.hold, gate, contract)
+        .unwrap();
+    assert_eq!(reassessed.outcome_digest(), outcome);
+    assert_ne!(reassessed.audit_digest(generation).unwrap(), audit);
+    request.finality_digest = finality;
+
+    let ProposedOutcome::Succeeded { outputs, .. } = request.bundle.proposal() else {
+        panic!("fixture must propose both materializations")
+    };
+    request.bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: outputs[..1].to_vec(),
+        },
+    )
+    .unwrap();
+    assert!(rejected(&request));
+
+    let reopened = fixture.reopen();
+    assert!(reopened.lookup(request.commit.as_str()).unwrap().is_none());
+    assert!(
+        reopened
+            .lookup_bundle(request.commit.as_str())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
