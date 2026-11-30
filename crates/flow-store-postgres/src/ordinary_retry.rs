@@ -107,7 +107,7 @@ impl PostgresTasks {
     }
 }
 
-fn preview_invocation(invocation: &Invocation) -> bool {
+pub(super) fn preview_invocation(invocation: &Invocation) -> bool {
     invocation.is_valid()
         && invocation.id.run == RUN
         && invocation.id.revision == invocation.definition

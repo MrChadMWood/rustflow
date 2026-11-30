@@ -1,6 +1,7 @@
 //! Stable local-preview projection over the ordinary native task schema.
 
 use super::*;
+use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, failed_outcome, output_contract,
 };
@@ -52,6 +53,47 @@ impl PostgresTasks {
         Ok(Self {
             client: RefCell::new(client),
             deployment,
+        })
+    }
+
+    /// Register an entire ordinary DAG in an empty preview. No task is
+    /// visible until every invocation and its exact pins have committed.
+    pub fn submit_local_preview_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+    ) -> Result<(), Error> {
+        validate_preview_plan(tasks)?;
+        // Structural validation guarantees a non-empty plan with common run
+        // and output contract pins. Require the reserved preview values.
+        validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+
+        self.command(|tx| {
+            require_preview(tx, &self.deployment)?;
+            if placement::lock_head(tx, false)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            // Avoid taking a stronger lock on an already populated store.
+            require_empty_invocations(tx)?;
+            // Serialize even disjoint plans (and inserts through generic routes).
+            // Plain snapshot reads do not conflict with this lock. No task or
+            // claim can see these new rows before the transaction commits.
+            tx.batch_execute("LOCK TABLE flow_native_v1.invocation IN SHARE ROW EXCLUSIVE MODE")?;
+            // READ COMMITTED: use a fresh statement after waiting for any writer.
+            require_empty_invocations(tx)?;
+            for task in tasks {
+                if !placement::submit_bound_in(
+                    tx,
+                    task.invocation,
+                    None,
+                    task.predecessors,
+                    None,
+                    None,
+                    Some(placement::CompletionPin::PreviewRetry(task.retry)),
+                )? {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+            Ok(())
         })
     }
 
@@ -131,6 +173,19 @@ impl PostgresTasks {
             f(tx)
         })
     }
+}
+
+fn require_empty_invocations(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    let populated: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation)",
+            &[],
+        )?
+        .try_get(0)?;
+    if populated {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 pub(super) fn require_preview(

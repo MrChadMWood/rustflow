@@ -85,38 +85,7 @@ impl PostgresTasks {
                     && invocation.loss_policy == LossPolicy::Hold,
             )?;
         }
-        let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
         let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
-        let retry = match &pin {
-            Some(CompletionPin::PreviewRetry(retry)) => *retry,
-            _ => None,
-        };
-        let delay = retry.map(|policy| policy.delay_ms as i32);
-        let (
-            capture_contract,
-            consumption_contract,
-            protected_binding,
-            protected_consumption,
-            gated_dispatch,
-        ) = match pin {
-            Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None, false),
-            Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None, false),
-            Some(CompletionPin::Protected(pin)) => (None, None, Some(pin), None, false),
-            Some(CompletionPin::ProtectedConsumption {
-                consumption,
-                binding,
-                intent,
-                gated_dispatch,
-            }) => (
-                None,
-                Some(consumption),
-                Some(binding),
-                Some(intent),
-                gated_dispatch,
-            ),
-            Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
-            Some(CompletionPin::PreviewRetry(_)) | None => (None, None, None, None, false),
-        };
         self.command(|tx| {
             if preview {
                 local_preview::require_preview(tx, &self.deployment)?;
@@ -124,42 +93,110 @@ impl PostgresTasks {
                     return Err(Rejection::Conflict.into());
                 }
             }
-            let [run, rev, task] = params(&invocation.id);
-            let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
-            let written = tx.execute(
+            submit_bound_in(
+                tx,
+                invocation,
+                placement,
+                &predecessors,
+                writes,
+                output_contract,
+                pin,
+            )?;
+            Ok(())
+        })
+    }
+}
+
+/// Insert or compare one invocation under the caller's active transaction.
+/// The caller validates the route and supplies canonical predecessor pins.
+/// Returns whether a new row was inserted.
+pub(super) fn submit_bound_in(
+    tx: &mut Transaction<'_>,
+    invocation: &Invocation,
+    placement: Option<&[u8]>,
+    predecessors: &[String],
+    writes: Option<&flow_model::protected_admission::WriteSet>,
+    output_contract: Option<&str>,
+    pin: Option<CompletionPin<'_>>,
+) -> Result<bool, Error> {
+    let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
+    let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
+    let retry = match &pin {
+        Some(CompletionPin::PreviewRetry(retry)) => *retry,
+        _ => None,
+    };
+    let delay = retry.map(|policy| policy.delay_ms as i32);
+    let (
+        capture_contract,
+        consumption_contract,
+        protected_binding,
+        protected_consumption,
+        gated_dispatch,
+    ) = match pin {
+        Some(CompletionPin::Capture(pin)) => (Some(pin), None, None, None, false),
+        Some(CompletionPin::Consumption(pin)) => (None, Some(pin), None, None, false),
+        Some(CompletionPin::Protected(pin)) => (None, None, Some(pin), None, false),
+        Some(CompletionPin::ProtectedConsumption {
+            consumption,
+            binding,
+            intent,
+            gated_dispatch,
+        }) => (
+            None,
+            Some(consumption),
+            Some(binding),
+            Some(intent),
+            gated_dispatch,
+        ),
+        Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
+        Some(CompletionPin::PreviewRetry(_)) | None => (None, None, None, None, false),
+    };
+    let [run, rev, task] = params(&invocation.id);
+    let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
+    let written = tx.execute(
                 "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
                    &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay],
             )?;
-            if written == 0 {
-                let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
-                if &prior.invocation != invocation || prior.placement.as_deref() != placement || prior.predecessors != predecessors || prior.gated_dispatch != gated_dispatch
-                    || prior.once_only != once_only
-                    || prior.retry != retry || (preview && !prior.ordinary)
-                    || !write_scope::matches_declaration(tx, &invocation.id, writes)?
-                    || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
-                    || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract
-                    || checkpoint::read_contract(tx, &invocation.id)?.as_deref() != capture_contract
-                    || !consumption::matches_pins(tx, &invocation.id, consumption_contract, protected_consumption)? {
-                    return Err(Rejection::Conflict.into());
-                }
-            } else if !predecessors.is_empty() {
-                // The child key cannot be in its own edge list. A concurrently
-                // submitted parent can satisfy this only after committing;
-                // mutually dependent submissions cannot both observe the other.
-                let found: i64 = tx.query_one(
+    if written == 0 {
+        let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
+        if &prior.invocation != invocation
+            || prior.placement.as_deref() != placement
+            || prior.predecessors != predecessors
+            || prior.gated_dispatch != gated_dispatch
+            || prior.once_only != once_only
+            || prior.retry != retry
+            || (preview && !prior.ordinary)
+            || !write_scope::matches_declaration(tx, &invocation.id, writes)?
+            || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
+            || coverage::read_contract(tx, &invocation.id)?.as_deref() != output_contract
+            || checkpoint::read_contract(tx, &invocation.id)?.as_deref() != capture_contract
+            || !consumption::matches_pins(
+                tx,
+                &invocation.id,
+                consumption_contract,
+                protected_consumption,
+            )?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+    } else if !predecessors.is_empty() {
+        // The child key cannot be in its own edge list. A concurrently
+        // submitted parent can satisfy this only after committing;
+        // mutually dependent submissions cannot both observe the other.
+        let found: i64 = tx.query_one(
                     "SELECT count(*) FROM flow_native_v1.invocation WHERE run = $1 AND revision = $2 AND task = ANY($3)",
                     &[run, rev, &predecessors],
                 )?.get(0);
-                validate(found == predecessors.len() as i64)?;
-            }
-            if written != 0 && let Some(writes) = writes {
-                write_scope::declare(tx, &invocation.id, writes)?;
-            }
-            Ok(())
-        })
+        validate(found == predecessors.len() as i64)?;
     }
+    if written != 0
+        && let Some(writes) = writes
+    {
+        write_scope::declare(tx, &invocation.id, writes)?;
+    }
+    Ok(written != 0)
 }
 
 pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Option<i64>, Error> {

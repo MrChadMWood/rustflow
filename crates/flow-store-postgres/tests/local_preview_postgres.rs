@@ -285,6 +285,247 @@ fn local_preview_exact_reopen_and_retained_evidence() {
     ));
 }
 
+#[cfg(unix)]
+mod atomic_plan {
+    use super::*;
+    use flow_model::preview_submission::PreviewSubmission;
+    use postgres::error::SqlState;
+    use std::time::Instant;
+
+    fn fixture(var: &str) -> (String, Client, PostgresTasks) {
+        let url = std::env::var(var).expect("fresh Unix PostgreSQL fixture config");
+        let mut admin = connect(&url);
+        assert!(admin
+            .query_one("SELECT inet_server_addr() IS NULL AND current_setting('server_version_num')::int >= 160000", &[])
+            .unwrap().get::<_, bool>(0));
+        let store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+        (url, admin, store)
+    }
+
+    fn entry<'a>(invocation: &'a Invocation, predecessors: &'a [String]) -> PreviewSubmission<'a> {
+        PreviewSubmission {
+            invocation,
+            predecessors,
+            retry: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a dedicated fresh disposable Unix PostgreSQL 16+ database"]
+    fn rollback_late_insert() {
+        let (url, mut admin, mut store) = fixture("RUSTFLOW_TEST_POSTGRES_PREVIEW_PLAN_ROLLBACK");
+        let root = task("root");
+        let child = task("child");
+        let retry = Some(RetryPolicy { delay_ms: 25 });
+        let parents = std::slice::from_ref(&root.id.task);
+        let plan = [
+            entry(&root, &[]),
+            PreviewSubmission {
+                retry,
+                ..entry(&child, parents)
+            },
+        ];
+
+        let mut wrong = root.clone();
+        wrong.output_contract = blob_digest(b"not the preview contract");
+        assert!(matches!(
+            store.submit_local_preview_plan(&[entry(&wrong, &[])]),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+        admin
+            .batch_execute("UPDATE flow_native_v1.deployment SET active = false")
+            .unwrap();
+        assert!(matches!(
+            store.submit_local_preview_plan(&plan),
+            Err(Error::Rejected(Rejection::Inactive))
+        ));
+        admin
+            .batch_execute(
+                "UPDATE flow_native_v1.deployment SET active = true;
+             INSERT INTO flow_native_v1.placement_policy VALUES (1, decode('01', 'hex'));
+             UPDATE flow_native_v1.placement_head SET revision = 1",
+            )
+            .unwrap();
+        assert!(matches!(
+            store.submit_local_preview_plan(&plan),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        admin
+            .batch_execute(
+                "UPDATE flow_native_v1.placement_head SET revision = NULL;
+             DELETE FROM flow_native_v1.placement_policy",
+            )
+            .unwrap();
+
+        // A fixture-only trigger proves that a preceding row was inserted and
+        // visible to this transaction before rejecting the final insert.
+        admin.batch_execute(
+            "CREATE FUNCTION flow_native_v1.fixture_fail_last() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                 WHERE (run, revision, task) = (NEW.run, NEW.revision, 'root') AND state = 'ready') THEN
+                 RAISE EXCEPTION 'fixture root was not inserted';
+               END IF;
+               RAISE EXCEPTION 'fixture late insert failure' USING ERRCODE = '23514';
+             END $$;
+             CREATE TRIGGER fixture_fail_last BEFORE INSERT ON flow_native_v1.invocation
+             FOR EACH ROW WHEN (NEW.task = 'child') EXECUTE FUNCTION flow_native_v1.fixture_fail_last()",
+        ).unwrap();
+        let Err(Error::Database(error)) = store.submit_local_preview_plan(&plan) else {
+            panic!("expected fixture error on the final insert");
+        };
+        assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+        assert_eq!(
+            error.as_db_error().unwrap().message(),
+            "fixture late insert failure"
+        );
+        let reader = call(PostgresTasks::open_local_preview(connect(&url)));
+        assert_empty(&reader, &mut admin);
+
+        admin
+            .batch_execute("DROP TRIGGER fixture_fail_last ON flow_native_v1.invocation")
+            .unwrap();
+        call(store.submit_local_preview_plan(&plan));
+        assert_eq!(call(reader.ready(None, 64)).ready, vec![root.id.clone()]);
+        let graph = call(reader.local_preview_snapshot());
+        assert_eq!(graph.len(), 2);
+        assert_eq!(
+            graph
+                .iter()
+                .find(|row| row.name == "child")
+                .unwrap()
+                .predecessors,
+            parents
+        );
+        call(reader.verify_preview_retry(&root, &[], None));
+        call(reader.verify_preview_retry(&child, parents, retry));
+        assert!(matches!(
+            store.submit_local_preview_plan(&plan),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+
+    fn backend_pid(client: &mut Client) -> i32 {
+        client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0)
+    }
+
+    fn assert_empty(reader: &PostgresTasks, admin: &mut Client) {
+        assert_eq!(
+            admin
+                .query_one("SELECT count(*) FROM flow_native_v1.invocation", &[])
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        // The preview observer rejects an empty graph; ready discovery still
+        // succeeds and returns no tasks.
+        assert!(matches!(
+            reader.local_preview_snapshot(),
+            Err(Error::Invariant)
+        ));
+        assert!(!call(reader.local_preview_has_work()));
+        assert!(call(reader.ready(None, 64)).ready.is_empty());
+    }
+
+    fn wait_for_blocker(admin: &mut Client, waiter: i32, blocker: i32) {
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let waiting: bool = admin
+                .query_one(
+                    "SELECT $2 = ANY(pg_blocking_pids($1))",
+                    &[&waiter, &blocker],
+                )
+                .unwrap()
+                .get(0);
+            if waiting {
+                return;
+            }
+            assert!(Instant::now() < until, "expected a blocked fixture session");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a dedicated fresh disposable Unix PostgreSQL 16+ database"]
+    fn competing_initial_plans_and_read_visibility() {
+        let (url, mut admin, _) = fixture("RUSTFLOW_TEST_POSTGRES_PREVIEW_PLAN_RACE");
+        let admin_pid = backend_pid(&mut admin);
+        let mut first = connect(&url);
+        let first_pid = backend_pid(&mut first);
+        let mut first = call(PostgresTasks::open_local_preview(first));
+        let mut second = connect(&url);
+        let second_pid = backend_pid(&mut second);
+        let mut second = call(PostgresTasks::open_local_preview(second));
+        let mut third = connect(&url);
+        let third_pid = backend_pid(&mut third);
+        let mut third = call(PostgresTasks::open_local_preview(third));
+
+        let root = task("root");
+        let child = task("child");
+        let disjoint = task("disjoint");
+        let mut different_revision = task("root");
+        different_revision.id.revision = blob_digest(b"competing definition");
+        different_revision
+            .definition
+            .clone_from(&different_revision.id.revision);
+
+        admin.batch_execute(
+            "SELECT pg_advisory_lock(321587);
+             CREATE FUNCTION flow_native_v1.fixture_pause_last() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               PERFORM pg_advisory_xact_lock(321587);
+               RETURN NEW;
+             END $$;
+             CREATE TRIGGER fixture_pause_last BEFORE INSERT ON flow_native_v1.invocation
+             FOR EACH ROW WHEN (NEW.task = 'child') EXECUTE FUNCTION flow_native_v1.fixture_pause_last()",
+        ).unwrap();
+        let mut reader = connect(&url);
+        reader
+            .batch_execute("SET default_transaction_read_only = on")
+            .unwrap();
+        let reader = call(PostgresTasks::open_local_preview(reader));
+        thread::scope(|scope| {
+            let plan = [
+                entry(&root, &[]),
+                entry(&child, std::slice::from_ref(&root.id.task)),
+            ];
+            let winner = scope.spawn(move || first.submit_local_preview_plan(&plan));
+            wait_for_blocker(&mut admin, first_pid, admin_pid);
+            let loser_disjoint =
+                scope.spawn(move || second.submit_local_preview_plan(&[entry(&disjoint, &[])]));
+            let loser_revision = scope
+                .spawn(move || third.submit_local_preview_plan(&[entry(&different_revision, &[])]));
+            wait_for_blocker(&mut admin, second_pid, first_pid);
+            wait_for_blocker(&mut admin, third_pid, first_pid);
+
+            assert_empty(&reader, &mut admin);
+            admin
+                .batch_execute("SELECT pg_advisory_unlock(321587)")
+                .unwrap();
+            call(winner.join().unwrap());
+            for loser in [loser_disjoint, loser_revision] {
+                assert!(matches!(
+                    loser.join().unwrap(),
+                    Err(Error::Rejected(Rejection::Conflict))
+                ));
+            }
+        });
+        let graph = call(reader.local_preview_snapshot());
+        assert_eq!(
+            graph
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["child", "root"]
+        );
+        assert!(matches!(state(&graph, "child"), TaskState::Queued));
+        assert_eq!(call(reader.ready(None, 64)).ready, [root.id]);
+    }
+}
+
 #[test]
 #[ignore = "requires a second dedicated fresh disposable PostgreSQL 16+ database"]
 fn local_preview_refuses_existing_native_namespace_without_repurposing() {
@@ -316,6 +557,14 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
     assert_eq!(call(native.ready(None, 64)).ready, vec![target.id]);
     assert!(matches!(
         native.submit_preview_retry(&task("new"), &[], Some(RetryPolicy { delay_ms: 1 })),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        native.submit_local_preview_plan(&[flow_model::preview_submission::PreviewSubmission {
+            invocation: &task("new"),
+            predecessors: &[],
+            retry: None,
+        }]),
         Err(Error::UnsupportedFormat)
     ));
     let no_marker: bool = admin
