@@ -470,7 +470,7 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     serve_config(config, mode, uid)
 }
 
-pub(super) fn read_private_config<T: serde::de::DeserializeOwned>(
+pub(in crate::commands) fn read_private_config<T: serde::de::DeserializeOwned>(
     config_path: &Path,
     uid: u32,
     limit: u64,
@@ -763,7 +763,7 @@ fn serve_config(config: Config, mode: &str, uid: u32) -> Result<Value, Error> {
     Ok(json!({"served":true}))
 }
 
-pub(super) fn validate_private_database(path: &Path, uid: u32) -> Result<(), Error> {
+pub(in crate::commands) fn validate_private_database(path: &Path, uid: u32) -> Result<(), Error> {
     trusted_parents(path, uid).map_err(|_| CONFIG)?;
     // SQLite opens sidecars by name. A shared sticky directory is not
     // sufficient as the immediate database parent.

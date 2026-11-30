@@ -9,6 +9,8 @@ mod frontend;
 mod init;
 mod observation;
 mod plan;
+#[cfg(target_os = "linux")]
+mod protected_plan;
 mod publication;
 mod recovery;
 #[cfg(target_os = "linux")]
@@ -42,6 +44,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("identifiers") => "identifiers",
         Some("history") => "history",
         Some("recovery") => "recovery",
+        Some("protected-plan") => "protected-plan",
         Some("init") => "init",
         Some("observation") => "observation",
         Some("run") => "run",
@@ -82,6 +85,12 @@ pub fn execute(args: &[OsString]) -> Result<Output, Error> {
 
 fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    if operation == "protected-plan" {
+        #[cfg(target_os = "linux")]
+        return protected_plan::execute(&args[1..]);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_PROTECTED_PLAN"));
+    }
     #[cfg(target_os = "linux")]
     if operation == "serve" {
         return serve::execute(&args[1..]);

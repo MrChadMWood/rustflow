@@ -15,6 +15,26 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+On Linux with SQLite, `flow protected-plan submit CONFIG --json` pins a gated
+write-once plan. `flow protected-plan check CONFIG --json` opens the database
+read-only and compares the complete expected pins. Neither command reserves,
+authorizes, dispatches, or makes a readiness decision. The deployment-owned
+private JSON file (mode `0600`, at most 64 KiB) contains `version: 1`, absolute
+`native_db`, `namespace`, `incarnation`, `run`, `revision`, `task`, `definition`,
+`inputs`, `output_contract`, `predecessors`, and `writes`. The three pin fields
+are digests resolved by the trusted submitter, not artifact locations. Writes
+are objects with `kind: "asset"`, `name`, and optional `partition`, or
+`kind: "resource"` and `name`. The caller must supply the complete write set.
+
+`check` reports `matched: false` for a missing invocation or another route;
+changed pins for a gated write-once plan report `PLAN_CONFLICT`. After an
+unconfirmed submission, use `check` rather than treating the failed reply
+as proof of non-commit. The dedicated runner still requires fresh reservation
+and dispatch-authorization acknowledgments. This route supplies no placement
+binding and cannot bypass an active placement policy. Deployment routing must
+not register the same protected body as ordinary unscoped work under another
+invocation ID.
+
 Linux SQLite's trusted `combined_consumption::dispatch_combined` checks exact
 input availability before reservation. Only a fresh acknowledged reservation
 and a separate fresh gate acknowledgment allow one destination apply. Output

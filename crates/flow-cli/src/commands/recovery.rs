@@ -16,6 +16,8 @@ use flow_model::{
     protected_admission::WriteScope,
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore};
+#[cfg(target_os = "linux")]
+pub(super) use inbox_service::{read_private_config, validate_private_database};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
