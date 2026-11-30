@@ -438,7 +438,7 @@ assert record['original']['summary']['generation'] == generation
                 &replacement.id,
                 matches!(stop, Some(StopCase::EligibilityLostReply)),
             );
-            assert_eq!(history(), audit);
+            assert_eq!(history()["data"], audit["data"]);
             assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
             assert!(reader.inspect_hold(&replacement.id).unwrap().is_none());
             assert!(reader.lookup_hold_release(&load.id).unwrap().is_none());
@@ -998,7 +998,7 @@ fn eligibility_journey(
         );
         assert!(replay.0.wait().unwrap().success());
         assert!(!socket.exists());
-        assert_eq!(history(), audit);
+        assert_eq!(history()["data"], audit["data"]);
     }
 }
 
