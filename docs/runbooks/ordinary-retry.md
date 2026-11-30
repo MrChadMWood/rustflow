@@ -1,0 +1,95 @@
+# Resume a classified ordinary retry
+
+Use the composed Linux CPython preview wheel containing ordinary retry support.
+This walkthrough uses SQLite. The same commands work with a dedicated local
+PostgreSQL database over a Unix socket: follow the [connection setup](postgres-preview.md#install-run-and-inspect)
+and use `--postgres` instead of `--db run.sqlite` on **every** command.
+
+## Opt in and classify a failure
+
+Create `dag.py` in a fresh working directory after installing the wheel:
+
+```python
+from pathlib import Path
+
+from flow_sdk.local import RetryTask
+from flow_sdk.local import task
+
+
+@task
+def flag():
+    return False
+
+
+@task(inputs={"flag": "flag"}, retry={"delay_ms": 250})
+def finish(flag):
+    if not Path("ready").exists():
+        raise RetryTask()
+    if flag is not False:
+        raise AssertionError("wrong retained input")
+    return 42
+```
+
+The policy allows **one retry** after an explicit `RetryTask` failure. Raise
+the exception only when repeating the task is safe; ordinary retry does not
+undo effects. In this example the deliberate transient condition is a missing
+file, detected before any task effect. Other exceptions are not classified as
+retryable. If a worker exits abruptly without a usable result, the task remains
+held even with a retry policy. A hold is not permission to try the task again.
+
+## Run, inspect, and resume
+
+From the same working directory, with `ready` absent and `run.sqlite` not yet
+created:
+
+```sh
+flow run dag.py --db run.sqlite --workers 2
+flow inspect --db run.sqlite
+```
+
+The first command exits `1`, leaving no runner waiting for the delay. The
+`finish` row reports `retry_waiting` with `eligible_at_ms` (Unix epoch
+milliseconds). The `flag` row has succeeded with value `false`. `flow inspect`
+does not take a source path or dispatch tasks; it reads the retained report and
+returns `0` on a successful read.
+
+When `eligible_at_ms` has arrived, make the condition ready and run a separate
+command. Keep the original source bytes and the same store; a changed source
+is refused before dispatch, even if the graph looks the same.
+
+```sh
+touch ready
+flow resume dag.py --db run.sqlite --workers 1
+flow inspect --db run.sqlite
+```
+
+`flow resume` accepts one or two local workers. Before eligibility it returns
+`1` without consuming the retry or changing its deadline. At or after eligibility
+the retry receives the already accepted `False`, without rerunning `flag`. This
+example then succeeds with `42` and exit `0`. If it raises `RetryTask` again,
+the task fails with exit `1` and no further retry is scheduled. Use `resume`,
+not a new `run`, for the existing store.
+
+The equivalent SDK call is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
+or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
+report on success, raises `LocalRunIncomplete` with `.report` when work is still
+waiting or ends in reported failure, and raises `LocalCommandError` on native
+refusal.
+
+## Verify the exact wheel
+
+From the matching checkout, pass the composed wheel from outside the checkout
+to the same test for each backend:
+
+```sh
+python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres
+```
+
+Each invocation installs the wheel offline in a fresh venv and runs the public
+commands outside the checkout. The PostgreSQL path uses the existing disposable
+socket-only PostgreSQL 16 helper with a cached `postgres:16.4` Docker image;
+it does not use your database. The fixture uses a longer delay for early checks
+and the reported deadline for bounded waits. It verifies read-only inspection,
+unchanged early resume, eligible changed-source refusal, exact retained `False`,
+`None`, and integer inputs, exhaustion, and an opted-in abrupt worker exit.
