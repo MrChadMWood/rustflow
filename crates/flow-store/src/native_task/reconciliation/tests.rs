@@ -45,9 +45,15 @@ struct Fixture {
     ids: Vec<String>,
     policy: String,
     schema: String,
+    worker: String,
+    writes: WriteSet,
 }
 
 fn fixture() -> Fixture {
+    fixture_route(false)
+}
+
+fn fixture_route(gated: bool) -> Fixture {
     let scratch = Scratch::new("reconcile-consume");
     let cas = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
     let mut store = SqliteTaskStore::initialize(&scratch.path().join("source"), WS).unwrap();
@@ -142,14 +148,30 @@ fn fixture() -> Fixture {
         ],
     )
     .unwrap();
-    let protected = store
-        .submit_protected_consumption(&load, &request, "load", &writes)
-        .unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
-    let admission = store
-        .claim_consumption(&load.id, &worker, 60_000, &protected, &intent)
-        .unwrap()
-        .unwrap();
+    let admission = if gated {
+        let protected = store
+            .submit_gated_consumption(&load, &request, "load", &writes)
+            .unwrap();
+        let fence = store
+            .reserve_gated_consumption(&load.id, &worker, 60_000, &protected, &intent)
+            .unwrap()
+            .unwrap();
+        Admission {
+            invocation: load,
+            fence,
+            lease_until_ms: 0,
+            predecessors: vec![],
+        }
+    } else {
+        let protected = store
+            .submit_protected_consumption(&load, &request, "load", &writes)
+            .unwrap();
+        store
+            .claim_consumption(&load.id, &worker, 60_000, &protected, &intent)
+            .unwrap()
+            .unwrap()
+    };
     Fixture {
         scratch,
         store,
@@ -159,7 +181,394 @@ fn fixture() -> Fixture {
         ids,
         policy,
         schema,
+        worker,
+        writes,
     }
+}
+
+fn select_replacement(f: &mut Fixture) -> flow_model::native_non_start::NonStartEligibilityRequest {
+    let original = &f.admission.fence.invocation;
+    f.store.cancel(original).unwrap();
+    let hold = f.store.inspect_hold(original).unwrap().unwrap();
+    let authority = f.store.deployment().clone();
+    f.store
+        .seal_dispatch_without_authorization(&flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: authority.clone(),
+            hold: hold.clone(),
+            actor: key("sealer"),
+            reason: key("unstarted"),
+        })
+        .unwrap();
+    let mut replacement = f.admission.invocation.clone();
+    replacement.id.run = "replacement".into();
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let request = selection_request(&f.ids, &f.policy, &readers);
+    f.store
+        .submit_gated_consumption(&replacement, &request, "load", &f.writes)
+        .unwrap();
+    let decision = flow_model::native_non_start::NonStartEligibilityRequest {
+        authority,
+        original: original.clone(),
+        attempt: key(&hold.summary.attempt),
+        hold_generation: hold.summary.generation,
+        replacement: replacement.id,
+        actor: key("operator"),
+        reason: key("exact-replacement"),
+    };
+    assert!(f.store.record_non_start_eligibility(&decision).unwrap());
+    decision
+}
+
+#[test]
+fn non_start_replacement_claim_rolls_back_and_only_one_claim_wins() {
+    let mut f = fixture_route(true);
+    let decision = select_replacement(&mut f);
+    let seal = f
+        .store
+        .lookup_dispatch_gate_seal(&decision.original)
+        .unwrap()
+        .unwrap();
+    let mut wrong = decision.clone();
+    wrong.reason = key("wrong");
+    assert!(
+        f.store
+            .reserve_non_start_replacement(&wrong, &f.worker, 60_000)
+            .is_err()
+    );
+    assert!(
+        f.store
+            .claim(&decision.replacement, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let request = selection_request(&f.ids, &f.policy, &readers);
+    let plan = f.store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, "load").unwrap();
+    let mut invocation = f.admission.invocation.clone();
+    invocation.id = decision.replacement.clone();
+    let admission = f
+        .store
+        .submit_gated_consumption(&invocation, &request, "load", &f.writes)
+        .unwrap();
+    assert!(
+        f.store
+            .reserve_gated_consumption(
+                &decision.replacement,
+                &f.worker,
+                60_000,
+                &admission,
+                &intent
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    f.store.conn.execute_batch("CREATE TEMP TRIGGER fail_transfer BEFORE UPDATE OF released ON write_reservation BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    assert!(
+        f.store
+            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .is_err()
+    );
+    assert_eq!(
+        f.store.inspect_hold(&decision.original).unwrap(),
+        Some(seal.original.clone())
+    );
+    assert_eq!(
+        f.store
+            .lookup_non_start_eligibility(&decision.original)
+            .unwrap(),
+        Some(decision.clone())
+    );
+    f.store
+        .conn
+        .execute_batch("DROP TRIGGER fail_transfer;")
+        .unwrap();
+
+    let barrier = std::sync::Barrier::new(2);
+    let mut peer = SqliteTaskStore::open(&f.scratch.path().join("source")).unwrap();
+    let fence = std::thread::scope(|scope| {
+        let (barrier, decision, worker) = (&barrier, &decision, &f.worker);
+        let rival = scope.spawn(move || {
+            barrier.wait();
+            peer.reserve_non_start_replacement(decision, worker, 60_000)
+                .unwrap()
+        });
+        barrier.wait();
+        let claimed = f
+            .store
+            .reserve_non_start_replacement(decision, worker, 60_000)
+            .unwrap();
+        match (claimed, rival.join().unwrap()) {
+            (Some(fence), None) | (None, Some(fence)) => fence,
+            other => panic!("expected exactly one claim, received {other:?}"),
+        }
+    });
+    assert_eq!(fence.invocation, decision.replacement);
+    assert_ne!(fence.attempt, decision.attempt.as_str());
+    assert!(f.store.inspect_hold(&decision.original).unwrap().is_none());
+    assert_eq!(
+        f.store
+            .lookup_dispatch_gate_seal(&decision.original)
+            .unwrap(),
+        Some(seal)
+    );
+    assert!(
+        f.store
+            .lookup_hold_release(&decision.original)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        f.store.cancel(&decision.original).unwrap(),
+        flow_model::native_task::Cancellation::ExclusionReleased
+    );
+    assert_eq!(
+        f.store.recover_expired(&decision.original).unwrap(),
+        Recovery::ExclusionReleased
+    );
+    let release = StoppedAndAssessed {
+        deployment: decision.authority.clone(),
+        hold: f
+            .store
+            .lookup_dispatch_gate_seal(&decision.original)
+            .unwrap()
+            .unwrap()
+            .original,
+        actor: key("operator"),
+        reason: key("assessed"),
+        evidence: blob_digest(b"evidence"),
+    };
+    assert!(
+        f.store
+            .release_stopped_and_assessed(&release, |_| panic!("not an assessed hold"))
+            .is_err()
+    );
+
+    let completion = Completion {
+        commit: "replacement-commit".into(),
+        fence: fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: f.confirmation.outcome_digest(),
+    };
+    let evidence = DestinationEvidence {
+        scope: plan.scope(),
+        operation: "load",
+        selection_digest: plan.digest(),
+        receipt_digest: &blob_digest(b"durable destination no-op"),
+        applied: &f.ids,
+        changed_rows: 0,
+    };
+    assert!(
+        f.store
+            .complete_consumption(&completion, &request, &evidence, |_| Ok(()))
+            .is_err()
+    );
+    assert!(f.store.authorize_gated_dispatch(&fence).unwrap());
+    assert!(!f.store.authorize_gated_dispatch(&fence).unwrap());
+    f.store
+        .complete_consumption(&completion, &request, &evidence, |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        f.store
+            .consumed_input(plan.scope(), &f.ids[0])
+            .unwrap()
+            .as_deref(),
+        Some("replacement-commit")
+    );
+    assert!(
+        f.store
+            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+
+    f.store.deactivate().unwrap();
+    let mut restored = SqliteTaskStore::restore_inactive(
+        &f.scratch.path().join("source"),
+        &f.scratch.path().join("restored"),
+    )
+    .unwrap();
+    assert_eq!(
+        restored
+            .lookup_non_start_eligibility(&decision.original)
+            .unwrap(),
+        Some(decision.clone())
+    );
+    assert!(
+        restored
+            .lookup_hold_release(&decision.original)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        restored
+            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .is_err()
+    );
+    assert_ne!(restored.activate_restored().unwrap(), decision.authority);
+
+    let mut active = SqliteTaskStore::open(&f.scratch.path().join("restored")).unwrap();
+    assert_eq!(
+        active
+            .lookup_non_start_eligibility(&decision.original)
+            .unwrap(),
+        Some(decision.clone())
+    );
+    let worker = active.register_worker("restored-worker").unwrap();
+    assert!(matches!(
+        active.reserve_non_start_replacement(&decision, &worker, 60_000),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+
+    f.store
+        .conn
+        .execute(
+            "DELETE FROM consumed_input WHERE commit_id = 'replacement-commit'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(
+            &f.scratch.path().join("source"),
+            &f.scratch.path().join("missing-progress")
+        ),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn non_start_replacement_rechecks_pending_inputs_and_cannot_be_chained() {
+    let mut f = fixture_route(true);
+    let decision = select_replacement(&mut f);
+    let scope = f.confirmation.scope().digest();
+    f.store
+        .conn
+        .execute(
+            "INSERT INTO consumed_input VALUES (?1, ?2, 'captured')",
+            params![scope, f.ids[0]],
+        )
+        .unwrap();
+    assert!(
+        f.store
+            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    f.store
+        .conn
+        .execute("DELETE FROM consumed_input", [])
+        .unwrap();
+
+    // Add a second reservation to the overlap set via a fault fixture. The
+    // command may bypass only the original generation selected by the seal.
+    let blocker = invocation("blocker", blob_digest(b"other-contract"));
+    let other_writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("other"))]).unwrap();
+    f.store.submit_scoped(&blocker, &other_writes).unwrap();
+    let blocker = f
+        .store
+        .claim(&blocker.id, &f.worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    f.store
+        .conn
+        .execute(
+            "UPDATE declared_write SET name = 'warehouse' WHERE task = 'blocker'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        f.store
+            .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    f.store
+        .conn
+        .execute(
+            "UPDATE declared_write SET name = 'other' WHERE task = 'blocker'",
+            [],
+        )
+        .unwrap();
+    f.store
+        .complete(&Completion {
+            commit: "blocker-commit".into(),
+            fence: blocker,
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"other"),
+        })
+        .unwrap();
+
+    let fence = f
+        .store
+        .reserve_non_start_replacement(&decision, &f.worker, 60_000)
+        .unwrap()
+        .unwrap();
+    f.store.cancel(&decision.replacement).unwrap();
+    let hold = f
+        .store
+        .inspect_hold(&decision.replacement)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hold.summary.attempt, fence.attempt);
+    f.store
+        .seal_dispatch_without_authorization(&flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: decision.authority.clone(),
+            hold: hold.clone(),
+            actor: key("operator"),
+            reason: key("also-unstarted"),
+        })
+        .unwrap();
+    let mut chain = f.admission.invocation.clone();
+    chain.id.run = "chained".into();
+    let readers = [(f.schema.clone(), blob_digest(b"reader"))].into();
+    let request = selection_request(&f.ids, &f.policy, &readers);
+    f.store
+        .submit_gated_consumption(&chain, &request, "load", &f.writes)
+        .unwrap();
+    assert!(
+        f.store
+            .record_non_start_eligibility(
+                &flow_model::native_non_start::NonStartEligibilityRequest {
+                    original: decision.replacement.clone(),
+                    replacement: chain.id,
+                    attempt: key(&fence.attempt),
+                    hold_generation: hold.summary.generation,
+                    ..decision.clone()
+                }
+            )
+            .is_err()
+    );
+    f.store.deactivate().unwrap();
+    let path = f.scratch.path().join("source");
+    SqliteTaskStore::restore_inactive(&path, &f.scratch.path().join("valid")).unwrap();
+    f.store
+        .conn
+        .execute(
+            "UPDATE protected_key SET attempt = ?1 WHERE attempt = ?2",
+            params![fence.attempt, decision.attempt.as_str()],
+        )
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &f.scratch.path().join("wrong-owner")),
+        Err(CommandError::Format)
+    ));
+    f.store
+        .conn
+        .execute(
+            "UPDATE protected_key SET attempt = ?2 WHERE attempt = ?1",
+            params![fence.attempt, decision.attempt.as_str()],
+        )
+        .unwrap();
+    f.store
+        .conn
+        .execute("DELETE FROM non_start_use", [])
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &f.scratch.path().join("invalid")),
+        Err(CommandError::Format)
+    ));
 }
 
 fn selection_request<'a>(

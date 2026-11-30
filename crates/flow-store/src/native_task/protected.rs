@@ -107,19 +107,41 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
-            let Some(StoredInvocation { invocation, epoch, state, placement, predecessors }) = read_invocation(tx, id)? else { return Ok(None) };
-            if state != "ready" { return Ok(None); }
-            if gated_route(tx, id)? != gated { return Ok(None); }
+            let Some(StoredInvocation {
+                invocation,
+                epoch,
+                state,
+                placement,
+                predecessors,
+            }) = read_invocation(tx, id)?
+            else {
+                return Ok(None);
+            };
+            if state != "ready" {
+                return Ok(None);
+            }
+            if gated_route(tx, id)? != gated {
+                return Ok(None);
+            }
+            if gated && super::non_start::is_selected_replacement(tx, id)? {
+                return Ok(None);
+            }
             if let Some(expected) = expected_consumption {
-                let Some(stored) = consumption::read_intent(tx, id)? else { return Ok(None); };
-                if stored != expected { return Err(Rejection::Conflict.into()); }
+                let Some(stored) = consumption::read_intent(tx, id)? else {
+                    return Ok(None);
+                };
+                if stored != expected {
+                    return Err(Rejection::Conflict.into());
+                }
             }
             let stored = read_binding(tx, id)?;
             let retained = match (stored, protected) {
                 (None, None) => Vec::new(),
                 (Some(raw), Some(admission)) => {
-                    if admission.writes().namespace().as_str() != deployment.namespace || raw != admission.binding_pin()
-                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
+                    if admission.writes().namespace().as_str() != deployment.namespace
+                        || raw != admission.binding_pin()
+                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
+                    {
                         return Err(Rejection::Conflict.into());
                     }
                     if !consumption::still_pending(tx, &invocation, &deployment.namespace, &raw)? {
@@ -129,32 +151,89 @@ impl SqliteTaskStore {
                 }
                 _ => return Ok(None),
             };
-            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else { return Ok(None); };
-            let placement_revision = placement::check_claim(tx, &invocation, placement.as_deref(), worker_incarnation, &slot)?;
-            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
+            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else {
+                return Ok(None);
+            };
+            let placement_revision = placement::check_claim(
+                tx,
+                &invocation,
+                placement.as_deref(),
+                worker_incarnation,
+                &slot,
+            )?;
+            let Some(scoped) = write_scope::check_claim(tx, id)? else {
+                return Ok(None);
+            };
             coverage::validate_pin(tx, &invocation, &deployment.namespace)?;
             for (kind, key) in &retained {
-                if tx.query_row("SELECT EXISTS (SELECT 1 FROM protected_key WHERE kind = ?1 AND key = ?2)", params![kind,key], |r| r.get::<_, bool>(0))? {
+                if tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM protected_key WHERE kind = ?1 AND key = ?2)",
+                    params![kind, key],
+                    |r| r.get::<_, bool>(0),
+                )? {
                     return Ok(None);
                 }
             }
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
-            let lease_until_ms = now(tx)? + i64::from(lease_ms);
             let gate = gated.then_some(DispatchGate::Reserved.label());
-            let attempt: String = tx.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
-                VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
-                params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker_incarnation, lease_until_ms, placement_revision, gate], |r| r.get(0))?;
-            if scoped { write_scope::reserve(tx, id, epoch)?; }
-            for (kind, key) in retained {
-                tx.execute("INSERT INTO protected_key VALUES (?1,?2,?3)", params![kind,key,attempt])?;
+            let (fence, lease_until_ms) = begin_attempt(
+                tx,
+                deployment,
+                id,
+                epoch,
+                worker_incarnation,
+                lease_ms,
+                placement_revision,
+                gate,
+            )?;
+            if scoped {
+                write_scope::reserve(tx, id, epoch)?;
             }
-            tx.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, epoch])?;
-            Ok(Some(Admission { invocation, lease_until_ms, predecessors, fence: Fence {
-                deployment: deployment.clone(), invocation: id.clone(), worker_incarnation: worker_incarnation.to_owned(), attempt, epoch,
-            }}))
+            for (kind, key) in retained {
+                tx.execute(
+                    "INSERT INTO protected_key VALUES (?1,?2,?3)",
+                    params![kind, key, fence.attempt],
+                )?;
+            }
+            Ok(Some(Admission {
+                invocation,
+                lease_until_ms,
+                predecessors,
+                fence,
+            }))
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn begin_attempt(
+    conn: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    epoch: i64,
+    worker: &str,
+    lease_ms: u32,
+    placement_revision: Option<i64>,
+    gate: Option<&str>,
+) -> Result<(Fence, i64)> {
+    let lease_until_ms = now(conn)? + i64::from(lease_ms);
+    let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
+        VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
+        params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker, lease_until_ms, placement_revision, gate], |r| r.get(0))?;
+    if conn.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3) AND state = 'ready' AND epoch = ?4 - 1",
+        params![id.run, id.revision, id.task, epoch])? != 1 {
+        return Err(CommandError::Format);
+    }
+    Ok((
+        Fence {
+            deployment: deployment.clone(),
+            invocation: id.clone(),
+            worker_incarnation: worker.to_owned(),
+            attempt,
+            epoch,
+        },
+        lease_until_ms,
+    ))
 }
 
 pub(super) fn validate_attempt_keys(
@@ -191,10 +270,11 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         "SELECT EXISTS(SELECT 1 FROM attempt a JOIN invocation i USING (run,revision,task)
          LEFT JOIN dispatch_gate_seal s ON s.attempt = a.id
          LEFT JOIN write_reservation r ON r.generation = s.hold_generation
+         LEFT JOIN non_start_use u ON u.attempt = a.id
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
             OR (i.gated_dispatch AND a.state = 'accepted' AND a.dispatch_gate IS NOT 'authorized')
             OR coalesce(a.dispatch_gate = 'sealed_without_authorization', 0) <> (s.attempt IS NOT NULL)
-            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> 0
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.attempt IS NOT NULL)
                 OR i.state NOT IN ('held', 'cancel_held')
                 OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))",
@@ -221,7 +301,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
         if let Some(attempt) = row.get::<_, Option<String>>(1)? {
-            validate_attempt_keys(conn, &attempt, &raw, namespace)?;
+            super::non_start::validate_key_owner(conn, &attempt, &raw, namespace)?;
         } else {
             let _validated = keys(&raw, namespace)?;
         }

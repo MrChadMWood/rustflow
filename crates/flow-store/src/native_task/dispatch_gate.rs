@@ -119,7 +119,7 @@ pub(super) fn read_seal(
         return Err(CommandError::Format);
     }
     let mut original =
-        hold::read_details(conn, id, namespace, false)?.ok_or(CommandError::Format)?;
+        hold::read_sealed_details(conn, id, namespace)?.ok_or(CommandError::Format)?;
     if original.summary.attempt != attempt || original.summary.generation != generation {
         return Err(CommandError::Format);
     }

@@ -23,7 +23,9 @@ const AUDIT_COLUMNS: &str = "r.run, r.revision, r.task, a.id, r.epoch, r.generat
         WHERE d.incarnation = h.authority AND h.release_generation > d.generation_floor
           AND (next.sequence IS NULL OR h.release_generation <= next.generation_floor)),
     (EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= h.release_generation)
-        AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = h.release_generation))";
+        AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = h.release_generation)),
+    EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
+        WHERE s.hold_generation = r.generation)";
 
 fn summary(row: &Row<'_>) -> Result<Option<HoldSummary>> {
     let reason = match row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)? {
@@ -119,7 +121,8 @@ impl SqliteTaskStore {
                 }
                 Some(row)
                     if row.get::<_, bool>(17)?
-                        == row.get::<_, Option<bool>>(8)?.unwrap_or(false) =>
+                        == (row.get::<_, Option<bool>>(8)?.unwrap_or(false)
+                            || row.get::<_, bool>(20)?) =>
                 {
                     None
                 }
@@ -191,8 +194,11 @@ impl SqliteTaskStore {
 
 pub(super) fn exclusion_released(conn: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM write_reservation r JOIN hold_release h ON r.generation = h.hold_generation
-         WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND r.released = 1)",
+        "SELECT EXISTS(SELECT 1 FROM write_reservation r
+         WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND r.released = 1 AND (
+             EXISTS(SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)
+             OR EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
+                WHERE s.hold_generation = r.generation)))",
         params![id.run, id.revision, id.task],
         |row| row.get(0),
     )?)
@@ -263,10 +269,17 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
 }
 
 fn decode_release(conn: &Connection, row: &Row<'_>, namespace: &str) -> Result<HoldReleaseRecord> {
-    if !row.get::<_, bool>(17)? || !row.get::<_, bool>(18)? || !row.get::<_, bool>(19)? {
+    if !row.get::<_, bool>(17)?
+        || !row.get::<_, bool>(18)?
+        || !row.get::<_, bool>(19)?
+        || row.get::<_, bool>(20)?
+    {
         return Err(CommandError::Format);
     }
     let hold = details(conn, row, namespace, 16)?.ok_or(CommandError::Format)?;
+    if super::protected::gated_route(conn, &hold.summary.invocation)? {
+        return Err(CommandError::Format);
+    }
     let receipt = HoldReleaseReceipt {
         hold_generation: hold.summary.generation,
         release_generation: row.get(10)?,
@@ -303,13 +316,33 @@ pub(super) fn read_details(
     namespace: &str,
     historical: bool,
 ) -> Result<Option<HoldDetails>> {
+    read_details_inner(conn, id, namespace, historical, false)
+}
+
+pub(super) fn read_sealed_details(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<Option<HoldDetails>> {
+    read_details_inner(conn, id, namespace, false, true)
+}
+
+fn read_details_inner(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+    assessed: bool,
+    transferred: bool,
+) -> Result<Option<HoldDetails>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT r.run, r.revision, r.task, a.id, r.epoch, r.generation, i.state, c.commit_id, c.succeeded, i.scope_count, a.state
          FROM write_reservation r {JOINS}
          WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND (r.released = 0 OR (?4 AND EXISTS(
-             SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)))"
+             SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)) OR (?5 AND EXISTS(
+             SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
+             WHERE s.hold_generation = r.generation)))"
     ))?;
-    let mut rows = stmt.query(params![id.run, id.revision, id.task, historical])?;
+    let mut rows = stmt.query(params![id.run, id.revision, id.task, assessed, transferred])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };

@@ -57,6 +57,18 @@ pub(super) fn read_pinned_intent(
     attempt: &str,
     namespace: &str,
 ) -> Result<Option<ProtectedConsumptionIntent>> {
+    let Some((intent, binding)) = read_intent_pins(conn, id, namespace)? else {
+        return Ok(None);
+    };
+    super::non_start::validate_key_owner(conn, attempt, &binding, namespace)?;
+    Ok(Some(intent))
+}
+
+pub(super) fn read_intent_pins(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<Option<(ProtectedConsumptionIntent, String)>> {
     let Some(raw) = read_intent(conn, id)? else {
         return Ok(None);
     };
@@ -69,8 +81,7 @@ pub(super) fn read_pinned_intent(
         return Err(CommandError::Format);
     }
     let intent = checked_intent(&raw, namespace, &invocation.inputs, &contract, &binding)?;
-    protected::validate_attempt_keys(conn, attempt, &binding, namespace)?;
-    Ok(Some(intent))
+    Ok(Some((intent, binding)))
 }
 
 impl ProtectedConsumptionCommands for SqliteTaskStore {

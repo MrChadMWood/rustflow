@@ -78,6 +78,14 @@ fn scoped(conn: &Connection, id: &InvocationId) -> Result<bool> {
 }
 
 pub(super) fn check_claim(conn: &Connection, id: &InvocationId) -> Result<Option<bool>> {
+    check_claim_except(conn, id, None)
+}
+
+pub(super) fn check_claim_except(
+    conn: &Connection,
+    id: &InvocationId,
+    transferring_generation: Option<i64>,
+) -> Result<Option<bool>> {
     if !scoped(conn, id)? {
         return Ok(Some(false));
     }
@@ -85,12 +93,12 @@ pub(super) fn check_claim(conn: &Connection, id: &InvocationId) -> Result<Option
         JOIN declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
         JOIN write_reservation r ON (r.run,r.revision,r.task) = (p.run,p.revision,p.task) AND r.released = 0
-        WHERE (d.run,d.revision,d.task) = (?1,?2,?3))",
-        params![id.run,id.revision,id.task], |r| r.get(0))?;
+        WHERE (d.run,d.revision,d.task) = (?1,?2,?3) AND r.generation IS NOT ?4)",
+        params![id.run,id.revision,id.task,transferring_generation], |r| r.get(0))?;
     Ok((!blocked).then_some(true))
 }
 
-pub(super) fn reserve(conn: &Connection, id: &InvocationId, epoch: i64) -> Result<()> {
+pub(super) fn reserve(conn: &Connection, id: &InvocationId, epoch: i64) -> Result<i64> {
     let generation = next_generation(conn)?;
     let inserted = conn.execute(
         "INSERT INTO write_reservation (generation,run,revision,task,epoch) VALUES (?1,?2,?3,?4,?5)",
@@ -99,7 +107,7 @@ pub(super) fn reserve(conn: &Connection, id: &InvocationId, epoch: i64) -> Resul
     if inserted != 1 {
         return Err(CommandError::Format);
     }
-    Ok(())
+    Ok(generation)
 }
 
 pub(super) fn next_generation(conn: &Connection) -> Result<i64> {
@@ -164,12 +172,14 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         LEFT JOIN write_reservation r USING (run, revision, task)
         LEFT JOIN accepted a USING (run, revision, task)
         LEFT JOIN hold_release h ON h.hold_generation = r.generation
+        LEFT JOIN dispatch_gate_seal s0 ON s0.hold_generation = r.generation
+        LEFT JOIN non_start_use u ON u.attempt = s0.attempt
         WHERE i.scope_count != (SELECT count(*) FROM declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR (coalesce(a.succeeded, 0) = 1 AND h.hold_generation IS NOT NULL)
-               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL)))
+               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL)) > 1
+               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write
         WHERE name GLOB '*[^a-zA-Z0-9_.:-]*' OR slice GLOB '*[^a-zA-Z0-9_.:-]*'
         UNION ALL SELECT 1 FROM write_reservation r

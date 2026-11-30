@@ -1,7 +1,8 @@
-//! Audit a replacement decision without releasing exclusion or changing claims.
+//! Audit and consume an exact non-start decision on separate command paths.
 use super::*;
 use flow_model::{
     native_consumption::ProtectedConsumptionIntent,
+    native_dispatch_gate::DispatchGate,
     native_non_start::{
         GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
     },
@@ -18,14 +19,70 @@ impl SqliteTaskStore {
         self.write(|tx, authority| {
             if authority != &request.authority { return Err(Rejection::Stale.into()); }
             if let Some(prior) = read_decision(tx, &authority.namespace, &request.original)? {
-                return if &prior == request { Ok(false) } else { Err(Rejection::Conflict.into()) };
+                return if &prior.request == request { Ok(false) } else { Err(Rejection::Conflict.into()) };
             }
-            check_pins(tx, request, true)?;
+            if is_replacement(tx, request.attempt.as_str())? {
+                return Err(Rejection::Conflict.into());
+            }
+            let (replacement, _) = check_pins(tx, request)?;
+            if replacement.epoch != 0 || replacement.state != "ready" {
+                return Err(Rejection::Conflict.into());
+            }
+            if hold::read_details(tx, &request.original, &authority.namespace, false)?.is_none() {
+                return Err(Rejection::Stale.into());
+            }
             let id = &request.replacement;
             let inserted = tx.execute("INSERT INTO non_start_eligibility VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT DO NOTHING",
                 params![request.attempt.as_str(), authority.incarnation, request.actor.as_str(), request.reason.as_str(), id.run,id.revision,id.task])?;
             if inserted != 1 { return Err(Rejection::Conflict.into()); }
             Ok(true)
+        })
+    }
+
+    /// Consume only the exact retained decision for a single replacement.
+    /// The returned fence is reserved; it still needs fresh dispatch authorization.
+    pub fn reserve_non_start_replacement(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        require(
+            request.original.is_valid()
+                && request.replacement.is_valid()
+                && valid_key(worker)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.write(|tx, deployment| {
+            if deployment != &request.authority { return Err(Rejection::Stale.into()); }
+            let Some(decision) = read_decision(tx, &deployment.namespace, &request.original)? else {
+                return Ok(None);
+            };
+            if &decision.request != request { return Err(Rejection::Conflict.into()); }
+            let replacement = decision.replacement;
+            if decision.used || replacement.state != "ready" || replacement.epoch != 0 {
+                return Ok(None);
+            }
+            let id = &request.replacement;
+            let generation = request.hold_generation;
+            if !inputs_match_commit(tx, &decision.intent, None)?
+                || predecessors::successful(tx, id, &replacement.predecessors)?.is_none()
+                || write_scope::check_claim_except(tx, id, Some(generation))? != Some(true)
+            {
+                return Ok(None);
+            }
+            coverage::validate_pin(tx, &replacement.invocation, &deployment.namespace)?;
+            let slot = placement::registered_slot(tx, deployment, worker)?;
+            let policy = placement::check_claim(tx, &replacement.invocation, replacement.placement.as_deref(), worker, &slot)?;
+            let (fence, _) = protected::begin_attempt(tx, deployment, id, 1, worker, lease_ms, policy, Some(DispatchGate::Reserved.label()))?;
+            let replacement_generation = write_scope::reserve(tx, id, fence.epoch)?;
+            if tx.execute("INSERT INTO non_start_use VALUES (?1,?2,?3)",
+                params![request.attempt.as_str(), fence.attempt, replacement_generation])? != 1
+                || tx.execute("UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0", [generation])? != 1
+            {
+                return Err(CommandError::Format);
+            }
+            Ok(Some(fence))
         })
     }
 
@@ -40,21 +97,25 @@ impl SqliteTaskStore {
         if !current {
             return Err(Rejection::Inactive.into());
         }
-        let result = read_decision(&tx, &self.deployment.namespace, original)?;
+        let result = read_decision(&tx, &self.deployment.namespace, original)?
+            .map(|decision| decision.request);
         tx.commit()?;
         Ok(result)
     }
 }
 
-fn check_pins(conn: &Connection, request: &NonStartEligibilityRequest, new: bool) -> Result<()> {
+fn check_pins(
+    conn: &Connection,
+    request: &NonStartEligibilityRequest,
+) -> Result<(StoredInvocation, ProtectedConsumptionIntent)> {
     let namespace = &request.authority.namespace;
     let seal =
         dispatch_gate::read_seal(conn, namespace, &request.original)?.ok_or(Rejection::Stale)?;
     let original = read_invocation(conn, &request.original)?.ok_or(CommandError::Format)?;
     let replacement = read_invocation(conn, &request.replacement)?.ok_or(Rejection::Stale)?;
     if !protected::gated_route(conn, &request.replacement)?
-        || replacement.epoch != 0
-        || (new && replacement.state != "ready")
+        || original.epoch != seal.original.summary.epoch
+        || is_replacement(conn, &seal.original.summary.attempt)?
         || !write_scope::matches_declaration(
             conn,
             &request.replacement,
@@ -63,25 +124,18 @@ fn check_pins(conn: &Connection, request: &NonStartEligibilityRequest, new: bool
     {
         return Err(Rejection::Conflict.into());
     }
-    let original_intent = consumption::read_pinned_intent(
+    let (original_intent, old_binding) =
+        consumption::read_intent_pins(conn, &request.original, namespace)?
+            .ok_or(CommandError::Format)?;
+    protected::validate_attempt_keys(
         conn,
-        &request.original,
         &seal.original.summary.attempt,
+        &old_binding,
         namespace,
-    )?
-    .ok_or(CommandError::Format)?;
-    let raw = consumption::read_intent(conn, &request.replacement)?.ok_or(CommandError::Format)?;
-    let replacement_intent = ProtectedConsumptionIntent::parse_retained(&raw, namespace)
-        .map_err(|_| CommandError::Format)?;
-    let old_binding =
-        protected::read_binding(conn, &request.original)?.ok_or(CommandError::Format)?;
-    let new_binding =
-        protected::read_binding(conn, &request.replacement)?.ok_or(CommandError::Format)?;
-    if consumption::read_contract(conn, &request.replacement)?.as_deref()
-        != Some(replacement.invocation.output_contract.as_str())
-    {
-        return Err(CommandError::Format);
-    }
+    )?;
+    let (replacement_intent, new_binding) =
+        consumption::read_intent_pins(conn, &request.replacement, namespace)?
+            .ok_or(CommandError::Format)?;
     validate_non_start_eligibility(
         request,
         &seal,
@@ -98,16 +152,30 @@ fn check_pins(conn: &Connection, request: &NonStartEligibilityRequest, new: bool
             protected_binding: &new_binding,
         },
     )
-    .map_err(|_| Rejection::Conflict.into())
+    .map_err(|_| Rejection::Conflict)?;
+    Ok((replacement, replacement_intent))
+}
+
+struct Decision {
+    request: NonStartEligibilityRequest,
+    replacement: StoredInvocation,
+    intent: ProtectedConsumptionIntent,
+    used: bool,
 }
 
 fn read_decision(
     conn: &Connection,
     namespace: &str,
     original: &InvocationId,
-) -> Result<Option<NonStartEligibilityRequest>> {
-    let mut stmt = conn.prepare("SELECT e.authority,e.attempt,s.hold_generation,e.actor,e.reason,e.run,e.revision,e.task
+) -> Result<Option<Decision>> {
+    let mut stmt = conn.prepare("SELECT e.authority,e.attempt,s.hold_generation,e.actor,e.reason,e.run,e.revision,e.task,
+      r.released, u.replacement_attempt, u.replacement_generation,
+      EXISTS (SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation),
+      EXISTS (SELECT 1 FROM deployment_history ed JOIN deployment_history sd ON sd.incarnation = s.authority
+        WHERE ed.incarnation = e.authority AND ed.sequence >= sd.sequence)
       FROM non_start_eligibility e JOIN dispatch_gate_seal s USING (attempt) JOIN attempt a ON a.id = e.attempt
+      JOIN write_reservation r ON r.generation = s.hold_generation
+      LEFT JOIN non_start_use u ON u.attempt = e.attempt
       WHERE (a.run,a.revision,a.task) = (?1,?2,?3) LIMIT 2")?;
     let mut rows = stmt.query(params![original.run, original.revision, original.task])?;
     let Some(row) = rows.next()? else {
@@ -115,7 +183,7 @@ fn read_decision(
     };
     let key =
         |index| StableKey::new(&row.get::<_, String>(index)?).map_err(|_| CommandError::Format);
-    let result = NonStartEligibilityRequest {
+    let request = NonStartEligibilityRequest {
         authority: Deployment {
             namespace: namespace.into(),
             incarnation: row.get(0)?,
@@ -131,11 +199,120 @@ fn read_decision(
             task: row.get(7)?,
         },
     };
-    if rows.next()?.is_some() {
+    let replacement_attempt: Option<String> = row.get(9)?;
+    let generation: Option<i64> = row.get(10)?;
+    if row.get::<_, bool>(8)? != replacement_attempt.is_some()
+        || row.get::<_, bool>(11)?
+        || !row.get::<_, bool>(12)?
+        || rows.next()?.is_some()
+        || is_replacement(conn, request.attempt.as_str())?
+    {
         return Err(CommandError::Format);
     }
-    check_pins(conn, &result, false).map_err(|_| CommandError::Format)?;
-    Ok(Some(result))
+    let (replacement, intent) = check_pins(conn, &request).map_err(|_| CommandError::Format)?;
+    let used = match (replacement_attempt, generation) {
+        (None, None)
+            if replacement.epoch == 0
+                && matches!(replacement.state.as_str(), "ready" | "cancelled") =>
+        {
+            false
+        }
+        (Some(attempt), Some(generation)) => {
+            validate_use(conn, &request, &replacement, &attempt, generation)?;
+            true
+        }
+        _ => return Err(CommandError::Format),
+    };
+    Ok(Some(Decision {
+        request,
+        replacement,
+        intent,
+        used,
+    }))
+}
+
+fn is_replacement(conn: &Connection, attempt: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM non_start_use WHERE replacement_attempt = ?1)",
+        [attempt],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn is_selected_replacement(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM non_start_eligibility WHERE (run,revision,task) = (?1,?2,?3))",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
+}
+
+fn validate_use(
+    conn: &Connection,
+    request: &NonStartEligibilityRequest,
+    replacement: &StoredInvocation,
+    attempt: &str,
+    generation: i64,
+) -> Result<()> {
+    let id = &request.replacement;
+    let valid: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM attempt a JOIN write_reservation r USING (run,revision,task,epoch)
+        WHERE a.id = ?1 AND r.generation = ?2 AND (a.run,a.revision,a.task) = (?3,?4,?5)
+          AND a.deployment = ?6 AND a.epoch = 1 AND a.dispatch_gate IS NOT NULL
+          AND ((?7 = 'claimed' AND a.state = 'dispatch' AND a.dispatch_gate <> 'sealed_without_authorization')
+               OR (?7 IN ('held','cancel_held') AND a.state = 'held')
+               OR (?7 = 'accepted' AND a.state = 'accepted' AND a.dispatch_gate = 'authorized'))
+          AND NOT EXISTS(SELECT 1 FROM non_start_eligibility WHERE attempt = a.id)
+          AND NOT EXISTS(SELECT 1 FROM protected_key WHERE attempt = a.id))",
+        params![attempt, generation, id.run, id.revision, id.task, request.authority.incarnation, replacement.state], |r| r.get(0))?;
+    if !valid
+        || !valid_key(attempt)
+        || replacement.epoch != 1
+        || generation <= request.hold_generation
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
+// Repeat keys never move. For a replacement, validate the bound decision and
+// the original owner's complete key set, not a fresh set on the new attempt.
+pub(super) fn validate_key_owner(
+    conn: &Connection,
+    attempt: &str,
+    binding: &str,
+    namespace: &str,
+) -> Result<()> {
+    let original = conn
+        .query_row(
+            "SELECT a.run,a.revision,a.task FROM non_start_use u
+        JOIN attempt a ON a.id = u.attempt WHERE u.replacement_attempt = ?1",
+            [attempt],
+            read_id,
+        )
+        .optional()?;
+    if let Some(id) = original {
+        let decision = read_decision(conn, namespace, &id)?.ok_or(CommandError::Format)?;
+        if !decision.used || decision.intent.binding_pin().ok().as_deref() != Some(binding) {
+            return Err(CommandError::Format);
+        }
+        // read_decision checked the original's own keys via check_pins.
+        return Ok(());
+    }
+    protected::validate_attempt_keys(conn, attempt, binding, namespace)
+}
+
+fn inputs_match_commit(
+    conn: &Connection,
+    intent: &ProtectedConsumptionIntent,
+    commit: Option<&str>,
+) -> Result<bool> {
+    let scope = intent.scope_digest();
+    for input in intent.inputs() {
+        if consumption::lookup_input(conn, &scope, input)?.as_deref() != commit {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -148,7 +325,22 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             revision: row.get(1)?,
             task: row.get(2)?,
         };
-        read_decision(conn, namespace, &id)?.ok_or(CommandError::Format)?;
+        let decision = read_decision(conn, namespace, &id)?.ok_or(CommandError::Format)?;
+        let commit = if decision.used {
+            let id = &decision.request.replacement;
+            conn.query_row(
+                "SELECT commit_id FROM accepted
+                WHERE (run,revision,task) = (?1,?2,?3) AND succeeded = 1",
+                params![id.run, id.revision, id.task],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if !inputs_match_commit(conn, &decision.intent, commit.as_deref())? {
+            return Err(CommandError::Format);
+        }
     }
     Ok(())
 }
