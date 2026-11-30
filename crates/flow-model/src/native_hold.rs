@@ -84,3 +84,17 @@ pub struct HoldReleaseReceipt {
     /// Native ordering of this decision, not a destination fence or repeat permit.
     pub release_generation: i64,
 }
+
+/// One retained stopped-and-assessed decision. This is historical evidence,
+/// not current deployment authority, an external proof of stop, or a permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldReleaseRecord {
+    /// Deployment identity that accepted the release, not the reader's identity.
+    pub authority: Deployment,
+    pub hold: HoldDetails,
+    pub receipt: HoldReleaseReceipt,
+    pub actor: StableKey,
+    pub reason: StableKey,
+    /// Digest of the assessed evidence; the evidence bytes are not stored here.
+    pub evidence: String,
+}
