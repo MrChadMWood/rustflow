@@ -107,13 +107,23 @@ impl SqliteTaskStore {
         let result = {
             let mut stmt = tx.prepare(&format!(
                 "SELECT {AUDIT_COLUMNS} FROM write_reservation r
-                 JOIN hold_release h ON h.hold_generation = r.generation {JOINS}
+                 LEFT JOIN hold_release h ON h.hold_generation = r.generation {JOINS}
                  WHERE (r.run,r.revision,r.task) = (?1,?2,?3)"
             ))?;
             let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
-            rows.next()?
-                .map(|row| decode_release(&tx, row, &self.deployment.namespace))
-                .transpose()?
+            match rows.next()? {
+                None => None,
+                Some(row) if row.get::<_, Option<i64>>(10)?.is_some() => {
+                    Some(decode_release(&tx, row, &self.deployment.namespace)?)
+                }
+                Some(row)
+                    if row.get::<_, bool>(17)?
+                        == row.get::<_, Option<bool>>(8)?.unwrap_or(false) =>
+                {
+                    None
+                }
+                Some(_) => return Err(CommandError::Format),
+            }
         };
         tx.commit()?;
         Ok(result)

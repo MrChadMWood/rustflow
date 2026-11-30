@@ -574,6 +574,10 @@ fn restore_rejects_released_without_exact_history() {
     ] {
         store.conn.execute_batch(forge).unwrap();
         assert!(
+            matches!(store.lookup_hold_release(&id), Err(CommandError::Format)),
+            "{forge}"
+        );
+        assert!(
             matches!(
                 SqliteTaskStore::restore_inactive(&path, &scratch.path().join("invalid")),
                 Err(CommandError::Format)
@@ -588,6 +592,10 @@ fn restore_rejects_released_without_exact_history() {
             "DELETE FROM hold_release; UPDATE write_generation SET highwater = highwater - 1",
         )
         .unwrap();
+    assert!(matches!(
+        store.lookup_hold_release(&id),
+        Err(CommandError::Format)
+    ));
     assert!(matches!(
         SqliteTaskStore::restore_inactive(&path, &scratch.path().join("invalid")),
         Err(CommandError::Format)
