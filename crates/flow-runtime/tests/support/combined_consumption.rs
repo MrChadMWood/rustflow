@@ -18,7 +18,8 @@ use flow_runtime::{
         },
         unix_combined::{
             CombinedOperatorError, CombinedReconciliationSelection, CombinedReconciliationVerifier,
-            PeerCombinedReconciliationGrant, reconcile_selected,
+            PeerCombinedReconciliationGrant,
+            wire::{request as request_combined, serve_one},
         },
     },
 };
@@ -26,7 +27,15 @@ use flow_store::{
     destination_inbox::Inbox,
     native_task::{CombinedConsumptionHold, CombinedReconciliationRecord},
 };
-use std::os::unix::net::UnixStream;
+use std::{
+    io::ErrorKind,
+    net::Shutdown,
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::Path,
+};
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -831,9 +840,46 @@ where
     }
 }
 
+fn exchange_combined(
+    listener: &UnixListener,
+    socket: &Path,
+    uid: u32,
+    selection: &CombinedReconciliationSelection,
+    serve: impl FnOnce(&mut UnixStream),
+) -> Result<(), CombinedOperatorError> {
+    // Bound the test's accept even if the client rejects the socket locally.
+    std::thread::scope(|scope| {
+        let client = scope.spawn(|| request_combined(socket, uid, selection));
+        let until = deadline();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    assert!(
+                        !client.is_finished() && Instant::now() < until,
+                        "combined client did not connect to the private socket"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("accept combined request: {e}"),
+            }
+        };
+        serve(&mut stream);
+        drop(stream);
+        let result = client.join().unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        result
+    })
+}
+
 #[test]
 fn combined_reconciliation_recovers_committed_provenance_after_lost_ack() {
     exercise_combined_reconciliation(ProvenanceCase::Reconcile);
+}
+
+#[test]
+fn combined_reconciliation_lost_unix_reply_is_resolved_by_passive_history() {
+    exercise_combined_reconciliation(ProvenanceCase::ReconcileLostReply);
 }
 
 #[test]
@@ -849,6 +895,7 @@ fn combined_provenance_replay_ack_leaves_hold_unresolved_and_survives_restore() 
 #[derive(PartialEq)]
 enum ProvenanceCase {
     Reconcile,
+    ReconcileLostReply,
     Missing,
     RestoreHeld,
 }
@@ -877,7 +924,7 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     let mut original_bundle = None;
     let mut trace = NativeAckFault::new(store, None);
     trace.provenance_reply = match case {
-        ProvenanceCase::Reconcile => ProvenanceReply::Lost,
+        ProvenanceCase::Reconcile | ProvenanceCase::ReconcileLostReply => ProvenanceReply::Lost,
         ProvenanceCase::Missing => ProvenanceReply::Normal,
         ProvenanceCase::RestoreHeld => ProvenanceReply::Replay,
     };
@@ -894,7 +941,7 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         },
     );
     match case {
-        ProvenanceCase::Reconcile => assert!(matches!(
+        ProvenanceCase::Reconcile | ProvenanceCase::ReconcileLostReply => assert!(matches!(
             result,
             Err(DispatchError::Provenance(CommandError::Rejected(
                 Rejection::Stale
@@ -1179,7 +1226,10 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
             .unwrap();
     }
 
-    let (session, _peer) = UnixStream::pair().unwrap();
+    let socket = fixture.root.join("combined.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let uid = rustix::process::geteuid().as_raw();
     let deployment = request.authority.clone();
     let mut grant = PeerCombinedReconciliationGrant {
@@ -1195,35 +1245,50 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     let no_verify = |_: &ReconcileCombinedConsumption| -> Result<(), Error> {
         panic!("denied requests and exact replays must not contact the verifier")
     };
+    let exchange = |selection: &CombinedReconciliationSelection,
+                    serve: &mut dyn FnMut(&mut UnixStream)| {
+        exchange_combined(&listener, &socket, uid, selection, serve)
+    };
     let assert_denied = |store: &mut SqliteTaskStore,
                          grant: &mut PeerCombinedReconciliationGrant| {
         let deny = |store: &mut SqliteTaskStore,
                     grant: &PeerCombinedReconciliationGrant,
                     selection: &CombinedReconciliationSelection| {
-            assert!(matches!(
-                reconcile_selected(
-                    &session,
-                    grant,
-                    store,
-                    selection,
-                    &mut OriginalEvidenceVerifier(no_verify),
-                    &fixture.artifacts,
-                    OUTPUT_BYTES,
-                    deadline(),
-                ),
+            assert_eq!(
+                exchange(selection, &mut |stream| {
+                    serve_one(
+                        stream,
+                        grant,
+                        store,
+                        &mut OriginalEvidenceVerifier(no_verify),
+                        &fixture.artifacts,
+                        OUTPUT_BYTES,
+                        deadline(),
+                    )
+                    .unwrap();
+                }),
                 Err(CombinedOperatorError::Denied)
-            ));
+            );
         };
         grant.uid = uid ^ 1;
         deny(store, grant, &selected());
         grant.uid = uid;
+        let mut wrong_namespace = selected();
+        wrong_namespace.deployment.namespace = "different-namespace".into();
         let mut wrong_deployment = selected();
         wrong_deployment.deployment.incarnation = "different-incarnation".into();
-        let mut wrong_invocation = selected();
-        wrong_invocation.invocation.revision = "different-revision".into();
+        let mut wrong_run = selected();
+        wrong_run.invocation.run = "different-run".into();
+        let mut wrong_revision = selected();
+        wrong_revision.invocation.revision = "different-revision".into();
+        let mut wrong_task = selected();
+        wrong_task.invocation.task = "different-task".into();
         for selection in [
+            wrong_namespace,
             wrong_deployment,
-            wrong_invocation,
+            wrong_run,
+            wrong_revision,
+            wrong_task,
             CombinedReconciliationSelection {
                 attempt: StableKey::new("different-attempt").unwrap(),
                 ..selected()
@@ -1241,7 +1306,8 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
 
     let assess = |store: &mut SqliteTaskStore,
                   grant: &PeerCombinedReconciliationGrant,
-                  expect_verification: bool| {
+                  expect_verification: bool,
+                  lose_reply: bool| {
         // Each candidate passes model validation; native provenance can
         // still reject it before the separately provisioned verifier runs.
         grant
@@ -1255,20 +1321,34 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
             .unwrap();
         let mut verifier = open_verifier();
         let mut called = false;
-        let result = reconcile_selected(
-            &session,
-            grant,
-            store,
-            &selected(),
-            &mut OriginalEvidenceVerifier(|candidate: &ReconcileCombinedConsumption| {
-                assert!(!called);
-                called = true;
-                verifier.verify_original(candidate)
-            }),
-            &fixture.artifacts,
-            OUTPUT_BYTES,
-            deadline(),
-        );
+        let result = exchange(&selected(), &mut |stream| {
+            let reply = lose_reply.then(|| stream.try_clone().unwrap());
+            let served = serve_one(
+                stream,
+                grant,
+                store,
+                &mut OriginalEvidenceVerifier(|candidate: &ReconcileCombinedConsumption| {
+                    assert!(!called);
+                    called = true;
+                    let verified = verifier.verify_original(candidate);
+                    if let Some(reply) = &reply {
+                        assert!(verified.is_ok());
+                        // The request has arrived; make its reply undeliverable
+                        // without interfering with the pending native commit.
+                        reply.shutdown(Shutdown::Write).unwrap();
+                    }
+                    verified
+                }),
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline(),
+            );
+            if lose_reply {
+                assert_eq!(served.unwrap_err().kind(), ErrorKind::BrokenPipe);
+            } else {
+                served.unwrap();
+            }
+        });
         assert_eq!(called, expect_verification, "concrete verifier invocation");
         result
     };
@@ -1276,7 +1356,7 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         // The original artifact bytes and exact receipt are available, but no
         // independently attributable producer record exists.
         assert!(matches!(
-            assess(&mut store, &grant, true),
+            assess(&mut store, &grant, true, false),
             Err(CombinedOperatorError::DecisionUnconfirmed)
         ));
         assert_unaccepted();
@@ -1289,7 +1369,7 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         blob_digest(b"unverified finality assessment"),
     );
     assert!(matches!(
-        assess(&mut store, &grant, true),
+        assess(&mut store, &grant, true, false),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
     assert_unaccepted();
@@ -1310,7 +1390,7 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         grant.decision.finality_digest =
             inbox_finality_digest(intent, &grant.decision.confirmation);
         assert!(matches!(
-            assess(&mut store, &grant, true),
+            assess(&mut store, &grant, true, false),
             Err(CombinedOperatorError::DecisionUnconfirmed)
         ));
         assert_unaccepted();
@@ -1341,13 +1421,28 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     .unwrap();
     let original = std::mem::replace(&mut grant.decision.bundle, substitute.clone());
     assert!(matches!(
-        assess(&mut store, &grant, false),
+        assess(&mut store, &grant, false, false),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
     assert_unaccepted();
     grant.decision.bundle = original;
 
-    let accepted = assess(&mut store, &grant, true).unwrap();
+    let lost_reply = case == ProvenanceCase::ReconcileLostReply;
+    assert_eq!(
+        assess(&mut store, &grant, true, lost_reply),
+        if lost_reply {
+            Err(CombinedOperatorError::DecisionUnconfirmed)
+        } else {
+            Ok(())
+        }
+    );
+    // Only passive history supplies the receipt, including when no reply arrived.
+    let observer = SqliteTaskStore::open_read_only(&native_path).unwrap();
+    let accepted = observer
+        .lookup_combined_reconciliation(&plan.id)
+        .unwrap()
+        .expect("combined reconciliation committed")
+        .result;
     assert_eq!(
         accepted.receipt,
         plan.assert_accepted(&fixture, &inbox, &commit)
@@ -1361,40 +1456,35 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     assert!(accepted.resolution_generation > held.hold.summary.generation);
     assert!(store.lookup_hold_release(&plan.id).unwrap().is_none());
 
-    assert_denied(&mut store, &mut grant);
-    // The same budget that prevented fresh acceptance cannot block replay.
-    assert_eq!(
-        reconcile_selected(
-            &session,
-            &grant,
-            &mut store,
-            &selected(),
-            &mut OriginalEvidenceVerifier(no_verify),
-            &fixture.artifacts,
-            1,
-            deadline(),
-        )
-        .unwrap(),
-        accepted
-    );
-    let finality = std::mem::replace(
-        &mut grant.decision.finality_digest,
-        blob_digest(b"different finality"),
-    );
-    assert!(matches!(
-        reconcile_selected(
-            &session,
-            &grant,
-            &mut store,
-            &selected(),
-            &mut OriginalEvidenceVerifier(no_verify),
-            &fixture.artifacts,
-            OUTPUT_BYTES,
-            deadline(),
-        ),
-        Err(CombinedOperatorError::DecisionUnconfirmed)
-    ));
-    grant.decision.finality_digest = finality;
+    if !lost_reply {
+        assert_denied(&mut store, &mut grant);
+        let replay =
+            |store: &mut SqliteTaskStore, grant: &PeerCombinedReconciliationGrant, byte_limit| {
+                exchange(&selected(), &mut |stream| {
+                    serve_one(
+                        stream,
+                        grant,
+                        store,
+                        &mut OriginalEvidenceVerifier(no_verify),
+                        &fixture.artifacts,
+                        byte_limit,
+                        deadline(),
+                    )
+                    .unwrap();
+                })
+            };
+        // The same budget that prevented fresh acceptance cannot block replay.
+        assert_eq!(replay(&mut store, &grant, 1), Ok(()));
+        let finality = std::mem::replace(
+            &mut grant.decision.finality_digest,
+            blob_digest(b"different finality"),
+        );
+        assert_eq!(
+            replay(&mut store, &grant, OUTPUT_BYTES),
+            Err(CombinedOperatorError::DecisionUnconfirmed)
+        );
+        grant.decision.finality_digest = finality;
+    }
     let request = grant.decision;
 
     let assert_history = |observer: &SqliteTaskStore| {
@@ -1426,7 +1516,6 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         );
     };
     // A read-only connection must suffice for both a hit and exact misses.
-    let observer = SqliteTaskStore::open_read_only(&native_path).unwrap();
     assert_history(&observer);
     for other in [
         InvocationId {
@@ -1449,6 +1538,9 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
 
     for id in &overlapping {
         assert!(store.claim(id, &fixture.worker, LEASE).unwrap().is_some());
+    }
+    if lost_reply {
+        return;
     }
     store.deactivate().unwrap();
     let restored_path = fixture.root.join("reconciled-combined-restored.sqlite");
