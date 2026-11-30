@@ -129,6 +129,21 @@ impl SqliteTaskStore {
     }
 }
 
+impl flow_model::once_recovery::OnceReplacementCommands for SqliteTaskStore {
+    fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        SqliteTaskStore::reserve_once_recovery(self, decision, worker, lease_ms)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool> {
+        SqliteTaskStore::authorize_gated_dispatch(self, fence)
+    }
+}
+
 fn key(value: &str) -> Result<StableKey> {
     StableKey::new(value).map_err(|_| CommandError::Format)
 }

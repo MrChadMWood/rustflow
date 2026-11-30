@@ -15,6 +15,14 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+The trusted native worker's `run_once_replacement` takes an exact retained
+write-once recovery decision. It runs neither the task body nor outcome
+preparation unless it receives both a fresh reservation fence for the named
+replacement and a separate fresh dispatch grant. Errors and nonfresh replies
+never trigger a retry or fallback. The caller supplies the independently
+selected body and pinned inputs; this seam does not resolve definitions,
+authenticate operators, or establish external finality.
+
 The SQLite protected required-materialization route is separate from
 destination consumption. It pins a whole output contract and uses explicit
 native `claim_protected`, not `GatedTaskPlan` or the inbox. A partial artifact

@@ -17,6 +17,23 @@ use crate::{
 
 const INVALID: Error = Error("INVALID_ONCE_RECOVERY");
 
+/// Trusted command port. Return a reservation only after a fresh committed
+/// use, and `true` only for a freshly committed authorization. An ambiguous
+/// response must not be recovered into dispatch authority by replay.
+pub trait OnceReplacementCommands: crate::native_task::TaskCommands {
+    fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<crate::native_task::Fence>, Self::Error>;
+
+    fn authorize_gated_dispatch(
+        &mut self,
+        fence: &crate::native_task::Fence,
+    ) -> Result<bool, Self::Error>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnceRecoveryAction {
     /// Bind the exact independently retained native seal, not a caller assertion.

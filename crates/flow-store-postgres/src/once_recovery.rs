@@ -108,6 +108,21 @@ impl PostgresTasks {
     }
 }
 
+impl flow_model::once_recovery::OnceReplacementCommands for PostgresTasks {
+    fn reserve_once_recovery(
+        &mut self,
+        decision: &OnceRecoveryRequest,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Error> {
+        PostgresTasks::reserve_once_recovery(self, decision, worker, lease_ms)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Error> {
+        PostgresTasks::authorize_gated_dispatch(self, fence)
+    }
+}
+
 fn key(value: &str) -> Result<StableKey, Error> {
     StableKey::new(value).map_err(|_| Error::Invariant)
 }

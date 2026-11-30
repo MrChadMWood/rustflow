@@ -9,8 +9,10 @@ use flow_model::native_selection::{
 };
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, ReadyPage, Receipt,
-    TaskCommands,
+    Rejection, TaskCommands, valid_key,
 };
+use flow_model::once_recovery::OnceRecoveryRequest;
+pub use flow_model::once_recovery::OnceReplacementCommands;
 use flow_model::protected_admission::WriteSet;
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fmt;
@@ -130,6 +132,8 @@ pub struct Accepted<T> {
 pub enum RunError<C, P> {
     /// Admission was not confirmed. The body did not run, even if admission committed.
     Claim(C),
+    /// The dispatch grant was not confirmed. Neither callback ran.
+    Authorization(C),
     /// The body returned, but its outcome could not be prepared. No completion was sent.
     Prepare(P),
     /// The outcome was prepared, but acceptance was not confirmed. The retained envelope
@@ -143,6 +147,7 @@ impl<C, P> fmt::Debug for RunError<C, P> {
         // causes available to callers without including them in routine debug output.
         f.write_str(match self {
             Self::Claim(_) => "RunError::Claim",
+            Self::Authorization(_) => "RunError::Authorization",
             Self::Prepare(_) => "RunError::Prepare",
             Self::Complete { .. } => "RunError::Complete",
         })
@@ -176,10 +181,58 @@ pub fn run_ordinary<S: TaskCommands, T, P>(
         return Ok(None);
     };
     let value = body(&admission);
+    finish(store, admission.fence, value, prepare).map(Some)
+}
+
+/// Run one named write-once replacement through the trusted native worker seam.
+/// The caller must independently select the exact body and input pins from trusted
+/// configuration. An acknowledged reservation alone is not permission to run.
+/// `Ok(None)` means neither callback ran, not that no reservation or grant exists.
+/// Do not retry dispatch after a missing acknowledgment, panic, or completion error.
+pub fn run_once_replacement<S: OnceReplacementCommands, T, P>(
+    store: &mut S,
+    decision: &OnceRecoveryRequest,
+    worker_incarnation: &str,
+    lease_ms: u32,
+    body: impl FnOnce(&Fence) -> T,
+    prepare: impl FnOnce(&T) -> Result<Vec<u8>, P>,
+) -> Result<Option<Accepted<T>>, RunError<S::Error, P>> {
+    let Some(fence) = store
+        .reserve_once_recovery(decision, worker_incarnation, lease_ms)
+        .map_err(RunError::Claim)?
+    else {
+        return Ok(None);
+    };
+    if fence.invocation != decision.replacement
+        || fence.deployment != decision.authority
+        || &fence.deployment != store.deployment()
+        || fence.worker_incarnation != worker_incarnation
+        || fence.epoch != 1
+        || !valid_key(&fence.attempt)
+        || fence.attempt == decision.original.summary.attempt
+    {
+        return Err(RunError::Claim(Rejection::Conflict.into()));
+    }
+    if !store
+        .authorize_gated_dispatch(&fence)
+        .map_err(RunError::Authorization)?
+    {
+        return Ok(None);
+    }
+    let value = body(&fence);
+    finish(store, fence, value, prepare).map(Some)
+}
+
+fn finish<S: TaskCommands, T, P>(
+    store: &mut S,
+    fence: Fence,
+    value: T,
+    prepare: impl FnOnce(&T) -> Result<Vec<u8>, P>,
+) -> Result<Accepted<T>, RunError<S::Error, P>> {
     let outcome = prepare(&value).map_err(RunError::Prepare)?;
     let request = Completion {
-        commit: ordinary_commit(&admission.fence),
-        fence: admission.fence,
+        commit: ordinary_commit(&fence),
+        fence,
         status: OutcomeStatus::Succeeded,
         outcome: blob_digest(&outcome),
     };
@@ -189,7 +242,7 @@ pub fn run_ordinary<S: TaskCommands, T, P>(
             request: Box::new(request),
             source,
         })?;
-    Ok(Some(Accepted { value, receipt }))
+    Ok(Accepted { value, receipt })
 }
 
 // The fence's bounded keys cannot contain NUL. Include the complete fence so that
