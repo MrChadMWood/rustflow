@@ -375,12 +375,12 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         Err(Error::Invariant)
     ));
     change_operation(&mut admin, "wrong-application-operation", OPERATION);
-    // The retained target is not part of the protected key. Even when all
-    // pins still match, confirmation must match the entire retained intent.
+    // The retained target is not part of the protected key, but changing it
+    // invalidates the retained intent's integrity check.
     change_intent_target(&mut admin, "target-v1", "target-v9");
     assert!(matches!(
         store.complete_consumption(&cmd, &first, &observed, verify),
-        Err(Error::Rejected(Rejection::Conflict))
+        Err(Error::Invariant)
     ));
     assert!(store.lookup(COMMIT).unwrap().is_none());
     assert!(
