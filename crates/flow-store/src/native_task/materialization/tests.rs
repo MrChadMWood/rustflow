@@ -3,6 +3,7 @@ use crate::{native_artifacts::LocalArtifacts, test_scratch::Scratch};
 use flow_model::native_consumption::{
     CombinedConsumptionContract, ConsumptionConfirmation, DestinationEvidence,
 };
+use flow_model::native_selection::CaptureSelectionRequest;
 use flow_model::result_bundle::{EmptyOutputSlot, ProposedOutcome};
 use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, time::Instant};
@@ -421,7 +422,8 @@ fn capture_and_consume(fixture: ConsumptionFixture) {
                 &mut peer,
                 &cas,
                 &id,
-                &staged,
+                &request,
+                &outputs,
                 &both,
                 &confirmation,
                 &worker,
@@ -1222,44 +1224,80 @@ fn assert_combined_acceptance(
     store: &mut SqliteTaskStore,
     cas: &LocalArtifacts,
     id: &InvocationId,
-    plan: &CombinedConsumptionContract,
+    request: &CaptureSelectionRequest<'_>,
+    outputs: &MaterializedOutputContract,
     bundle: &ResultBundle,
     confirmed: &ConsumptionConfirmation,
     worker: &str,
 ) {
     use flow_model::native_dispatch_gate::DispatchGate;
 
+    let mut peer = SqliteTaskStore::open(path).unwrap();
     let observer = SqliteTaskStore::open(path).unwrap();
     let root = path.parent().unwrap();
     let deadline = || Instant::now() + Duration::from_secs(10);
     let budget = bundle.artifacts().map(ArtifactRef::byte_count).sum();
-    let binding = plan.intent().binding_pin().unwrap();
-    // Only stage the internal reservation. No supported claim route should be
-    // able to reach this state yet (asserted by assert_combined_submission).
-    let fence = store
-        .write(|tx, deployment| {
-            let (fence, _) = crate::native_task::protected::begin_attempt(
-                tx,
-                deployment,
-                id,
-                1,
-                worker,
-                60_000,
-                None,
-                Some(DispatchGate::Reserved.label()),
-            )?;
-            write_scope::reserve(tx, id, fence.epoch)?;
-            tx.execute(
-                "INSERT INTO protected_key VALUES ('operation', json_extract(?1, '$[1]'), ?2)",
-                params![binding, fence.attempt],
-            )?;
-            tx.execute(
-                "INSERT INTO protected_key SELECT 'application', value, ?2 FROM json_each(?1, '$[2]')",
-                params![binding, fence.attempt],
-            )?;
-            Ok(fence)
-        })
+    let writes = outputs.writes(WS).unwrap();
+    let plan = store
+        .plan_combined_consumption(request, confirmed.operation(), outputs, &writes)
         .unwrap();
+    // The exact recipe is a separate pin even when a larger bound resolves to
+    // the identical contract. And the same recipe and write scopes cannot
+    // admit a different output binding.
+    let wider = CaptureSelectionRequest {
+        limit: request.limit + 1,
+        ..*request
+    };
+    assert_eq!(
+        store
+            .plan_combined_consumption(&wider, confirmed.operation(), outputs, &writes)
+            .unwrap()
+            .digest(),
+        plan.digest()
+    );
+    let mut slots: Vec<EmptyOutputSlot> = serde_json::from_str(&outputs.canonical_json()).unwrap();
+    slots[0].binding = format!("asset_binding:sha256:{}", "e".repeat(64));
+    let other_outputs = MaterializedOutputContract::new(slots).unwrap();
+    let other_contract = store
+        .plan_combined_consumption(request, confirmed.operation(), &other_outputs, &writes)
+        .unwrap();
+    assert_ne!(other_contract.digest(), plan.digest());
+    let reservation_counts = |reader: &SqliteTaskStore| -> (i64, i64, i64) {
+        reader
+            .conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM attempt WHERE task = ?1),
+                        (SELECT count(*) FROM write_reservation WHERE task = ?1),
+                        (SELECT count(*) FROM protected_key)",
+                [COMBINED_TASK],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    };
+    for (presented_request, contract) in [(&wider, &plan), (request, &other_contract)] {
+        assert!(matches!(
+            store.reserve_combined_consumption(id, worker, 60_000, presented_request, contract),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(reservation_counts(&observer), (0, 0, 0));
+    }
+
+    let fence = store
+        .reserve_combined_consumption(id, worker, 60_000, request, &plan)
+        .unwrap()
+        .unwrap();
+    let expected_counts = (1, 1, 1 + confirmed.applied().len() as i64);
+    assert_eq!(reservation_counts(&observer), expected_counts);
+    assert!(
+        peer.reserve_combined_consumption(id, worker, 60_000, request, &plan)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reservation_counts(&observer), expected_counts);
+    assert_eq!(
+        crate::native_task::dispatch_gate::gate(&observer.conn, &fence.attempt).unwrap(),
+        Some(DispatchGate::Reserved)
+    );
     let cmd = Completion {
         fence,
         commit: "combined-confirmed".into(),
@@ -1332,10 +1370,8 @@ fn assert_combined_acceptance(
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert_unpublished();
-    assert_eq!(store.conn.execute(
-        "UPDATE attempt SET dispatch_gate = 'authorized' WHERE id = ?1 AND dispatch_gate = 'reserved'",
-        [&cmd.fence.attempt],
-    ).unwrap(), 1);
+    assert!(store.authorize_gated_dispatch(&cmd.fence).unwrap());
+    assert!(!peer.authorize_gated_dispatch(&cmd.fence).unwrap());
 
     let partial = ResultBundle::new(
         WS,
@@ -1421,6 +1457,12 @@ fn assert_combined_acceptance(
     assert_eq!(published.len(), 2);
     assert!(observer.pending_outcomes(10).unwrap().contains(&cmd.commit));
     assert!(reservation_released(&observer));
+    assert!(
+        peer.reserve_combined_consumption(id, worker, 60_000, request, &plan)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reservation_counts(&observer), expected_counts);
     for input in confirmed.applied() {
         assert_eq!(
             observer
