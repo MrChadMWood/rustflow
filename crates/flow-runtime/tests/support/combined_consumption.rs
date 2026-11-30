@@ -8,7 +8,8 @@ use flow_model::{
 use flow_runtime::{
     combined_consumption::{
         CombinedConsumptionCommands, CombinedDispatch, CombinedHoldBinding,
-        CombinedHoldObservation, CombinedPlannerBinding, dispatch_combined, observe_combined_hold,
+        CombinedHoldObservation, CombinedPlanMatching, CombinedPlannerBinding,
+        CombinedWorkerBinding, dispatch_combined, observe_combined_hold, run_registered_combined,
     },
     destination_inbox::{InboxRecovery, InboxWriter},
     operator_recovery::{
@@ -39,6 +40,7 @@ use std::{
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
+const COMBINED_DEFINITION: &[u8] = b"combined definition";
 
 fn combined_slots() -> [EmptyOutputSlot; 2] {
     [("loaded", "c", "d"), ("counts", "e", "f")].map(|(asset, co, bind)| EmptyOutputSlot {
@@ -46,6 +48,20 @@ fn combined_slots() -> [EmptyOutputSlot; 2] {
         binding: format!("asset_binding:sha256:{}", bind.repeat(64)),
         asset: asset.into(),
     })
+}
+
+fn worker_binding<'a, 'selection>(
+    fixture: &'a Fixture,
+    planner: CombinedPlannerBinding<'a, 'selection>,
+) -> CombinedWorkerBinding<'a, 'selection> {
+    CombinedWorkerBinding {
+        planner,
+        worker: &fixture.worker,
+        lease_ms: LEASE,
+        artifacts: &fixture.artifacts,
+        byte_limit: OUTPUT_BYTES,
+        deadline: deadline(),
+    }
 }
 
 struct Plan {
@@ -72,7 +88,7 @@ impl Plan {
         store
             .submit_planned_combined_consumption(
                 id.clone(),
-                blob_digest(b"combined definition"),
+                blob_digest(COMBINED_DEFINITION),
                 &["extract".into()],
                 &request,
                 OPERATION,
@@ -305,9 +321,21 @@ fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
     ));
     assert!(binding.check(&store).unwrap().is_none());
     binding.submit(&mut store).unwrap();
+    // The selector cannot substitute another runnable combined invocation,
+    // even if all of its other pins match the registration.
+    let other = InvocationId {
+        task: "another-combined-load".into(),
+        ..id.clone()
+    };
+    CombinedPlannerBinding {
+        invocation: &other,
+        ..binding
+    }
+    .submit(&mut store)
+    .unwrap();
     drop(store);
 
-    let assert_unadmitted = || {
+    let assert_unadmitted = |id: &InvocationId| {
         let db = rusqlite::Connection::open_with_flags(
             fixture.root.join("coord.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -325,7 +353,7 @@ fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
             .unwrap();
         assert_eq!(state, ("ready".into(), 0, false, false));
     };
-    assert_unadmitted();
+    assert_unadmitted(&id);
 
     let mut store = fixture.reopen();
     let contract = binding.check(&store).unwrap().expect("exact retained plan");
@@ -364,6 +392,52 @@ fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
     let changed_outputs = MaterializedOutputContract::new(changed_slots.to_vec()).unwrap();
     assert_eq!(changed_outputs.writes(WS).unwrap(), writes);
     let partial_writes = WriteSet::new(writes.namespace().clone(), &writes.scopes()[..1]).unwrap();
+    let plan = Plan {
+        id: id.clone(),
+        slots,
+        outputs: outputs.clone(),
+        contract,
+    };
+    let (inbox, mut destination) = plan.destination(&fixture);
+    let mut refuse = |store: &mut SqliteTaskStore, planner, selector: &InvocationId| {
+        run_registered_combined(
+            store,
+            &mut destination,
+            &worker_binding(&fixture, planner),
+            selector,
+            |_| panic!("refused registration checked input availability"),
+            |_| panic!("refused registration prepared outputs"),
+        )
+    };
+    assert_eq!(
+        refuse(&mut store, CombinedPlannerBinding { ..binding }, &other).unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert!(matches!(
+        refuse(&mut store, foreign, &id),
+        Err(DispatchError::Preflight(CommandError::Rejected(
+            Rejection::Stale
+        )))
+    ));
+    let missing = InvocationId {
+        task: "missing-combined-load".into(),
+        ..id.clone()
+    };
+    for miss in [&missing, &extract] {
+        assert_eq!(
+            refuse(
+                &mut store,
+                CombinedPlannerBinding {
+                    invocation: miss,
+                    predecessors: &[],
+                    ..binding
+                },
+                miss,
+            )
+            .unwrap(),
+            DispatchResult::NotAdmitted
+        );
+    }
     for (pin, changed) in [
         (
             "definition",
@@ -422,7 +496,20 @@ fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
             ),
             "changed {pin} must conflict with the retained plan"
         );
+        assert!(
+            matches!(
+                refuse(&mut store, changed, &id),
+                Err(DispatchError::Preflight(CommandError::Rejected(
+                    Rejection::Conflict
+                )))
+            ),
+            "registered execution must reject changed {pin} before preflight callbacks"
+        );
     }
+    assert!(destination.calls.is_empty());
+    assert_eq!(inbox.effect_count().unwrap(), 0);
+    assert_unadmitted(&id);
+    assert_unadmitted(&other);
 
     // The accepted extract predecessor and live worker allow the dedicated
     // route below; an unmet predecessor or stale worker cannot mask a claim.
@@ -439,20 +526,13 @@ fn combined_planner_checks_exact_pins_after_reopen_without_admitting_work() {
             .unwrap()
             .is_none()
     );
-    assert_unadmitted();
-
-    let plan = Plan {
-        id,
-        slots,
-        outputs,
-        contract,
-    };
-    let (inbox, mut destination) = plan.destination(&fixture);
+    assert_unadmitted(&id);
     destination.allow_apply = true;
-    let DispatchResult::Accepted(receipt) = dispatch_combined(
+    let DispatchResult::Accepted(receipt) = run_registered_combined(
         &mut store,
         &mut destination,
-        plan.args(&fixture, &request),
+        &worker_binding(&fixture, binding),
+        &id,
         |selection| fixture.pinned_input_available(selection),
         |confirmation| Ok(plan.prepare(&fixture, confirmation)),
     )
@@ -538,21 +618,39 @@ enum LostAck {
 }
 
 #[test]
-fn combined_dispatch_does_not_retry_after_lost_acknowledgments() {
+fn registered_combined_does_not_retry_after_lost_acknowledgments() {
     use LostAck::{Authorization, Completion as CompletionAck, Destination, Reservation};
     for lost in [Reservation, Authorization, Destination, CompletionAck] {
         let (fixture, mut store) = Fixture::new();
         let plan = Plan::submit(&fixture, &mut store);
         let (inbox, mut destination) = plan.destination(&fixture);
         let request = fixture.request();
-        let args = || plan.args(&fixture, &request);
+        let deployment = store.deployment().clone();
+        let definition = blob_digest(COMBINED_DEFINITION);
+        let predecessors = ["extract".into()];
+        let binding = || {
+            worker_binding(
+                &fixture,
+                CombinedPlannerBinding {
+                    deployment: &deployment,
+                    invocation: &plan.id,
+                    definition: &definition,
+                    predecessors: &predecessors,
+                    request: &request,
+                    operation: OPERATION,
+                    outputs: &plan.outputs,
+                    writes: plan.contract.writes(),
+                },
+            )
+        };
         destination.allow_apply = matches!(lost, Destination | CompletionAck);
         destination.lose_ack = lost == Destination;
         let mut fault = NativeAckFault::new(store, Some(lost));
-        let result = dispatch_combined(
+        let result = run_registered_combined(
             &mut fault,
             &mut destination,
-            args(),
+            &binding(),
+            &plan.id,
             |selection| fixture.pinned_input_available(selection),
             |confirmation| {
                 assert_eq!(lost, CompletionAck, "unexpected output preparation");
@@ -596,10 +694,11 @@ fn combined_dispatch_does_not_retry_after_lost_acknowledgments() {
         let mut store = fixture.reopen();
         destination.allow_apply = false;
         assert_eq!(
-            dispatch_combined(
+            run_registered_combined(
                 &mut store,
                 &mut destination,
-                args(),
+                &binding(),
+                &plan.id,
                 |selection| fixture.pinned_input_available(selection),
                 |_| panic!("unexpected replay"),
             )
@@ -2048,6 +2147,15 @@ impl TaskCommands for NativeAckFault {
     }
     fn lookup(&self, _: &str) -> Result<Option<Receipt>, CommandError> {
         panic!("combined dispatch must not fall back to native receipt lookup")
+    }
+}
+
+impl CombinedPlanMatching for NativeAckFault {
+    fn match_combined_plan(
+        &self,
+        binding: &CombinedPlannerBinding<'_, '_>,
+    ) -> Result<Option<CombinedConsumptionContract>, CommandError> {
+        binding.check(&self.store)
     }
 }
 
