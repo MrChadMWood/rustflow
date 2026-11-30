@@ -1,7 +1,7 @@
 //! Run the seed on a fresh disposable database, then quiesce and isolate it.
 //! Dump and restore into a separate quarantined database, and run the restore
 //! test with RUSTFLOW_TEST_POSTGRES pointing at that copy.
-//! Run the standalone runtime test on its own fresh disposable database.
+//! Run each standalone test on its own fresh disposable database.
 
 use std::{convert::Infallible, sync::Barrier, thread, time::Duration};
 
@@ -755,6 +755,211 @@ impl TaskCommands for ReplyFault<'_> {
     fn lookup(&self, _: &str) -> Result<Option<Receipt>, Self::Error> {
         unreachable!()
     }
+}
+
+#[test]
+#[ignore = "run only on a disposable PostgreSQL fixture"]
+fn planned_gated_once_pins_and_predecessors() {
+    const RUN: &str = "planned-once";
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &source()).unwrap();
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    let worker = store.register_worker("planned-writer").unwrap();
+    let plan = invocation(RUN);
+    let upstream = |run: &str, task: &str| {
+        let mut inv = invocation(run);
+        inv.id.task = task.into();
+        inv
+    };
+    let collect = upstream(RUN, "collect");
+    let prepare = upstream(RUN, "prepare");
+    let failed = upstream(RUN, "failed");
+    let deps = [collect.id.task.clone(), prepare.id.task.clone()];
+    let reverse = [deps[1].clone(), deps[0].clone()];
+    let full = declaration(RUN);
+    let reordered = writes(&[resource(RUN), asset(RUN, "tomorrow"), asset(RUN, "today")]);
+    let partial = writes(&[asset(RUN, "today"), asset(RUN, "tomorrow")]);
+    for predecessor in [&collect, &prepare, &failed] {
+        store.submit(predecessor).unwrap();
+    }
+    assert!(
+        !store
+            .recover_planned_gated_once(&plan, &deps, &full)
+            .unwrap()
+    );
+    let ordinary = invocation("planned-once-ordinary");
+    let ungated = invocation("planned-once-ungated");
+    store.submit_scoped(&ordinary, &full).unwrap();
+    store.submit_once(&ungated, &full).unwrap();
+    store
+        .submit_planned_gated_once(&plan, &reverse, &full)
+        .unwrap();
+    drop(store);
+
+    let mut store = PostgresTasks::attach(client(), source()).unwrap();
+    for wrong_route in [&ordinary, &ungated] {
+        assert!(
+            !store
+                .recover_planned_gated_once(wrong_route, &[], &full)
+                .unwrap()
+        );
+        assert!(matches!(
+            store.submit_planned_gated_once(wrong_route, &[], &full),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert!(
+        store
+            .recover_planned_gated_once(&plan, &deps, &reordered)
+            .unwrap()
+    );
+    store
+        .submit_planned_gated_once(&plan, &deps, &reordered)
+        .unwrap();
+    let changed = [
+        Invocation {
+            definition: blob_digest(b"changed definition"),
+            ..plan.clone()
+        },
+        Invocation {
+            inputs: blob_digest(b"changed inputs"),
+            ..plan.clone()
+        },
+        Invocation {
+            output_contract: blob_digest(b"changed contract"),
+            ..plan.clone()
+        },
+    ];
+    // Omitting just the resource leaves the once guard identities unchanged.
+    for (candidate, predecessors, declared) in changed
+        .iter()
+        .map(|candidate| (candidate, deps.as_slice(), &full))
+        .chain([
+            (&plan, &deps[..1], &full),
+            (&plan, deps.as_slice(), &partial),
+        ])
+    {
+        assert!(matches!(
+            store.recover_planned_gated_once(candidate, predecessors, declared),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.submit_planned_gated_once(candidate, predecessors, declared),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert!(
+        store
+            .recover_planned_gated_once(&plan, &reverse, &full)
+            .unwrap()
+    );
+
+    let complete_upstream = |store: &mut PostgresTasks, predecessor: &Invocation, status| {
+        let id = &predecessor.id;
+        let admission = store.claim(id, &worker, LEASE_MS).unwrap().unwrap();
+        store
+            .complete(&Completion {
+                fence: admission.fence,
+                commit: format!("{}-{}-outcome", id.run, id.task),
+                status,
+                outcome: blob_digest(id.task.as_bytes()),
+            })
+            .unwrap();
+    };
+    let blocked = upstream(RUN, "blocked");
+    store
+        .submit_planned_gated_once(
+            &blocked,
+            std::slice::from_ref(&failed.id.task),
+            &declaration("planned-once-blocked"),
+        )
+        .unwrap();
+    complete_upstream(&mut store, &failed, OutcomeStatus::Failed);
+    assert!(
+        store
+            .reserve_gated_once(&blocked.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .reserve_gated_once(&plan.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    complete_upstream(&mut store, &collect, OutcomeStatus::Succeeded);
+    assert!(
+        store
+            .reserve_gated_once(&plan.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    complete_upstream(&mut store, &prepare, OutcomeStatus::Succeeded);
+    assert!(store.claim(&plan.id, &worker, LEASE_MS).unwrap().is_none());
+    assert!(
+        store
+            .claim_once(&plan.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let fence = store
+        .reserve_gated_once(&plan.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fence.epoch, 1);
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    assert_eq!(
+        store.cancel(&plan.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = store.inspect_hold(&plan.id).unwrap().unwrap();
+    assert_eq!(hold.writes, full);
+
+    let replacement = replacement(RUN);
+    let replacement_collect = upstream(&replacement.id.run, &collect.id.task);
+    let replacement_prepare = upstream(&replacement.id.run, &prepare.id.task);
+    for predecessor in [&replacement_collect, &replacement_prepare] {
+        store.submit(predecessor).unwrap();
+    }
+    store
+        .submit_planned_gated_once(&replacement, &deps, &full)
+        .unwrap();
+    let decision = OnceRecoveryRequest {
+        authority: source(),
+        original: hold,
+        replacement: replacement.id.clone(),
+        actor: key("recovery-operator"),
+        reason: key("fixture-recovery"),
+        action: repeat(),
+    };
+    assert!(store.record_once_recovery(&decision).unwrap());
+    assert!(
+        store
+            .recover_planned_gated_once(&replacement, &reverse, &full)
+            .unwrap()
+    );
+    // Recovering the pins does not spend the audit or bypass the replacement's
+    // own same-run predecessors, even though the original's have succeeded.
+    assert!(
+        store
+            .reserve_once_recovery(&decision, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    complete_upstream(&mut store, &replacement_collect, OutcomeStatus::Succeeded);
+    complete_upstream(&mut store, &replacement_prepare, OutcomeStatus::Succeeded);
+    assert!(
+        store
+            .reserve_gated_once(&replacement.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let replacement_fence = store
+        .reserve_once_recovery(&decision, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replacement_fence.invocation, replacement.id);
+    assert_unchanged_guards(&mut admin, &decision);
 }
 
 #[test]
