@@ -329,6 +329,12 @@ exclusion, or enable dispatch. PostgreSQL listening is not provided. See the
 
 ### Held-resolution operator grant
 
+Keeping a hold does not veto a separately authorized, exact replacement.
+Abandon does: the original exclusion stays in place and the trusted runtime
+cannot spend the retained decision or call the destination. The retained
+decision remains visible in passive history in either case; its presence does
+not indicate whether a replacement can claim.
+
 The trusted Linux `unix_held_resolution::record_selected` adapter checks the
 kernel UID of the connection that carried the exact hold selector. A distinct
 deployment-owned grant pins the complete hold, action, actor, and reason;

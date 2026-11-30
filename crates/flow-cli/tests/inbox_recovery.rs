@@ -39,6 +39,36 @@ fn flow() -> Command {
     command
 }
 
+struct NoDestinationCalls;
+
+impl flow_runtime::protected_consumption::DestinationLookup for NoDestinationCalls {
+    fn lookup_original(
+        &mut self,
+        _: &ProtectedConsumptionIntent,
+        _: &WriteSet,
+    ) -> Option<flow_model::native_consumption::ConsumptionConfirmation> {
+        panic!("abandoned repeat reached destination lookup")
+    }
+
+    fn verify_confirmation(
+        &mut self,
+        _: &flow_model::native_consumption::ConsumptionConfirmation,
+    ) -> Result<(), flow_model::Error> {
+        panic!("abandoned repeat reached destination verification")
+    }
+}
+
+impl flow_runtime::protected_consumption::ProtectedDestination for NoDestinationCalls {
+    fn apply_once(
+        &mut self,
+        _: &ProtectedConsumptionIntent,
+        _: &flow_model::native_selection::CaptureSelection,
+        _: &WriteSet,
+    ) -> Option<flow_model::native_consumption::ConsumptionConfirmation> {
+        panic!("abandoned repeat reached destination apply")
+    }
+}
+
 fn result(out: Output, ok: bool) -> Value {
     assert_eq!(
         out.status.success(),
@@ -458,6 +488,8 @@ print(json.dumps(history()))
 
 #[derive(Debug, Clone, Copy)]
 enum StopCase {
+    RepeatKeepHeld,
+    RepeatAbandon,
     Released,
     LostReply,
     DeliveryWon,
@@ -467,6 +499,15 @@ enum StopCase {
     EligibilityLostReply,
     Repeat,
     RepeatLostReply,
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn sdk_abandon_vetoes_trusted_repeat_dispatch_but_keep_held_does_not() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    for case in [StopCase::RepeatKeepHeld, StopCase::RepeatAbandon] {
+        journey(false, Some(&python), Some(case));
+    }
 }
 
 #[test]
@@ -640,6 +681,132 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
+    if matches!(
+        stop,
+        Some(StopCase::RepeatKeepHeld | StopCase::RepeatAbandon)
+    ) {
+        use flow_model::native_repeat::{DeliberateRepeatRequest, RepeatRisk};
+        use flow_runtime::{
+            destination_inbox::InboxWriter,
+            protected_consumption::{Dispatch, DispatchResult, dispatch_deliberate_repeat},
+        };
+
+        let replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
+        let pins = store
+            .submit_gated_consumption(&load, &request, operation, &writes)
+            .unwrap();
+        store
+            .submit_gated_consumption(&replacement, &request, operation, &writes)
+            .unwrap();
+        let fence = store
+            .reserve_gated_consumption(&load.id, &worker, LEASE, &pins, &intent)
+            .unwrap()
+            .unwrap();
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        store.cancel(&load.id).unwrap();
+        let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+        let authority = store.deployment().clone();
+        let decision = DeliberateRepeatRequest {
+            authority: authority.clone(),
+            original: hold.clone(),
+            replacement: replacement.id.clone(),
+            actor: key("repeat-operator"),
+            reason: key("accept-risk"),
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        };
+        assert!(store.record_deliberate_repeat(&decision).unwrap());
+        let abandon = matches!(stop, Some(StopCase::RepeatAbandon));
+        let action = if abandon { "abandon" } else { "keep_held" };
+        let uid = rustix::process::geteuid().as_raw();
+        let document = json!({"version":1,"socket":socket,"native_db":db,"peer_uid":uid,
+            "actor":"hold-operator","reason":"reviewed","namespace":authority.namespace,"incarnation":authority.incarnation,
+            "run":load.id.run,"revision":load.id.revision,"task":load.id.task,
+            "writes":[{"kind":"resource","name":"warehouse"}],"held_resolution":{
+                "attempt":hold.summary.attempt,"hold_generation":hold.summary.generation,
+                "epoch":hold.summary.epoch,"hold_reason":"cancelled_after_admission","action":action}});
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&config)
+            .unwrap()
+            .write_all(&serde_json::to_vec(&document).unwrap())
+            .unwrap();
+        let mut server = start_action(&config, &socket, 0o600, "serve-held-resolution-once");
+        let output = Command::new(python.expect("SDK journey requires Python"))
+            .args(["-I", "-B", "-c", r#"
+import sys
+sdk, flow, db, socket, uid, ns, incarnation, run, revision, task, attempt, generation, action = sys.argv[1:]
+assert sys.version_info[:2] == (3, 13)
+sys.path.insert(0, sdk)
+from flow_sdk import InboxHoldSelector, held_resolution_history, record_held_resolution
+selector = InboxHoldSelector(ns, incarnation, run, revision, task, attempt, int(generation))
+record_held_resolution(socket, int(uid), selector, native_executable=flow)
+audits = held_resolution_history(db, run, revision, task, native_executable=flow)
+assert len(audits) == 1 and audits[0]['action'] == action, audits
+assert audits[0]['hold']['summary']['generation'] == generation
+"#])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+            .arg(env!("CARGO_BIN_EXE_flow")).arg(&db).arg(&socket)
+            .args([&uid.to_string(), &authority.namespace, &authority.incarnation, &load.id.run,
+                &load.id.revision, &load.id.task, &hold.summary.attempt, &hold.summary.generation.to_string(), action])
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(server.0.wait().unwrap().success());
+        assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold.clone()));
+
+        let args = Dispatch {
+            id: &replacement.id,
+            worker: &worker,
+            lease_ms: LEASE,
+            request: &request,
+            operation,
+            writes: &writes,
+        };
+        if abandon {
+            let outcome = dispatch_deliberate_repeat(
+                &mut store,
+                &mut NoDestinationCalls,
+                &decision,
+                args,
+                |_| true,
+            )
+            .unwrap();
+            assert_eq!(outcome, DispatchResult::NotAdmitted);
+            assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
+            assert_eq!(store.inspect_hold(&replacement.id).unwrap(), None);
+            assert_eq!(store.consumed_input(plan.scope(), &exact[0]).unwrap(), None);
+        } else {
+            let scope = intent.scope_digest();
+            let inbox = Inbox::initialize(&inbox_path, &scope, &writes).unwrap();
+            let mut writer = InboxWriter::open(&inbox_path, &scope, writes.clone()).unwrap();
+            let DispatchResult::Accepted(receipt) =
+                dispatch_deliberate_repeat(&mut store, &mut writer, &decision, args, |selected| {
+                    selected == &plan
+                })
+                .unwrap()
+            else {
+                panic!("keep-held must not veto the exact trusted repeat")
+            };
+            assert_eq!(receipt.completion.fence.invocation, replacement.id);
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+            assert_eq!(store.inspect_hold(&load.id).unwrap(), None);
+            assert_eq!(
+                store.consumed_input(plan.scope(), &exact[0]).unwrap(),
+                Some(receipt.completion.commit)
+            );
+        }
+        assert_eq!(
+            store.lookup_deliberate_repeat(&load.id).unwrap(),
+            Some(decision)
+        );
+        assert_eq!(store.lookup_held_resolutions(&load.id).unwrap().len(), 1);
+        return;
+    }
     if matches!(stop, Some(StopCase::Repeat | StopCase::RepeatLostReply)) {
         let mut replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
         replacement.id.run = "replacement-run".into();
@@ -1046,7 +1213,9 @@ else:
                 | StopCase::Eligibility
                 | StopCase::EligibilityLostReply
                 | StopCase::Repeat
-                | StopCase::RepeatLostReply => unreachable!(),
+                | StopCase::RepeatLostReply
+                | StopCase::RepeatKeepHeld
+                | StopCase::RepeatAbandon => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
                         result(call(stop_client, generation), true)["data"]["exclusion_released"],
