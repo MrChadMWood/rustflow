@@ -6,17 +6,71 @@ impl SqliteTaskStore {
     /// Declare one indivisible write-once invocation. The trusted submitter must
     /// resolve stable coordinates and declare all writes before submission.
     pub fn submit_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
-        self.submit_once_route(invocation, writes, false)
+        self.submit_once_route(invocation, &[], writes, false)
     }
 
     /// Pin a write-once invocation whose reservation does not authorize dispatch.
     pub fn submit_gated_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
-        self.submit_once_route(invocation, writes, true)
+        self.submit_planned_gated_once(invocation, &[], writes)
+    }
+
+    /// Persist a trusted planner's exact input and output contract digests,
+    /// required-success edges, and complete writes on the gated once route.
+    /// The submitter resolves immutable input identities before calling this;
+    /// the store does not resolve an input digest into artifact bytes.
+    pub fn submit_planned_gated_once(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<()> {
+        self.submit_once_route(invocation, predecessors, writes, true)
+    }
+
+    /// Match trusted planner pins by exact ID in one active snapshot. A miss
+    /// or different route returns false; changed pins on a gated once route
+    /// conflict. This is not readiness, permission to claim, or a gate grant.
+    pub fn recover_planned_gated_once(
+        &self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<bool> {
+        let id = &invocation.id;
+        require(
+            invocation.is_valid()
+                && invocation.loss_policy == LossPolicy::Hold
+                && !id
+                    .run
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+                && writes.namespace().as_str() == self.deployment.namespace,
+        )?;
+        OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
+        let predecessors = canonical_predecessors(id, predecessors).ok_or(Rejection::Invalid)?;
+        let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let Some(stored) = read_invocation(&tx, id)? else {
+            return Ok(false);
+        };
+        if !route(&tx, id)? || !protected::gated_route(&tx, id)? {
+            return Ok(false);
+        }
+        if &stored.invocation != invocation
+            || stored.predecessors != keys
+            || stored.placement.is_some()
+            || !write_scope::matches_declaration(&tx, id, Some(writes))?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     fn submit_once_route(
         &mut self,
         invocation: &Invocation,
+        predecessors: &[String],
         writes: &WriteSet,
         gated: bool,
     ) -> Result<()> {
@@ -24,7 +78,7 @@ impl SqliteTaskStore {
         self.submit_bound(
             invocation,
             None,
-            &[],
+            predecessors,
             Some(writes),
             None,
             Some(placement::CompletionPin::Once { gated }),
@@ -155,6 +209,66 @@ mod tests {
         identity::blob_digest,
         protected_admission::{StableKey, WriteScope},
     };
+
+    #[test]
+    fn planned_pins_survive_restore_without_activating_an_old_handle() {
+        let scratch = Scratch::new("once-plan-restore");
+        let source = scratch.path().join("source");
+        let copy = scratch.path().join("copy");
+        let mut store = SqliteTaskStore::initialize(&source, "space").unwrap();
+        let writes = WriteSet::new(
+            StableKey::new("space").unwrap(),
+            &[WriteScope::Asset {
+                asset: StableKey::new("orders").unwrap(),
+                partition: None,
+            }],
+        )
+        .unwrap();
+        let upstream = Invocation {
+            id: InvocationId {
+                run: "run".into(),
+                revision: "v1".into(),
+                task: "upstream".into(),
+            },
+            definition: blob_digest(b"definition"),
+            inputs: blob_digest(b"source"),
+            output_contract: blob_digest(b"ordinary"),
+            loss_policy: LossPolicy::Hold,
+        };
+        store.submit(&upstream).unwrap();
+        let mut planned = upstream.clone();
+        planned.id.task = "planned".into();
+        planned.inputs = blob_digest(b"immutable-selection");
+        let predecessors = [upstream.id.task];
+        store
+            .submit_planned_gated_once(&planned, &predecessors, &writes)
+            .unwrap();
+        store.deactivate().unwrap();
+        let mut inactive = SqliteTaskStore::restore_inactive(&source, &copy).unwrap();
+        for activate in [false, true] {
+            if activate {
+                let previous = inactive.deployment().clone();
+                assert_ne!(inactive.activate_restored().unwrap(), previous);
+            }
+            assert!(matches!(
+                inactive.recover_planned_gated_once(&planned, &predecessors, &writes),
+                Err(CommandError::Rejected(Rejection::Inactive))
+            ));
+        }
+        let mut fresh = SqliteTaskStore::open(&copy).unwrap();
+        assert!(
+            fresh
+                .recover_planned_gated_once(&planned, &predecessors, &writes)
+                .unwrap()
+        );
+        let worker = fresh.register_worker("worker").unwrap();
+        assert!(
+            fresh
+                .reserve_gated_once(&planned.id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn partial_guard_insert_rolls_back_and_missing_guard_refuses_restore() {

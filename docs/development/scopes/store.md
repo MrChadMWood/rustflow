@@ -45,6 +45,18 @@ is refused, including failure. An exact operator seal can establish non-start
 for a held reserved gate without releasing any guard or write scope. The
 trusted seal command supports this route; the existing consumption seal
 endpoint does not. Ungated once attempts cannot supply native seal evidence.
+
+SQLite `submit_planned_gated_once` binds a trusted planner's already resolved
+input digest, definition and output contract, canonical same-run/revision
+required-success predecessors, and complete stable write set atomically.
+`recover_planned_gated_once` checks the exact expected pins by invocation ID
+against one active-incarnation snapshot after restart. It returns false for a
+miss or another route and rejects changed pins on the gated once route. It
+does not reconstruct input bytes or report readiness. Required predecessor
+acceptance is checked under the existing native reservation transaction;
+neither ordinary readiness nor capture-recipe discovery exposes the task.
+This adds no public planner, worker polling, or dispatch route.
+
 Both stores' trusted `record_once_recovery` records an exact non-start or
 risk-accepted deliberate-repeat decision for one named gated once invocation.
 The transaction checks the live hold, original guard ownership, unchanged
@@ -78,7 +90,7 @@ the named replacement. The original still owns every once guard. Neither
 replay nor a lost acknowledgment provides a new fence, and a returned fence
 still needs freshly acknowledged authorization. Restore validates the use link
 and retains the decision and original seal as history. Chaining a replacement
-and public operator endpoints are not supported. PostgreSQL rechecks guard
+and public replacement reservation are not supported. PostgreSQL rechecks guard
 ownership and exclusion after acquiring ordered write anchors.
 
 ### Protected required materializations
