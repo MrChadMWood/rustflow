@@ -81,13 +81,11 @@ pub fn lookup_held<S: ProtectedConsumptionHistory>(
     })
 }
 
-/// Accept a lookup observation through the audited store command. The caller
-/// must authenticate the actor and authorize resolution of the exact hold.
-/// The adapter must verify that the original operation is durably complete
-/// for every pinned scope; a receipt alone is not proof against late effects.
-/// Authenticate the caller before entry, including for exact replays, which
-/// may return an existing receipt without re-verification. This path only
-/// uses the read-only destination interface.
+/// Accept a lookup observation through the audited operator command. Authenticate
+/// the actor before entry, including on exact replay. New decisions require
+/// authorization for the exact hold and read-only final-effect verification. A
+/// receipt alone is not proof against late effects. Exact replay may return the
+/// retained receipt without invoking either callback.
 pub fn reconcile_held<S: ProtectedConsumptionReconciliation>(
     store: &mut S,
     destination: &mut impl DestinationReconciliation,
