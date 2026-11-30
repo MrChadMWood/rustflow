@@ -6,11 +6,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flow_sdk import (
+    DeliberateRepeatSelector,
+    DeliberateRepeatUnknown,
     DispatchSealUnknown,
     EligibilityUnknown,
     NonStartEligibilitySelector,
     non_start_eligibility_history,
     record_non_start_eligibility,
+    record_deliberate_repeat,
     dispatch_seal_history,
     seal_non_start,
     InboxDeliveryWon,
@@ -40,6 +43,54 @@ def reply(*, data=None, code=None, rc=0):
 class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
     eligibility = NonStartEligibilitySelector(selector, "next-run", "next-rev", "next-load")
+    repeat = DeliberateRepeatSelector(selector, "next-run", "next-rev", "next-load")
+
+    @patch("flow_sdk.client.subprocess.run", return_value=reply(data={"deliberate_repeat_recorded": True}))
+    def test_repeat_sends_only_exact_selector(self, native):
+        record_deliberate_repeat("/private/socket", 123, self.repeat, native_executable="/trusted/flow")
+        native.assert_called_once()
+        self.assertEqual(native.call_args.args[0], [
+            "/trusted/flow", "recovery", "record-deliberate-repeat", "/private/socket", "123",
+            "space", "live", "run", "rev", "load", "attempt", "1",
+            "next-run", "next-rev", "next-load", "--json",
+        ])
+
+    @patch("flow_sdk.client.subprocess.run")
+    def test_repeat_rejects_wrong_mode_and_invalid_replacement_before_launch(self, native):
+        for selector in (
+            self.eligibility,
+            DeliberateRepeatSelector(self.selector, "run", "rev", "load"),
+            dataclasses.replace(self.repeat, replacement_task="bad task"),
+            dataclasses.replace(self.repeat, hold=dataclasses.replace(self.selector, generation=True)),
+        ):
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
+                record_deliberate_repeat("/private/socket", 123, selector)
+        native.assert_not_called()
+
+    def test_repeat_ambiguity_does_not_retry_or_read_history(self):
+        for response in (
+            subprocess.TimeoutExpired([], 30),
+            subprocess.CompletedProcess([], -9, b""),
+            reply(code="DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY", rc=1),
+            reply(data={"deliberate_repeat_recorded": 1}),
+            reply(data={"eligibility_recorded": True}),
+        ):
+            with self.subTest(response=response), patch(
+                "flow_sdk.client.subprocess.run", side_effect=[response]
+            ) as native:
+                with self.assertRaisesRegex(DeliberateRepeatUnknown, "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"):
+                    record_deliberate_repeat("/private/socket", 123, self.repeat)
+                native.assert_called_once()
+
+    def test_repeat_denial_and_stale_selection_are_not_ambiguous(self):
+        for code in ("DELIBERATE_REPEAT_DENIED", "STALE_RECOVERY_SELECTION"):
+            with self.subTest(code=code), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+            ) as native:
+                with self.assertRaisesRegex(NativeCommandError, code) as refused:
+                    record_deliberate_repeat("/private/socket", 123, self.repeat)
+                self.assertNotIsInstance(refused.exception, DeliberateRepeatUnknown)
+                native.assert_called_once()
 
     def test_deliberate_repeat_history_returns_retained_record_unchanged(self):
         invocation = {"run": "run", "revision": "rev", "task": "load"}

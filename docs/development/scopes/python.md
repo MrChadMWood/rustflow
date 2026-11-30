@@ -94,7 +94,33 @@ decision. It does not transfer exclusion or grant dispatch authority. History
 requires a separate authorized read path and does not report claimability.
 The SDK never retries recording or reads history automatically.
 
-### Inspecting deliberate-repeat history
+### Recording and inspecting deliberate repeat
+
+On Linux with SQLite, use the [separate repeat audit endpoint](runtime.md#deliberate-repeat-operator-grant).
+The SDK sends only the exact selector; the server-owned grant supplies the
+explicit acceptance of possible overlap and duplicate effects.
+
+```python
+from flow_sdk import (
+    DeliberateRepeatSelector, DeliberateRepeatUnknown,
+    deliberate_repeat_history, record_deliberate_repeat,
+)
+
+# original_hold is the InboxHoldSelector for the exact held attempt.
+selector = DeliberateRepeatSelector(
+    original_hold, replacement_run, replacement_revision, replacement_task,
+)
+try:
+    record_deliberate_repeat(socket_path, server_uid, selector)
+except DeliberateRepeatUnknown:
+    record = deliberate_repeat_history(
+        native_db, original_hold.run, original_hold.revision, original_hold.task,
+    )
+    # Compare the retained authority, hold, and replacement. Do not retry automatically.
+```
+
+Success acknowledges a new or retained audit, not a permit. The SDK does not
+retry or read history automatically; a missing audit does not authorize retry.
 
 ```python
 from flow_sdk import deliberate_repeat_history

@@ -53,6 +53,13 @@ class EligibilityUnknown(NativeCommandError):
         super().__init__({"error": {"code": "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"}})
 
 
+class DeliberateRepeatUnknown(NativeCommandError):
+    """The audit may have committed. Check passive history without retrying."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"}})
+
+
 class InboxReleaseUnknown(NativeCommandError):
     """The stop or release may have committed. Check read-only release history."""
 
@@ -88,6 +95,16 @@ class NonStartEligibilitySelector:
     replacement_task: str
 
 
+@dataclass(frozen=True)
+class DeliberateRepeatSelector:
+    """Name a held attempt and its exact replacement, not a risk acceptance."""
+
+    hold: InboxHoldSelector
+    replacement_run: str
+    replacement_revision: str
+    replacement_task: str
+
+
 def _recovery_key(value: str) -> str:
     if (
         type(value) is not str
@@ -108,6 +125,8 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     def unknown() -> Exception:
+        if action == "record-deliberate-repeat":
+            return DeliberateRepeatUnknown()
         if action == "record-eligibility":
             return EligibilityUnknown()
         if action == "seal-non-start":
@@ -158,6 +177,7 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
             "stop-and-release-inbox",
             "seal-non-start",
             "record-eligibility",
+            "record-deliberate-repeat",
         ):
             known.update({
                 "RECOVERY_ENDPOINT_UNAVAILABLE",
@@ -172,8 +192,10 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
                 known.add("INBOX_STOP_DENIED")
             elif action == "seal-non-start":
                 known.add("DISPATCH_SEAL_DENIED")
-            else:
+            elif action == "record-eligibility":
                 known.add("ELIGIBILITY_DENIED")
+            else:
+                known.add("DELIBERATE_REPEAT_DENIED")
         else:
             known.update({"READ_FAILED", "CORRUPT_STORE"})
         if code in known:
@@ -312,6 +334,19 @@ def record_non_start_eligibility(
     """
     if type(selector) is not NonStartEligibilitySelector:
         raise ValueError("INVALID_ARGUMENTS")
+    data = _recovery_response(
+        _recovery_path(native_executable), "record-eligibility",
+        _replacement_selector_args(socket, server_uid, selector),
+    )
+    if not _confirmed(data, "eligibility_recorded"):
+        raise EligibilityUnknown()
+
+
+def _replacement_selector_args(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: NonStartEligibilitySelector | DeliberateRepeatSelector,
+) -> list[str]:
     args = _inbox_selector_args(socket, server_uid, selector.hold)
     replacement = (
         _recovery_key(selector.replacement_run),
@@ -320,11 +355,7 @@ def record_non_start_eligibility(
     )
     if replacement == (selector.hold.run, selector.hold.revision, selector.hold.task):
         raise ValueError("INVALID_ARGUMENTS")
-    data = _recovery_response(
-        _recovery_path(native_executable), "record-eligibility", [*args, *replacement]
-    )
-    if not _confirmed(data, "eligibility_recorded"):
-        raise EligibilityUnknown()
+    return [*args, *replacement]
 
 
 def non_start_eligibility_history(
@@ -337,6 +368,28 @@ def non_start_eligibility_history(
 ) -> dict[str, Any] | None:
     """Read the decision for the original invocation, not current claim authority."""
     return _inbox_history("eligibility", native_db, run, revision, task, native_executable)
+
+
+def record_deliberate_repeat(
+    socket: str | os.PathLike[str],
+    server_uid: int,
+    selector: DeliberateRepeatSelector,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> None:
+    """Record or acknowledge an exact audit through the Linux SQLite service.
+
+    The operator grant supplies risk acceptance. This does not release the
+    hold or authorize dispatch. On DeliberateRepeatUnknown consult history.
+    """
+    if type(selector) is not DeliberateRepeatSelector:
+        raise ValueError("INVALID_ARGUMENTS")
+    data = _recovery_response(
+        _recovery_path(native_executable), "record-deliberate-repeat",
+        _replacement_selector_args(socket, server_uid, selector),
+    )
+    if not _confirmed(data, "deliberate_repeat_recorded"):
+        raise DeliberateRepeatUnknown()
 
 
 def deliberate_repeat_history(

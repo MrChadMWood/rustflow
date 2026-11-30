@@ -315,5 +315,5 @@ inbox grant. The listener accepts one connection and rejects other modes.
 `deliberate_repeat_recorded: true` acknowledges a new or exact retained audit,
 not a permit. `DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY` calls for a passive
 read, not a retry. The acknowledgment does not stop an old process, release
-exclusion, or enable dispatch. PostgreSQL listening and Python SDK recording
-are not provided by this endpoint.
+exclusion, or enable dispatch. PostgreSQL listening is not provided. See the
+[Python SDK equivalent](python.md#recording-and-inspecting-deliberate-repeat).

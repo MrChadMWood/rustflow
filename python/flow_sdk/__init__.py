@@ -33,6 +33,8 @@ from .authoring import (
 )
 from .client import (
     DefinitionRef,
+    DeliberateRepeatSelector,
+    DeliberateRepeatUnknown,
     DispatchSealUnknown,
     EligibilityUnknown,
     InboxDeliveryWon,
@@ -49,6 +51,7 @@ from .client import (
     inbox_release_history,
     dispatch_seal_history,
     non_start_eligibility_history,
+    record_deliberate_repeat,
     record_non_start_eligibility,
     reconcile_inbox,
     seal_non_start,
@@ -86,6 +89,8 @@ __all__ = [
     "ManagedFile",
     "ManagedInputFile",
     "DefinitionRef",
+    "DeliberateRepeatSelector",
+    "DeliberateRepeatUnknown",
     "DispatchSealUnknown",
     "EligibilityUnknown",
     "InboxDeliveryWon",
@@ -102,6 +107,7 @@ __all__ = [
     "inbox_release_history",
     "dispatch_seal_history",
     "non_start_eligibility_history",
+    "record_deliberate_repeat",
     "record_non_start_eligibility",
     "reconcile_inbox",
     "seal_non_start",
