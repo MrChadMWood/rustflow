@@ -51,10 +51,54 @@ pub struct Task {
     pub inputs: BTreeMap<String, String>,
     #[serde(
         default,
+        deserialize_with = "unique_after",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub after: Vec<String>,
+    #[serde(
+        default,
         deserialize_with = "present_retry",
         skip_serializing_if = "Option::is_none"
     )]
     pub retry: Option<RetryPolicy>,
+}
+
+impl Task {
+    /// Required-success predecessors, independent of the worker's input bindings.
+    pub fn predecessors(&self) -> Vec<String> {
+        self.after
+            .iter()
+            .chain(self.inputs.values())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+}
+
+fn unique_after<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    struct After;
+    impl<'de> de::Visitor<'de> for After {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded array of unique predecessor identifiers")
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut after = BTreeSet::new();
+            while let Some(name) = seq.next_element::<String>()? {
+                if after.len() == MAX_PREDECESSORS || !identifier(&name) || !after.insert(name) {
+                    return Err(de::Error::custom("invalid control predecessors"));
+                }
+            }
+            Ok(after.into_iter().collect())
+        }
+    }
+    d.deserialize_seq(After)
 }
 
 fn present_retry<'de, D: Deserializer<'de>>(
@@ -153,7 +197,7 @@ impl Plan {
         let mut pending = self
             .tasks
             .iter()
-            .map(|task| (task.name.as_str(), task))
+            .map(|task| (task.name.as_str(), (task, task.predecessors())))
             .collect::<BTreeMap<_, _>>();
         if pending.len() != self.tasks.len() {
             return Err(Error::Contract);
@@ -162,10 +206,9 @@ impl Plan {
         let mut seen = BTreeSet::new();
         while !pending.is_empty() {
             let size = pending.len();
-            pending.retain(|name, task| {
-                if task
-                    .inputs
-                    .values()
+            pending.retain(|name, (task, predecessors)| {
+                if predecessors
+                    .iter()
                     .all(|upstream| seen.contains(upstream.as_str()))
                 {
                     seen.insert(*name);
@@ -282,6 +325,107 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_tasks(tasks: &str) -> Result<Plan> {
+        Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn after_requires_a_bounded_array_of_unique_identifiers() {
+        for after in [
+            "null",
+            "{}",
+            "true",
+            r#""producer""#,
+            "[null]",
+            "[1]",
+            "[[]]",
+            r#"[""]"#,
+            r#"["has-hyphen"]"#,
+            r#"["1producer"]"#,
+            r#"["é"]"#,
+            r#"["producer","\u0070roducer"]"#,
+        ] {
+            assert!(
+                read_tasks(&format!(
+                    r#"{{"name":"consumer","inputs":{{}},"after":{after}}}"#
+                ))
+                .is_err(),
+                "{after}"
+            );
+        }
+        assert!(read_tasks(r#"{"name":"consumer","inputs":{},"after":[],"after":[]}"#).is_err());
+
+        let read_after = |after| {
+            read_tasks(&format!(
+                r#"{{"name":"consumer","inputs":{{}},"after":{after}}}"#
+            ))
+        };
+        let names: Vec<_> = (0..=64).map(|i| format!("_producer{i:02}")).collect();
+        let array = |count| serde_json::to_string(&names[..count]).unwrap();
+        assert_eq!(read_after(array(64)).unwrap().tasks[0].after, names[..64]);
+        assert!(read_after(array(65)).is_err());
+        assert!(read_after(format!("[\"{}\"]", "a".repeat(65))).is_err());
+    }
+
+    #[test]
+    fn topological_uses_the_deduplicated_data_and_control_union() {
+        let plan = read_tasks(
+            r#"{"name":"a_join","inputs":{"left":"z_data","right":"z_data"},"after":["z_data","b_gate"]},
+               {"name":"b_gate","inputs":{},"after":["root"]},
+               {"name":"z_data","inputs":{"value":"root"}},
+               {"name":"root","inputs":{}}"#,
+        )
+        .unwrap();
+        let order = plan.topological().unwrap();
+        assert_eq!(order.first().unwrap().name, "root");
+        let join = order.last().unwrap();
+        assert_eq!(join.name, "a_join");
+        assert_eq!(join.predecessors(), ["b_gate", "z_data"]);
+        assert_eq!(join.inputs.len(), 2);
+    }
+
+    #[test]
+    fn topological_rejects_invalid_control_and_mixed_graphs() {
+        for tasks in [
+            r#"{"name":"a","inputs":{},"after":["missing"]}"#,
+            r#"{"name":"a","inputs":{},"after":["a"]}"#,
+            r#"{"name":"a","inputs":{},"after":["b"]},{"name":"b","inputs":{},"after":["a"]}"#,
+            r#"{"name":"a","inputs":{},"after":["b"]},{"name":"b","inputs":{"value":"a"}}"#,
+        ] {
+            assert!(read_tasks(tasks).unwrap().topological().is_err(), "{tasks}");
+        }
+    }
+
+    #[test]
+    fn omitted_and_empty_control_lists_preserve_v1_bytes_and_digest() {
+        let canonical = r#"{"version":1,"source":"...","tasks":[{"name":"extract","inputs":{}},{"name":"join","inputs":{"value":"extract"},"retry":{"delay_ms":1000}}]}"#;
+        let explicit = canonical.replace(r#""retry":"#, r#""after":[],"retry":"#);
+        for raw in [canonical, explicit.as_str()] {
+            let plan = Plan::read(raw.as_bytes()).unwrap();
+            assert_eq!(serde_json::to_vec(&plan).unwrap(), canonical.as_bytes());
+            assert_eq!(
+                plan.digest().unwrap(),
+                "sha256:a99a3b4260b82b8233565416f49f7c398dab794802208ebcb99324b6da6b3917"
+            );
+        }
+    }
+
+    #[test]
+    fn control_list_order_does_not_affect_digest_but_edge_presence_does() {
+        let digest = |after| {
+            read_tasks(&format!(
+                r#"{{"name":"join","inputs":{{"value":"data"}},"after":{after}}},
+                   {{"name":"gate","inputs":{{}}}},{{"name":"data","inputs":{{}}}}"#,
+            ))
+            .unwrap()
+            .digest()
+            .unwrap()
+        };
+        assert_eq!(digest(r#"["gate","data"]"#), digest(r#"["data","gate"]"#));
+        assert_ne!(digest(r#"["data","gate"]"#), digest(r#"["gate"]"#));
+        assert_ne!(digest(r#"["gate"]"#), digest("[]"));
+    }
 
     #[test]
     fn reply_distinguishes_null_from_absent_and_refuses_non_scalars() {
