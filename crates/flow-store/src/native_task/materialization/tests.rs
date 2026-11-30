@@ -517,6 +517,12 @@ fn capture_and_consume(protected: bool) {
         );
         let counts: (i64, i64, i64) = peer.conn.query_row("SELECT (SELECT count(*) FROM attempt WHERE task = 'prior-confirmed'), (SELECT count(*) FROM write_reservation WHERE task = 'prior-confirmed'), (SELECT count(*) FROM protected_key)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(counts, (0, 0, 0));
+        peer.conn.execute("UPDATE invocation SET protected_consumption = replace(protected_consumption, 'target-v1', 'target-v2') WHERE task = 'prior-confirmed'", []).unwrap();
+        assert!(matches!(
+            peer.claim_protected(&replay.id, &worker, 60_000, &candidate),
+            Err(CommandError::Format)
+        ));
+        peer.conn.execute("UPDATE invocation SET protected_consumption = replace(protected_consumption, 'target-v2', 'target-v1') WHERE task = 'prior-confirmed'", []).unwrap();
     }
     if protected {
         let subset = flow_model::native_selection::CaptureSelectionRequest {
