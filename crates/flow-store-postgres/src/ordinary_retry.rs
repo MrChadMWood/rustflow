@@ -35,14 +35,10 @@ impl PostgresTasks {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         self.inspect_preview(|tx| {
-            let unplaced: bool = tx.query_one(
-                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)",
-                &[],
-            )?.try_get(0)?;
-            if !unplaced {
+            if placement::read_head(tx)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
-            verify_preview_pins(tx, invocation, &predecessors, retry)
+            verify_preview_pins(tx, invocation, &predecessors, retry, None)
         })
     }
 
@@ -57,12 +53,11 @@ impl PostgresTasks {
             }
             local_preview::require_preview(tx, &self.deployment)?;
             // Match claim's placement-before-invocation lock order.
-            if placement::lock_head(tx, false)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
+            let head = placement::lock_head(tx, false)?;
             let id = &fence.invocation;
             let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
             if !invocation.ordinary
+                || invocation.placement.is_some() != head.is_some()
                 || !preview_invocation(&invocation.invocation)
                 || !write_scope::matches_declaration(tx, id, None)?
             {
@@ -108,12 +103,14 @@ pub(super) fn verify_preview_pins(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
+    binding: Option<&[u8]>,
 ) -> Result<(), Error> {
     let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
     if !prior.ordinary
         || &prior.invocation != invocation
         || prior.predecessors != predecessors
         || prior.retry != retry
+        || prior.placement.as_deref() != binding
         || !write_scope::matches_declaration(tx, &invocation.id, None)?
     {
         return Err(Rejection::Conflict.into());
@@ -188,7 +185,7 @@ pub(super) fn claimable(
     }
     local_preview::require_preview(tx, deployment)?;
     if scoped
-        || placement.is_some()
+        || invocation.placement.is_some() != placement.is_some()
         || !invocation.ordinary
         || !preview_invocation(&invocation.invocation)
     {

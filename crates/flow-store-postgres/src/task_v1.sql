@@ -65,7 +65,7 @@ CREATE TABLE flow_native_v1.invocation (
         AND (ordinary_retry_delay_ms IS NULL OR (
             ordinary_retry_delay_ms BETWEEN 1 AND 60000 AND epoch <= 2
             AND run = 'local-preview-v1' AND definition = revision
-            AND NOT retry_safe AND scope_count = 0 AND placement IS NULL
+            AND NOT retry_safe AND scope_count = 0
             AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
             AND consumption_contract IS NULL AND protected_consumption IS NULL
             AND NOT gated_dispatch AND NOT once_only
@@ -100,7 +100,7 @@ CREATE TABLE flow_native_v1.attempt (
             retry_recorded_ms IS NOT NULL AND retry_eligible_ms IS NOT NULL
             AND retry_recorded_ms > 0 AND retry_recorded_ms < deadline_ms
             AND retry_eligible_ms > retry_recorded_ms
-            AND epoch = 1 AND placement_revision IS NULL AND dispatch_gate IS NULL
+            AND epoch = 1 AND dispatch_gate IS NULL
         ELSE retry_recorded_ms IS NULL AND retry_eligible_ms IS NULL END
     ),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,

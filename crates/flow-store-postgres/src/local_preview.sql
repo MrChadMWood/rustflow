@@ -1,10 +1,10 @@
-SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms,
+SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms, i.placement,
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
        t.worker, t.deadline_ms, a.commit_id, a.succeeded, a.outcome,
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= 512 THEN a.bundle END AS bundle,
        (i.definition = i.revision AND i.output_contract = $1
-        AND NOT i.retry_safe AND i.scope_count = 0 AND i.placement IS NULL
+        AND NOT i.retry_safe AND i.scope_count = 0
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
@@ -15,7 +15,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
             WHERE (h.run, h.revision, h.task) = (i.run, i.revision, i.task)
             AND (h.epoch > i.epoch OR w.deployment <> $3::text
-                 OR h.placement_revision IS NOT NULL OR h.dispatch_gate IS NOT NULL
+                 OR (h.placement_revision IS NULL) <> ($4::bigint IS NULL)
+                 OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'
                  OR h.deadline_ms <= 0
                  OR EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r

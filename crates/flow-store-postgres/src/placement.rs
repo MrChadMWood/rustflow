@@ -31,22 +31,18 @@ impl PostgresTasks {
         let bytes = snapshot.encode_for_activation()?;
         self.command(|tx| {
             let head = lock_head(tx, true)?;
-            if head != expected_revision {
+            // Preview publication must go through the closed-graph transaction.
+            if local_preview::has_marker(tx)? {
                 return Err(Rejection::Conflict.into());
             }
-            for (incarnation, worker) in &snapshot.workers {
-                validate(registered_slot(tx, &self.deployment, incarnation)? == worker.slot)?;
-            }
-            let revision = head.unwrap_or(0).checked_add(1).ok_or(Error::Invariant)?;
-            tx.execute(
-                "INSERT INTO flow_native_v1.placement_policy (revision, snapshot) VALUES ($1, $2)",
-                &[&revision, &bytes],
-            )?;
-            tx.execute(
-                "UPDATE flow_native_v1.placement_head SET revision = $1 WHERE singleton",
-                &[&revision],
-            )?;
-            Ok(revision)
+            publish_locked(
+                tx,
+                &self.deployment,
+                head,
+                expected_revision,
+                snapshot,
+                &bytes,
+            )
         })
     }
 
@@ -105,6 +101,33 @@ impl PostgresTasks {
             Ok(())
         })
     }
+}
+
+/// The caller has locked the head exclusively and encoded the complete snapshot.
+pub(super) fn publish_locked(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    head: Option<i64>,
+    expected: Option<i64>,
+    snapshot: &PolicySnapshot,
+    bytes: &[u8],
+) -> Result<i64, Error> {
+    if head != expected {
+        return Err(Rejection::Conflict.into());
+    }
+    for (incarnation, worker) in &snapshot.workers {
+        validate(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
+    }
+    let revision = head.unwrap_or(0).checked_add(1).ok_or(Error::Invariant)?;
+    tx.execute(
+        "INSERT INTO flow_native_v1.placement_policy (revision, snapshot) VALUES ($1, $2)",
+        &[&revision, &bytes],
+    )?;
+    tx.execute(
+        "UPDATE flow_native_v1.placement_head SET revision = $1 WHERE singleton",
+        &[&revision],
+    )?;
+    Ok(revision)
 }
 
 /// Insert or compare one invocation under the caller's active transaction.
@@ -197,6 +220,16 @@ pub(super) fn submit_bound_in(
         write_scope::declare(tx, &invocation.id, writes)?;
     }
     Ok(written != 0)
+}
+
+pub(super) fn read_head(tx: &mut Transaction<'_>) -> Result<Option<i64>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT revision FROM flow_native_v1.placement_head WHERE singleton",
+            &[],
+        )?
+        .ok_or(Error::Invariant)?
+        .try_get(0)?)
 }
 
 pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Option<i64>, Error> {

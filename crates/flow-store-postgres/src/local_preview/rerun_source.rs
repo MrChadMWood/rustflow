@@ -38,6 +38,9 @@ impl PostgresTasks {
             if rerun_target::read_link(tx)?.is_some() {
                 return Err(PreviewRerunError::LinkedSource.into());
             }
+            if placement::read_head(tx)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
             let snapshots = read_tasks(tx, &self.deployment, None)?;
             if snapshots.len() != tasks.len() {
                 return Err(PreviewRerunError::Mismatch.into());
@@ -48,6 +51,7 @@ impl PostgresTasks {
                     task.invocation,
                     task.predecessors,
                     task.retry,
+                    None,
                 )
                 .map_err(|error| match error {
                     Error::Rejected(Rejection::Stale | Rejection::Conflict) => {

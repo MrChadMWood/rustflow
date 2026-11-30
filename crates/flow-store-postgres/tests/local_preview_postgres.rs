@@ -74,6 +74,8 @@ fn state<'a>(tasks: &'a [TaskSnapshot], name: &str) -> &'a TaskState {
     &tasks.iter().find(|task| task.name == name).unwrap().state
 }
 
+mod configured_placement;
+
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
 fn local_preview_exact_reopen_and_retained_evidence() {

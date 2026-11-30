@@ -82,9 +82,9 @@ impl PostgresTasks {
     }
 
     pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
-        // Generic restore has not qualified linked previews for reactivation
+        // Linked and configured previews are not qualified for reactivation
         // under a new deployment incarnation.
-        if read_link(tx)?.is_some() {
+        if read_link(tx)?.is_some() || (has_marker(tx)? && placement::read_head(tx)?.is_some()) {
             return Err(Error::UnsupportedFormat);
         }
         Ok(())
@@ -125,6 +125,7 @@ fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>,
             task.invocation,
             task.predecessors,
             task.retry,
+            None,
         ) {
             Ok(()) => (),
             Err(Error::Rejected(_)) => return Err(Error::Invariant),

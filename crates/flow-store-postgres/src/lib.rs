@@ -387,7 +387,7 @@ fn read_invocation(
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
-                NOT retry_safe AND scope_count = 0 AND placement IS NULL AND protected_binding IS NULL
+                NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
@@ -545,6 +545,17 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
     }
 }
 
+fn register_worker_in(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    worker: &str,
+) -> Result<String, Error> {
+    Ok(tx.query_one(
+        "INSERT INTO flow_native_v1.worker (deployment, logical_id) VALUES ($1, $2) RETURNING incarnation",
+        &[&deployment.incarnation, &worker],
+    )?.try_get(0)?)
+}
+
 impl TaskCommands for PostgresTasks {
     type Error = Error;
 
@@ -554,10 +565,7 @@ impl TaskCommands for PostgresTasks {
 
     fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
         validate(valid_key(worker))?;
-        self.command(|tx| Ok(tx.query_one(
-            "INSERT INTO flow_native_v1.worker (deployment, logical_id) VALUES ($1, $2) RETURNING incarnation",
-            &[&self.deployment.incarnation, &worker],
-        )?.get(0)))
+        self.command(|tx| register_worker_in(tx, &self.deployment, worker))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {

@@ -1,0 +1,267 @@
+use super::*;
+use flow_core::worker_policy::{DefinitionRevision, Ineligible, WorkerFacts};
+use flow_model::preview_submission::PreviewSubmission;
+use flow_store_postgres::{PlacementDenial, PolicySnapshot, TaskPlacement};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn counts(admin: &mut Client) -> (i64, i64, i64, i64) {
+    let row = admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.invocation),
+                (SELECT count(*) FROM flow_native_v1.worker),
+                (SELECT count(*) FROM flow_native_v1.placement_policy),
+                (SELECT count(*) FROM flow_native_v1.attempt)",
+            &[],
+        )
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+fn pid(client: &mut Client) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn wait_blocked(admin: &mut Client, waiter: i32, blocker: i32) {
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while !admin
+        .query_one(
+            "SELECT $2 = ANY(pg_blocking_pids($1))",
+            &[&waiter, &blocker],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            std::time::Instant::now() < until,
+            "expected {waiter} blocked on {blocker}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn configured_placement_rollback_cas_and_claim_race() {
+    let url =
+        &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_PLACEMENT").expect("fresh fixture config");
+    let mut admin = connect(url);
+    let mut editor_client = connect(url);
+    let editor_pid = pid(&mut editor_client);
+    let mut editor = call(PostgresTasks::initialize_local_preview(editor_client));
+    let mut claimer_client = connect(url);
+    let claimer_pid = pid(&mut claimer_client);
+    let mut claimer = call(PostgresTasks::open_local_preview(claimer_client));
+    let mut locker = connect(url);
+    let locker_pid = pid(&mut locker);
+    let root = task("root");
+    let retry = task("retry");
+    let child = task("child");
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &retry,
+            predecessors: &[],
+            retry: Some(RetryPolicy { delay_ms: 5 }),
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: std::slice::from_ref(&root.id.task),
+            retry: None,
+        },
+    ];
+    let capabilities: BTreeSet<String> = ["executor:python".into()].into();
+    let bindings = BTreeMap::from_iter(plan.iter().map(|entry| {
+        let name = entry.invocation.id.task.clone();
+        (
+            name.clone(),
+            TaskPlacement {
+                task: name,
+                capabilities: capabilities.clone(),
+            },
+        )
+    }));
+    let policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        workers: BTreeMap::from([(
+            "local".into(),
+            WorkerFacts {
+                slot: "local".into(),
+                capabilities,
+                supported: plan
+                    .iter()
+                    .map(|entry| DefinitionRevision {
+                        task: entry.invocation.id.task.clone(),
+                        revision: entry.invocation.definition.clone(),
+                    })
+                    .collect(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let mut narrowed = policy.clone();
+    narrowed
+        .workers
+        .get_mut("local")
+        .unwrap()
+        .capabilities
+        .clear();
+
+    assert!(matches!(
+        editor.configure_local_preview(&plan, &bindings, Some(1), &policy),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    admin.batch_execute(
+        "CREATE FUNCTION flow_native_v1.fixture_placement_rollback() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE task = 'root' AND placement IS NOT NULL)
+              OR NOT EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE logical_id = 'local')
+              OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE revision = 1) THEN
+             RAISE EXCEPTION 'fixture placement transaction was not staged';
+           END IF;
+           RAISE EXCEPTION 'fixture late placement failure' USING ERRCODE = '23514';
+         END $$;
+         CREATE TRIGGER fixture_placement_rollback BEFORE INSERT ON flow_native_v1.invocation
+         FOR EACH ROW WHEN (NEW.task = 'child') EXECUTE FUNCTION flow_native_v1.fixture_placement_rollback()"
+    ).unwrap();
+    let Err(Error::Database(error)) =
+        editor.configure_local_preview(&plan, &bindings, None, &policy)
+    else {
+        panic!("expected a late placement transaction failure");
+    };
+    assert_eq!(
+        error.as_db_error().unwrap().message(),
+        "fixture late placement failure"
+    );
+    assert_eq!(counts(&mut admin), (0, 0, 0, 0));
+    assert_eq!(call(claimer.local_preview_placement_revision()), None);
+    assert!(!call(claimer.local_preview_has_work()));
+    admin
+        .batch_execute("DROP TRIGGER fixture_placement_rollback ON flow_native_v1.invocation")
+        .unwrap();
+
+    let (v1, accepted) = call(editor.configure_local_preview(&plan, &bindings, None, &policy));
+    assert_eq!(v1, 1);
+    assert_eq!(call(claimer.local_preview_placement_revision()), Some(v1));
+    assert!(call(claimer.local_preview_has_work()));
+    let old = &accepted["local"];
+    let retry_grant = call(claimer.claim(&retry.id, old, 60_000)).unwrap();
+
+    // A real claimant holds the shared head lock while waiting on the root.
+    // The replacement must wait; the admitted fence retains the old revision.
+    let mut hold = locker.transaction().unwrap();
+    hold.query_one(
+        "SELECT 1 FROM flow_native_v1.invocation WHERE task = 'root' FOR UPDATE",
+        &[],
+    )
+    .unwrap();
+    let (root_grant, (v2, replacement)) = thread::scope(|scope| {
+        let claim = scope.spawn(|| call(claimer.claim(&root.id, old, 60_000)).unwrap());
+        wait_blocked(&mut admin, claimer_pid, locker_pid);
+        let edit = scope
+            .spawn(|| call(editor.configure_local_preview(&plan, &bindings, Some(v1), &narrowed)));
+        wait_blocked(&mut admin, editor_pid, claimer_pid);
+        hold.commit().unwrap();
+        (claim.join().unwrap(), edit.join().unwrap())
+    });
+    assert_eq!(v2, v1 + 1);
+    assert_ne!(replacement["local"], *old);
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT placement_revision FROM flow_native_v1.attempt WHERE id = $1",
+                &[&root_grant.fence.attempt]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        v1
+    );
+    assert_eq!(call(claimer.local_preview_placement_revision()), Some(v2));
+
+    let mut changed_binding = bindings.clone();
+    changed_binding
+        .get_mut("root")
+        .unwrap()
+        .capabilities
+        .clear();
+    for (revision, pins) in [
+        (Some(v1), &bindings),
+        (Some(v2), &changed_binding),
+        (None, &bindings),
+    ] {
+        assert!(matches!(
+            editor.configure_local_preview(&plan, pins, revision, &policy),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(counts(&mut admin), (3, 2, 2, 2));
+        assert_eq!(call(claimer.local_preview_placement_revision()), Some(v2));
+    }
+    assert!(matches!(
+        editor.verify_local_preview_plan(&plan),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        editor.prepare_local_preview_rerun(&plan, &["root".into()]),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, editor.deployment()),
+        Err(Error::UnsupportedFormat)
+    ));
+
+    call(claimer.renew(&root_grant.fence, 60_000));
+    succeed(&mut claimer, root_grant, ReturnValue::Null);
+    assert!(call(claimer.record_preview_retry(&retry_grant.fence)));
+    assert!(matches!(
+        state(&call(claimer.local_preview_snapshot()), "retry"),
+        TaskState::RetryWaiting { .. }
+    ));
+    assert!(matches!(
+        claimer.claim(&child.id, old, 60_000),
+        Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+    ));
+    assert!(
+        matches!(claimer.claim(&child.id, &replacement["local"], 60_000),
+        Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+        if reasons == [Ineligible::MissingCapability("executor:python".into())])
+    );
+    assert_eq!(counts(&mut admin), (3, 2, 2, 2));
+    call(claimer.cancel_local_preview_task("child"));
+    assert!(matches!(
+        state(&call(claimer.local_preview_snapshot()), "child"),
+        TaskState::Cancelled
+    ));
+
+    let (v3, workers) = call(editor.configure_local_preview(&plan, &bindings, Some(v2), &policy));
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let second = loop {
+        if let Some(grant) = call(claimer.claim(&retry.id, &workers["local"], 60_000)) {
+            break grant;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "retry never became eligible"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(second.fence.epoch, 2);
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT placement_revision FROM flow_native_v1.attempt WHERE id = $1",
+                &[&second.fence.attempt]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        v3
+    );
+    succeed(&mut claimer, second, ReturnValue::Bool(false));
+    assert!(!call(claimer.local_preview_has_work()));
+}

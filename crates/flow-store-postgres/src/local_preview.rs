@@ -7,6 +7,7 @@ use flow_store::native_task::local_preview::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod configured_placement;
 mod rerun_source;
 mod rerun_target;
 
@@ -57,23 +58,10 @@ impl PostgresTasks {
             // Serialize even disjoint plans (and inserts through generic routes).
             // Plain snapshot reads do not conflict with this lock. No task or
             // claim can see these new rows before the transaction commits.
-            tx.batch_execute("LOCK TABLE flow_native_v1.invocation IN SHARE ROW EXCLUSIVE MODE")?;
+            lock_plan_table(tx)?;
             // READ COMMITTED: use a fresh statement after waiting for any writer.
             require_empty_invocations(tx)?;
-            for task in tasks {
-                if !placement::submit_bound_in(
-                    tx,
-                    task.invocation,
-                    None,
-                    task.predecessors,
-                    None,
-                    None,
-                    Some(placement::CompletionPin::PreviewRetry(task.retry)),
-                )? {
-                    return Err(Rejection::Conflict.into());
-                }
-            }
-            Ok(())
+            insert_plan(tx, tasks, &BTreeMap::new())
         })
     }
 
@@ -82,7 +70,7 @@ impl PostgresTasks {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
         self.inspect_preview(|tx| {
-            if rerun_target::read_link(tx)?.is_some() {
+            if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
             if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
@@ -94,6 +82,7 @@ impl PostgresTasks {
                     task.invocation,
                     task.predecessors,
                     task.retry,
+                    None,
                 )?;
             }
             Ok(())
@@ -107,9 +96,7 @@ impl PostgresTasks {
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
             // Use the native claim lock order: deployment, placement, invocation.
-            if placement::lock_head(tx, false)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
+            placement::lock_head(tx, false)?;
             let rows = tx.query(
                 "SELECT run, revision, task FROM flow_native_v1.invocation
                  WHERE run = $1 AND task = $2 LIMIT 2",
@@ -183,6 +170,32 @@ impl PostgresTasks {
     }
 }
 
+fn lock_plan_table(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    tx.batch_execute("LOCK TABLE flow_native_v1.invocation IN SHARE ROW EXCLUSIVE MODE")?;
+    Ok(())
+}
+
+fn insert_plan(
+    tx: &mut Transaction<'_>,
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), Error> {
+    for task in tasks {
+        if !placement::submit_bound_in(
+            tx,
+            task.invocation,
+            bindings.get(&task.invocation.id.task).map(Vec::as_slice),
+            task.predecessors,
+            None,
+            None,
+            Some(placement::CompletionPin::PreviewRetry(task.retry)),
+        )? {
+            return Err(Rejection::Conflict.into());
+        }
+    }
+    Ok(())
+}
+
 fn require_empty_invocations(tx: &mut Transaction<'_>) -> Result<(), Error> {
     let populated: bool = tx
         .query_one(
@@ -217,6 +230,15 @@ fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Error> {
         return Err(Error::UnsupportedFormat);
     }
     Ok(())
+}
+
+pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL",
+            &[],
+        )?
+        .try_get(0)?)
 }
 
 fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
@@ -254,11 +276,8 @@ fn read_tasks(
     deployment: &Deployment,
     required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
-    // A preview never enables placement policy, even for unplaced invocations.
-    if !tx
-        .query_one("SELECT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)", &[])?
-        .try_get::<_, bool>(0)?
-    {
+    let head = placement::read_head(tx)?;
+    if head.is_some() && rerun_target::read_link(tx)?.is_some() {
         return Err(Error::Invariant);
     }
     let now = clock_ms(tx)?;
@@ -270,9 +289,10 @@ fn read_tasks(
             &contract,
             &i64::from(MAX_TASKS + 1),
             &deployment.incarnation,
+            &head,
         ],
     )?;
-    if rows.len() > MAX_TASKS as usize {
+    if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
         return Err(Error::Invariant);
     }
     let mut revision = None;
@@ -292,6 +312,7 @@ fn read_tasks(
             || *revision.get_or_insert_with(|| id.revision.clone()) != id.revision
             || !valid_digest(inputs)
             || !row.try_get::<_, bool>("ordinary")?
+            || !valid_binding(&id, row.try_get("placement")?, head)?
             || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
         {
             return Err(Error::Invariant);
@@ -377,6 +398,23 @@ fn read_tasks(
     }
     validate_graph(&tasks)?;
     Ok(tasks)
+}
+
+fn valid_binding(
+    id: &InvocationId,
+    bytes: Option<&[u8]>,
+    head: Option<i64>,
+) -> Result<bool, Error> {
+    match (bytes, head) {
+        (None, None) => Ok(true),
+        (Some(bytes), Some(_)) => {
+            let binding: TaskPlacement =
+                serde_json::from_slice(bytes).map_err(|_| Error::Invariant)?;
+            Ok(binding.task == id.task
+                && binding.encode_for_submit().map_err(|_| Error::Invariant)? == bytes)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
