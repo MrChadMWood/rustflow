@@ -529,6 +529,7 @@ class LocalRerun(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.source = Path(folder) / "dag.py"
+        self.repair_source = Path(folder) / "repaired.py"
         self.parent = Path(folder) / "parent.sqlite"
         self.target = Path(folder) / "target.sqlite"
         self.source.write_bytes(
@@ -683,6 +684,184 @@ class LocalRerun(unittest.TestCase):
                             ],
                         )
                         self.assertEqual(call.kwargs["input"], frame)
+
+    def test_cli_and_sdk_pass_exact_repair_bytes_and_original_plan(self):
+        original = self.source.read_bytes()
+        repair = original.replace(b"return flag", "return not flag  # réparé".encode())
+        self.repair_source.write_bytes(repair)
+        _, frame = local._run_request(self.source, self.target, 1)
+        expected = {
+            **json.loads(frame),
+            "repair_source": repair.decode(),
+        }
+        lineage = {
+            **self.lineage,
+            "repair": {"task": "b", "source_digest": "sha256:" + "d" * 64},
+        }
+        for dry, destination, report in (
+            (True, ["--dry-run"], {**self.dry, "rerun": lineage}),
+            (False, ["--db", str(self.target)], {**self.executed, "rerun": lineage}),
+        ):
+            with (
+                self.subTest(dry_run=dry),
+                patch(
+                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                ) as native,
+            ):
+                self.assertEqual(
+                    local.rerun(
+                        self.source,
+                        self.parent,
+                        iter(["b"]),
+                        db=None if dry else self.target,
+                        dry_run=dry,
+                        include_downstream=True,
+                        repair_source=self.repair_source,
+                        repair_task="b",
+                    ),
+                    report,
+                )
+                seeds = ["--task", "b", "--include-downstream"]
+                self.assertEqual(
+                    _local_cli.main(
+                        self.cli
+                        + seeds
+                        + destination
+                        + [
+                            "--repair-source",
+                            str(self.repair_source),
+                            "--repair-task",
+                            "b",
+                        ]
+                    ),
+                    0,
+                )
+                sdk, cli = native.call_args_list
+                for call in (sdk, cli):
+                    self.assertEqual(
+                        call.args[0],
+                        [
+                            local._NATIVE,
+                            "rerun",
+                            "--from-db",
+                            str(self.parent),
+                            *seeds,
+                            "--repair-task",
+                            "b",
+                            *destination,
+                            "--python",
+                            os.path.abspath(sys.executable),
+                            "--workers",
+                            "1",
+                        ],
+                    )
+                    self.assertEqual(json.loads(call.kwargs["input"]), expected)
+
+    def test_repair_options_require_a_pair_and_explicit_seed_before_reads(self):
+        for source, task, error in (
+            (self.repair_source, None, "supplied together"),
+            (None, "b", "supplied together"),
+            (self.repair_source, "c", "explicitly selected"),
+            (self.repair_source, "source", "explicitly selected"),
+            (self.repair_source, "", "explicitly selected"),
+        ):
+            with (
+                self.subTest(task=task, error=error),
+                patch("flow_sdk.local.subprocess.run") as native,
+                patch("flow_sdk.local._read_source") as read_source,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaisesRegex(ValueError, error):
+                    local.rerun(
+                        self.source,
+                        self.parent,
+                        ["b"],
+                        dry_run=True,
+                        include_downstream=True,
+                        include_upstream=True,
+                        repair_source=source,
+                        repair_task=task,
+                    )
+                flags = [] if source is None else ["--repair-source", str(source)]
+                if task is not None:
+                    flags.extend(["--repair-task", task])
+                self.assertEqual(
+                    _local_cli.main(
+                        self.cli
+                        + [
+                            "--task",
+                            "b",
+                            "--include-downstream",
+                            "--include-upstream",
+                            "--dry-run",
+                        ]
+                        + flags
+                    ),
+                    2,
+                )
+                self.assertIn(error, stderr.getvalue())
+                read_source.assert_not_called()
+                native.assert_not_called()
+
+    def test_repair_source_is_bounded_regular_utf8_but_native_checks_edits(self):
+        def rerun():
+            return local.rerun(
+                self.source,
+                self.parent,
+                ["b"],
+                dry_run=True,
+                repair_source=self.repair_source,
+                repair_task="b",
+            )
+
+        with patch("flow_sdk.local.subprocess.run") as native:
+            os.mkfifo(self.repair_source)
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                rerun()
+            self.repair_source.unlink()
+            for data, error in ((b"a" * (65536 + 1), "64 KiB"), (b"\xff", "UTF-8")):
+                self.repair_source.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, error):
+                    rerun()
+            native.assert_not_called()
+
+        # Invalid Python is still sent as text; the trusted preflight decides.
+        self.repair_source.write_bytes(b"def ???")
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(None, 2)
+        ) as native:
+            with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
+                rerun()
+            self.assertEqual(
+                json.loads(native.call_args.kwargs["input"])["repair_source"], "def ???"
+            )
+
+    def test_inspect_accepts_strict_optional_repair_lineage_without_sources(self):
+        self.source.unlink()
+        repair = {"task": "b", "source_digest": "sha256:" + "d" * 64}
+        with patch("flow_sdk.local.subprocess.run") as native:
+            for value in (
+                None,
+                [],
+                {"task": "b"},
+                {**repair, "extra": "unexpected"},
+                {**repair, "task": ["b"]},
+                {**repair, "task": "source"},
+                {**repair, "source_digest": True},
+                {**repair, "source_digest": "sha256:" + "D" * 64},
+                repair,
+            ):
+                report = {**self.executed, "rerun": {**self.lineage, "repair": value}}
+                native.return_value = self.result(report)
+                with self.subTest(repair=value):
+                    if value == repair:
+                        self.assertEqual(local.inspect(self.target), report)
+                        self.assertIsNone(native.call_args.kwargs["input"])
+                    else:
+                        with self.assertRaisesRegex(
+                            local.LocalCommandError, "invalid report"
+                        ):
+                            local.inspect(self.target)
 
     def test_expansion_options_are_rerun_only_and_require_bools(self):
         sentinel = "do-not-echo-this-value"

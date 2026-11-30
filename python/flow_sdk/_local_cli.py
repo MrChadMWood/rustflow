@@ -78,6 +78,16 @@ def main(argv=None):
         action="store_true",
         help="then add required predecessors without retained accepted success",
     )
+    rerun.add_argument(
+        "--repair-source",
+        metavar="PATH",
+        help="trusted UTF-8 Python file with one edited task body (requires --repair-task)",
+    )
+    rerun.add_argument(
+        "--repair-task",
+        metavar="NAME",
+        help="explicit --task whose body was edited (requires --repair-source)",
+    )
     destination = rerun.add_mutually_exclusive_group(required=True)
     destination.add_argument(
         "--db", metavar="PATH", help="fresh target SQLite database"
@@ -120,6 +130,8 @@ def main(argv=None):
                 workers=options.workers,
                 include_downstream=options.include_downstream,
                 include_upstream=options.include_upstream,
+                repair_source=options.repair_source,
+                repair_task=options.repair_task,
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)

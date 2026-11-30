@@ -437,18 +437,16 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _execution_request(command, source, arguments, workers):
+def _execution_request(command, source, arguments, workers, *, repair_source=None):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
     source = _read_source(source)
     _, tasks = _plan(source)
-    frame = _encode(
-        {
-            "version": 1,
-            "source": source,
-            "tasks": _task_entries(tasks),
-        }
-    )
+    plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    if repair_source is not None:
+        # Keep the original plan intact; native preflight checks the proposed edit.
+        plan["repair_source"] = _read_source(repair_source)
+    frame = _encode(plan)
     if not sys.executable:
         raise LocalCommandError("cannot locate the current Python interpreter")
     # Keep the venv executable path, even when it is a symlink to the base interpreter.
@@ -475,7 +473,17 @@ def _task_selection(names):
 
 
 def _rerun_request(
-    source, from_db, tasks, db, *, dry_run, workers, include_downstream, include_upstream
+    source,
+    from_db,
+    tasks,
+    db,
+    *,
+    dry_run,
+    workers,
+    include_downstream,
+    include_upstream,
+    repair_source=None,
+    repair_task=None,
 ):
     if type(dry_run) is not bool or (db is not None) == dry_run:
         raise ValueError("select exactly one of db or dry_run=True")
@@ -483,6 +491,8 @@ def _rerun_request(
         raise ValueError("include_downstream must be True or False")
     if type(include_upstream) is not bool:
         raise ValueError("include_upstream must be True or False")
+    if (repair_source is None) != (repair_task is None):
+        raise ValueError("repair_source and repair_task must be supplied together")
     names = ()
     if not isinstance(tasks, (str, bytes, bytearray)):
         try:
@@ -491,6 +501,10 @@ def _rerun_request(
             pass
     if not _task_selection(names):
         raise ValueError("tasks must contain 1 to 64 distinct ASCII task names")
+    if repair_task is not None and (
+        not _identifier(repair_task) or repair_task not in names
+    ):
+        raise ValueError("repair_task must be an explicitly selected task")
     arguments = ["--from-db", _db_path(from_db, "--from-db")]
     for name in names:
         arguments.extend(("--task", name))
@@ -498,8 +512,12 @@ def _rerun_request(
         arguments.append("--include-downstream")
     if include_upstream:
         arguments.append("--include-upstream")
+    if repair_task is not None:
+        arguments.extend(("--repair-task", repair_task))
     arguments.extend(["--dry-run"] if dry_run else ["--db", _db_path(db)])
-    return _execution_request("rerun", source, arguments, workers)
+    return _execution_request(
+        "rerun", source, arguments, workers, repair_source=repair_source
+    )
 
 
 def _inspect_request(db, *, postgres=False):
@@ -536,13 +554,16 @@ def _digest(value):
 
 
 def _check_rerun(lineage):
-    if type(lineage) is not dict or lineage.keys() != {
+    required_fields = {
         "parent",
         "parent_revision",
         "revision",
         "selected",
         "reused",
-    }:
+    }
+    if type(lineage) is not dict or not (
+        required_fields <= lineage.keys() <= required_fields | {"repair"}
+    ):
         raise ValueError
     parent = lineage["parent"]
     if (
@@ -558,6 +579,16 @@ def _check_rerun(lineage):
     if type(selected) is not list or not _task_selection(selected):
         raise ValueError
     selected = set(selected)
+    if "repair" in lineage:
+        repair = lineage["repair"]
+        if (
+            type(repair) is not dict
+            or repair.keys() != {"task", "source_digest"}
+            or not _identifier(repair["task"])
+            or repair["task"] not in selected
+            or not _digest(repair["source_digest"])
+        ):
+            raise ValueError
     reused = lineage["reused"]
     if type(reused) is not dict or not reused.keys() <= selected:
         raise ValueError
@@ -726,6 +757,8 @@ def rerun(
     workers=1,
     include_downstream=False,
     include_upstream=False,
+    repair_source=None,
+    repair_task=None,
 ):
     """Select tasks from an ordinary SQLite run using the original source.
 
@@ -734,6 +767,12 @@ def rerun(
     transitive descendants of those tasks. Then, with include_upstream=True,
     it adds only required predecessors without retained accepted success, and
     does not expand downstream from these additions. Both options require bools.
+
+    To repair one task body, supply both repair_source (a trusted UTF-8 Python
+    file up to 64 KiB) and repair_task (one of the explicitly selected names).
+    Still pass the exact original file as source. The native engine verifies
+    that only the named task body changed. Repair lineage adds a repair object
+    with the task name and repair source_digest.
 
     Pass either a fresh SQLite path as db or dry_run=True. Dry run creates no
     target and returns version 1 with a rerun object describing the parent, the
@@ -756,6 +795,8 @@ def rerun(
         workers=workers,
         include_downstream=include_downstream,
         include_upstream=include_upstream,
+        repair_source=repair_source,
+        repair_task=repair_task,
     )
     return _report(
         _native(request, capture=True),
