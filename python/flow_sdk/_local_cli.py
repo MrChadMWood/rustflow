@@ -26,7 +26,7 @@ def _add_backend(parser, *, db_help):
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
-        description="Plan, run, resume, or inspect a trusted local Python DAG.",
+        description="Plan, run, resume, or inspect a trusted local Python DAG, or cancel one task.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -48,6 +48,11 @@ def main(argv=None):
         "inspect", help="read the stored report", allow_abbrev=False
     )
     _add_backend(inspect, db_help="existing SQLite database")
+    cancel = commands.add_parser(
+        "cancel", help="request cancellation of one stored task", allow_abbrev=False
+    )
+    cancel.add_argument("task", metavar="TASK", help="exact task name")
+    _add_backend(cancel, db_help="existing SQLite database")
     options = parser.parse_args(argv)
     try:
         if options.command == "plan":
@@ -61,16 +66,26 @@ def main(argv=None):
                 postgres=options.postgres,
                 command=options.command,
             )
-        else:
+        elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)
+        else:  # cancel
+            request = local._cancel_request(
+                options.task, options.db, postgres=options.postgres
+            )
         status = local._native(request, capture=False).returncode
+        if options.command == "cancel" and status not in (0, 2):
+            print("flow: no usable cancellation acknowledgement", file=sys.stderr)
+            return 2
         return status if status >= 0 else 128 - status
     except (ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
     except OSError:
-        message = "cannot read local source"
-        if options.command != "plan":
-            message += " or resolve database path"
+        if options.command == "cancel":
+            message = "cannot resolve database path"
+        else:
+            message = "cannot read local source"
+            if options.command != "plan":
+                message += " or resolve database path"
         print(f"flow: {message}", file=sys.stderr)
     return 2
 
