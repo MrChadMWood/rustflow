@@ -50,6 +50,14 @@ CREATE TABLE flow_native_v1.non_start_eligibility (
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
 );
 
+-- Consumes the exact decision once; neither an assessment nor dispatch authority.
+CREATE TABLE flow_native_v1.non_start_use (
+    original_attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.non_start_eligibility,
+    replacement_attempt text COLLATE "C" NOT NULL UNIQUE REFERENCES flow_native_v1.attempt,
+    replacement_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,
+    CHECK (original_attempt <> replacement_attempt)
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.

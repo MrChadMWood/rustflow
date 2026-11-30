@@ -84,6 +84,7 @@ pub(super) fn declare(
 pub(super) fn check_claim(
     tx: &mut Transaction<'_>,
     id: &InvocationId,
+    transfer: Option<i64>,
 ) -> Result<Option<bool>, Error> {
     let rows = declaration(tx, id)?;
     if rows.is_empty() {
@@ -107,11 +108,13 @@ pub(super) fn check_claim(
     }
     // Use a new READ COMMITTED statement after all ordered lock waits, so an
     // admission that committed while we waited participates in the check.
+    // Only the exact non-start path supplies the locked hold to be transferred.
     let blocked: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
         JOIN flow_native_v1.write_reservation r ON (r.run,r.revision,r.task) = (p.run,p.revision,p.task) AND NOT r.released
-        WHERE (d.run,d.revision,d.task) = ($1,$2,$3))", &params(id))?.try_get(0)?;
+        WHERE (d.run,d.revision,d.task) = ($1,$2,$3) AND r.generation IS DISTINCT FROM $4)",
+        &[&id.run,&id.revision,&id.task,&transfer])?.try_get(0)?;
     Ok((!blocked).then_some(true))
 }
 
@@ -119,10 +122,9 @@ pub(super) fn reserve(
     tx: &mut Transaction<'_>,
     id: &InvocationId,
     epoch: i64,
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     let [run, rev, task] = params(id);
-    tx.execute("INSERT INTO flow_native_v1.write_reservation (run,revision,task,epoch) VALUES ($1,$2,$3,$4)", &[run,rev,task,&epoch])?;
-    Ok(())
+    Ok(tx.query_one("INSERT INTO flow_native_v1.write_reservation (run,revision,task,epoch) VALUES ($1,$2,$3,$4) RETURNING generation", &[run,rev,task,&epoch])?.try_get(0)?)
 }
 
 pub(super) fn finish(tx: &mut Transaction<'_>, completion: &Completion) -> Result<(), Error> {
@@ -156,12 +158,14 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         LEFT JOIN flow_native_v1.write_reservation r USING (run,revision,task)
         LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
         LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+        LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.hold_generation = r.generation
+        LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
         WHERE i.scope_count != (SELECT count(*) FROM flow_native_v1.declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR (coalesce(a.succeeded, false) AND x.hold_generation IS NOT NULL)
-               OR r.released != (coalesce(a.succeeded, false) <> (x.hold_generation IS NOT NULL))))
+               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt) > 1
+               OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL)))
         UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
         JOIN flow_native_v1.declared_write d USING (run,revision,task)
         LEFT JOIN flow_native_v1.write_anchor k USING (kind,name)

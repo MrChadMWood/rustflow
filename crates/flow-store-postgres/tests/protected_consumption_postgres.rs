@@ -515,7 +515,7 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     );
     assert_eq!(
         store.lookup_non_start_eligibility(&inv.id).unwrap(),
-        Some(decision)
+        Some(decision.clone())
     );
 
     let other_inputs = [store.materializations("capture-accepted").unwrap()[1]
@@ -589,6 +589,126 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             ))
             .is_err()
     );
+
+    assert!(
+        store
+            .reserve_non_start_replacement(&conflicting, &worker, 60_000)
+            .is_err()
+    );
+    let stale = flow_model::native_non_start::NonStartEligibilityRequest {
+        authority: deployment("wrong-incarnation"),
+        ..decision.clone()
+    };
+    assert!(
+        store
+            .reserve_non_start_replacement(&stale, &worker, 60_000)
+            .is_err()
+    );
+
+    // Force failure after ending the original exclusion and inserting the
+    // replacement reservation. Nothing except allocator gaps may survive.
+    admin
+        .batch_execute(
+            "CREATE FUNCTION flow_native_v1.fail_use() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected use failure'; END $$;
+        CREATE TRIGGER fail_use BEFORE INSERT ON flow_native_v1.non_start_use
+        FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fail_use();",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.reserve_non_start_replacement(&decision, &worker, 60_000),
+        Err(Error::Database(_))
+    ));
+    admin
+        .batch_execute(
+            "DROP TRIGGER fail_use ON flow_native_v1.non_start_use;
+        DROP FUNCTION flow_native_v1.fail_use();",
+        )
+        .unwrap();
+    assert_eq!(store.inspect_hold(&inv.id).unwrap(), Some(release.hold));
+    assert!(store.inspect_hold(&replacement.id).unwrap().is_none());
+    assert_eq!(
+        store.lookup_non_start_eligibility(&inv.id).unwrap(),
+        Some(decision.clone())
+    );
+
+    let overlap = invocation(
+        "overlapping-scoped",
+        &inv.inputs,
+        inv.output_contract.clone(),
+    );
+    store.submit_scoped(&overlap, &writes).unwrap();
+    let mut ordinary = PostgresTasks::attach(client(), store.deployment().clone()).unwrap();
+    let mut peer = PostgresTasks::attach(client(), store.deployment().clone()).unwrap();
+    let barrier = std::sync::Barrier::new(3);
+    let replacement_fence = std::thread::scope(|scope| {
+        let (barrier, decision, worker) = (&barrier, &decision, &worker);
+        let overlap = &overlap.id;
+        let scoped = scope.spawn(move || {
+            barrier.wait();
+            ordinary.claim(overlap, worker, 60_000).unwrap()
+        });
+        let rival = scope.spawn(move || {
+            barrier.wait();
+            peer.reserve_non_start_replacement(decision, worker, 60_000)
+                .unwrap()
+        });
+        barrier.wait();
+        let ours = store
+            .reserve_non_start_replacement(decision, worker, 60_000)
+            .unwrap();
+        let theirs = rival.join().unwrap();
+        assert_ne!(ours.is_some(), theirs.is_some());
+        assert!(scoped.join().unwrap().is_none());
+        ours.or(theirs).unwrap()
+    });
+    assert_eq!(replacement_fence.invocation, replacement.id);
+    assert!(store.inspect_hold(&inv.id).unwrap().is_none());
+    assert_eq!(
+        store.recover_expired(&inv.id).unwrap(),
+        Recovery::ExclusionReleased
+    );
+    assert_eq!(
+        store.cancel(&inv.id).unwrap(),
+        Cancellation::ExclusionReleased
+    );
+    assert!(store.lookup_hold_release(&inv.id).unwrap().is_none());
+    assert_eq!(
+        store.lookup_dispatch_gate_seal(&inv.id).unwrap(),
+        Some(retained)
+    );
+    assert_eq!(
+        store.lookup_non_start_eligibility(&inv.id).unwrap(),
+        Some(decision.clone())
+    );
+    assert!(!store.record_non_start_eligibility(&decision).unwrap());
+    assert!(
+        store
+            .reserve_non_start_replacement(&decision, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let rejected_completion = Completion {
+        fence: replacement_fence.clone(),
+        commit: "replacement-without-permit".into(),
+        status: OutcomeStatus::Failed,
+        outcome: blob_digest(b"must not be accepted without authorization"),
+    };
+    assert!(store.complete(&rejected_completion).is_err());
+    assert!(store.lookup(&rejected_completion.commit).unwrap().is_none());
+    assert!(store.authorize_gated_dispatch(&replacement_fence).unwrap());
+    assert!(!store.authorize_gated_dispatch(&replacement_fence).unwrap());
+    store.cancel(&replacement.id).unwrap();
+    let replacement_hold = store
+        .inspect_held_consumption(&replacement.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        replacement_hold.hold.summary.attempt,
+        replacement_fence.attempt
+    );
+    assert!(replacement_hold.hold.summary.generation > hold.summary.generation);
+    assert_eq!(replacement_hold.hold.writes, hold.writes);
 }
 
 #[test]
@@ -598,6 +718,27 @@ fn seal_history_survives_postgres_restore() {
     let source = deployment("source-incarnation");
     let id = invocation("gated", "unused", String::new()).id;
     PostgresTasks::stage_restore(&mut admin, &source).unwrap();
+    let use_row = admin
+        .query_one(
+            "DELETE FROM flow_native_v1.non_start_use
+        RETURNING original_attempt,replacement_attempt,replacement_generation",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &source),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.non_start_use VALUES ($1,$2,$3)",
+            &[
+                &use_row.get::<_, String>(0),
+                &use_row.get::<_, String>(1),
+                &use_row.get::<_, i64>(2),
+            ],
+        )
+        .unwrap();
     PostgresTasks::validate_restore(&mut admin, &source).unwrap();
     let mut staged = PostgresTasks::attach(client(), source.clone()).unwrap();
     let seal = staged.lookup_dispatch_gate_seal(&id).unwrap().unwrap();
@@ -605,6 +746,18 @@ fn seal_history_survives_postgres_restore() {
     assert_eq!(decision.authority, source);
     assert_eq!(decision.replacement.run, "replacement");
     assert!(staged.record_non_start_eligibility(&decision).is_err());
+    assert!(
+        staged
+            .reserve_non_start_replacement(&decision, "inactive-worker", 60_000)
+            .is_err()
+    );
+    assert!(staged.lookup_hold_release(&id).unwrap().is_none());
+    assert!(staged.inspect_hold(&id).unwrap().is_none());
+    let held = staged
+        .inspect_held_consumption(&decision.replacement)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.hold.summary.attempt, use_row.get::<_, String>(1));
     assert_eq!(seal.authority, source);
     assert_eq!(seal.actor.as_str(), "operator");
     assert_eq!(seal.reason.as_str(), "sealed");
@@ -615,7 +768,13 @@ fn seal_history_survives_postgres_restore() {
     let fresh = deployment("gated-restored-incarnation");
     PostgresTasks::activate_restore(&mut admin, &source, &fresh).unwrap();
     assert!(staged.lookup_dispatch_gate_seal(&id).is_err());
-    let active = PostgresTasks::attach(client(), fresh).unwrap();
+    let mut active = PostgresTasks::attach(client(), fresh).unwrap();
+    let worker = active.register_worker("fresh-worker").unwrap();
+    assert!(
+        active
+            .reserve_non_start_replacement(&decision, &worker, 60_000)
+            .is_err()
+    );
     assert_eq!(active.lookup_dispatch_gate_seal(&id).unwrap(), Some(seal));
     assert_eq!(
         active.lookup_non_start_eligibility(&id).unwrap(),

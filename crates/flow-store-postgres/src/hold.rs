@@ -185,9 +185,12 @@ pub(super) fn exclusion_released(
 ) -> Result<bool, Error> {
     Ok(tx
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation
-         JOIN flow_native_v1.write_exclusion_release ON hold_generation = generation
-         WHERE (run, revision, task) = ($1, $2, $3) AND released)",
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
+         LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+         LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.hold_generation = r.generation
+         LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
+         WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND r.released
+           AND (x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL))",
             &params(id),
         )?
         .try_get(0)?)
@@ -303,9 +306,10 @@ fn decode_release(
 ) -> Result<Option<HoldReleaseRecord>, Error> {
     let released: bool = row.try_get("released")?;
     let succeeded: bool = row.try_get("succeeded")?;
+    let transferred: bool = row.try_get("transferred")?;
     let Some(release_generation) = row.try_get::<_, Option<i64>>("release_generation")? else {
-        // Fenced success releases its reservation without an assessed decision.
-        return if released == succeeded {
+        // Fenced success and exact non-start transfer are not assessments.
+        return if released == (succeeded || transferred) && !(succeeded && transferred) {
             Ok(None)
         } else {
             Err(Error::Invariant)
@@ -314,6 +318,7 @@ fn decode_release(
     let hold_generation: i64 = row.try_get("hold_generation")?;
     if !released
         || succeeded
+        || transferred
         || !row.try_get::<_, bool>("authority_retained")?
         || !row.try_get::<_, bool>("generation_valid")?
     {

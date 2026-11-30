@@ -149,7 +149,8 @@ impl PostgresTasks {
         self.command(|tx| {
             let policy = placement::lock_head(tx, false)?;
             let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
-            let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready") else {
+            let Some(invocation) = lock_invocation(tx, id)?.filter(|inv| inv.state == "ready")
+            else {
                 return Ok(None);
             };
             if !invocation.invocation.is_valid() {
@@ -160,11 +161,18 @@ impl PostgresTasks {
             }
             let (retained, consumption_intent) = match (invocation.protected, protected) {
                 (false, None) => (None, None),
-                (true, Some(ProtectedClaim { admission, intent, .. })) => {
+                (
+                    true,
+                    Some(ProtectedClaim {
+                        admission, intent, ..
+                    }),
+                ) => {
                     // This row is locked through commit. Validate its canonical
                     // pin and compare the full intent, not just its repeat keys.
                     let (raw, persisted) = consumption::read_protected_pins(
-                        tx, &invocation.invocation, &self.deployment.namespace,
+                        tx,
+                        &invocation.invocation,
+                        &self.deployment.namespace,
                     )?;
                     if let Some(expected) = intent {
                         let Some(persisted) = &persisted else {
@@ -176,50 +184,87 @@ impl PostgresTasks {
                     }
                     if admission.writes().namespace().as_str() != self.deployment.namespace
                         || raw != admission.binding_pin()
-                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
+                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
+                    {
                         return Err(Rejection::Conflict.into());
                     }
                     (Some(keys(&raw, &self.deployment.namespace)?), persisted)
                 }
                 _ => return Ok(None),
             };
-            let Some(predecessors) = predecessors::successful(tx, id, &invocation.predecessors)? else {
+            let Some(predecessors) = predecessors::successful(tx, id, &invocation.predecessors)?
+            else {
                 return Ok(None);
             };
             if let Some(revision) = policy {
                 placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
             }
-            let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
+            let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
+                return Ok(None);
+            };
             coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
             if let Some(intent) = &consumption_intent
-                && !consumption::still_pending(tx, intent)? {
+                && !consumption::still_pending(tx, intent)?
+            {
                 return Ok(None);
             }
-            let [run, rev, task] = params(id);
             let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
             if let Some((operation, applications)) = retained
-                && !reserve_keys(tx, id, epoch, &operation, &applications)? {
+                && !reserve_keys(tx, id, epoch, &operation, &applications)?
+            {
                 return Ok(None);
             }
-            let lease_until_ms = clock_ms(tx)? + i64::from(lease_ms);
-            let gate = invocation.gated_dispatch.then_some(DispatchGate::Reserved.label());
-            let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision, dispatch_gate)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
-                &[run, rev, task, &epoch, &worker_incarnation, &lease_until_ms, &policy, &gate])?.get(0);
-            if scoped {
-                write_scope::reserve(tx, id, epoch)?;
-            }
-            tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
-                &[run, rev, task, &epoch])?;
+            let (attempt, lease_until_ms, _) = insert_claim(
+                tx,
+                &invocation,
+                epoch,
+                worker_incarnation,
+                lease_ms,
+                policy,
+                scoped,
+            )?;
             Ok(Some(Admission {
-                fence: Fence { deployment: self.deployment.clone(), invocation: id.clone(),
-                    worker_incarnation: worker_incarnation.to_owned(), attempt, epoch },
+                fence: Fence {
+                    deployment: self.deployment.clone(),
+                    invocation: id.clone(),
+                    worker_incarnation: worker_incarnation.to_owned(),
+                    attempt,
+                    epoch,
+                },
                 invocation: invocation.invocation,
                 lease_until_ms,
                 predecessors,
             }))
         })
     }
+}
+
+pub(super) fn insert_claim(
+    tx: &mut Transaction<'_>,
+    invocation: &LockedInvocation,
+    epoch: i64,
+    worker: &str,
+    lease_ms: u32,
+    policy: Option<i64>,
+    scoped: bool,
+) -> Result<(String, i64, Option<i64>), Error> {
+    let id = &invocation.invocation.id;
+    let [run, rev, task] = params(id);
+    let deadline = clock_ms(tx)? + i64::from(lease_ms);
+    let gate = invocation
+        .gated_dispatch
+        .then_some(DispatchGate::Reserved.label());
+    let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision, dispatch_gate)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        &[run, rev, task, &epoch, &worker, &deadline, &policy, &gate])?.try_get(0)?;
+    let generation = scoped
+        .then(|| write_scope::reserve(tx, id, epoch))
+        .transpose()?;
+    if tx.execute("UPDATE flow_native_v1.invocation SET state = 'active', epoch = $4 WHERE (run, revision, task) = ($1, $2, $3)",
+        &[run, rev, task, &epoch])? != 1 {
+        return Err(Error::Invariant);
+    }
+    Ok((attempt, deadline, generation))
 }
 
 pub(super) fn validate_attempt_keys(
@@ -229,10 +274,25 @@ pub(super) fn validate_attempt_keys(
     binding: &str,
     namespace: &str,
 ) -> Result<(), Error> {
-    let (operation, applications) = keys(binding, namespace)?;
-    if epoch == 0 {
+    if non_start::validate_replacement_keys(tx, namespace, id, epoch)? {
+        // The use link and exact immutable pins resolve ownership to the
+        // original attempt. The replacement never acquires repeat keys.
+        if read_binding(tx, id)?.as_deref() != Some(binding) {
+            return Err(Error::Invariant);
+        }
         return Ok(());
     }
+    validate_owned_keys(tx, id, epoch, binding, namespace)
+}
+
+pub(super) fn validate_owned_keys(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    epoch: i64,
+    binding: &str,
+    namespace: &str,
+) -> Result<(), Error> {
+    let (operation, applications) = keys(binding, namespace)?;
     let recorded = tx.query(
         "SELECT kind,key FROM flow_native_v1.protected_key
          WHERE (run,revision,task,epoch) = ($1,$2,$3,$4) ORDER BY kind DESC,key LIMIT $5",
@@ -244,6 +304,9 @@ pub(super) fn validate_attempt_keys(
             &((MAX_APPLICATIONS + 2) as i64),
         ],
     )?;
+    if epoch == 0 && recorded.is_empty() {
+        return Ok(());
+    }
     if recorded.len() != 1 + applications.len() {
         return Err(Error::Invariant);
     }
@@ -261,11 +324,12 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
     let invalid_gate: bool = tx.query_one(
         "SELECT EXISTS(SELECT 1 FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
          LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
-         LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
+        LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
+        LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
             OR (i.gated_dispatch AND a.state = 'complete' AND a.dispatch_gate IS DISTINCT FROM 'authorized')
             OR (a.dispatch_gate IS NOT DISTINCT FROM 'sealed_without_authorization') <> (s.attempt IS NOT NULL)
-            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> (u.original_attempt IS NOT NULL)
                 OR i.state NOT IN ('held', 'cancel_held')
                 OR (s.original_hold_reason = 'cancelled_after_admission' AND i.state <> 'cancel_held')
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))", &[])?.try_get(0)?;
