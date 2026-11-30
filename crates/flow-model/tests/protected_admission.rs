@@ -54,6 +54,10 @@ fn regrouping_cannot_readmit_even_one_previously_admitted_application() {
     let b2 = batch("loader", 1, "feed:b2-v1");
     let first = load("merge-o1", std::slice::from_ref(&b1));
     let regrouped = load("merge-o2", &[b1.clone(), b2.clone()]);
+    assert_eq!(
+        first.applications()[0].digest(),
+        regrouped.applications()[0].digest()
+    );
 
     assert_ne!(regrouped.operation(), first.operation());
     assert_eq!(
@@ -78,6 +82,33 @@ fn regrouping_cannot_readmit_even_one_previously_admitted_application() {
     assert_eq!(
         load("mirror-o1", &[batch("mirror", 1, "feed:b1-v1")]).repeat_conflict(&first),
         None
+    );
+}
+
+#[test]
+fn application_digest_separates_namespace_consumer_generation_kind_and_version() {
+    let id = format!("materialization:sha256:{}", "a".repeat(64));
+    let baseline = batch("loader", 1, &id);
+    let keys = [
+        baseline.clone(),
+        ApplicationBinding {
+            namespace: key("other"),
+            ..baseline.clone()
+        },
+        batch("mirror", 1, &id),
+        batch("loader", 2, &id),
+        batch("loader", 1, "other-version"),
+        ApplicationBinding {
+            input: ExactInputVersion::new(InputVersionKind::Materialization, &id).unwrap(),
+            ..baseline
+        },
+    ];
+    assert_eq!(
+        keys.iter()
+            .map(ApplicationBinding::digest)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        keys.len()
     );
 }
 
