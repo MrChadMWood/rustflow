@@ -160,12 +160,14 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
         LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.hold_generation = r.generation
         LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
+        LEFT JOIN flow_native_v1.deliberate_repeat d0 ON d0.hold_generation = r.generation
+        LEFT JOIN flow_native_v1.deliberate_repeat_use du ON du.attempt = d0.attempt
         WHERE i.scope_count != (SELECT count(*) FROM flow_native_v1.declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt) > 1
-               OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL)))
+               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt, du.attempt) > 1
+               OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL)))
         UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
         JOIN flow_native_v1.declared_write d USING (run,revision,task)
         LEFT JOIN flow_native_v1.write_anchor k USING (kind,name)

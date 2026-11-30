@@ -189,8 +189,10 @@ pub(super) fn exclusion_released(
          LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
          LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.hold_generation = r.generation
          LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
+         LEFT JOIN flow_native_v1.deliberate_repeat d0 ON d0.hold_generation = r.generation
+         LEFT JOIN flow_native_v1.deliberate_repeat_use du ON du.attempt = d0.attempt
          WHERE (r.run, r.revision, r.task) = ($1, $2, $3) AND r.released
-           AND (x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL))",
+           AND (x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL))",
             &params(id),
         )?
         .try_get(0)?)

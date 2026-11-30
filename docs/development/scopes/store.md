@@ -248,15 +248,16 @@ PostgreSQL locks the active deployment and both invocations in native order;
 SQLite serializes against the native writer. The [Linux SQLite audit endpoint](runtime.md#deliberate-repeat-operator-grant)
 uses a separate operator grant. Recording never reserves a replacement.
 
-The trusted SQLite `reserve_deliberate_repeat_exact` command is separate from
+The trusted `reserve_deliberate_repeat_exact` command is separate from
 recording and from ordinary claims. It rechecks the live hold and prepared
 replacement pins, and atomically links one use to a fresh reserved attempt and
 write generation. It transfers native exclusion without moving repeat keys or
 altering the original outcome. Reconciliation winning first makes the audit
 unusable; a committed transfer closes reconciliation against the old hold.
 Neither loss nor restore refunds a use. A reservation still requires a fresh
-acknowledged dispatch grant. PostgreSQL reservation and runtime dispatch are
-not wired.
+acknowledged dispatch grant. PostgreSQL locks placement and worker authority,
+both ordered invocation rows, write anchors, and then the consumption progress
+scope. Ordinary claims never spend the audit, and runtime dispatch is not wired.
 
 Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the

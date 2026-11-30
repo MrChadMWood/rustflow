@@ -1,5 +1,5 @@
 SELECT r.run, r.revision, r.task, r.released, x.*, coalesce(a.succeeded, false) AS succeeded,
-       u.original_attempt IS NOT NULL AS transferred,
+       (u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL) AS transferred,
        EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation k
                WHERE k.id = x.authority) AS authority_retained,
        (x.release_generation > r.generation
@@ -11,4 +11,6 @@ FROM flow_native_v1.write_reservation r
 LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
 LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.hold_generation = r.generation
 LEFT JOIN flow_native_v1.non_start_use u ON u.original_attempt = s.attempt
-LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
+LEFT JOIN flow_native_v1.deliberate_repeat d0 ON d0.hold_generation = r.generation
+LEFT JOIN flow_native_v1.deliberate_repeat_use du ON du.attempt = d0.attempt
+LEFT JOIN flow_native_v1.acceptance a ON (a.run,a.revision,a.task) = (r.run,r.revision,r.task)

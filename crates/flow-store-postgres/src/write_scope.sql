@@ -76,6 +76,14 @@ CREATE TABLE flow_native_v1.deliberate_repeat (
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
 );
 
+-- Consumes one exact audit by transferring native exclusion, not key ownership.
+CREATE TABLE flow_native_v1.deliberate_repeat_use (
+    attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.deliberate_repeat,
+    replacement_attempt text COLLATE "C" NOT NULL UNIQUE REFERENCES flow_native_v1.attempt,
+    replacement_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,
+    CHECK (attempt <> replacement_attempt)
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.

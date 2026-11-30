@@ -202,6 +202,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_use') IS NOT NULL
                AND to_regclass('flow_native_v1.deliberate_repeat') IS NOT NULL
+               AND to_regclass('flow_native_v1.deliberate_repeat_use') IS NOT NULL
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.dispatch_gate_seal')
                    AND attname = 'original_hold_reason' AND NOT attisdropped)

@@ -159,6 +159,9 @@ impl PostgresTasks {
             if invocation.gated_dispatch != protected.as_ref().is_some_and(|claim| claim.gated) {
                 return Ok(None);
             }
+            if invocation.gated_dispatch && repeat::is_selected_replacement(tx, id)? {
+                return Ok(None);
+            }
             let (retained, consumption_intent) = match (invocation.protected, protected) {
                 (false, None) => (None, None),
                 (
@@ -274,7 +277,9 @@ pub(super) fn validate_attempt_keys(
     binding: &str,
     namespace: &str,
 ) -> Result<(), Error> {
-    if non_start::validate_replacement_keys(tx, namespace, id, epoch)? {
+    if repeat::validate_replacement_keys(tx, namespace, id, epoch)?
+        || non_start::validate_replacement_keys(tx, namespace, id, epoch)?
+    {
         // The use link and exact immutable pins resolve ownership to the
         // original attempt. The replacement never acquires repeat keys.
         if read_binding(tx, id)?.as_deref() != Some(binding) {

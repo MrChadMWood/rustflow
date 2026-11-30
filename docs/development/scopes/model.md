@@ -37,8 +37,8 @@ replacement intent and writes. A backend must make the use and native exclusion
 transfer atomic with a new reserved attempt, and must preserve the original
 outcome and repeat keys. Neither ordinary claims nor audit reads may consume
 the decision. A returned reservation is not dispatch authority: only a separate,
-freshly acknowledged gate authorization permits a destination call. SQLite
-implements this port; PostgreSQL and runtime dispatch are not wired.
+freshly acknowledged gate authorization permits a destination call. SQLite and
+PostgreSQL implement this port; runtime dispatch is not wired.
 
 The [managed artifact reference format](../artifact-references.md) distinguishes
 byte identity from access, retention, and acceptance.
