@@ -377,6 +377,31 @@ fn released_hold_cannot_get_its_first_recovery_audit() {
 }
 
 #[test]
+fn abandoned_hold_cannot_get_its_first_recovery_audit() {
+    use flow_model::native_hold::{HeldResolutionAction, HeldResolutionRequest};
+
+    for route in [OriginalRoute::ReservedThenSealed, OriginalRoute::Ungated] {
+        let mut f = Fixture::new(route);
+        f.store
+            .record_held_resolution(&HeldResolutionRequest {
+                authority: f.request.authority.clone(),
+                hold: f.request.original.clone(),
+                action: HeldResolutionAction::Abandon,
+                actor: key("operator"),
+                reason: key("do-not-replace"),
+            })
+            .unwrap();
+        Fixture::assert_rejected_without_audit(&mut f.store, &f.request);
+        assert_eq!(
+            f.store
+                .inspect_hold(&f.request.original.summary.invocation)
+                .unwrap(),
+            Some(f.request.original)
+        );
+    }
+}
+
+#[test]
 fn inactive_restore_reads_history_but_cannot_record_even_an_exact_replay() {
     for route in [
         OriginalRoute::ReservedThenSealed,
