@@ -577,6 +577,77 @@ impl ProtectedConsumptionIntent {
     }
 }
 
+/// Trusted planning pins for consumption and a complete native output set.
+/// Constructing this value grants neither dispatch nor acceptance authority.
+pub struct CombinedConsumptionContract {
+    intent: ProtectedConsumptionIntent,
+    outputs: crate::result_bundle::MaterializedOutputContract,
+    writes: WriteSet,
+}
+
+impl CombinedConsumptionContract {
+    pub fn for_selection(
+        selection: &CaptureSelection,
+        operation: &str,
+        outputs: &crate::result_bundle::MaterializedOutputContract,
+        writes: &WriteSet,
+    ) -> Result<Self, Error> {
+        let intent = ProtectedConsumptionIntent::for_selection(selection, operation)?;
+        if outputs.writes(&intent.scope.namespace)? != *writes {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            intent,
+            outputs: outputs.clone(),
+            writes: writes.clone(),
+        })
+    }
+
+    pub fn intent(&self) -> &ProtectedConsumptionIntent {
+        &self.intent
+    }
+
+    pub fn writes(&self) -> &WriteSet {
+        &self.writes
+    }
+
+    /// Bind the full intent (including destination incarnation) and all slots.
+    pub fn digest(&self) -> String {
+        blob_digest(
+            format!(
+                "rustflow/combined-consumption-contract/v1\0{}\0{}",
+                self.intent.canonical_json(),
+                self.outputs.digest()
+            )
+            .as_bytes(),
+        )
+    }
+
+    /// Bind both evidence halves. Neither half alone can represent success.
+    /// This does not verify destination durability or artifact bytes.
+    pub fn outcome_digest(
+        &self,
+        confirmation: &ConsumptionConfirmation,
+        bundle: &crate::result_bundle::ResultBundle,
+    ) -> Result<String, Error> {
+        if !self.intent.matches_confirmation(confirmation)
+            || bundle.workspace() != self.writes.namespace().as_str()
+            || !self.outputs.matches(bundle)
+        {
+            return Err(INVALID);
+        }
+        Ok(blob_digest(
+            format!(
+                "rustflow/combined-consumption-outcome/v1\0{}\0{}\0{}",
+                self.digest(),
+                confirmation.outcome_digest(),
+                bundle.outcome_digest()
+            )
+            .as_bytes(),
+        ))
+    }
+}
+
 /// Evidence reported by a trusted destination adapter after apply/dedup or
 /// original-operation lookup. This is not by itself proof of a destination commit.
 /// Keep raw receipts and credentials out of this envelope.

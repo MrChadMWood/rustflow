@@ -36,8 +36,8 @@ fn capture_and_consume(protected: bool) {
             returned: None,
             checks: vec![],
             outputs: vec![OutputEvidence {
-                coordinate: slot.coordinate,
-                binding: slot.binding,
+                coordinate: slot.coordinate.clone(),
+                binding: slot.binding.clone(),
                 coverage: Coverage::Materialized(reference),
             }],
         },
@@ -315,6 +315,76 @@ fn capture_and_consume(protected: bool) {
         changed_rows: 0,
     };
     let confirmed = ConsumptionConfirmation::for_selection(&plan, &evidence).unwrap();
+    if protected {
+        let first = bundle.materialized_outputs().unwrap()[0].clone();
+        let mut second = first.clone();
+        second.coordinate = format!("asset_coordinate:sha256:{}", "c".repeat(64));
+        second.binding = format!("asset_binding:sha256:{}", "d".repeat(64));
+        let outputs = MaterializedOutputContract::new(vec![
+            slot.clone(),
+            EmptyOutputSlot {
+                coordinate: second.coordinate.clone(),
+                binding: second.binding.clone(),
+                asset: "summary".into(),
+            },
+        ])
+        .unwrap();
+        let full = outputs.writes(WS).unwrap();
+        let partial = contract.writes(WS).unwrap();
+        assert!(
+            peer.plan_combined_consumption(&request, evidence.operation, &outputs, &partial)
+                .is_err()
+        );
+        let combined = peer
+            .plan_combined_consumption(&request, evidence.operation, &outputs, &full)
+            .unwrap();
+        assert_eq!(combined.intent().selection_digest(), plan.digest());
+        assert_eq!(combined.writes(), &full);
+        let changed_target = flow_model::native_selection::CaptureSelectionRequest {
+            target_incarnation: "another-target-incarnation",
+            ..request
+        };
+        assert_ne!(
+            combined.digest(),
+            peer.plan_combined_consumption(&changed_target, evidence.operation, &outputs, &full)
+                .unwrap()
+                .digest()
+        );
+        assert!(combined.outcome_digest(&confirmed, &bundle).is_err());
+        let both = ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                checks: vec![],
+                outputs: vec![first, second],
+            },
+        )
+        .unwrap();
+        let outcome = combined.outcome_digest(&confirmed, &both).unwrap();
+        assert_ne!(outcome, confirmed.outcome_digest());
+        assert_ne!(outcome, both.outcome_digest());
+        let different = ConsumptionConfirmation::for_selection(
+            &plan,
+            &DestinationEvidence {
+                operation: "another-operation",
+                ..evidence
+            },
+        )
+        .unwrap();
+        assert!(combined.outcome_digest(&different, &both).is_err());
+        let not_exact = flow_model::native_selection::CaptureSelectionRequest {
+            exact_inputs: None,
+            ..request
+        };
+        assert!(
+            peer.plan_combined_consumption(&not_exact, evidence.operation, &outputs, &full)
+                .is_err()
+        );
+        assert_eq!(
+            peer.consumed_input(plan.scope(), &applied[0]).unwrap(),
+            None
+        );
+    }
     // A separate, durable destination transaction records its no-op receipt.
     // The read-only verifier runs against that record, not the native ledger.
     let destination = scratch.path().join("destination");

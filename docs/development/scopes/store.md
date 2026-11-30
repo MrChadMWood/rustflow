@@ -114,6 +114,15 @@ gated destination-consumption contract or a public multi-output planner.
 
 ### Gated protected consumption reservation
 
+SQLite `plan_combined_consumption` reads exact accepted capture metadata and
+binds the protected destination intent, including its incarnation, to every
+required materialized output slot. This planning subset requires the complete
+output-derived whole-asset write set and does not accept additional scopes.
+The combined outcome digest requires both exact confirmation and the complete
+output bundle. This is a read-only binding: it does not verify the destination
+or artifact bytes, submit an invocation, reserve, dispatch, or accept an
+outcome. The existing consumption-only route is unchanged.
+
 SQLite planned submissions also retain a bounded, canonical exact capture
 recipe in the invocation transaction. Restore validates that the recipe
 reconstructs the retained selection and protected intent from accepted

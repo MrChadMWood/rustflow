@@ -2,9 +2,10 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, HeldConsumption,
-        ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
-        contract_digest, protected_admission,
+        CombinedConsumptionContract, ConsumptionConfirmation, ConsumptionScope,
+        DestinationEvidence, HeldConsumption, ProtectedConsumptionCommands,
+        ProtectedConsumptionHistory, ProtectedConsumptionIntent, contract_digest,
+        protected_admission,
     },
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -245,6 +246,21 @@ impl SqliteTaskStore {
         writes: &WriteSet,
     ) -> Result<ProtectedAdmission> {
         self.submit_protected_consumption_route(invocation, request, operation, writes, false)
+    }
+
+    /// Resolve exact accepted input metadata and bind it to all required
+    /// materialized output slots. Planning alone does not submit a task.
+    pub fn plan_combined_consumption(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        outputs: &flow_model::result_bundle::MaterializedOutputContract,
+        writes: &WriteSet,
+    ) -> Result<CombinedConsumptionContract> {
+        require(request.exact_inputs.is_some())?;
+        let selection = self.plan_capture_inputs(request)?;
+        CombinedConsumptionContract::for_selection(&selection, operation, outputs, writes)
+            .map_err(CommandError::Selection)
     }
 
     /// Pin a route that requires separate dispatch authorization.

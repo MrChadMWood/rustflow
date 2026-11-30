@@ -97,6 +97,7 @@ pub struct EmptyOutputSlot {
 }
 
 /// Exact required coverage for a bounded prebound invocation.
+#[derive(Clone)]
 pub struct EmptyOutputContract(Vec<EmptyOutputSlot>);
 
 impl EmptyOutputContract {
@@ -175,6 +176,7 @@ impl EmptyOutputContract {
 }
 
 /// Exact slots that must all publish verified managed artifacts, not empty coverage.
+#[derive(Clone)]
 pub struct MaterializedOutputContract(EmptyOutputContract);
 
 impl MaterializedOutputContract {
