@@ -1,4 +1,4 @@
-//! Native SQLite write-once recovery decisions are history, not admission.
+//! Native SQLite write-once recovery audits and their separate reservation path.
 #![cfg(target_os = "linux")]
 
 use flow_model::{
@@ -6,7 +6,10 @@ use flow_model::{
     native_dispatch_gate::SealDispatchGate,
     native_hold::StoppedAndAssessed,
     native_repeat::RepeatRisk,
-    native_task::{Cancellation, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands},
+    native_task::{
+        Cancellation, Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection,
+        TaskCommands,
+    },
     once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
@@ -425,6 +428,10 @@ fn inactive_restore_reads_history_but_cannot_record_even_an_exact_replay() {
             restored.record_once_recovery(&f.request),
             Err(CommandError::Rejected(Rejection::Inactive))
         ));
+        assert!(matches!(
+            restored.reserve_once_recovery(&f.request, &f.worker, LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
 
         let active = restored.activate_restored().unwrap();
         assert_ne!(active.incarnation, f.request.authority.incarnation);
@@ -437,5 +444,206 @@ fn inactive_restore_reads_history_but_cannot_record_even_an_exact_replay() {
             reopened.record_once_recovery(&f.request),
             Err(CommandError::Rejected(Rejection::Stale))
         ));
+        let worker = reopened.register_worker("restored-writer").unwrap();
+        assert!(matches!(
+            reopened.reserve_once_recovery(&f.request, &worker, LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
     }
+}
+
+#[test]
+fn exact_once_recovery_transfers_exclusion_once_and_requires_separate_authorization() {
+    for route in [
+        OriginalRoute::ReservedThenSealed,
+        OriginalRoute::Authorized,
+        OriginalRoute::Ungated,
+    ] {
+        let mut f = Fixture::new(route);
+        let request = &f.request;
+        let original = &request.original.summary.invocation;
+        assert!(
+            f.store
+                .reserve_once_recovery(request, &f.worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        assert!(f.store.record_once_recovery(request).unwrap());
+
+        let forged = OnceRecoveryRequest {
+            actor: key("different-operator"),
+            ..request.clone()
+        };
+        assert!(matches!(
+            f.store.reserve_once_recovery(&forged, &f.worker, LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            f.store
+                .reserve_once_recovery(request, "unregistered", LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(
+            f.store.inspect_hold(original).unwrap(),
+            Some(request.original.clone())
+        );
+
+        let mut peer = SqliteTaskStore::open(&f.scratch.source()).unwrap();
+        let start = Barrier::new(2);
+        let worker = &f.worker;
+        let (first, second) = std::thread::scope(|scope| {
+            let rival = scope.spawn(|| {
+                start.wait();
+                peer.reserve_once_recovery(request, worker, LEASE_MS)
+                    .unwrap()
+            });
+            start.wait();
+            let first = f
+                .store
+                .reserve_once_recovery(request, worker, LEASE_MS)
+                .unwrap();
+            (first, rival.join().unwrap())
+        });
+        let fence = match (first, second) {
+            (Some(fence), None) | (None, Some(fence)) => fence,
+            pair => panic!("expected exactly one reservation for {route:?}, got {pair:?}"),
+        };
+        assert_eq!(fence.invocation, request.replacement);
+        assert_eq!(fence.deployment, request.authority);
+        assert_eq!(fence.worker_incarnation, *worker);
+        assert_eq!(fence.epoch, 1);
+        assert_ne!(fence.attempt, request.original.summary.attempt);
+        assert_eq!(peer.inspect_hold(original).unwrap(), None);
+        assert_eq!(peer.lookup_hold_release(original).unwrap(), None);
+        assert_eq!(
+            peer.lookup_once_recovery(original).unwrap(),
+            Some(request.clone())
+        );
+        if let OnceRecoveryAction::NonStart { seal } = &request.action {
+            assert_eq!(
+                peer.lookup_dispatch_gate_seal(original).unwrap().as_ref(),
+                Some(seal.as_ref())
+            );
+        }
+
+        // This resource has no once guard, so only a live reservation blocks it.
+        let probe = invocation("resource-after-transfer");
+        peer.submit_scoped(&probe, &writes(&[resource()])).unwrap();
+        assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_none());
+
+        let result = Completion {
+            fence: fence.clone(),
+            commit: "replacement-outcome".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"fixture replacement outcome"),
+        };
+        assert!(matches!(
+            peer.complete(&result),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(peer.lookup(&result.commit).unwrap(), None);
+        assert!(f.store.authorize_gated_dispatch(&fence).unwrap());
+        assert!(!peer.authorize_gated_dispatch(&fence).unwrap());
+        assert_eq!(peer.complete(&result).unwrap().completion, result);
+        assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_some());
+
+        // Completion ends exclusion, but ordinary writes still cannot bypass
+        // either original guard. Reading the audit also checks original ownership.
+        for partition in ["today", "tomorrow"] {
+            let probe = invocation(partition);
+            peer.submit_scoped(&probe, &writes(&[asset(partition)]))
+                .unwrap();
+            assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_none());
+        }
+        assert_eq!(
+            peer.lookup_once_recovery(original).unwrap(),
+            Some(request.clone())
+        );
+        assert!(!peer.record_once_recovery(request).unwrap());
+        assert!(
+            peer.reserve_once_recovery(request, worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn abandonment_vetoes_use_of_a_retained_once_recovery_decision() {
+    use flow_model::native_hold::{HeldResolutionAction, HeldResolutionRequest};
+
+    for route in [OriginalRoute::ReservedThenSealed, OriginalRoute::Ungated] {
+        let mut f = Fixture::new(route);
+        assert!(f.store.record_once_recovery(&f.request).unwrap());
+        f.store
+            .record_held_resolution(&HeldResolutionRequest {
+                authority: f.request.authority.clone(),
+                hold: f.request.original.clone(),
+                action: HeldResolutionAction::Abandon,
+                actor: key("operator"),
+                reason: key("do-not-use-recorded-decision"),
+            })
+            .unwrap();
+        let mut peer = SqliteTaskStore::open(&f.scratch.source()).unwrap();
+        let result = peer.reserve_once_recovery(&f.request, &f.worker, LEASE_MS);
+        assert!(matches!(
+            result,
+            Ok(None) | Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let original = &f.request.original.summary.invocation;
+        assert_eq!(
+            peer.inspect_hold(original).unwrap(),
+            Some(f.request.original.clone())
+        );
+        assert_eq!(
+            peer.lookup_once_recovery(original).unwrap(),
+            Some(f.request.clone())
+        );
+        assert_eq!(
+            peer.cancel(&f.request.replacement).unwrap(),
+            Cancellation::CancelledBeforeDispatch
+        );
+    }
+}
+
+#[test]
+fn restored_once_recovery_history_cannot_reserve_or_authorize_again() {
+    let mut f = Fixture::new(OriginalRoute::ReservedThenSealed);
+    let request = &f.request;
+    let original = &request.original.summary.invocation;
+    assert!(f.store.record_once_recovery(request).unwrap());
+    let fence = f
+        .store
+        .reserve_once_recovery(request, &f.worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    f.store.deactivate().unwrap();
+    let copy = f.scratch.0.join("restored.sqlite");
+    let mut restored = SqliteTaskStore::restore_inactive(&f.scratch.source(), &copy).unwrap();
+    assert_eq!(
+        restored.lookup_once_recovery(original).unwrap(),
+        Some(request.clone())
+    );
+    assert_eq!(restored.inspect_hold(original).unwrap(), None);
+    assert!(matches!(
+        restored.reserve_once_recovery(request, &f.worker, LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+
+    let active = restored.activate_restored().unwrap();
+    assert_ne!(active.incarnation, request.authority.incarnation);
+    let mut reopened = SqliteTaskStore::open(&copy).unwrap();
+    let worker = reopened.register_worker("restored-writer").unwrap();
+    assert_eq!(
+        reopened.lookup_once_recovery(original).unwrap(),
+        Some(request.clone())
+    );
+    assert!(matches!(
+        reopened.reserve_once_recovery(request, &worker, LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        reopened.authorize_gated_dispatch(&fence),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
 }
