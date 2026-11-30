@@ -2,12 +2,54 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, HeldConsumption, ProtectedConsumptionReconciliation,
-        ReconcileConsumption, ReconciledConsumption,
+        ConsumptionConfirmation, ConsumptionReconciliationHistory, ConsumptionReconciliationRecord,
+        HeldConsumption, ProtectedConsumptionReconciliation, ReconcileConsumption,
+        ReconciledConsumption,
     },
     native_hold::{HoldDetails, HoldReason, HoldSummary},
     protected_admission::StableKey,
 };
+
+impl ConsumptionReconciliationHistory for SqliteTaskStore {
+    type Error = CommandError;
+
+    fn lookup_consumption_reconciliation(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<ConsumptionReconciliationRecord>> {
+        require(id.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        let matching: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation], |row| row.get(0),
+        )?;
+        if !matching {
+            return Err(Rejection::Inactive.into());
+        }
+        let acceptance: Option<(String, bool)> = tx.query_row(
+            "SELECT commit_id, reconciled FROM accepted WHERE (run, revision, task) = (?1, ?2, ?3)",
+            params![id.run, id.revision, id.task], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let record = if let Some((commit, reconciled)) = acceptance {
+            let mut stmt = tx.prepare(&format!("{AUDIT} WHERE q.commit_id = ?1"))?;
+            let mut rows = stmt.query([commit])?;
+            match (reconciled, rows.next()?) {
+                (false, None) => None,
+                (true, Some(row)) => {
+                    let (request, result) = decode_audit(&tx, row, &self.deployment.namespace)?;
+                    Some(ConsumptionReconciliationRecord::from_retained(
+                        request, result,
+                    ))
+                }
+                _ => return Err(CommandError::Format),
+            }
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(record)
+    }
+}
 
 impl ProtectedConsumptionReconciliation for SqliteTaskStore {
     fn reconcile_consumption(

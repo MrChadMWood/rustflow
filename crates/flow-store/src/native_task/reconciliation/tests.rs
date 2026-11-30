@@ -280,6 +280,11 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
         Some(request.held.clone())
     );
     assert!(peer.lookup("reconciled").unwrap().is_none());
+    assert!(
+        peer.lookup_consumption_reconciliation(id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(peer.pending_outcomes(10).unwrap(), ["captured"]);
     assert_eq!(
         peer.consumed_input(f.confirmation.scope(), &f.ids[0])
@@ -297,6 +302,11 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
         .unwrap();
     assert_eq!(accepted.resolution_generation, before + 1);
     assert_eq!(accepted.receipt.completion, proposed);
+    let record = ConsumptionReconciliationRecord::from_retained(request.clone(), accepted.clone());
+    assert_eq!(
+        peer.lookup_consumption_reconciliation(id).unwrap().as_ref(),
+        Some(&record)
+    );
     assert_eq!(
         peer.lookup("reconciled").unwrap(),
         Some(accepted.receipt.clone())
@@ -357,8 +367,23 @@ fn restored_cancel_hold_accepts_once_with_original_fence_and_no_repeat() {
     ));
     let second = f.scratch.path().join("next-restore");
     let mut restored = SqliteTaskStore::restore_inactive(&inactive, &second).unwrap();
+    assert_eq!(
+        restored
+            .lookup_consumption_reconciliation(id)
+            .unwrap()
+            .as_ref(),
+        Some(&record)
+    );
     restored.activate_restored().unwrap();
+    assert!(matches!(
+        restored.lookup_consumption_reconciliation(id),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
     let mut next = SqliteTaskStore::open(&second).unwrap();
+    assert_eq!(
+        next.lookup_consumption_reconciliation(id).unwrap(),
+        Some(record)
+    );
     assert_eq!(next.lookup("reconciled").unwrap(), Some(accepted.receipt));
     assert!(matches!(
         next.reconcile_consumption(&request, |_| panic!("stale authority")),
@@ -421,6 +446,11 @@ fn assessed_release_wins_while_verification_is_outside_sql() {
     ));
     assert!(peer.lookup("reconciled").unwrap().is_none());
     assert!(peer.lookup_hold_release(id).unwrap().is_some());
+    assert!(
+        peer.lookup_consumption_reconciliation(id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -460,6 +490,11 @@ fn concurrent_exact_replay_and_restore_rejects_corrupt_audit() {
         )
         .unwrap();
     rejects("wrong-digest");
+    let id = &f.admission.invocation.id;
+    assert!(matches!(
+        peer.lookup_consumption_reconciliation(id),
+        Err(CommandError::Format)
+    ));
     f.store
         .conn
         .execute(
@@ -509,6 +544,14 @@ fn concurrent_exact_replay_and_restore_rejects_corrupt_audit() {
         )
         .unwrap();
     rejects("double-resolution");
+    f.store
+        .conn
+        .execute("DELETE FROM consumption_reconciliation", [])
+        .unwrap();
+    assert!(matches!(
+        peer.lookup_consumption_reconciliation(id),
+        Err(CommandError::Format)
+    ));
 }
 
 #[test]

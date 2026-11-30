@@ -18,6 +18,16 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Reconciled consumption history
+
+`lookup_consumption_reconciliation(id)` reads the audited decision for an exact
+invocation, including its original attempt, hold, intent, actor and reason,
+accepting authority, confirmation and resolution generation. Ordinary completion
+and assessed exclusion release are separate records. A matching reader can query
+an inactive restore and a newly attached reader can query after activation;
+the historical authority does not change. This read neither verifies destination
+state again nor grants permission to dispatch, reconcile or release a hold.
+
 ### Assessed exclusion release
 
 The stopped-and-assessed command is a trusted native-library boundary, not a
