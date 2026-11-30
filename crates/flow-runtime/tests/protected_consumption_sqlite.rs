@@ -338,6 +338,20 @@ fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
         &fixture.writes,
     )
     .unwrap();
+    assert!(matches!(
+        GatedTaskPlan::submit(
+            &mut store,
+            load.clone(),
+            blob_digest(b"load definition"),
+            &[],
+            &request,
+            OPERATION,
+            &fixture.writes,
+        ),
+        Err(CommandError::Rejected(
+            flow_model::native_task::Rejection::Conflict
+        ))
+    ));
     let mut destination = Destination::new(&fixture, false);
     let verify = |selection: &CaptureSelection| fixture.pinned_input_available(selection);
     assert_eq!(
@@ -512,7 +526,7 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
     };
     assert_eq!(receipt.completion.fence.invocation, id);
     assert_eq!(inbox.effect_count().unwrap(), 1);
-    let store = fixture.reopen();
+    let mut store = fixture.reopen();
     assert!(store.inspect_hold(&id).unwrap().is_none());
     let commit = &receipt.completion.commit;
     assert_eq!(
@@ -526,6 +540,35 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
             .as_ref(),
         Some(commit)
     );
+
+    // Success releases write exclusion but retains the operation and input keys.
+    let repeat = GatedTaskPlan::submit(
+        &mut store,
+        InvocationId {
+            run: "new-run".into(),
+            ..id
+        },
+        blob_digest(b"delivery definition"),
+        &[],
+        &request,
+        OPERATION,
+        &fixture.writes,
+    )
+    .unwrap();
+    let mut observable = Destination::new(&fixture, true);
+    assert_eq!(
+        repeat
+            .run(
+                &mut store,
+                &mut observable,
+                &fixture.worker,
+                LEASE,
+                |pinned| fixture.pinned_input_available(pinned)
+            )
+            .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert!(observable.calls.is_empty());
 }
 
 #[test]
