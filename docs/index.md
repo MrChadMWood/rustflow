@@ -14,6 +14,7 @@ restrictions. Read [the scope](architecture/initial-release.md) and
 - [PostgreSQL over a local Unix socket](runbooks/postgres-preview.md)
 - [Resume an ordinary task after a classified failure](runbooks/ordinary-retry.md)
 - [Inspect a static DAG and declare control-only dependencies](runbooks/control-dag.md)
+- [Cancel one ordinary preview task](runbooks/ordinary-cancel.md)
 - [Acceptance and delivery overview](reference/acceptance-overview.md)
 - [Build and test from source](development/build-and-test.md)
 

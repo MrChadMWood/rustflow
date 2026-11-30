@@ -24,6 +24,7 @@ PUBLIC_PAGES = {
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Ordinary retry preview": "runbooks/ordinary-retry.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
+    "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
