@@ -1,12 +1,13 @@
 use super::{Error, Result};
 use flow_model::{
-    identity::blob_digest,
+    identity::{blob_digest, hex},
     native_task::MAX_PREDECESSORS,
     ordinary_retry::RetryPolicy,
+    release::decode_hex,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::MAX_TASKS;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -16,7 +17,12 @@ use std::{
 const MAX_RUN_BYTES: usize = 512 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
-pub const MAX_REPLY_BYTES: usize = 1024;
+pub const MAX_ARTIFACT_BYTES: usize = 2048;
+pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
 
 /// Serde's derived struct visitor also accepts positional arrays by default.
 /// The wire requires JSON objects at every struct boundary.
@@ -147,6 +153,8 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub repair_source: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub artifacts: bool,
 }
 
 fn present_repair_source<'de, D: Deserializer<'de>>(
@@ -247,12 +255,46 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Scalar {
     Null,
     Bool(bool),
     Integer(i64),
+}
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Inline;
+        impl de::Visitor<'_> for Inline {
+            type Value = Scalar;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("null, a boolean or a signed 64-bit integer")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(Scalar::Null)
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> std::result::Result<Self::Value, E> {
+                Ok(Scalar::Bool(value))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> std::result::Result<Self::Value, E> {
+                Ok(Scalar::Integer(value))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> std::result::Result<Self::Value, E> {
+                i64::try_from(value)
+                    .map(Scalar::Integer)
+                    .map_err(|_| de::Error::custom("worker integer exceeds range"))
+            }
+        }
+        // Serde's untagged unit variant also accepts an empty object; only
+        // explicit null may represent this scalar here.
+        d.deserialize_any(Inline)
+    }
 }
 
 impl Scalar {
@@ -288,12 +330,75 @@ impl Scalar {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WireValue {
+    Scalar(Scalar),
+    Bytes(BytesValue),
+}
+
+impl WireValue {
+    pub fn bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_ARTIFACT_BYTES {
+            return Err(Error::Contract);
+        }
+        Ok(Self::Bytes(BytesValue {
+            bytes: bytes.to_vec(),
+        }))
+    }
+
+    pub fn into_bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Bytes(value) => Some(value.bytes),
+            Self::Scalar(_) => None,
+        }
+    }
+}
+
+/// Inline transport only: no artifact reference, path, or URL is accepted here.
+#[derive(PartialEq, Eq, Serialize)]
+pub struct BytesValue {
+    #[serde(rename = "bytes_hex", serialize_with = "serialize_hex")]
+    bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for BytesValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BytesValue")
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+fn serialize_hex<S: Serializer>(bytes: &[u8], s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&hex(bytes))
+}
+
+impl<'de> Deserialize<'de> for BytesValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Hex {
+            bytes_hex: String,
+        }
+
+        let Object(Hex { bytes_hex }) = Object::deserialize(d)?;
+        if bytes_hex.len() > 2 * MAX_ARTIFACT_BYTES {
+            return Err(de::Error::custom("worker bytes value exceeds limit"));
+        }
+        let bytes = decode_hex(&bytes_hex).map_err(|_| de::Error::custom("invalid worker hex"))?;
+        Ok(Self { bytes })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Request<'a> {
     pub version: u8,
     pub source: &'a str,
     pub task: &'a str,
-    pub inputs: BTreeMap<&'a str, Scalar>,
+    pub inputs: BTreeMap<&'a str, WireValue>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub artifacts: bool,
 }
 
 #[derive(Deserialize)]
@@ -301,8 +406,8 @@ pub struct Request<'a> {
 struct Reply {
     version: u8,
     status: Status,
-    #[serde(default, deserialize_with = "present_scalar")]
-    value: Option<Scalar>,
+    #[serde(default, deserialize_with = "present_value")]
+    value: Option<WireValue>,
 }
 
 #[derive(Deserialize)]
@@ -313,21 +418,24 @@ enum Status {
     Retryable,
 }
 
-fn present_scalar<'de, D: Deserializer<'de>>(
+fn present_value<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<Scalar>, D::Error> {
-    Scalar::deserialize(d).map(Some)
+) -> std::result::Result<Option<WireValue>, D::Error> {
+    WireValue::deserialize(d).map(Some)
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptReply {
-    Succeeded(Scalar),
+    Succeeded(WireValue),
     Failed,
     Retryable,
 }
 
 /// A well-formed known failure is distinct from an uncertain exchange.
 pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
+    if bytes.len() > MAX_REPLY_BYTES {
+        return Err(Error::Child);
+    }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
     match (reply.version, reply.status, reply.value) {
         (1, Status::Succeeded, Some(value)) => Ok(AttemptReply::Succeeded(value)),
@@ -427,6 +535,48 @@ mod tests {
     }
 
     #[test]
+    fn artifacts_false_preserves_scalar_plan_and_request_wire() {
+        let scalar = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{}}]}"#;
+        let read =
+            |flag| Plan::read(format!("{},{flag}}}", &scalar[..scalar.len() - 1]).as_bytes());
+        let plan = Plan::read(scalar.as_bytes()).unwrap();
+        let off = read(r#""artifacts":false"#).unwrap();
+        assert!(!plan.artifacts && !off.artifacts);
+        assert_eq!(serde_json::to_vec(&off).unwrap(), scalar.as_bytes());
+        assert_eq!(off.digest().unwrap(), plan.digest().unwrap());
+        let on = read(r#""artifacts":true"#).unwrap();
+        assert!(on.artifacts);
+        assert_ne!(on.digest().unwrap(), plan.digest().unwrap());
+        for flag in [
+            r#""artifacts":1"#,
+            r#""artifacts":null"#,
+            r#""artifacts":false,"artifacts":true"#,
+        ] {
+            assert!(read(flag).is_err(), "{flag}");
+        }
+
+        let mut request = Request {
+            version: 1,
+            source: "...",
+            task: "input",
+            inputs: BTreeMap::from([("value", WireValue::Scalar(Scalar::Bool(false)))]),
+            artifacts: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            r#"{"version":1,"source":"...","task":"input","inputs":{"value":false}}"#
+        );
+        request.artifacts = true;
+        request
+            .inputs
+            .insert("value", WireValue::bytes(&[0, 255]).unwrap());
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            r#"{"version":1,"source":"...","task":"input","inputs":{"value":{"bytes_hex":"00ff"}},"artifacts":true}"#
+        );
+    }
+
+    #[test]
     fn control_list_order_does_not_affect_digest_but_edge_presence_does() {
         let digest = |after| {
             read_tasks(&format!(
@@ -443,11 +593,19 @@ mod tests {
     }
 
     #[test]
-    fn reply_distinguishes_null_from_absent_and_refuses_non_scalars() {
-        assert_eq!(
-            parse_reply(br#"{"version":1,"status":"succeeded","value":null}"#).unwrap(),
-            AttemptReply::Succeeded(Scalar::Null)
-        );
+    fn reply_distinguishes_scalars_and_explicit_null_from_absent() {
+        for (raw, scalar) in [
+            ("null", Scalar::Null),
+            ("false", Scalar::Bool(false)),
+            ("0", Scalar::Integer(0)),
+            ("true", Scalar::Bool(true)),
+            ("1", Scalar::Integer(1)),
+        ] {
+            assert_eq!(
+                value_reply(raw).unwrap(),
+                AttemptReply::Succeeded(WireValue::Scalar(scalar))
+            );
+        }
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"failed"}"#).unwrap(),
             AttemptReply::Failed
@@ -471,5 +629,48 @@ mod tests {
         ] {
             assert!(parse_reply(raw.as_bytes()).is_err(), "{raw}");
         }
+    }
+
+    fn value_reply(value: &str) -> Result<AttemptReply> {
+        parse_reply(format!(r#"{{"version":1,"status":"succeeded","value":{value}}}"#).as_bytes())
+    }
+
+    #[test]
+    fn reply_bytes_are_exact_bounded_hex_objects() {
+        for content in [vec![], vec![0, 10, 255], vec![255; MAX_ARTIFACT_BYTES]] {
+            let value = WireValue::bytes(&content).unwrap();
+            let AttemptReply::Succeeded(recovered) =
+                value_reply(&serde_json::to_string(&value).unwrap()).unwrap()
+            else {
+                panic!("bytes reply did not succeed");
+            };
+            assert_eq!(recovered.into_bytes(), Some(content));
+        }
+        assert!(WireValue::bytes(&[0; MAX_ARTIFACT_BYTES + 1]).is_err());
+        assert!(WireValue::Scalar(Scalar::Null).into_bytes().is_none());
+        assert!(
+            value_reply(&format!(
+                r#"{{"bytes_hex":"{}"}}"#,
+                "00".repeat(MAX_ARTIFACT_BYTES + 1)
+            ))
+            .is_err()
+        );
+        for bad in [
+            r#"["00"]"#,
+            "[]",
+            "{}",
+            r#"{"bytes_hex":null}"#,
+            r#"{"bytes_hex":"f"}"#,
+            r#"{"bytes_hex":"FF"}"#,
+            r#"{"bytes_hex":"00\t"}"#,
+            r#"{"bytes_hex":"ｆｆ"}"#,
+            r#"{"bytes_hex":"00","bytes_hex":"00"}"#,
+            r#"{"bytes_hex":"00","path":"/dev/null"}"#,
+        ] {
+            assert!(value_reply(bad).is_err(), "{bad}");
+        }
+        assert!(
+            parse_reply(br#"{"version":1,"status":"retryable","value":{"bytes_hex":""}}"#).is_err()
+        );
     }
 }
