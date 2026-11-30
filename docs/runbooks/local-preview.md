@@ -135,8 +135,9 @@ flow inspect --db run.sqlite
 
 For a bytes return, the task report has `artifact` instead of `value`. The
 reference contains no root path or payload. Inspection does not open the CAS
-or attest current availability. This option is SQLite-only. Without it, bytes
-are not an accepted result. Do not put secrets in returned values.
+or attest current availability. The [local PostgreSQL preview](postgres-preview.md#use-bounded-local-byte-artifacts)
+supports the same opt-in with the bytes stored on the runner host. Without
+opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
 ## Limits and verification
 
