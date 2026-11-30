@@ -15,6 +15,13 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+The SQLite protected required-materialization route is separate from
+destination consumption. It pins a whole output contract and uses explicit
+native `claim_protected`, not `GatedTaskPlan` or the inbox. A partial artifact
+bundle cannot stand in for a completed producer invocation, and a recovery
+decision cannot narrow the original hold to one sibling output. Local artifact
+verification is not verification of an external effect.
+
 For the native SQLite worker seam, a trusted planner can submit a declared
 operation via `native_worker::GatedTaskPlan::submit`. The store derives the
 input and completion pins from exact accepted materializations, requires
