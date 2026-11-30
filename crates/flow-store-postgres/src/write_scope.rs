@@ -108,7 +108,7 @@ pub(super) fn check_claim(
     }
     // Use a new READ COMMITTED statement after all ordered lock waits, so an
     // admission that committed while we waited participates in the check.
-    // Only the exact non-start path supplies the locked hold to be transferred.
+    // Only explicit replacement paths supply the exact locked hold to transfer.
     let blocked: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.declared_write p ON p.kind = d.kind AND p.name = d.name
             AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
