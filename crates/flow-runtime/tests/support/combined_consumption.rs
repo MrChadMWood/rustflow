@@ -3,7 +3,6 @@ use flow_model::{
     combined_reconciliation::ReconcileCombinedConsumption,
     native_consumption::{CombinedConsumptionContract, ConsumptionReconciliationHistory},
     native_dispatch_gate::DispatchGate,
-    native_hold::HoldDetails,
     native_task::{Admission, Deployment, Fence, ReadyPage, Receipt, Rejection},
 };
 use flow_runtime::{
@@ -13,7 +12,10 @@ use flow_runtime::{
     },
     destination_inbox::{InboxRecovery, InboxWriter},
     operator_recovery::{
-        inbox_combined::{InboxCombinedVerifier, OriginalOutputProvenance, inbox_finality_digest},
+        inbox_combined::{
+            InboxCombinedVerifier, OriginalOutputProvenance, SqliteOutputProvenance,
+            inbox_finality_digest,
+        },
         unix_combined::{
             CombinedOperatorError, CombinedReconciliationSelection, CombinedReconciliationVerifier,
             PeerCombinedReconciliationGrant, reconcile_selected,
@@ -24,7 +26,7 @@ use flow_store::{
     destination_inbox::Inbox,
     native_task::{CombinedConsumptionHold, CombinedReconciliationRecord},
 };
-use std::{cell::Cell, os::unix::net::UnixStream};
+use std::os::unix::net::UnixStream;
 
 const PAYLOADS: [&[u8]; 2] = [b"loaded orders", b"order count"];
 const OUTPUT_BYTES: u64 = 64;
@@ -323,7 +325,7 @@ fn combined_dispatch_does_not_retry_after_lost_acknowledgments() {
         destination.lose_ack = lost == Destination;
         let mut fault = NativeAckFault {
             store,
-            lost,
+            lost: Some(lost),
             commit: None,
             reserved: None,
         };
@@ -536,7 +538,7 @@ fn combined_hold_observes_the_inbox_without_accepting_or_releasing() {
         writer.lose_ack = writer.allow_apply;
         let mut fault = NativeAckFault {
             store,
-            lost,
+            lost: Some(lost),
             commit: None,
             reserved: None,
         };
@@ -839,27 +841,17 @@ where
     }
 }
 
-struct OriginalOutputRecord<'a> {
-    held: &'a CombinedConsumptionHold,
-    digest: Option<&'a str>,
-    lookups: &'a Cell<u32>,
-}
-
-impl OriginalOutputProvenance for OriginalOutputRecord<'_> {
-    fn lookup_original_bundle_digest(
-        &mut self,
-        hold: &HoldDetails,
-        contract_digest: &str,
-    ) -> Result<Option<String>, Error> {
-        assert_eq!(hold, &self.held.hold);
-        assert_eq!(contract_digest, self.held.contract.digest());
-        self.lookups.set(self.lookups.get() + 1);
-        Ok(self.digest.map(str::to_owned))
-    }
+#[test]
+fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
+    exercise_combined_reconciliation(true);
 }
 
 #[test]
-fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
+fn combined_reconciliation_refuses_missing_producer_provenance() {
+    exercise_combined_reconciliation(false);
+}
+
+fn exercise_combined_reconciliation(record_provenance: bool) {
     let (fixture, mut store) = Fixture::new();
     let plan = Plan::submit(&fixture, &mut store);
     let (inbox, mut writer) = plan.destination(&fixture);
@@ -867,18 +859,23 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     let writes = plan.contract.writes();
     writer.allow_apply = true;
 
-    // The original producer durably stages both outputs, but its response is
-    // lost before native acceptance. Keep its evidence outside the inbox.
-    let mut original_outputs = None;
+    // The original producer stages both outputs, but its response is lost
+    // before native acceptance. Capture the actual reservation fence.
+    let mut original_bundle = None;
+    let mut trace = NativeAckFault {
+        store,
+        lost: None,
+        commit: None,
+        reserved: None,
+    };
     assert_eq!(
         dispatch_combined(
-            &mut store,
+            &mut trace,
             &mut writer,
             plan.args(&fixture, &fixture.request()),
             |selection| fixture.pinned_input_available(selection),
             |confirmation| {
-                let bundle = plan.prepare(&fixture, confirmation);
-                original_outputs = Some((blob_digest(bundle.canonical_bytes()), bundle));
+                original_bundle = Some(plan.prepare(&fixture, confirmation));
                 Err(Error("ORIGINAL_OUTPUT_ACK_LOST"))
             },
         )
@@ -887,10 +884,32 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     );
     assert_eq!(writer.calls, ["apply"]);
     drop(writer);
+    let original_fence = trace.reserved.unwrap();
+    let bundle = original_bundle.unwrap();
+    let original_outputs = blob_digest(bundle.canonical_bytes());
+    let mut store = trace.store;
+    if record_provenance {
+        assert!(
+            store
+                .record_combined_output_provenance(&original_fence, &bundle)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .record_combined_output_provenance(&original_fence, &bundle)
+                .unwrap()
+        );
+    }
     assert_eq!(
         store.cancel(&plan.id).unwrap(),
         Cancellation::HeldForRecovery
     );
+    assert!(
+        store
+            .record_combined_output_provenance(&original_fence, &bundle)
+            .is_err()
+    );
+    drop(store);
     let mut store = fixture.reopen();
     let mut reader = InboxRecovery::open(
         &fixture.root.join("combined-inbox.sqlite"),
@@ -907,13 +926,52 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     .unwrap() else {
         panic!("expected the durable receipt of the original attempt")
     };
-    let (original_outputs, bundle) = original_outputs.unwrap();
+    let native_path = fixture.root.join("coord.sqlite");
+    let open_provenance =
+        || SqliteOutputProvenance::new(SqliteTaskStore::open_read_only(&native_path).unwrap());
+    let mut provenance = open_provenance();
+    let contract_digest = held.contract.digest();
+    assert_eq!(
+        provenance
+            .lookup_original_bundle_digest(&held.hold, &contract_digest)
+            .unwrap()
+            .as_deref(),
+        record_provenance.then_some(original_outputs.as_str())
+    );
+    if record_provenance {
+        let mut wrong_attempt = held.hold.clone();
+        wrong_attempt.summary.attempt = "different-attempt".into();
+        let mut wrong_generation = held.hold.clone();
+        wrong_generation.summary.generation += 1;
+        for (hold, digest) in [
+            (&wrong_attempt, contract_digest.clone()),
+            (&wrong_generation, contract_digest.clone()),
+            (&held.hold, blob_digest(b"another combined contract")),
+        ] {
+            assert_eq!(
+                provenance
+                    .lookup_original_bundle_digest(hold, &digest)
+                    .unwrap(),
+                None
+            );
+        }
+    }
+    drop(provenance);
+    let open_verifier = || {
+        let reader = InboxRecovery::open(
+            &fixture.root.join("combined-inbox.sqlite"),
+            &intent.scope_digest(),
+            writes.clone(),
+        )
+        .unwrap();
+        InboxCombinedVerifier::new(reader, intent.clone(), open_provenance())
+    };
     let actor = StableKey::new("fixture-authenticated-operator").unwrap();
     let request = ReconcileCombinedConsumption {
         authority: store.deployment().clone(),
         hold: held.hold.clone(),
-        contract_digest: held.contract.digest(),
-        actor: actor.clone(),
+        contract_digest,
+        actor,
         reason: StableKey::new("accept-original-combined-work").unwrap(),
         commit: StableKey::new("reconciled-combined-work").unwrap(),
         finality_digest: inbox_finality_digest(intent, &confirmation),
@@ -921,13 +979,6 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         bundle,
     };
     let commit = request.commit.as_str().to_owned();
-    let verify = |candidate: &ReconcileCombinedConsumption| {
-        candidate.actor == actor
-            && inbox.lookup(intent).unwrap().as_ref() == Some(&candidate.confirmation)
-            && inbox.effect_count().unwrap() == 1
-            && candidate.finality_digest == inbox_finality_digest(intent, &candidate.confirmation)
-            && blob_digest(candidate.bundle.canonical_bytes()) == original_outputs
-    };
 
     let overlapping: Vec<_> = writes
         .scopes()
@@ -978,38 +1029,49 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         assert_eq!(inbox.effect_count().unwrap(), 1);
     };
 
-    // Even independently authenticated evidence cannot accept the whole
-    // result when the local artifacts cannot be verified within the budget.
-    assert!(verify(&request));
-    assert!(matches!(
-        store.reconcile_combined_consumption(&request, verify, &fixture.artifacts, 1, deadline()),
-        Err(CommandError::Artifact(_))
-    ));
-    assert_unaccepted();
+    if record_provenance {
+        let verify = |candidate: &ReconcileCombinedConsumption| {
+            open_verifier().verify_original(candidate).is_ok()
+        };
+        // Even independently authenticated evidence cannot accept the whole
+        // result when the local artifacts cannot be verified within the budget.
+        assert!(verify(&request));
+        assert!(matches!(
+            store.reconcile_combined_consumption(
+                &request,
+                verify,
+                &fixture.artifacts,
+                1,
+                deadline()
+            ),
+            Err(CommandError::Artifact(_))
+        ));
+        assert_unaccepted();
 
-    // Abort the final audit insert after acceptance, progress, and release
-    // have been staged. A separate reader must see none of those changes.
-    let control = rusqlite::Connection::open(fixture.root.join("coord.sqlite")).unwrap();
-    control
-        .execute_batch(
-            "CREATE TRIGGER fail_combined_resolution BEFORE INSERT ON consumption_reconciliation
-        WHEN NEW.finality_digest IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
-        )
-        .unwrap();
-    assert!(matches!(
-        store.reconcile_combined_consumption(
-            &request,
-            verify,
-            &fixture.artifacts,
-            OUTPUT_BYTES,
-            deadline()
-        ),
-        Err(CommandError::Sqlite(_))
-    ));
-    assert_unaccepted();
-    control
-        .execute_batch("DROP TRIGGER fail_combined_resolution")
-        .unwrap();
+        // Abort the final audit insert after acceptance, progress, and release
+        // have been staged. A separate reader must see none of those changes.
+        let control = rusqlite::Connection::open(&native_path).unwrap();
+        control
+            .execute_batch(
+                "CREATE TRIGGER fail_combined_resolution BEFORE INSERT ON consumption_reconciliation
+            WHEN NEW.finality_digest IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            store.reconcile_combined_consumption(
+                &request,
+                verify,
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline()
+            ),
+            Err(CommandError::Sqlite(_))
+        ));
+        assert_unaccepted();
+        control
+            .execute_batch("DROP TRIGGER fail_combined_resolution")
+            .unwrap();
+    }
 
     let (session, _peer) = UnixStream::pair().unwrap();
     let uid = rustix::process::geteuid().as_raw();
@@ -1071,10 +1133,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     assert_denied(&mut store, &mut grant);
     assert_unaccepted();
 
-    let lookups = Cell::new(0);
-    let assess = |store: &mut SqliteTaskStore,
-                  grant: &PeerCombinedReconciliationGrant,
-                  digest: Option<&str>| {
+    let assess = |store: &mut SqliteTaskStore, grant: &PeerCombinedReconciliationGrant| {
         // Every fresh case carries a valid native decision. The separately
         // provisioned verifier, not model validation, must distinguish them.
         grant
@@ -1086,22 +1145,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
                 &held.contract,
             )
             .unwrap();
-        lookups.set(0);
-        let reader = InboxRecovery::open(
-            &fixture.root.join("combined-inbox.sqlite"),
-            &intent.scope_digest(),
-            writes.clone(),
-        )
-        .unwrap();
-        let mut verifier = InboxCombinedVerifier::new(
-            reader,
-            intent.clone(),
-            OriginalOutputRecord {
-                held: &held,
-                digest,
-                lookups: &lookups,
-            },
-        );
+        let mut verifier = open_verifier();
         let mut called = false;
         let result = reconcile_selected(
             &session,
@@ -1120,16 +1164,16 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         assert!(called, "fresh decision must reach the concrete verifier");
         result
     };
-    let original_digest = Some(original_outputs.as_str());
-
-    // The original artifact bytes and exact receipt are available, but no
-    // independently attributable producer record is available to this verifier.
-    assert!(matches!(
-        assess(&mut store, &grant, None),
-        Err(CombinedOperatorError::DecisionUnconfirmed)
-    ));
-    assert_eq!(lookups.get(), 1);
-    assert_unaccepted();
+    if !record_provenance {
+        // The original artifact bytes and exact receipt are available, but no
+        // independently attributable producer record exists.
+        assert!(matches!(
+            assess(&mut store, &grant),
+            Err(CombinedOperatorError::DecisionUnconfirmed)
+        ));
+        assert_unaccepted();
+        return;
+    }
 
     // The same confirmed receipt does not establish finality on its own.
     let finality = std::mem::replace(
@@ -1137,7 +1181,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         blob_digest(b"unverified finality assessment"),
     );
     assert!(matches!(
-        assess(&mut store, &grant, original_digest),
+        assess(&mut store, &grant),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
     assert_unaccepted();
@@ -1158,7 +1202,7 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
         grant.decision.finality_digest =
             inbox_finality_digest(intent, &grant.decision.confirmation);
         assert!(matches!(
-            assess(&mut store, &grant, original_digest),
+            assess(&mut store, &grant),
             Err(CombinedOperatorError::DecisionUnconfirmed)
         ));
         assert_unaccepted();
@@ -1188,20 +1232,19 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
     .unwrap();
     let original = std::mem::replace(&mut grant.decision.bundle, substitute);
     assert!(matches!(
-        assess(&mut store, &grant, original_digest),
+        assess(&mut store, &grant),
         Err(CombinedOperatorError::DecisionUnconfirmed)
     ));
-    assert_eq!(lookups.get(), 1);
     assert_unaccepted();
     grant.decision.bundle = original;
 
-    let accepted = assess(&mut store, &grant, original_digest).unwrap();
-    assert_eq!(lookups.get(), 1);
+    let accepted = assess(&mut store, &grant).unwrap();
     assert_eq!(
         accepted.receipt,
         plan.assert_accepted(&fixture, &inbox, &commit)
     );
     let fence = &accepted.receipt.completion.fence;
+    assert_eq!(fence, &original_fence);
     assert_eq!(fence.attempt, held.hold.summary.attempt);
     assert_eq!(fence.epoch, held.hold.summary.epoch);
     assert_eq!(fence.worker_incarnation, fixture.worker);
@@ -1273,7 +1316,6 @@ fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_resto
                 .is_none()
         );
     };
-    let native_path = fixture.root.join("coord.sqlite");
     // A read-only connection must suffice for both a hit and exact misses.
     let observer = SqliteTaskStore::open_read_only(&native_path).unwrap();
     assert_history(&observer);
@@ -1470,7 +1512,7 @@ fn combined_hold_inspection_does_not_classify_legacy_consumption() {
 /// Discard the indicated response only after the real native command commits.
 struct NativeAckFault {
     store: SqliteTaskStore,
-    lost: LostAck,
+    lost: Option<LostAck>,
     commit: Option<String>,
     reserved: Option<Fence>,
 }
@@ -1538,7 +1580,7 @@ impl CombinedConsumptionCommands for NativeAckFault {
             .reserve_combined_consumption(id, worker, lease_ms, request, contract)?
             .expect("fresh combined reservation");
         assert!(self.reserved.replace(fence.clone()).is_none());
-        if self.lost == LostAck::Reservation {
+        if self.lost == Some(LostAck::Reservation) {
             Err(Rejection::Stale.into())
         } else {
             Ok(Some(fence))
@@ -1548,11 +1590,11 @@ impl CombinedConsumptionCommands for NativeAckFault {
     fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, CommandError> {
         assert_ne!(
             self.lost,
-            LostAck::Reservation,
+            Some(LostAck::Reservation),
             "authorization called after lost reservation"
         );
         assert!(self.store.authorize_gated_dispatch(fence)?);
-        if self.lost == LostAck::Authorization {
+        if self.lost == Some(LostAck::Authorization) {
             Err(Rejection::Stale.into())
         } else {
             Ok(true)
@@ -1571,7 +1613,7 @@ impl CombinedConsumptionCommands for NativeAckFault {
     ) -> Result<Receipt, CommandError> {
         assert_eq!(
             self.lost,
-            LostAck::Completion,
+            Some(LostAck::Completion),
             "unexpected native completion"
         );
         assert!(
