@@ -276,7 +276,7 @@ impl SqliteTaskStore {
             .map_err(CommandError::Selection)
     }
 
-    /// Stage an exact combined plan. It is deliberately not a claimable route.
+    /// Stage an exact combined plan for the dedicated reservation route.
     #[allow(clippy::too_many_arguments)]
     pub fn submit_planned_combined_consumption(
         &mut self,
@@ -323,6 +323,31 @@ impl SqliteTaskStore {
                 plan: &raw,
             }),
         )
+    }
+
+    /// Reserve only an exact combined plan. A returned fence is not dispatch
+    /// authority; the caller must separately acknowledge fresh authorization.
+    pub fn reserve_combined_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        request: &CaptureSelectionRequest<'_>,
+        contract: &CombinedConsumptionContract,
+    ) -> Result<Option<Fence>> {
+        let recipe = ExactCaptureRequest::from_request(request).map_err(CommandError::Selection)?;
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::Combined {
+                recipe: &recipe.canonical_json(),
+                contract,
+            },
+        )
+        .map(|admission| admission.map(|a| a.fence))
     }
 
     /// Pin a route that requires separate dispatch authorization.
@@ -519,6 +544,11 @@ pub(super) fn read_combined_plan(conn: &Connection, id: &InvocationId) -> Result
     )?)
 }
 
+pub(super) fn matches_combined_recipe(raw: &str, expected: &str) -> Result<bool> {
+    let pins: CombinedPlanPins = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+    Ok(pins.recipe == expected)
+}
+
 #[cfg(target_os = "linux")]
 fn validate_combined_plans(conn: &Connection, namespace: &str) -> Result<()> {
     let mut stmt = conn.prepare(
@@ -679,6 +709,13 @@ pub(super) fn still_pending(
         _ => return Err(CommandError::Format),
     };
     let intent = checked_intent(&raw, namespace, &invocation.inputs, &contract, binding)?;
+    intent_pending(conn, &intent)
+}
+
+pub(super) fn intent_pending(
+    conn: &Connection,
+    intent: &ProtectedConsumptionIntent,
+) -> Result<bool> {
     let scope = intent.scope_digest();
     for input in intent.inputs() {
         if lookup_input(conn, &scope, input)?.is_some() {
@@ -758,7 +795,8 @@ fn protected_overlap(conn: &Connection, confirmation: &ConsumptionConfirmation) 
         "SELECT EXISTS (SELECT 1 FROM json_each(?1) j
          JOIN protected_key k ON k.kind = 'application' AND k.key = j.value
          JOIN attempt a ON a.id = k.attempt JOIN invocation i USING (run,revision,task)
-         WHERE json_extract(i.protected_consumption,'$.scope') = ?2)",
+         WHERE coalesce(json_extract(i.protected_consumption,'$.scope'),
+             json_extract(json_extract(i.combined_plan,'$.intent'),'$.scope')) = ?2)",
         params![keys, scope],
         |row| row.get(0),
     )?)

@@ -39,12 +39,15 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
     )?)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ClaimRoute {
+pub(super) enum ClaimRoute<'a> {
     Regular,
     Gated,
     Once,
     GatedOnce,
+    Combined {
+        recipe: &'a str,
+        contract: &'a flow_model::native_consumption::CombinedConsumptionContract,
+    },
 }
 
 impl SqliteTaskStore {
@@ -113,7 +116,7 @@ impl SqliteTaskStore {
         lease_ms: u32,
         protected: Option<&ProtectedAdmission>,
         expected_consumption: Option<&str>,
-        route: ClaimRoute,
+        route: ClaimRoute<'_>,
     ) -> Result<Option<Admission>> {
         require(
             id.is_valid()
@@ -135,10 +138,33 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
-            if consumption::read_combined_plan(tx, id)?.is_some() {
-                return Ok(None);
-            }
-            let gated = matches!(route, ClaimRoute::Gated | ClaimRoute::GatedOnce);
+            let combined_keys = match (consumption::read_combined_plan(tx, id)?, &route) {
+                (Some(raw), ClaimRoute::Combined { recipe, contract }) => {
+                    let retained =
+                        consumption::checked_combined_plan(tx, &deployment.namespace, id, &raw)?;
+                    if epoch != 0
+                        || retained.digest() != contract.digest()
+                        || retained.writes() != contract.writes()
+                        || !consumption::matches_combined_recipe(&raw, recipe)?
+                    {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    if !consumption::intent_pending(tx, retained.intent())? {
+                        return Ok(None);
+                    }
+                    let pin = retained
+                        .intent()
+                        .binding_pin()
+                        .map_err(|_| CommandError::Format)?;
+                    Some(keys(&pin, &deployment.namespace)?.collect::<Vec<_>>())
+                }
+                (None, ClaimRoute::Combined { .. }) | (Some(_), _) => return Ok(None),
+                (None, _) => None,
+            };
+            let gated = matches!(
+                route,
+                ClaimRoute::Gated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
+            );
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
                 return Ok(None);
@@ -159,21 +185,30 @@ impl SqliteTaskStore {
                 }
             }
             let stored = read_binding(tx, id)?;
-            let retained = match (stored, protected) {
-                (None, None) => Vec::new(),
-                (Some(raw), Some(admission)) => {
-                    if admission.writes().namespace().as_str() != deployment.namespace
-                        || raw != admission.binding_pin()
-                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
-                    {
-                        return Err(Rejection::Conflict.into());
+            let retained = if let Some(keys) = combined_keys {
+                keys
+            } else {
+                match (stored, protected) {
+                    (None, None) => Vec::new(),
+                    (Some(raw), Some(admission)) => {
+                        if admission.writes().namespace().as_str() != deployment.namespace
+                            || raw != admission.binding_pin()
+                            || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
+                        {
+                            return Err(Rejection::Conflict.into());
+                        }
+                        if !consumption::still_pending(
+                            tx,
+                            &invocation,
+                            &deployment.namespace,
+                            &raw,
+                        )? {
+                            return Ok(None);
+                        }
+                        keys(&raw, &deployment.namespace)?.collect::<Vec<_>>()
                     }
-                    if !consumption::still_pending(tx, &invocation, &deployment.namespace, &raw)? {
-                        return Ok(None);
-                    }
-                    keys(&raw, &deployment.namespace)?.collect::<Vec<_>>()
+                    _ => return Ok(None),
                 }
-                _ => return Ok(None),
             };
             let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else {
                 return Ok(None);
