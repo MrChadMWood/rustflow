@@ -5,6 +5,7 @@ use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+const COMBINED_TASK: &str = "planned-combined";
 
 #[test]
 fn capture_batch_shares_checkpoint_history_with_empty_windows() {
@@ -372,6 +373,7 @@ fn capture_and_consume(protected: bool) {
         )
         .unwrap();
         assert!(combined.outcome_digest(&different, &both).is_err());
+        assert_combined_submission(&mut peer, &batch.id, &request, &outputs, &contract, &worker);
         let not_exact = flow_model::native_selection::CaptureSelectionRequest {
             exact_inputs: None,
             ..request
@@ -774,6 +776,13 @@ fn capture_and_consume(protected: bool) {
             &writes,
         )
         .unwrap();
+    assert_eq!(
+        peer.ready_planned_gated(None, 256)
+            .unwrap()
+            .ready
+            .as_slice(),
+        std::slice::from_ref(&id)
+    );
     let raw = recipe.canonical_json();
     let wrong_policy = blob_digest(b"changed reader policy");
     let different = flow_model::native_selection::ExactCaptureRequest::from_request(
@@ -820,8 +829,49 @@ fn capture_and_consume(protected: bool) {
     ));
     assert!(!invalid_recipe.exists());
     set_recipe(&store, &raw);
+    if protected {
+        let replace_pin = |pin: &str| {
+            assert_eq!(
+                store
+                    .conn
+                    .execute(
+                        "UPDATE invocation SET output_contract = ?1 WHERE task = ?2",
+                        params![pin, COMBINED_TASK],
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        let original_pin: String = store
+            .conn
+            .query_row(
+                "SELECT output_contract FROM invocation WHERE task = ?1",
+                [COMBINED_TASK],
+                |row| row.get(0),
+            )
+            .unwrap();
+        replace_pin(&contract.digest());
+        let invalid_combined = scratch.path().join("invalid-combined");
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(&path, &invalid_combined),
+            Err(CommandError::Format)
+        ));
+        assert!(!invalid_combined.exists());
+        replace_pin(&original_pin);
+    }
     let copy_path = scratch.path().join("copy");
     let mut copy = SqliteTaskStore::restore_inactive(&path, &copy_path).unwrap();
+    if protected {
+        let state: (bool, String) = copy
+            .conn
+            .query_row(
+                "SELECT active, state FROM deployment, invocation WHERE task = ?1",
+                [COMBINED_TASK],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, (false, "ready".into()));
+    }
     assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
     assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
     assert_eq!(copy.plan_capture_inputs(&request).unwrap(), plan);
@@ -924,6 +974,203 @@ fn capture_and_consume(protected: bool) {
         Err(CommandError::Format)
     ));
     assert!(!invalid.exists());
+}
+
+fn assert_combined_submission(
+    store: &mut SqliteTaskStore,
+    predecessor: &InvocationId,
+    request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+    outputs: &MaterializedOutputContract,
+    subset: &MaterializedOutputContract,
+    worker: &str,
+) {
+    use flow_model::native_consumption::protected_admission;
+    let id = InvocationId {
+        task: COMBINED_TASK.into(),
+        ..predecessor.clone()
+    };
+    let definition = blob_digest(b"combined definition");
+    let predecessors = std::slice::from_ref(&predecessor.task);
+    let operation = "combined-op";
+    let writes = outputs.writes(WS).unwrap();
+    let partial = subset.writes(WS).unwrap();
+    let submit = |store: &mut SqliteTaskStore| {
+        store.submit_planned_combined_consumption(
+            id.clone(),
+            definition.clone(),
+            predecessors,
+            request,
+            operation,
+            outputs,
+            &writes,
+        )
+    };
+    assert!(
+        store
+            .submit_planned_combined_consumption(
+                id.clone(),
+                definition.clone(),
+                predecessors,
+                request,
+                operation,
+                outputs,
+                &partial,
+            )
+            .is_err()
+    );
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_combined_writes BEFORE INSERT ON declared_write
+         WHEN NEW.task = 'planned-combined' AND NEW.name = 'summary'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(submit(store), Err(CommandError::Sqlite(_))));
+    let exists: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM invocation WHERE task = ?1)",
+            [COMBINED_TASK],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!exists);
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_combined_writes")
+        .unwrap();
+    submit(store).unwrap();
+    submit(store).unwrap();
+
+    let changed_target = flow_model::native_selection::CaptureSelectionRequest {
+        target_incarnation: "other-combined-target",
+        ..*request
+    };
+    let changed_recipe = flow_model::native_selection::CaptureSelectionRequest {
+        limit: request.limit + 1,
+        ..*request
+    };
+    let plan = store.plan_capture_inputs(request).unwrap();
+    assert_eq!(
+        store.plan_capture_inputs(&changed_recipe).unwrap().digest(),
+        plan.digest()
+    );
+    let mut slots: Vec<EmptyOutputSlot> = serde_json::from_str(&outputs.canonical_json()).unwrap();
+    slots[0].binding = format!("asset_binding:sha256:{}", "e".repeat(64));
+    let changed_outputs = MaterializedOutputContract::new(slots).unwrap();
+    assert_eq!(changed_outputs.writes(WS).unwrap(), writes);
+    let mut conflicts = |definition: &str,
+                         predecessors: &[String],
+                         request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+                         operation: &str,
+                         outputs: &MaterializedOutputContract| {
+        assert!(matches!(
+            store.submit_planned_combined_consumption(
+                id.clone(),
+                definition.into(),
+                predecessors,
+                request,
+                operation,
+                outputs,
+                &writes,
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    };
+    conflicts(
+        &blob_digest(b"other definition"),
+        predecessors,
+        request,
+        operation,
+        outputs,
+    );
+    conflicts(&definition, &[], request, operation, outputs);
+    conflicts(
+        &definition,
+        predecessors,
+        &changed_target,
+        operation,
+        outputs,
+    );
+    conflicts(
+        &definition,
+        predecessors,
+        &changed_recipe,
+        operation,
+        outputs,
+    );
+    conflicts(
+        &definition,
+        predecessors,
+        request,
+        "other-combined-op",
+        outputs,
+    );
+    conflicts(
+        &definition,
+        predecessors,
+        request,
+        operation,
+        &changed_outputs,
+    );
+    submit(store).unwrap();
+
+    // These calls precede any consumption or competing claim and the upstream
+    // batch has succeeded. No existing hold or unmet predecessor masks refusal.
+    let combined = store
+        .plan_combined_consumption(request, operation, outputs, &writes)
+        .unwrap();
+    let admission = protected_admission(&plan, operation, writes.clone()).unwrap();
+    let pins: (String, String, String) = store
+        .conn
+        .query_row(
+            "SELECT inputs, output_contract, predecessors FROM invocation WHERE task = ?1",
+            [COMBINED_TASK],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        pins,
+        (
+            plan.digest().into(),
+            combined.digest(),
+            serde_json::to_string(predecessors).unwrap(),
+        )
+    );
+    assert!(write_scope::matches_declaration(&store.conn, &id, Some(&writes)).unwrap());
+    assert!(!store.ready(None, 256).unwrap().ready.contains(&id));
+    assert_eq!(store.ready_planned_gated(None, 256).unwrap().scanned, 0);
+    assert!(
+        store
+            .recover_planned_gated_consumption(&id, operation, &plan.scope().digest(), &writes)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.claim(&id, worker, 60_000).unwrap().is_none());
+    assert!(
+        store
+            .claim_protected(&id, worker, 60_000, &admission)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .reserve_gated_consumption(&id, worker, 60_000, &admission, combined.intent())
+            .unwrap()
+            .is_none()
+    );
+    let counts: (i64, i64, i64) = store
+        .conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM attempt WHERE task = ?1),
+                (SELECT count(*) FROM write_reservation WHERE task = ?1),
+                (SELECT count(*) FROM protected_key)",
+            [COMBINED_TASK],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (0, 0, 0));
 }
 
 #[test]
