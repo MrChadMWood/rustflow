@@ -45,6 +45,10 @@ flow inspect --db run.sqlite
   dispatch, even if its static declarations match. Do not use `resume` for a
   code fix or a new revision.
 
+For a SQLite target created by `flow rerun`, use
+[`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
+instead. Ordinary `resume` deliberately refuses linked targets.
+
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` on an incomplete

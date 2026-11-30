@@ -129,10 +129,27 @@ external effects. The same eligibility, hold and exact receipt rules apply
 before target creation. Diagnostic reports do not include either source file.
 Do not put secrets in either file.
 
-This path does not support general code changes, forcing all upstream tasks to rerun,
-chaining from a linked rerun, resuming a linked target, artifacts, protected
-tasks, or cross-host execution. For continuing eligible work in an original
-ordinary run, see [ordinary resume](ordinary-resume.md).
+## Continue a linked target after runner exit
+
+Use the existing target database and the exact original source. If the target
+has a `rerun.repair` pin, also supply the exact edited file; otherwise omit
+`--repair-source`. The parent database is not needed.
+
+```sh
+flow resume-linked dag.py --db rerun.sqlite --repair-source fixed.py
+```
+
+The SDK equivalent is `local.resume_linked("dag.py", "rerun.sqlite",
+repair_source="fixed.py")`. The report retains the original linked revision
+and receipts; incomplete work raises `LocalRunIncomplete` in the SDK. No new
+selection or repair is made. Exact sources and retained target pins are checked
+before workers register. Accepted, cancelled and held work is not reset; only
+the pending frontier and eligible declared retries can run. Loss of a runner
+does not prove that an earlier task body physically stopped.
+
+This path does not support general code changes, forcing all upstream tasks to
+rerun, chaining from a linked rerun, artifacts, protected tasks, or cross-host
+execution. For continuing an original ordinary run, see [ordinary resume](ordinary-resume.md).
 
 ## Verify the exact wheel
 
@@ -141,6 +158,7 @@ From the matching checkout, pass the composed wheel from outside it:
 ```sh
 python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl
 ```
 
 The journey installs offline in a fresh private venv and runs outside the

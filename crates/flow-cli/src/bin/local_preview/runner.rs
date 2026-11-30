@@ -36,6 +36,7 @@ enum Error {
     Usage,
     Contract,
     ResumeMismatch,
+    LinkedResumeMismatch,
     RerunMismatch,
     RerunSelection,
     RerunUncertain(String),
@@ -56,10 +57,11 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... [--include-downstream] [--include-upstream] (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
+                "usage: flow-local {run,resume} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local resume-linked --db PATH --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... [--include-downstream] [--include-upstream] (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres)"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
+            Self::LinkedResumeMismatch => "linked resume requires the retained SQLite target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
@@ -132,6 +134,7 @@ enum Args {
 enum Mode {
     Run,
     Resume,
+    LinkedResume,
 }
 
 impl Args {
@@ -139,6 +142,7 @@ impl Args {
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => (Some(Mode::Run), None),
             Some("resume") => (Some(Mode::Resume), None),
+            Some("resume-linked") => (Some(Mode::LinkedResume), None),
             Some("rerun") => return Self::parse_rerun(args),
             Some("inspect") => (None, None),
             Some("cancel") => {
@@ -166,7 +170,11 @@ impl Args {
                     }
                     backend = Some(Backend::Sqlite(PathBuf::from(path)));
                 }
-                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
+                Some("--postgres")
+                    if backend.is_none() && !matches!(mode, Some(Mode::LinkedResume)) =>
+                {
+                    backend = Some(Backend::Postgres);
+                }
                 Some("--python") if mode.is_some() && python.is_none() => {
                     let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
@@ -313,6 +321,28 @@ mod selection_args_tests {
             ));
         }
     }
+
+    #[test]
+    fn linked_resume_accepts_only_an_existing_sqlite_target_selector() {
+        assert!(matches!(
+            args("resume-linked", &["--db", "target.sqlite"]),
+            Ok(Args::Execute {
+                mode: Mode::LinkedResume,
+                backend: Backend::Sqlite(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            args("resume-linked", &["--postgres"]),
+            Err(Error::Usage)
+        ));
+        for extra in ["--from-db", "--task", "--repair-task", "--include-upstream"] {
+            assert!(matches!(
+                args("resume-linked", &["--db", "target.sqlite", extra, "A"]),
+                Err(Error::Usage)
+            ));
+        }
+    }
 }
 
 pub fn main() -> ExitCode {
@@ -405,6 +435,12 @@ fn command() -> Result<u8> {
             Ok(0)
         }
         Args::Execute {
+            mode: Mode::LinkedResume,
+            backend: Backend::Sqlite(db),
+            python,
+            workers,
+        } => resume_linked(&db, &python, workers),
+        Args::Execute {
             mode,
             backend,
             python,
@@ -420,6 +456,7 @@ fn command() -> Result<u8> {
                     match mode {
                         Mode::Run => initialize_sqlite(&db)?,
                         Mode::Resume => store::open_sqlite_read_only(&db)?,
+                        Mode::LinkedResume => return Err(Error::Usage),
                     },
                     mode,
                     &python,
@@ -433,6 +470,7 @@ fn command() -> Result<u8> {
                         match mode {
                             Mode::Run => endpoint.initialize()?,
                             Mode::Resume => endpoint.open_read_only()?,
+                            Mode::LinkedResume => return Err(Error::Usage),
                         },
                         mode,
                         &python,
@@ -444,6 +482,34 @@ fn command() -> Result<u8> {
             }
         }
     }
+}
+
+fn resume_linked(db: &Path, python: &Path, workers: usize) -> Result<u8> {
+    let mut plan = Plan::read(io::stdin().lock())?;
+    let repaired = plan.repair_source.take();
+    let parent_revision = plan.digest()?;
+    let original = Graph::new(&plan)?;
+    let target = store::open_sqlite_read_only(db)?;
+    let link = target
+        .verify_local_preview_linked_resume(&parent_revision)
+        .map_err(|_| Error::LinkedResumeMismatch)?;
+    let repair = match (&link.repair, repaired.as_deref()) {
+        (None, None) => None,
+        (Some(pin), Some(source)) if pin.source_digest == blob_digest(source.as_bytes()) => {
+            child::verify_repair(python, &plan, source, &pin.task)?;
+            Some((pin.task.as_str(), source))
+        }
+        _ => return Err(Error::LinkedResumeMismatch),
+    };
+    let graph = original.selected(&link, repair)?;
+    run_workers(
+        &target,
+        python,
+        workers,
+        &graph,
+        Some(&link),
+        |deployment| store::open_sqlite_worker(db, deployment),
+    )
 }
 
 fn run<S: PreviewStore>(
@@ -465,6 +531,7 @@ where
                 .verify_local_preview_plan(&tasks)
                 .map_err(|_| Error::ResumeMismatch)?;
         }
+        Mode::LinkedResume => return Err(Error::Usage),
     }
     run_workers(&store, python, workers, graph, None, open_worker)
 }

@@ -295,6 +295,10 @@ seed. Before target creation, the isolated Python preflight verifies that only
 that function body changed. The original plan digest does not include the repair
 field; the linked target revision separately binds the repaired task and raw
 source digest. The worker receives the repaired source only for that task.
+`resume-linked` takes the same original plan and, when pinned, the exact repair
+source. It validates the selected graph and retained receipts in the target,
+then uses the ordinary native claim path. It does not read the parent store or
+submit invocations.
 
 This preview excludes protected operations, arbitrary exception retry, additional
 retry controls (jitter, backoff, deadlines), general code repair, implicit selection
