@@ -27,6 +27,7 @@ impl SqliteTaskStore {
         require(
             expected.is_none_or(|revision| revision > 0)
                 && bindings.len() == tasks.len()
+                && snapshot.tasks.len() == tasks.len()
                 && snapshot
                     .workers
                     .iter()
@@ -41,7 +42,10 @@ impl SqliteTaskStore {
                 let binding = bindings
                     .get(&task.invocation.id.task)
                     .ok_or(Rejection::Invalid)?;
-                require(snapshot.tasks.contains(&binding.task))?;
+                require(
+                    binding.task == task.invocation.id.task
+                        && snapshot.tasks.contains(&binding.task),
+                )?;
                 Ok(binding.encode_for_submit()?)
             })
             .collect::<Result<Vec<_>>>()?;

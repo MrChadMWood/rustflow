@@ -3,7 +3,7 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus,
+        OutcomeStatus, TaskCommands,
     },
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
@@ -739,7 +739,11 @@ fn command() -> Result<u8> {
 }
 
 fn restore_artifact(task: &str, path: &Path, db: &Path, root: &Path) -> Result<u8> {
-    let (snapshot, _) = Backend::Sqlite(db.into()).snapshot()?;
+    let view = Backend::Sqlite(db.into()).snapshot()?;
+    if view.placement_revision.is_some() {
+        return Err(Error::PlacementUnsupported);
+    }
+    let snapshot = view.tasks;
     let artifact = snapshot
         .into_iter()
         .find(|row| row.name == task)
