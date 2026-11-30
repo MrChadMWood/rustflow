@@ -323,12 +323,7 @@ fn combined_dispatch_does_not_retry_after_lost_acknowledgments() {
         let args = || plan.args(&fixture, &request);
         destination.allow_apply = matches!(lost, Destination | CompletionAck);
         destination.lose_ack = lost == Destination;
-        let mut fault = NativeAckFault {
-            store,
-            lost: Some(lost),
-            commit: None,
-            reserved: None,
-        };
+        let mut fault = NativeAckFault::new(store, Some(lost));
         let result = dispatch_combined(
             &mut fault,
             &mut destination,
@@ -536,12 +531,7 @@ fn combined_hold_observes_the_inbox_without_accepting_or_releasing() {
 
         writer.allow_apply = lost == LostAck::Destination;
         writer.lose_ack = writer.allow_apply;
-        let mut fault = NativeAckFault {
-            store,
-            lost: Some(lost),
-            commit: None,
-            reserved: None,
-        };
+        let mut fault = NativeAckFault::new(store, Some(lost));
         let request = fixture.request();
         let result = dispatch_combined(
             &mut fault,
@@ -842,7 +832,7 @@ where
 }
 
 #[test]
-fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
+fn combined_reconciliation_recovers_committed_provenance_after_lost_ack() {
     exercise_combined_reconciliation(ProvenanceCase::Reconcile);
 }
 
@@ -852,7 +842,7 @@ fn combined_reconciliation_refuses_missing_producer_provenance() {
 }
 
 #[test]
-fn combined_producer_provenance_survives_unresolved_hold_restore() {
+fn combined_provenance_replay_ack_leaves_hold_unresolved_and_survives_restore() {
     exercise_combined_reconciliation(ProvenanceCase::RestoreHeld);
 }
 
@@ -871,42 +861,91 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     let intent = plan.contract.intent();
     let writes = plan.contract.writes();
     writer.allow_apply = true;
+    let native_path = fixture.root.join("coord.sqlite");
 
-    // The original producer stages both outputs, but its response is lost
-    // before native acceptance. Capture the actual reservation fence.
+    // The original producer returns the exact bundle. Fault only the native
+    // provenance step, after the inbox effect but before native acceptance.
+    if !record_provenance {
+        rusqlite::Connection::open(&native_path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_combined_provenance BEFORE INSERT ON combined_output_provenance
+                 BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+    }
     let mut original_bundle = None;
-    let mut trace = NativeAckFault {
-        store,
-        lost: None,
-        commit: None,
-        reserved: None,
+    let mut trace = NativeAckFault::new(store, None);
+    trace.provenance_reply = match case {
+        ProvenanceCase::Reconcile => ProvenanceReply::Lost,
+        ProvenanceCase::Missing => ProvenanceReply::Normal,
+        ProvenanceCase::RestoreHeld => ProvenanceReply::Replay,
     };
-    assert_eq!(
-        dispatch_combined(
-            &mut trace,
-            &mut writer,
-            plan.args(&fixture, &fixture.request()),
-            |selection| fixture.pinned_input_available(selection),
-            |confirmation| {
-                original_bundle = Some(plan.prepare(&fixture, confirmation));
-                Err(Error("ORIGINAL_OUTPUT_ACK_LOST"))
-            },
-        )
-        .unwrap(),
-        DispatchResult::Uncertain
+    let request = fixture.request();
+    let result = dispatch_combined(
+        &mut trace,
+        &mut writer,
+        plan.args(&fixture, &request),
+        |selection| fixture.pinned_input_available(selection),
+        |confirmation| {
+            let bundle = plan.prepare(&fixture, confirmation);
+            original_bundle = Some(bundle.clone());
+            Ok(bundle)
+        },
     );
+    match case {
+        ProvenanceCase::Reconcile => assert!(matches!(
+            result,
+            Err(DispatchError::Provenance(CommandError::Rejected(
+                Rejection::Stale
+            )))
+        )),
+        ProvenanceCase::Missing => {
+            assert!(matches!(
+                result,
+                Err(DispatchError::Provenance(CommandError::Sqlite(_)))
+            ));
+            rusqlite::Connection::open(&native_path)
+                .unwrap()
+                .execute_batch("DROP TRIGGER fail_combined_provenance")
+                .unwrap();
+        }
+        ProvenanceCase::RestoreHeld => assert_eq!(result.unwrap(), DispatchResult::Uncertain),
+    }
+    assert!(trace.provenance_attempted);
+    assert!(trace.commit.is_none());
     assert_eq!(writer.calls, ["apply"]);
-    drop(writer);
     let original_fence = trace.reserved.unwrap();
     let bundle = original_bundle.unwrap();
     let original_outputs = blob_digest(bundle.canonical_bytes());
-    let mut store = trace.store;
-    if record_provenance {
-        assert!(
-            store
-                .record_combined_output_provenance(&original_fence, &bundle)
-                .unwrap()
-        );
+    drop(trace.store);
+
+    let mut store = fixture.reopen();
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["capture-commit"]);
+    assert_eq!(
+        store
+            .consumed_input(intent.scope(), &fixture.exact[0])
+            .unwrap(),
+        None
+    );
+    writer.allow_apply = false;
+    assert_eq!(
+        dispatch_combined(
+            &mut store,
+            &mut writer,
+            plan.args(&fixture, &request),
+            |selection| fixture.pinned_input_available(selection),
+            |_| panic!("uncertain provenance must not replay output preparation"),
+        )
+        .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    assert_eq!(writer.calls, ["apply"]);
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    drop(writer);
+
+    if case == ProvenanceCase::RestoreHeld {
+        // An explicit native exact replay is a no-op, not a dispatch retry.
         assert!(
             !store
                 .record_combined_output_provenance(&original_fence, &bundle)
@@ -939,7 +978,21 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
     .unwrap() else {
         panic!("expected the durable receipt of the original attempt")
     };
-    let native_path = fixture.root.join("coord.sqlite");
+    assert_eq!(
+        inbox.lookup(intent).unwrap().as_ref(),
+        Some(confirmation.as_ref())
+    );
+    assert_eq!(held.hold.summary.invocation, original_fence.invocation);
+    assert_eq!(held.hold.summary.attempt, original_fence.attempt);
+    assert_eq!(held.hold.summary.epoch, original_fence.epoch);
+    assert_eq!(
+        held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(&held.hold.writes, writes);
+    assert_eq!(held.dispatch_gate, DispatchGate::Authorized);
+    assert_eq!(held.contract.digest(), plan.contract.digest());
+    assert!(store.lookup_hold_release(&plan.id).unwrap().is_none());
     let open_provenance =
         || SqliteOutputProvenance::new(SqliteTaskStore::open_read_only(&native_path).unwrap());
     let mut provenance = open_provenance();
@@ -1619,12 +1672,33 @@ fn combined_hold_inspection_does_not_classify_legacy_consumption() {
     );
 }
 
-/// Discard the indicated response only after the real native command commits.
+enum ProvenanceReply {
+    Normal,
+    Lost,
+    Replay,
+}
+
+/// Wrap real native commands with fault injection at the acknowledgment boundary.
 struct NativeAckFault {
     store: SqliteTaskStore,
     lost: Option<LostAck>,
     commit: Option<String>,
     reserved: Option<Fence>,
+    provenance_reply: ProvenanceReply,
+    provenance_attempted: bool,
+}
+
+impl NativeAckFault {
+    fn new(store: SqliteTaskStore, lost: Option<LostAck>) -> Self {
+        Self {
+            store,
+            lost,
+            commit: None,
+            reserved: None,
+            provenance_reply: ProvenanceReply::Normal,
+            provenance_attempted: false,
+        }
+    }
 }
 
 impl TaskCommands for NativeAckFault {
@@ -1711,6 +1785,30 @@ impl CombinedConsumptionCommands for NativeAckFault {
         }
     }
 
+    fn record_combined_output_provenance(
+        &mut self,
+        fence: &Fence,
+        bundle: &ResultBundle,
+    ) -> Result<bool, CommandError> {
+        assert_eq!(self.reserved.as_ref(), Some(fence));
+        assert!(!self.provenance_attempted, "provenance recording retried");
+        self.provenance_attempted = true;
+        let mut record = || {
+            CombinedConsumptionCommands::record_combined_output_provenance(
+                &mut self.store,
+                fence,
+                bundle,
+            )
+        };
+        assert!(record()?);
+        match self.provenance_reply {
+            ProvenanceReply::Normal => Ok(true),
+            ProvenanceReply::Lost => Err(Rejection::Stale.into()),
+            // Deliver the native non-fresh acknowledgment, not the first one.
+            ProvenanceReply::Replay => record(),
+        }
+    }
+
     fn complete_local_combined_consumption(
         &mut self,
         completion: &Completion,
@@ -1726,6 +1824,7 @@ impl CombinedConsumptionCommands for NativeAckFault {
             Some(LostAck::Completion),
             "unexpected native completion"
         );
+        assert!(self.provenance_attempted, "completion preceded provenance");
         assert!(
             self.commit.replace(completion.commit.clone()).is_none(),
             "native acceptance retried"
