@@ -525,6 +525,234 @@ class LocalCommands(unittest.TestCase):
                     local._report(result(0), running=False)
 
 
+class LocalRerun(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.source = Path(folder) / "dag.py"
+        self.parent = Path(folder) / "parent.sqlite"
+        self.target = Path(folder) / "target.sqlite"
+        self.source.write_bytes(
+            (
+                _VALID + "import calendar\n"
+                '@task(inputs={"flag":"source"})\ndef b(flag): return flag\n'
+                '@task(after=["b"])\ndef c(): return None\n'
+            )
+            .replace("\n", "\r\n")
+            .encode()
+        )
+        self.lineage = {
+            "parent": {"namespace": "workspace:r128:parent", "incarnation": "old"},
+            "parent_revision": "sha256:" + "a" * 64,
+            "revision": "sha256:" + "b" * 64,
+            "selected": ["b", "c"],
+            "reused": {
+                "b": {"source": {"commit": "c1", "outcome": "sha256:" + "c" * 64}}
+            },
+        }
+        self.dry = {"version": 1, "rerun": self.lineage}
+        self.executed = {
+            **self.dry,
+            "tasks": {
+                "b": {"status": "succeeded", "value": False},
+                "c": {"status": "succeeded", "value": None},
+            },
+        }
+        self.cli = ["rerun", str(self.source), "--from-db", str(self.parent)]
+        self.selection = ["--task", "c", "--task", "b"]
+
+    @staticmethod
+    def result(report, status=0):
+        return subprocess.CompletedProcess([], status, json.dumps(report).encode())
+
+    def test_cli_and_sdk_share_exact_full_static_plan(self):
+        _, frame = local._run_request(self.source, self.target, 2)
+        for dry, flags, report in (
+            (True, ["--dry-run"], self.dry),
+            (False, ["--db", str(self.target)], self.executed),
+        ):
+            with (
+                self.subTest(dry_run=dry),
+                patch.dict(
+                    sys.modules, {"calendar": None}
+                ),  # source cannot be imported
+                patch(
+                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                ) as native,
+            ):
+                actual = local.rerun(
+                    self.source,
+                    self.parent,
+                    iter(("c", "b")),
+                    db=None if dry else self.target,
+                    dry_run=dry,
+                    workers=2,
+                )
+                self.assertEqual(actual, report)
+                if not dry:
+                    self.assertIs(actual["tasks"]["b"]["value"], False)
+                    self.assertIsNone(actual["tasks"]["c"]["value"])
+                self.assertEqual(
+                    _local_cli.main(
+                        self.cli + self.selection + flags + ["--workers", "2"]
+                    ),
+                    0,
+                )
+                sdk, cli = native.call_args_list
+                for call in (sdk, cli):
+                    self.assertEqual(
+                        call.args[0],
+                        [
+                            local._NATIVE,
+                            "rerun",
+                            "--from-db",
+                            str(self.parent),
+                            *self.selection,
+                            *flags,
+                            "--python",
+                            os.path.abspath(sys.executable),
+                            "--workers",
+                            "2",
+                        ],
+                    )
+                    self.assertEqual(call.kwargs["input"], frame)
+                self.assertIsNone(cli.kwargs["stdout"])
+
+    def test_bad_arguments_never_read_source_or_launch(self):
+        sentinel = "do-not-echo-this-credential"
+        valid = self.selection + ["--db", str(self.target)]
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for extra in (
+                self.selection,
+                ["--dry-run"],
+                valid + ["--dry-run"],
+                valid + ["--postgres"],
+                valid + ["--unknown", sentinel],
+                valid + ["--workers", sentinel],
+            ):
+                with (
+                    self.subTest(extra=extra),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as failure,
+                ):
+                    _local_cli.main(self.cli + extra)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertNotIn(sentinel, stderr.getvalue())
+            for tasks in (
+                [],
+                ["b", "b"],
+                [sentinel],
+                "b",
+                [f"b{i}" for i in range(65)],
+            ):
+                with (
+                    self.subTest(tasks=tasks),
+                    self.assertRaisesRegex(ValueError, "distinct ASCII"),
+                ):
+                    local.rerun(self.source, self.parent, tasks, self.target)
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                local.rerun(self.source, self.parent, ["b"], self.target, dry_run=True)
+            with self.assertRaisesRegex(ValueError, "workers"):
+                local.rerun(self.source, self.parent, ["b"], self.target, workers=True)
+            with self.assertRaisesRegex(ValueError, "--from-db"):
+                local.rerun(self.source, None, ["b"], dry_run=True)
+            with self.assertRaises(TypeError):
+                local.rerun(self.source, self.parent, ["b"], postgres=True)
+            native.assert_not_called()
+            read_source.assert_not_called()
+
+    def test_report_codes_lineage_and_inspection(self):
+        incomplete = {
+            **self.dry,
+            "tasks": {"b": {"status": "failed"}, "c": {"status": "blocked"}},
+        }
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(incomplete, 1)
+        ) as native:
+            with self.assertRaises(local.LocalRunIncomplete) as failure:
+                local.rerun(self.source, self.parent, ["b", "c"], self.target)
+            self.assertEqual(failure.exception.returncode, 1)
+            self.assertEqual(failure.exception.report, incomplete)
+            native.assert_called_once()
+            self.assertEqual(
+                _local_cli.main(self.cli + self.selection + ["--db", str(self.target)]),
+                1,
+            )
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(self.dry, 2)
+        ) as native:
+            with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
+                local.rerun(self.source, self.parent, ["b", "c"], dry_run=True)
+            native.assert_called_once()
+        ordinary = {"version": 1, "tasks": self.executed["tasks"]}
+        with patch("flow_sdk.local.subprocess.run", return_value=self.result(ordinary)):
+            self.assertEqual(
+                local.rerun(self.source, self.parent, ["b", "c"], self.target), ordinary
+            )
+        self.source.unlink()
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(incomplete)
+        ) as native:
+            self.assertEqual(local.inspect(self.target), incomplete)
+            self.assertIsNone(native.call_args.kwargs["input"])
+
+    def test_rejects_malformed_reports_without_exposing_untrusted_values(self):
+        sentinel = "do-not-echo-this-credential"
+        malformed = [
+            {**self.dry, "version": True},
+            {**self.dry, sentinel: None},
+            self.executed,
+            *(
+                {**self.dry, "rerun": {**self.lineage, **change}}
+                for change in (
+                    {sentinel: None},
+                    {"parent": {"namespace": sentinel}},
+                    {"revision": True},
+                    {"selected": ["b", "b"]},
+                    {"selected": [f"b{i}" for i in range(65)]},
+                    {"reused": {"c": {"b": {"commit": "c1", "outcome": "o1"}}}},
+                    {
+                        "reused": {
+                            "b": {"source": {"commit": sentinel, "outcome": False}}
+                        }
+                    },
+                    {
+                        "reused": {
+                            "unselected": {"source": {"commit": "c1", "outcome": "o1"}}
+                        }
+                    },
+                )
+            ),
+        ]
+        invalid = [
+            *(self.result(item) for item in malformed),
+            subprocess.CompletedProcess([], 0, b'{"version":1,"version":1}'),
+            subprocess.CompletedProcess([], 0, b" " * (512 * 1024 + 1)),
+        ]
+        for result in invalid:
+            with (
+                self.subTest(reply=result.stdout[:96]),
+                patch("flow_sdk.local.subprocess.run", return_value=result) as native,
+                self.assertRaisesRegex(
+                    local.LocalCommandError, "invalid report"
+                ) as failure,
+            ):
+                local.rerun(self.source, self.parent, ["b", "c"], dry_run=True)
+            self.assertNotIn(sentinel, str(failure.exception))
+            native.assert_called_once()
+        wrong_tasks = {
+            **self.executed,
+            "tasks": {"b": {"status": "succeeded", "value": None}},
+        }
+        with patch(
+            "flow_sdk.local.subprocess.run", return_value=self.result(wrong_tasks)
+        ):
+            with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                local.inspect(self.target)
+
+
 class LocalWorker(unittest.TestCase):
     def worker(self, source=None, *, name="source", inputs=None, raw=None, setup=""):
         if raw is None:

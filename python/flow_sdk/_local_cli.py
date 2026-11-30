@@ -26,7 +26,7 @@ def _add_backend(parser, *, db_help):
 def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
-        description="Plan, run, resume, or inspect a trusted local Python DAG, or cancel one task.",
+        description="Plan, run, resume, rerun, or inspect a local Python DAG, or cancel one task.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -52,6 +52,32 @@ def main(argv=None):
         command.add_argument("source", metavar="SOURCE", help=source_help)
         _add_backend(command, db_help=db_help)
         command.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    rerun = commands.add_parser(
+        "rerun", help="select tasks from an ordinary SQLite run", allow_abbrev=False
+    )
+    rerun.add_argument(
+        "source", metavar="SOURCE", help="exact original complete UTF-8 Python file"
+    )
+    rerun.add_argument(
+        "--from-db", metavar="PATH", required=True, help="parent SQLite database"
+    )
+    rerun.add_argument(
+        "--task",
+        metavar="NAME",
+        required=True,
+        action="append",
+        help="exact task name (repeatable)",
+    )
+    destination = rerun.add_mutually_exclusive_group(required=True)
+    destination.add_argument(
+        "--db", metavar="PATH", help="fresh target SQLite database"
+    )
+    destination.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="explain selection and reuse without executing",
+    )
+    rerun.add_argument("--workers", type=int, choices=(1, 2), default=1)
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
     )
@@ -73,6 +99,15 @@ def main(argv=None):
                 options.workers,
                 postgres=options.postgres,
                 command=options.command,
+            )
+        elif options.command == "rerun":
+            request = local._rerun_request(
+                options.source,
+                options.from_db,
+                options.task,
+                options.db,
+                dry_run=options.dry_run,
+                workers=options.workers,
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)

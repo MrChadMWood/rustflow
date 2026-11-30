@@ -2,6 +2,7 @@
 
 import ast
 import io
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ __all__ = [
     "cancel",
     "inspect",
     "plan",
+    "rerun",
     "resume",
     "run",
     "task",
@@ -29,6 +31,8 @@ _TASK_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
+_NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _STATUSES = frozenset(
     {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting", "cancelled"}
 )
@@ -412,10 +416,13 @@ def plan(source):
     }
 
 
-def _db_path(db):
-    path = os.fspath(db)
+def _db_path(db, option="--db"):
+    try:
+        path = os.fspath(db)
+    except TypeError:
+        raise ValueError(f"{option} requires a nonempty SQLite path") from None
     if type(path) is not str or not path or "\0" in path:
-        raise ValueError("--db requires a nonempty SQLite path")
+        raise ValueError(f"{option} requires a nonempty SQLite path")
     return os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
 
 
@@ -430,10 +437,9 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _run_request(source, db, workers, *, postgres=False, command="run"):
+def _execution_request(command, source, arguments, workers):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
-    backend = _backend_args(db, postgres)
     source = _read_source(source)
     _, tasks = _plan(source)
     frame = _encode(
@@ -448,12 +454,42 @@ def _run_request(source, db, workers, *, postgres=False, command="run"):
     # Keep the venv executable path, even when it is a symlink to the base interpreter.
     return [
         command,
-        *backend,
+        *arguments,
         "--python",
         os.path.abspath(sys.executable),
         "--workers",
         str(workers),
     ], frame
+
+
+def _run_request(source, db, workers, *, postgres=False, command="run"):
+    return _execution_request(command, source, _backend_args(db, postgres), workers)
+
+
+def _task_selection(names):
+    return (
+        0 < len(names) <= _TASK_LIMIT
+        and all(_identifier(name) for name in names)
+        and len(set(names)) == len(names)
+    )
+
+
+def _rerun_request(source, from_db, tasks, db, *, dry_run, workers):
+    if type(dry_run) is not bool or (db is not None) == dry_run:
+        raise ValueError("select exactly one of db or dry_run=True")
+    names = ()
+    if not isinstance(tasks, (str, bytes, bytearray)):
+        try:
+            names = list(islice(tasks, _TASK_LIMIT + 1))
+        except TypeError:
+            pass
+    if not _task_selection(names):
+        raise ValueError("tasks must contain 1 to 64 distinct ASCII task names")
+    arguments = ["--from-db", _db_path(from_db, "--from-db")]
+    for name in names:
+        arguments.extend(("--task", name))
+    arguments.extend(["--dry-run"] if dry_run else ["--db", _db_path(db)])
+    return _execution_request("rerun", source, arguments, workers)
 
 
 def _inspect_request(db, *, postgres=False):
@@ -481,14 +517,73 @@ def _native(request, *, capture):
         raise LocalCommandError("cannot launch the bundled local engine") from None
 
 
-def _report(result, *, running):
+def _native_key(value):
+    return type(value) is str and _NATIVE_KEY.fullmatch(value) is not None
+
+
+def _digest(value):
+    return type(value) is str and _DIGEST.fullmatch(value) is not None
+
+
+def _check_rerun(lineage):
+    if type(lineage) is not dict or lineage.keys() != {
+        "parent",
+        "parent_revision",
+        "revision",
+        "selected",
+        "reused",
+    }:
+        raise ValueError
+    parent = lineage["parent"]
+    if (
+        type(parent) is not dict
+        or parent.keys() != {"namespace", "incarnation"}
+        or not all(_native_key(value) for value in parent.values())
+        or not _digest(lineage["parent_revision"])
+        or not _digest(lineage["revision"])
+        or lineage["parent_revision"] == lineage["revision"]
+    ):
+        raise ValueError
+    selected = lineage["selected"]
+    if type(selected) is not list or not _task_selection(selected):
+        raise ValueError
+    selected = set(selected)
+    reused = lineage["reused"]
+    if type(reused) is not dict or not reused.keys() <= selected:
+        raise ValueError
+    for upstream in reused.values():
+        if type(upstream) is not dict or not 0 < len(upstream) <= _TASK_LIMIT:
+            raise ValueError
+        for producer, receipt in upstream.items():
+            if (
+                not _identifier(producer)
+                or producer in selected
+                or type(receipt) is not dict
+                or receipt.keys() != {"commit", "outcome"}
+                or not _native_key(receipt["commit"])
+                or not _digest(receipt["outcome"])
+            ):
+                raise ValueError
+
+
+def _report(result, *, running, allow_rerun=False, dry_run=False):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; no usable report"
         )
     try:
         report = _decode(result.stdout)
-        if not _version_one(report) or report.keys() != {"version", "tasks"}:
+        if not _version_one(report):
+            raise ValueError
+        if dry_run:
+            if report.keys() != {"version", "rerun"}:
+                raise ValueError
+            _check_rerun(report["rerun"])
+            return report
+        fields = {"version", "tasks"}
+        if allow_rerun and "rerun" in report:
+            fields.add("rerun")
+        if report.keys() != fields:
             raise ValueError
         tasks = report["tasks"]
         if (
@@ -497,6 +592,10 @@ def _report(result, *, running):
             or (running and not tasks)
         ):
             raise ValueError
+        if "rerun" in fields:
+            _check_rerun(report["rerun"])
+            if tasks.keys() != set(report["rerun"]["selected"]):
+                raise ValueError
         for name, info in tasks.items():
             if (
                 not _identifier(name)
@@ -547,9 +646,14 @@ def run(source, db=None, *, workers=1, postgres=False):
 
 
 def inspect(db=None, *, postgres=False):
-    """Read a SQLite or PostgreSQL report without executing tasks or loading source."""
+    """Read a stored report without executing tasks or loading source.
+
+    SQLite reports may include the bounded lineage object described by rerun().
+    """
     return _report(
-        _native(_inspect_request(db, postgres=postgres), capture=True), running=False
+        _native(_inspect_request(db, postgres=postgres), capture=True),
+        running=False,
+        allow_rerun=not postgres,
     )
 
 
@@ -599,4 +703,31 @@ def resume(source, db=None, *, workers=1, postgres=False):
             capture=True,
         ),
         running=True,
+    )
+
+
+def rerun(source, from_db, tasks, db=None, *, dry_run=False, workers=1):
+    """Select exact tasks from an ordinary SQLite run using the original source.
+
+    Pass an iterable of 1–64 distinct task names, and either a fresh SQLite
+    path as db or dry_run=True. Dry run creates no target and returns version 1
+    with a rerun object describing the parent, the two revisions, the selected
+    tasks, and reused success receipts by consumer and producer. Execution
+    leaves the parent unchanged and returns the usual task report, with lineage
+    when supplied; LocalRunIncomplete carries the report for unfinished work.
+
+    The SDK checks the 512 KiB frame, lineage shape, bounded task names and
+    native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not
+    verify receipt contents against the parent database or resubmit automatically.
+    If execution gives no usable report, inspect the target rather than assume
+    that nothing ran.
+    """
+    request = _rerun_request(
+        source, from_db, tasks, db, dry_run=dry_run, workers=workers
+    )
+    return _report(
+        _native(request, capture=True),
+        running=not dry_run,
+        allow_rerun=True,
+        dry_run=dry_run,
     )
