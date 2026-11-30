@@ -20,6 +20,13 @@ verification and staging/acceptance boundary.
 
 ### Gated protected consumption reservation
 
+SQLite planned submissions also retain a bounded, canonical exact capture
+recipe in the invocation transaction. Restore validates that the recipe
+reconstructs the retained selection and protected intent from accepted
+metadata, without reading destination state or artifact bytes. Recovery of
+the worker plan requires an active incarnation and matching deployment-owned
+destination binding. A recipe is neither admission nor a dispatch grant.
+
 `submit_gated_consumption` pins the route at native submission in SQLite and
 PostgreSQL. An otherwise identical ungated submission conflicts. Only
 `reserve_gated_consumption` can claim this route; it checks the exact persisted

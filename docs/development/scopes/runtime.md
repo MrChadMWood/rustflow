@@ -23,10 +23,17 @@ binding. The registered worker uses `GatedTaskPlan::run`, which goes through
 the existing reservation and one-shot grant. A protected task is never run
 as an ordinary task, and a ready predecessor alone grants no authority.
 
-This is an in-process handoff for a deployment-provided selection and
-destination adapter. It does not expose protected declarations in the public
-planner, reconstruct a plan after restart, or change ordinary worker polling.
-It does not add PostgreSQL planner wiring or protected placement metadata.
+After restart, `GatedTaskPlan::recover` can reconstruct this route by exact
+invocation ID on an active SQLite deployment. The recipe pins the capture
+cut, exact input IDs and reader policy; recovery checks the reconstructed
+selection against the retained intent rather than scanning pending inputs.
+The worker supplies the expected operation, scope digest and full writes from
+the same trusted configuration that provisions its destination adapter. The
+database does not supply destination connection settings or credentials.
+Missing recipes and mismatches do not authorize ordinary or replacement
+execution. An inactive copy must be validated and freshly activated before
+recovery. This does not expose public planner declarations, change ordinary
+polling, or add PostgreSQL planner wiring or protected placement metadata.
 
 `flow_runtime::protected_consumption::dispatch` is a trusted, preplanned
 library entry point. It reads the explicit exact accepted selection, checks

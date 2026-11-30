@@ -10,15 +10,7 @@ impl SqliteTaskStore {
         &self,
         request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
     ) -> Result<flow_model::native_selection::CaptureSelection> {
-        require(request.is_valid())?;
-        let page =
-            self.capture_batches(request.source, request.cut, request.after, request.limit)?;
-        flow_model::native_selection::CaptureSelection::from_page(
-            &self.deployment.namespace,
-            request,
-            page,
-        )
-        .map_err(CommandError::Selection)
+        plan_capture_inputs(&self.conn, &self.deployment.namespace, request)
     }
 
     pub fn checkpoint(&self, source: &str) -> Result<Checkpoint> {
@@ -35,48 +27,14 @@ impl SqliteTaskStore {
         after: i64,
         limit: u32,
     ) -> Result<CaptureBatchPage> {
-        require(valid_key(source) && CaptureBatchPage::valid_range(cut, after, limit))?;
-        // Accepted history is append-only; validating the cut before this
-        // bounded query cannot admit a later revision into the page.
-        require(cut <= self.checkpoint(source)?.revision)?;
-        let mut query = self.conn.prepare("SELECT c.revision,c.cursor,c.window,c.schema,c.commit_id,c.batch_digest,a.bundle,a.digest,a.succeeded
-            FROM source_capture c JOIN accepted a USING (commit_id)
-            WHERE c.source = ?1 AND c.revision > ?2 AND c.revision <= ?3 AND c.batch_digest IS NOT NULL
-            ORDER BY c.revision LIMIT ?4")?;
-        let mut rows = query.query(params![source, after, cut, limit + 1])?;
-        let mut batches = Vec::new();
-        while let Some(row) = rows.next()? {
-            let capture = EmptyCapture {
-                source: source.into(),
-                expected_revision: row.get::<_, i64>(0)? - 1,
-                next_cursor: row.get(1)?,
-                window: row.get(2)?,
-                schema: row.get(3)?,
-            };
-            let commit: String = row.get(4)?;
-            let digest: String = row.get(5)?;
-            let outcome: String = row.get(7)?;
-            let bytes: Vec<u8> = row.get(6)?;
-            let bundle = super::bundle::decode_retained_bundle(
-                &bytes,
-                row.get(8)?,
-                &digest,
-                &self.deployment.namespace,
-            )?;
-            if !valid_key(&commit)
-                || capture.batch_outcome_digest(&digest).as_deref() != Some(&outcome)
-                || super::materialization::local_outputs(&bundle).is_none()
-            {
-                return Err(CommandError::Format);
-            }
-            let materializations = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
-            batches.push(AcceptedCaptureBatch {
-                commit,
-                capture,
-                materializations,
-            });
-        }
-        Ok(CaptureBatchPage::from_rows(cut, limit, batches))
+        capture_batches(
+            &self.conn,
+            &self.deployment.namespace,
+            source,
+            cut,
+            after,
+            limit,
+        )
     }
 
     pub fn complete_empty_capture(
@@ -90,6 +48,72 @@ impl SqliteTaskStore {
         )?;
         self.complete_prepared(completion, None, Some(capture))
     }
+}
+
+pub(super) fn plan_capture_inputs(
+    conn: &Connection,
+    namespace: &str,
+    request: &flow_model::native_selection::CaptureSelectionRequest<'_>,
+) -> Result<flow_model::native_selection::CaptureSelection> {
+    require(request.is_valid())?;
+    let page = capture_batches(
+        conn,
+        namespace,
+        request.source,
+        request.cut,
+        request.after,
+        request.limit,
+    )?;
+    flow_model::native_selection::CaptureSelection::from_page(namespace, request, page)
+        .map_err(CommandError::Selection)
+}
+
+fn capture_batches(
+    conn: &Connection,
+    namespace: &str,
+    source: &str,
+    cut: i64,
+    after: i64,
+    limit: u32,
+) -> Result<CaptureBatchPage> {
+    require(valid_key(source) && CaptureBatchPage::valid_range(cut, after, limit))?;
+    // Accepted history is append-only; validating the cut before this
+    // bounded query cannot admit a later revision into the page.
+    require(cut <= read_checkpoint(conn, source)?.revision)?;
+    let mut query = conn.prepare("SELECT c.revision,c.cursor,c.window,c.schema,c.commit_id,c.batch_digest,a.bundle,a.digest,a.succeeded
+            FROM source_capture c JOIN accepted a USING (commit_id)
+            WHERE c.source = ?1 AND c.revision > ?2 AND c.revision <= ?3 AND c.batch_digest IS NOT NULL
+            ORDER BY c.revision LIMIT ?4")?;
+    let mut rows = query.query(params![source, after, cut, limit + 1])?;
+    let mut batches = Vec::new();
+    while let Some(row) = rows.next()? {
+        let capture = EmptyCapture {
+            source: source.into(),
+            expected_revision: row.get::<_, i64>(0)? - 1,
+            next_cursor: row.get(1)?,
+            window: row.get(2)?,
+            schema: row.get(3)?,
+        };
+        let commit: String = row.get(4)?;
+        let digest: String = row.get(5)?;
+        let outcome: String = row.get(7)?;
+        let bytes: Vec<u8> = row.get(6)?;
+        let bundle =
+            super::bundle::decode_retained_bundle(&bytes, row.get(8)?, &digest, namespace)?;
+        if !valid_key(&commit)
+            || capture.batch_outcome_digest(&digest).as_deref() != Some(&outcome)
+            || super::materialization::local_outputs(&bundle).is_none()
+        {
+            return Err(CommandError::Format);
+        }
+        let materializations = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
+        batches.push(AcceptedCaptureBatch {
+            commit,
+            capture,
+            materializations,
+        });
+    }
+    Ok(CaptureBatchPage::from_rows(cut, limit, batches))
 }
 
 fn read_checkpoint(tx: &Connection, source: &str) -> Result<Checkpoint> {

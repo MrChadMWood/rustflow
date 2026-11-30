@@ -6,7 +6,7 @@ use flow_model::{
         ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
         contract_digest, protected_admission,
     },
-    native_selection::CaptureSelectionRequest,
+    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
 };
 
@@ -269,8 +269,8 @@ impl SqliteTaskStore {
         request: &CaptureSelectionRequest<'_>,
         operation: &str,
         writes: &WriteSet,
-    ) -> Result<()> {
-        require(request.exact_inputs.is_some())?;
+    ) -> Result<ExactCaptureRequest> {
+        let recipe = ExactCaptureRequest::from_request(request).map_err(CommandError::Selection)?;
         let selection = self.plan_capture_inputs(request)?;
         let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
             .map_err(CommandError::Selection)?;
@@ -283,7 +283,42 @@ impl SqliteTaskStore {
             output_contract: intent.contract_digest(),
             loss_policy: LossPolicy::Hold,
         };
-        self.pin_protected_consumption(&invocation, predecessors, &admission, &intent, true)
+        self.pin_protected_consumption(
+            &invocation,
+            predecessors,
+            &admission,
+            &intent,
+            true,
+            Some(&recipe.canonical_json()),
+        )?;
+        Ok(recipe)
+    }
+
+    /// Recover only an exact planned route matching deployment-owned destination
+    /// configuration. This reads metadata in one snapshot and grants no authority.
+    pub fn recover_planned_gated_consumption(
+        &self,
+        id: &InvocationId,
+        operation: &str,
+        scope_digest: &str,
+        writes: &WriteSet,
+    ) -> Result<Option<ExactCaptureRequest>> {
+        require(id.is_valid() && valid_key(operation) && valid_digest(scope_digest))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let Some(raw) = read_gated_recipe(&tx, id)? else {
+            return Ok(None);
+        };
+        let (recipe, intent) = checked_gated_recipe(&tx, &self.deployment.namespace, id, &raw)?;
+        if intent.operation() != operation
+            || intent.scope_digest() != scope_digest
+            || writes.namespace().as_str() != self.deployment.namespace
+            || !write_scope::matches_declaration(&tx, id, Some(writes))?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(Some(recipe))
     }
 
     fn submit_protected_consumption_route(
@@ -304,7 +339,7 @@ impl SqliteTaskStore {
         )?;
         let admission = protected_admission(&selection, operation, writes.clone())
             .map_err(CommandError::Selection)?;
-        self.pin_protected_consumption(invocation, &[], &admission, &intent, gated_dispatch)?;
+        self.pin_protected_consumption(invocation, &[], &admission, &intent, gated_dispatch, None)?;
         Ok(admission)
     }
 
@@ -315,6 +350,7 @@ impl SqliteTaskStore {
         admission: &ProtectedAdmission,
         intent: &ProtectedConsumptionIntent,
         gated_dispatch: bool,
+        gated_recipe: Option<&str>,
     ) -> Result<()> {
         self.submit_bound(
             invocation,
@@ -327,6 +363,7 @@ impl SqliteTaskStore {
                 contract: &invocation.output_contract,
                 intent: &intent.canonical_json(),
                 gated_dispatch,
+                gated_recipe,
             }),
         )
     }
@@ -383,6 +420,43 @@ pub(super) fn read_intent(conn: &Connection, id: &InvocationId) -> Result<Option
         params![id.run, id.revision, id.task],
         |row| row.get(0),
     )?)
+}
+
+pub(super) fn read_gated_recipe(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT gated_recipe FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+            params![id.run, id.revision, id.task],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+fn checked_gated_recipe(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+    raw: &str,
+) -> Result<(ExactCaptureRequest, ProtectedConsumptionIntent)> {
+    let recipe = ExactCaptureRequest::parse_retained(raw).map_err(|_| CommandError::Format)?;
+    if !id.is_valid() || !protected::gated_route(conn, id)? {
+        return Err(CommandError::Format);
+    }
+    let (intent, _) = read_intent_pins(conn, id, namespace)?.ok_or(CommandError::Format)?;
+    let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
+        .map_err(|error| match error {
+            CommandError::Rejected(_) | CommandError::Selection(_) => CommandError::Format,
+            other => other,
+        })?;
+    if ProtectedConsumptionIntent::for_selection(&selection, intent.operation())
+        .ok()
+        .as_ref()
+        != Some(&intent)
+    {
+        return Err(CommandError::Format);
+    }
+    Ok((recipe, intent))
 }
 
 fn checked_intent(
@@ -525,6 +599,18 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         UNION ALL SELECT 1 FROM consumed_input c JOIN accepted a USING (commit_id) WHERE a.consumption IS NULL)", [], |row| row.get(0))?;
     if invalid {
         return Err(CommandError::Format);
+    }
+    let mut recipes = conn.prepare(
+        "SELECT run, revision, task, gated_recipe FROM invocation WHERE gated_recipe IS NOT NULL",
+    )?;
+    let mut rows = recipes.query([])?;
+    while let Some(row) = rows.next()? {
+        checked_gated_recipe(
+            conn,
+            namespace,
+            &read_id(row)?,
+            row.get_ref(3)?.as_str().map_err(|_| CommandError::Format)?,
+        )?;
     }
     let mut intents = conn.prepare("SELECT protected_consumption, inputs, consumption_contract, protected_binding FROM invocation WHERE protected_consumption IS NOT NULL")?;
     let mut rows = intents.query([])?;

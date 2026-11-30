@@ -4,7 +4,9 @@ use crate::protected_consumption::{
     Dispatch, DispatchError, DispatchResult, ProtectedDestination, dispatch_gated,
 };
 use flow_model::identity::blob_digest;
-use flow_model::native_selection::{CaptureSelection, CaptureSelectionRequest};
+use flow_model::native_selection::{
+    CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest,
+};
 use flow_model::native_task::{
     Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, Receipt, TaskCommands,
 };
@@ -12,18 +14,18 @@ use flow_model::protected_admission::WriteSet;
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fmt;
 
-/// In-process handoff from trusted SQLite submission to the native worker.
+/// Exact handoff from trusted SQLite submission to the native worker.
 /// The selection and destination declaration must come from the deploying
 /// planner, not a worker's request. This value does not grant dispatch authority.
-pub struct GatedTaskPlan<'a, 'inputs> {
+pub struct GatedTaskPlan {
     deployment: Deployment,
     id: InvocationId,
-    request: &'a CaptureSelectionRequest<'inputs>,
-    operation: &'a str,
-    writes: &'a WriteSet,
+    request: ExactCaptureRequest,
+    operation: String,
+    writes: WriteSet,
 }
 
-impl<'a, 'inputs> GatedTaskPlan<'a, 'inputs> {
+impl GatedTaskPlan {
     /// Submit with immutable predecessor, exact input, intent and write pins.
     /// A repeated submit must match those pins. Loss policy is always Hold.
     pub fn submit(
@@ -31,11 +33,11 @@ impl<'a, 'inputs> GatedTaskPlan<'a, 'inputs> {
         id: InvocationId,
         definition: String,
         predecessors: &[String],
-        request: &'a CaptureSelectionRequest<'inputs>,
-        operation: &'a str,
-        writes: &'a WriteSet,
+        request: &CaptureSelectionRequest<'_>,
+        operation: &str,
+        writes: &WriteSet,
     ) -> Result<Self, CommandError> {
-        store.submit_planned_gated_consumption(
+        let request = store.submit_planned_gated_consumption(
             id.clone(),
             definition,
             predecessors,
@@ -47,9 +49,31 @@ impl<'a, 'inputs> GatedTaskPlan<'a, 'inputs> {
             deployment: store.deployment().clone(),
             id,
             request,
-            operation,
-            writes,
+            operation: operation.into(),
+            writes: writes.clone(),
         })
+    }
+
+    /// Reconstruct a planned task by exact ID on an active deployment. The
+    /// expected operation, scope digest and writes must come from the same
+    /// trusted configuration used to provision the destination adapter, never
+    /// from recovered database fields. None does not authorize another route.
+    pub fn recover(
+        store: &SqliteTaskStore,
+        id: &InvocationId,
+        operation: &str,
+        scope_digest: &str,
+        writes: &WriteSet,
+    ) -> Result<Option<Self>, CommandError> {
+        Ok(store
+            .recover_planned_gated_consumption(id, operation, scope_digest, writes)?
+            .map(|request| Self {
+                deployment: store.deployment().clone(),
+                id: id.clone(),
+                request,
+                operation: operation.into(),
+                writes: writes.clone(),
+            }))
     }
 
     /// Use the registered native worker and common gated dispatch path.
@@ -76,9 +100,9 @@ impl<'a, 'inputs> GatedTaskPlan<'a, 'inputs> {
                 id: &self.id,
                 worker,
                 lease_ms,
-                request: self.request,
-                operation: self.operation,
-                writes: self.writes,
+                request: &self.request.as_request(),
+                operation: &self.operation,
+                writes: &self.writes,
             },
             inputs_available,
         )

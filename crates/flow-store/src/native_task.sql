@@ -42,6 +42,8 @@ CREATE TABLE invocation (
     protected_consumption TEXT CHECK ((protected_consumption IS NOT NULL) = (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
         AND (protected_consumption IS NULL OR (length(protected_consumption) BETWEEN 1 AND 24576 AND json_valid(protected_consumption)))),
     gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL)),
+    gated_recipe TEXT CHECK (gated_recipe IS NULL OR
+        (gated_dispatch = 1 AND length(CAST(gated_recipe AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(gated_recipe))),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;

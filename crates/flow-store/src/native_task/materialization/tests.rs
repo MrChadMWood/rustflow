@@ -691,11 +691,87 @@ fn capture_and_consume(protected: bool) {
         .unwrap(),
         receipt
     );
+    let planned = invocation("planned-gated", blob_digest(b"unused"));
+    let (id, definition) = (planned.id, planned.definition);
+    let scope = plan.scope().digest();
+    let recipe = store
+        .submit_planned_gated_consumption(
+            id.clone(),
+            definition,
+            &[],
+            &request,
+            "planned-op",
+            &writes,
+        )
+        .unwrap();
+    let raw = recipe.canonical_json();
+    let wrong_policy = blob_digest(b"changed reader policy");
+    let different = flow_model::native_selection::ExactCaptureRequest::from_request(
+        &flow_model::native_selection::CaptureSelectionRequest {
+            policy: &wrong_policy,
+            ..request
+        },
+    )
+    .unwrap()
+    .canonical_json();
+    let set_recipe = |store: &SqliteTaskStore, raw: &str| {
+        assert_eq!(
+            store
+                .conn
+                .execute(
+                    "UPDATE invocation SET gated_recipe = ?1 WHERE task = 'planned-gated'",
+                    [raw]
+                )
+                .unwrap(),
+            1
+        );
+    };
+    for corrupt in ["{}", different.as_str()] {
+        set_recipe(&store, corrupt);
+        assert!(matches!(
+            peer.recover_planned_gated_consumption(&id, "planned-op", &scope, &writes),
+            Err(CommandError::Format)
+        ));
+    }
+    set_recipe(&store, &raw);
+    assert_eq!(
+        peer.recover_planned_gated_consumption(&id, "planned-op", &scope, &writes)
+            .unwrap()
+            .unwrap()
+            .canonical_json(),
+        raw
+    );
     store.deactivate().unwrap();
-    let copy = SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).unwrap();
+    set_recipe(&store, &different);
+    let invalid_recipe = scratch.path().join("invalid-recipe");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid_recipe),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid_recipe.exists());
+    set_recipe(&store, &raw);
+    let copy_path = scratch.path().join("copy");
+    let mut copy = SqliteTaskStore::restore_inactive(&path, &copy_path).unwrap();
     assert_eq!(copy.checkpoint("orders").unwrap().revision, 3);
     assert_eq!(copy.capture_batches("orders", 3, 0, 1).unwrap(), page);
     assert_eq!(copy.plan_capture_inputs(&request).unwrap(), plan);
+    assert!(matches!(
+        copy.recover_planned_gated_consumption(&id, "planned-op", &scope, &writes),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    copy.activate_restored().unwrap();
+    assert!(matches!(
+        copy.recover_planned_gated_consumption(&id, "planned-op", &scope, &writes),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let copy = SqliteTaskStore::open(&copy_path).unwrap();
+    assert_eq!(
+        copy.recover_planned_gated_consumption(&id, "planned-op", &scope, &writes)
+            .unwrap()
+            .unwrap()
+            .canonical_json(),
+        raw
+    );
     if protected {
         let altered = flow_model::native_consumption::protected_admission(
             &plan,
