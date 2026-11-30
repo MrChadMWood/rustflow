@@ -15,6 +15,7 @@ restrictions. Read [the scope](architecture/initial-release.md) and
 - [Resume an ordinary task after a classified failure](runbooks/ordinary-retry.md)
 - [Inspect a static DAG and declare control-only dependencies](runbooks/control-dag.md)
 - [Cancel one ordinary preview task](runbooks/ordinary-cancel.md)
+- [Resume an ordinary DAG after runner exit](runbooks/ordinary-resume.md)
 - [Acceptance and delivery overview](reference/acceptance-overview.md)
 - [Build and test from source](development/build-and-test.md)
 

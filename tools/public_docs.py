@@ -25,6 +25,7 @@ PUBLIC_PAGES = {
     "Ordinary retry preview": "runbooks/ordinary-retry.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
     "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
+    "Resume an ordinary DAG": "runbooks/ordinary-resume.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
