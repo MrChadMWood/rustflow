@@ -1,6 +1,14 @@
 //! Explicit native admission; no external dispatch or recovery resolution.
 use super::*;
-use flow_model::protected_admission::{MAX_APPLICATIONS, ProtectedAdmission};
+use flow_model::{
+    native_consumption::ProtectedConsumptionIntent,
+    protected_admission::{MAX_APPLICATIONS, ProtectedAdmission},
+};
+
+pub(super) struct ProtectedClaim<'a> {
+    pub(super) admission: &'a ProtectedAdmission,
+    pub(super) intent: Option<&'a ProtectedConsumptionIntent>,
+}
 
 fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
     let (bound_namespace, operation, applications): (String, String, Vec<String>) =
@@ -81,6 +89,8 @@ impl PostgresTasks {
 
     /// Reserve native admission explicitly. Ordinary workers cannot discover
     /// or claim this task. This command does not dispatch an external operation.
+    /// A trusted consumption runner uses `ProtectedConsumptionCommands` instead
+    /// to require an exact match against the persisted consumption intent.
     pub fn claim_protected(
         &mut self,
         id: &InvocationId,
@@ -88,7 +98,15 @@ impl PostgresTasks {
         lease_ms: u32,
         admission: &ProtectedAdmission,
     ) -> Result<Option<Admission>, Error> {
-        self.claim_inner(id, worker, lease_ms, Some(admission))
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(ProtectedClaim {
+                admission,
+                intent: None,
+            }),
+        )
     }
 
     pub(super) fn claim_inner(
@@ -96,7 +114,7 @@ impl PostgresTasks {
         id: &InvocationId,
         worker_incarnation: &str,
         lease_ms: u32,
-        protected: Option<&ProtectedAdmission>,
+        protected: Option<ProtectedClaim<'_>>,
     ) -> Result<Option<Admission>, Error> {
         validate(
             id.is_valid()
@@ -112,16 +130,28 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
-            let retained = match (invocation.protected, protected) {
-                (false, None) => None,
-                (true, Some(admission)) => {
-                    let raw = read_binding(tx, id)?.ok_or(Error::Invariant)?;
+            let (retained, consumption_intent) = match (invocation.protected, protected) {
+                (false, None) => (None, None),
+                (true, Some(ProtectedClaim { admission, intent })) => {
+                    // This row is locked through commit. Validate its canonical
+                    // pin and compare the full intent, not just its repeat keys.
+                    let (raw, persisted) = consumption::read_protected_pins(
+                        tx, &invocation.invocation, &self.deployment.namespace,
+                    )?;
+                    if let Some(expected) = intent {
+                        let Some(persisted) = &persisted else {
+                            return Ok(None);
+                        };
+                        if persisted != expected {
+                            return Err(Rejection::Conflict.into());
+                        }
+                    }
                     if admission.writes().namespace().as_str() != self.deployment.namespace
                         || raw != admission.binding_pin()
                         || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
                         return Err(Rejection::Conflict.into());
                     }
-                    Some(keys(&raw, &self.deployment.namespace)?)
+                    (Some(keys(&raw, &self.deployment.namespace)?), persisted)
                 }
                 _ => return Ok(None),
             };
@@ -133,8 +163,8 @@ impl PostgresTasks {
             }
             let Some(scoped) = write_scope::check_claim(tx, id)? else { return Ok(None); };
             coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
-            if retained.is_some()
-                && !consumption::still_pending(tx, &invocation.invocation, &self.deployment.namespace)? {
+            if let Some(intent) = &consumption_intent
+                && !consumption::still_pending(tx, intent)? {
                 return Ok(None);
             }
             let [run, rev, task] = params(id);

@@ -1,11 +1,13 @@
-//! Destination-confirmed progress, not protected external dispatch.
+//! Exact protected consumption admission and destination-confirmed progress.
+//! These commands never dispatch destination work.
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
-        contract_digest, protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence,
+        ProtectedConsumptionCommands, ProtectedConsumptionIntent, contract_digest,
+        protected_admission,
     },
-    native_selection::CaptureSelectionRequest,
+    native_selection::{CaptureSelection, CaptureSelectionRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
 };
 
@@ -104,8 +106,7 @@ impl PostgresTasks {
         operation: &str,
         writes: &WriteSet,
     ) -> Result<ProtectedAdmission, Error> {
-        validate(request.exact_inputs.is_some())?;
-        let selection = self.plan_capture_inputs(request)?;
+        let selection = self.plan_protected_inputs(request)?;
         let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
             .map_err(Error::Selection)?;
         let pin = intent.contract_digest();
@@ -167,6 +168,45 @@ impl PostgresTasks {
     }
 }
 
+impl ProtectedConsumptionCommands for PostgresTasks {
+    fn plan_protected_inputs(
+        &self,
+        request: &CaptureSelectionRequest<'_>,
+    ) -> Result<CaptureSelection, Error> {
+        validate(request.exact_inputs.is_some())?;
+        self.plan_capture_inputs(request)
+    }
+
+    fn claim_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<Admission>, Error> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            Some(protected::ProtectedClaim {
+                admission,
+                intent: Some(intent),
+            }),
+        )
+    }
+
+    fn confirm_consumption(
+        &mut self,
+        completion: &Completion,
+        request: &CaptureSelectionRequest<'_>,
+        evidence: &DestinationEvidence<'_>,
+        verify: impl FnOnce(&ConsumptionConfirmation) -> Result<(), flow_model::Error>,
+    ) -> Result<Receipt, Error> {
+        self.complete_consumption(completion, request, evidence, verify)
+    }
+}
+
 fn read_pins(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Row, Error> {
     Ok(tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?)
 }
@@ -209,23 +249,28 @@ fn retained_intent(
     }
 }
 
-pub(super) fn still_pending(
+pub(super) fn read_protected_pins(
     tx: &mut Transaction<'_>,
     invocation: &Invocation,
     namespace: &str,
-) -> Result<bool, Error> {
+) -> Result<(String, Option<ProtectedConsumptionIntent>), Error> {
     let row = read_pins(tx, &invocation.id)?;
-    let Some(intent) = retained_intent(
+    let binding = row.try_get::<_, Option<&str>>(2)?.ok_or(Error::Invariant)?;
+    let intent = retained_intent(
         row.try_get(1)?,
         row.try_get(0)?,
-        row.try_get(2)?,
+        Some(binding),
         &invocation.inputs,
         &invocation.output_contract,
         namespace,
-    )?
-    else {
-        return Ok(true); // Plain protected admission has no consumption claim.
-    };
+    )?;
+    Ok((binding.to_owned(), intent))
+}
+
+pub(super) fn still_pending(
+    tx: &mut Transaction<'_>,
+    intent: &ProtectedConsumptionIntent,
+) -> Result<bool, Error> {
     let scope = intent.scope_digest();
     retention_gap::lock_scope(tx, &scope)?;
     // READ COMMITTED needs a fresh statement after waiting for the scope lock.

@@ -8,7 +8,10 @@ use std::{
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_consumption::{ConsumptionConfirmation, DestinationEvidence, contract_digest},
+    native_consumption::{
+        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
+        ProtectedConsumptionIntent, contract_digest, protected_admission,
+    },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{
         Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
@@ -238,7 +241,8 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         .collect();
     assert_eq!(all.len(), 2);
     let first = request(&policy, &readers, Some(&all[..1]));
-    let plan = store.plan_capture_inputs(&first).unwrap();
+    let plan = store.plan_protected_inputs(&first).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
     let receipt_digest = blob_digest(b"destination receipt");
     let observed = evidence(&plan, &all[..1], &receipt_digest);
     let confirmation = ConsumptionConfirmation::for_selection(&plan, &observed).unwrap();
@@ -246,6 +250,10 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     let warehouse = writes("warehouse");
 
     let whole_plan = store.plan_capture_inputs(&whole).unwrap();
+    assert!(matches!(
+        store.plan_protected_inputs(&whole),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
     let implicit = invocation(
         "implicit",
         whole_plan.digest(),
@@ -296,6 +304,63 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     ));
     assert!(store.ready(None, 16).unwrap().ready.is_empty());
     assert!(store.claim(&inv.id, &worker, 60_000).unwrap().is_none());
+
+    // A plain protected invocation can match every admission and invocation
+    // digest, but it has no persisted consumption intent.
+    let mut plain = inv.clone();
+    plain.id.run = "plain".into();
+    store.submit_protected(&plain, &declaration).unwrap();
+    assert!(
+        store
+            .claim_consumption(&plain.id, &worker, 60_000, &declaration, &intent)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        invocation_state(&mut admin, "plain"),
+        ("ready".into(), 0, 0, 0, 0)
+    );
+
+    // A replacement destination shares the operation and application keys.
+    // Neither those keys nor the corresponding write set suffice for dispatch.
+    let replacement = CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..first
+    };
+    let replacement_plan = store.plan_protected_inputs(&replacement).unwrap();
+    let wrong_intent =
+        ProtectedConsumptionIntent::for_selection(&replacement_plan, OPERATION).unwrap();
+    assert_eq!(
+        wrong_intent.binding_pin().unwrap(),
+        declaration.binding_pin()
+    );
+    assert!(matches!(
+        store.claim_consumption(&inv.id, &worker, 60_000, &declaration, &wrong_intent),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    // Even with matching selection, contract, and repeat keys, a caller may
+    // not substitute the scope in its deserialized intent.
+    let mut wrong_scope = serde_json::to_value(&intent).unwrap();
+    wrong_scope["scope"]["target_incarnation"] = "target-v2".into();
+    let wrong_scope: ProtectedConsumptionIntent = serde_json::from_value(wrong_scope).unwrap();
+    assert_eq!(wrong_scope.contract_digest(), intent.contract_digest());
+    assert_eq!(
+        wrong_scope.binding_pin().unwrap(),
+        declaration.binding_pin()
+    );
+    assert!(matches!(
+        store.claim_consumption(&inv.id, &worker, 60_000, &declaration, &wrong_scope),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let wrong_writes = protected_admission(&plan, OPERATION, writes("other-write")).unwrap();
+    assert!(matches!(
+        store.claim_consumption(&inv.id, &worker, 60_000, &wrong_writes, &intent),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        invocation_state(&mut admin, "first"),
+        ("ready".into(), 0, 0, 0, 0)
+    );
     let raw: String = admin
         .query_one(
             "SELECT protected_consumption FROM flow_native_v1.invocation WHERE run = 'first'",
@@ -311,7 +376,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         )
         .unwrap();
     assert!(matches!(
-        store.claim_protected(&inv.id, &worker, 60_000, &declaration),
+        store.claim_consumption(&inv.id, &worker, 60_000, &declaration, &intent),
         Err(Error::Invariant)
     ));
     assert_eq!(
@@ -326,7 +391,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         .unwrap();
     let cmd = Completion {
         fence: store
-            .claim_protected(&inv.id, &worker, 60_000, &declaration)
+            .claim_consumption(&inv.id, &worker, 60_000, &declaration, &intent)
             .unwrap()
             .unwrap()
             .fence,
@@ -356,7 +421,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         }
     };
     assert!(matches!(
-        store.complete_consumption(&cmd, &first, &observed, verify),
+        store.confirm_consumption(&cmd, &first, &observed, verify),
         Err(Error::Selection(flow_model::Error(
             "DESTINATION_CONFIRMATION_FAILED"
         )))
@@ -371,7 +436,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     // the destination confirmation must still match the protected binding.
     change_operation(&mut admin, OPERATION, "wrong-application-operation");
     assert!(matches!(
-        store.complete_consumption(&cmd, &first, &observed, verify),
+        store.confirm_consumption(&cmd, &first, &observed, verify),
         Err(Error::Invariant)
     ));
     change_operation(&mut admin, "wrong-application-operation", OPERATION);
@@ -379,7 +444,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     // invalidates the retained intent's integrity check.
     change_intent_target(&mut admin, "target-v1", "target-v9");
     assert!(matches!(
-        store.complete_consumption(&cmd, &first, &observed, verify),
+        store.confirm_consumption(&cmd, &first, &observed, verify),
         Err(Error::Invariant)
     ));
     assert!(store.lookup(COMMIT).unwrap().is_none());
@@ -392,7 +457,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     change_intent_target(&mut admin, "target-v9", "target-v1");
     assert_eq!(
         store
-            .complete_consumption(&cmd, &first, &observed, verify)
+            .confirm_consumption(&cmd, &first, &observed, verify)
             .unwrap()
             .completion,
         cmd
@@ -427,7 +492,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         .unwrap();
     assert!(
         store
-            .claim_protected(&repeated.id, &worker, 60_000, &repeat)
+            .claim_consumption(&repeated.id, &worker, 60_000, &repeat, &intent)
             .unwrap()
             .is_none()
     );
@@ -438,6 +503,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
     };
     let group = store.plan_capture_inputs(&regroup).unwrap();
     let operation = "regrouped-load";
+    let intent = ProtectedConsumptionIntent::for_selection(&group, operation).unwrap();
     let grouped = invocation(
         "regroup",
         group.digest(),
@@ -448,7 +514,7 @@ fn exact_protected_consumption_accepts_only_verified_success() {
         .unwrap();
     assert!(
         store
-            .claim_protected(&grouped.id, &worker, 60_000, &declaration)
+            .claim_consumption(&grouped.id, &worker, 60_000, &declaration, &intent)
             .unwrap()
             .is_none()
     );
@@ -459,6 +525,18 @@ fn exact_protected_consumption_accepts_only_verified_success() {
             .get::<_, i64>(0),
         2
     );
+
+    // Carry a never-admitted operation through restore.
+    let second = request(&policy, &readers, Some(&all[1..]));
+    let plan = store.plan_protected_inputs(&second).unwrap();
+    let ready = invocation(
+        "ready-for-restore",
+        plan.digest(),
+        contract_digest(&plan, "load-second").unwrap(),
+    );
+    store
+        .submit_protected_consumption(&ready, &second, "load-second", &warehouse)
+        .unwrap();
 }
 
 #[test]
@@ -507,22 +585,25 @@ fn restore_binds_protected_consumption_to_confirmation() {
         .unwrap();
     let fresh = deployment("restored-incarnation");
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
-    let mut store = PostgresTasks::attach(client(), fresh).unwrap();
+    let mut store = PostgresTasks::attach(client(), fresh.clone()).unwrap();
     let worker = store.register_worker("worker").unwrap();
     let readers = BTreeMap::from([(blob_digest(b"schema"), blob_digest(b"reader"))]);
     let policy = blob_digest(b"policy");
-    let ids = [store.materializations("capture-accepted").unwrap()[0]
-        .id
-        .clone()];
-    let first = request(&policy, &readers, Some(&ids));
-    let plan = store.plan_capture_inputs(&first).unwrap();
+    let ids: Vec<_> = store
+        .materializations("capture-accepted")
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    let first = request(&policy, &readers, Some(&ids[..1]));
+    let plan = store.plan_protected_inputs(&first).unwrap();
     let digest = blob_digest(b"destination receipt");
-    let observed = evidence(&plan, &ids, &digest);
+    let observed = evidence(&plan, &ids[..1], &digest);
     let receipt = store.lookup(COMMIT).unwrap().unwrap();
     assert_eq!(receipt.completion.fence.deployment, copied);
     assert_eq!(
         store
-            .complete_consumption(&receipt.completion, &first, &observed, |_| panic!(
+            .confirm_consumption(&receipt.completion, &first, &observed, |_| panic!(
                 "no fresh verification on exact replay"
             ))
             .unwrap(),
@@ -536,6 +617,7 @@ fn restore_binds_protected_consumption_to_confirmation() {
         Some(COMMIT)
     );
     let operation = "new-operation-for-old-input";
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
     let inv = invocation(
         "after-restore-repeat",
         plan.digest(),
@@ -546,10 +628,26 @@ fn restore_binds_protected_consumption_to_confirmation() {
         .unwrap();
     assert!(
         store
-            .claim_protected(&inv.id, &worker, 60_000, &declaration)
+            .claim_consumption(&inv.id, &worker, 60_000, &declaration, &intent)
             .unwrap()
             .is_none()
     );
+    assert_eq!(
+        invocation_state(&mut admin, &inv.id.run),
+        ("ready".into(), 0, 0, 0, 0)
+    );
+
+    let second = request(&policy, &readers, Some(&ids[1..]));
+    let plan = store.plan_protected_inputs(&second).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, "load-second").unwrap();
+    let declaration = protected_admission(&plan, "load-second", writes("warehouse")).unwrap();
+    let ready = invocation("ready-for-restore", plan.digest(), intent.contract_digest());
+    let claim = store
+        .claim_consumption(&ready.id, &worker, 60_000, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.invocation, ready);
+    assert_eq!(claim.fence.deployment, fresh);
 }
 
 fn pid(client: &mut impl GenericClient) -> i32 {
@@ -660,6 +758,7 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
             .outcome_digest(),
     };
     let operation = "load-group";
+    let intent = ProtectedConsumptionIntent::for_selection(&grouped, operation).unwrap();
     let grouped_inv = invocation(
         "confirm-first-protected",
         grouped.digest(),
@@ -687,7 +786,7 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
         &mut admin,
         &source,
         |mut s| s.complete_consumption(&confirm_cmd, &first, &confirmed, |_| Ok(())),
-        |mut s| s.claim_protected(&grouped_inv.id, &worker, 60_000, &declaration),
+        |mut s| s.claim_consumption(&grouped_inv.id, &worker, 60_000, &declaration, &intent),
     );
     assert!(confirmation.is_ok());
     assert!(claim.unwrap().is_none());
@@ -709,7 +808,7 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
         .unwrap();
     assert!(
         store
-            .claim_protected(&prior.id, &worker, 60_000, &declaration)
+            .claim_consumption(&prior.id, &worker, 60_000, &declaration, &intent)
             .unwrap()
             .is_none()
     );
@@ -724,6 +823,7 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
         ..both
     };
     let single = store.plan_capture_inputs(&first_v2).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&single, OPERATION).unwrap();
     let grouped_v2 = store.plan_capture_inputs(&both_v2).unwrap();
     let protected_inv = invocation(
         "claim-first-winner",
@@ -764,7 +864,7 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
     let (claim, confirmation) = arbitrate(
         &mut admin,
         &source,
-        |mut s| s.claim_protected(&protected_inv.id, &worker, 60_000, &declaration),
+        |mut s| s.claim_consumption(&protected_inv.id, &worker, 60_000, &declaration, &intent),
         |mut s| s.complete_consumption(&confirm_cmd, &both_v2, &confirmed, |_| Ok(())),
     );
     let admitted = claim.unwrap().unwrap();
@@ -829,6 +929,6 @@ fn pending_protected_claim_arbitrates_with_confirmation_on_progress_scope() {
             .outcome_digest(),
     };
     store
-        .complete_consumption(&protected_cmd, &first_v2, &observed, |_| Ok(()))
+        .confirm_consumption(&protected_cmd, &first_v2, &observed, |_| Ok(()))
         .unwrap();
 }
