@@ -106,6 +106,9 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         outcome: blob_digest(b"not dispatched"),
     };
     assert!(store.complete(&failure).is_err());
+    let mut wrong = failure.fence.clone();
+    wrong.worker_incarnation = "other-worker".into();
+    assert!(store.authorize_gated_dispatch(&wrong).is_err());
     store.cancel(&load.id).unwrap();
     let hold = store.inspect_hold(&load.id).unwrap().unwrap();
     assert_eq!(hold.writes, fixture.writes);
@@ -116,6 +119,20 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         HeldLookup::NoHeldConsumption
     );
     assert!(destination.calls.is_empty());
+    let seal = flow_model::native_dispatch_gate::SealDispatchGate {
+        authority: store.deployment().clone(),
+        hold: hold.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("sealed").unwrap(),
+    };
+    assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
+    assert!(
+        !fixture
+            .reopen()
+            .seal_dispatch_without_authorization(&seal)
+            .unwrap()
+    );
+    assert!(store.authorize_gated_dispatch(&failure.fence).is_err());
     let release = flow_model::native_hold::StoppedAndAssessed {
         deployment: store.deployment().clone(),
         hold: hold.clone(),
@@ -135,6 +152,46 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     let restored =
         SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
     assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
+}
+
+#[test]
+fn fresh_gated_dispatch_authorization_has_one_winner_and_cannot_be_sealed() {
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation("gated", plan.digest().into(), intent.contract_digest());
+    let admission = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &admission, &intent)
+        .unwrap()
+        .unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let mut peer = fixture.reopen();
+        let (start, fence) = (&start, &fence);
+        let rival = scope.spawn(move || {
+            start.wait();
+            peer.authorize_gated_dispatch(fence).unwrap()
+        });
+        start.wait();
+        assert_ne!(
+            store.authorize_gated_dispatch(fence).unwrap(),
+            rival.join().unwrap()
+        );
+    });
+    assert!(!fixture.reopen().authorize_gated_dispatch(&fence).unwrap());
+    store.cancel(&load.id).unwrap();
+    let seal = flow_model::native_dispatch_gate::SealDispatchGate {
+        authority: store.deployment().clone(),
+        hold: store.inspect_hold(&load.id).unwrap().unwrap(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("sealed").unwrap(),
+    };
+    assert!(store.seal_dispatch_without_authorization(&seal).is_err());
+    assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(seal.hold));
 }
 
 fn deadline() -> Instant {

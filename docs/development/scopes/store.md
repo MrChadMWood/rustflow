@@ -26,11 +26,17 @@ PostgreSQL. An otherwise identical ungated submission conflicts. Only
 intent and full write set and commits `Reserved` with the attempt, repeat keys
 and write reservation. Its returned fence is not permission to dispatch.
 
-This increment does not yet implement gate authorization or a non-start seal.
-Existing completion, inbox reconciliation and assessed release cannot resolve
-these reservations. The normal cancellation or lease recovery path can retain
-the hold for inspection, but cannot return it to eligibility. Do not enable this
-route in production dispatch until the authorization and resolution paths land.
+Both stores authorize gated dispatch against the exact live fence. Only a
+fresh committed response grants dispatch, never a replay or an ambiguous
+response. An authenticated, authorized operator can seal the exact held
+reservation if authorization was never committed. The seal atomically retains
+the actor, reason, deployment, attempt and hold generation. It does not
+release exclusion or alter protected keys. Restore checks the seal against
+its retained attempt and reservation.
+
+Production dispatch does not yet use these commands. Existing completion,
+inbox reconciliation and assessed release cannot resolve these reservations.
+There is no public mutation or repeat authorization for this route yet.
 
 ### Reconciled consumption history
 

@@ -74,7 +74,7 @@ CREATE TABLE flow_native_v1.attempt (
     worker text COLLATE "C" NOT NULL REFERENCES flow_native_v1.worker (incarnation),
     deadline_ms bigint NOT NULL,
     placement_revision bigint REFERENCES flow_native_v1.placement_policy (revision),
-    dispatch_gate text CHECK (dispatch_gate = 'reserved'),
+    dispatch_gate text CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
     state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete')),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,
     UNIQUE (run, revision, task, epoch),

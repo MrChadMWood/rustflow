@@ -19,6 +19,7 @@ mod retention_gap;
 pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod materialization;
 pub use flow_model::result_bundle::NativeMaterialization;
+mod dispatch_gate;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -195,6 +196,7 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_exclusion_release') IS NOT NULL
                AND to_regclass('flow_native_v1.consumption_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
+               AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')

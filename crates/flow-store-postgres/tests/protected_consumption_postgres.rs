@@ -264,7 +264,7 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             .unwrap()
             .is_none()
     );
-    let mut peer = PostgresTasks::attach(client(), source).unwrap();
+    let mut peer = PostgresTasks::attach(client(), source.clone()).unwrap();
     let start = std::sync::Barrier::new(2);
     let winners = std::thread::scope(|scope| {
         let (start, id, worker, declaration, intent) =
@@ -307,6 +307,76 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     assert_eq!(hold.summary.attempt, fence.attempt);
     assert_eq!(hold.writes, writes);
     assert!(store.inspect_held_consumption(&inv.id).unwrap().is_none());
+    let seal = flow_model::native_dispatch_gate::SealDispatchGate {
+        authority: source.clone(),
+        hold: hold.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("sealed").unwrap(),
+    };
+    assert!(store.seal_dispatch_without_authorization(&seal).unwrap());
+    assert!(!store.seal_dispatch_without_authorization(&seal).unwrap());
+    assert!(store.authorize_gated_dispatch(&fence).is_err());
+    let audit: i64 = admin
+        .query_one(
+            "SELECT hold_generation FROM flow_native_v1.dispatch_gate_seal WHERE attempt = $1",
+            &[&fence.attempt],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(audit, hold.summary.generation);
+
+    let other_inputs = [store.materializations("capture-accepted").unwrap()[1]
+        .id
+        .clone()];
+    let other_request = CaptureSelectionRequest {
+        exact_inputs: Some(&other_inputs),
+        ..request
+    };
+    let plan = store.plan_protected_inputs(&other_request).unwrap();
+    let other_intent =
+        ProtectedConsumptionIntent::for_selection(&plan, "another-operation").unwrap();
+    let other = invocation("other-gated", plan.digest(), other_intent.contract_digest());
+    let independent_writes = crate::writes("independent");
+    let declaration = store
+        .submit_gated_consumption(
+            &other,
+            &other_request,
+            "another-operation",
+            &independent_writes,
+        )
+        .unwrap();
+    let other_fence = store
+        .reserve_gated_consumption(&other.id, &worker, 60_000, &declaration, &other_intent)
+        .unwrap()
+        .unwrap();
+    let mut rival = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let start = &start;
+        let fence = &other_fence;
+        let contest = scope.spawn(move || {
+            start.wait();
+            rival.authorize_gated_dispatch(fence).unwrap()
+        });
+        start.wait();
+        assert_ne!(
+            store.authorize_gated_dispatch(fence).unwrap(),
+            contest.join().unwrap()
+        );
+    });
+    assert!(!store.authorize_gated_dispatch(&other_fence).unwrap());
+    store.cancel(&other.id).unwrap();
+    let false_seal = flow_model::native_dispatch_gate::SealDispatchGate {
+        authority: source,
+        hold: store.inspect_hold(&other.id).unwrap().unwrap(),
+        actor: seal.actor.clone(),
+        reason: seal.reason.clone(),
+    };
+    assert!(
+        store
+            .seal_dispatch_without_authorization(&false_seal)
+            .is_err()
+    );
     let release = StoppedAndAssessed {
         deployment: store.deployment().clone(),
         hold,

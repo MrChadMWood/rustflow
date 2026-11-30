@@ -189,8 +189,13 @@ pub(super) fn validate_attempt_keys(
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let invalid_gate: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempt a JOIN invocation i USING (run,revision,task)
+         LEFT JOIN dispatch_gate_seal s ON s.attempt = a.id
+         LEFT JOIN write_reservation r ON r.generation = s.hold_generation
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
-            OR (a.dispatch_gate IS NOT NULL AND a.state = 'accepted'))",
+            OR (a.dispatch_gate IS NOT NULL AND a.state = 'accepted')
+            OR coalesce(a.dispatch_gate = 'sealed_without_authorization', 0) <> (s.attempt IS NOT NULL)
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released <> 0
+                OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))",
         [],
         |row| row.get(0),
     )?;

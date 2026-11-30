@@ -29,6 +29,14 @@ CREATE TABLE flow_native_v1.write_reservation (
 CREATE INDEX write_reservation_unreleased ON flow_native_v1.write_reservation (generation)
     WHERE NOT released;
 
+CREATE TABLE flow_native_v1.dispatch_gate_seal (
+    attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.attempt,
+    hold_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,
+    authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    reason text COLLATE "C" NOT NULL CHECK (reason ~ '^[a-zA-Z0-9_.:-]{1,128}$')
+);
+
 -- An append-only native decision, not a destination fence or repeat permit.
 -- The reservation retains invocation/epoch and the immutable scope declaration;
 -- the fingerprint binds the exact assessment envelope to that retained history.

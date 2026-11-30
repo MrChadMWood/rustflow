@@ -260,8 +260,13 @@ pub(super) fn validate_attempt_keys(
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
     let invalid_gate: bool = tx.query_one(
         "SELECT EXISTS(SELECT 1 FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run,revision,task)
+         LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
+         LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
-            OR (a.dispatch_gate IS NOT NULL AND a.state = 'complete'))", &[])?.try_get(0)?;
+            OR (a.dispatch_gate IS NOT NULL AND a.state = 'complete')
+            OR (a.dispatch_gate IS NOT DISTINCT FROM 'sealed_without_authorization') <> (s.attempt IS NOT NULL)
+            OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released
+                OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))", &[])?.try_get(0)?;
     if invalid_gate {
         return Err(Error::Invariant);
     }

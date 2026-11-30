@@ -6,6 +6,34 @@
 //! to the worker can permit dispatch. A replay, inspection, or restored gate
 //! never does. A route that doesn't enforce the gate cannot use this evidence.
 
+use crate::{
+    native_hold::{HoldDetails, HoldReason},
+    native_task::{Deployment, valid_key},
+    protected_admission::StableKey,
+};
+
+/// A trusted operator command, not client-supplied proof of non-start.
+pub struct SealDispatchGate {
+    pub authority: Deployment,
+    pub hold: HoldDetails,
+    pub actor: StableKey,
+    pub reason: StableKey,
+}
+
+impl SealDispatchGate {
+    pub fn is_valid(&self) -> bool {
+        let hold = &self.hold.summary;
+        valid_key(&self.authority.incarnation)
+            && self.authority.namespace == self.hold.writes.namespace().as_str()
+            && !self.hold.writes.scopes().is_empty()
+            && hold.invocation.is_valid()
+            && valid_key(&hold.attempt)
+            && hold.epoch > 0
+            && hold.generation > 0
+            && !matches!(hold.reason, HoldReason::AcceptedFailure { .. })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchGate {
     /// Explicitly reserved under a gated route; not dispatch authority.

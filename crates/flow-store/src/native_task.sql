@@ -58,7 +58,7 @@ CREATE TABLE attempt (
     worker TEXT NOT NULL REFERENCES worker (incarnation),
     deadline INTEGER NOT NULL,
     placement_revision INTEGER REFERENCES placement_policy (revision),
-    dispatch_gate TEXT CHECK (dispatch_gate = 'reserved'),
+    dispatch_gate TEXT CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
     state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted')),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
@@ -106,6 +106,14 @@ CREATE TABLE write_reservation (
 ) STRICT;
 
 CREATE INDEX write_reservation_unreleased ON write_reservation (generation) WHERE released = 0;
+
+CREATE TABLE dispatch_gate_seal (
+    attempt TEXT PRIMARY KEY REFERENCES attempt (id),
+    hold_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128 AND actor NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128 AND reason NOT GLOB '*[^a-zA-Z0-9_.:-]*')
+) STRICT, WITHOUT ROWID;
 
 -- The reservation references the exact attempt and its immutable declaration.
 -- The binding digest ties the receipt to the audit fields and exact hold,
