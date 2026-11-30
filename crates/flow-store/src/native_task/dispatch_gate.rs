@@ -70,6 +70,10 @@ impl SqliteTaskStore {
         &mut self,
         request: &SealDispatchGate,
     ) -> Result<bool> {
+        self.seal_gate(request, true)
+    }
+
+    fn seal_gate(&mut self, request: &SealDispatchGate, allow_once: bool) -> Result<bool> {
         require(request.is_valid())?;
         self.write(|tx, deployment| {
             let hold = &request.hold.summary;
@@ -77,6 +81,7 @@ impl SqliteTaskStore {
                 return Err(Rejection::Stale.into());
             }
             if !protected::gated_route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
+            if !allow_once && once::route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
             let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
             let args = params![hold.attempt, hold.generation, deployment.incarnation, request.actor.as_str(), request.reason.as_str(), original_reason];
             match decide(gate(tx, &hold.attempt)?, GateCommand::SealWithoutAuthorization) {
@@ -143,11 +148,16 @@ impl flow_model::native_dispatch_gate::DispatchGateSealing for SqliteTaskStore {
         &self,
         id: &InvocationId,
     ) -> Result<Option<flow_model::native_hold::HoldDetails>> {
-        self.inspect_hold(id)
+        let hold = self.inspect_hold(id)?;
+        if hold.is_some() && once::route(&self.conn, id)? {
+            return Ok(None);
+        }
+        Ok(hold)
     }
 
     fn seal_dispatch_without_authorization(&mut self, request: &SealDispatchGate) -> Result<bool> {
-        SqliteTaskStore::seal_dispatch_without_authorization(self, request)
+        // The existing operator service exposes consumption sealing only.
+        self.seal_gate(request, false)
     }
 }
 

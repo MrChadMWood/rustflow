@@ -6,6 +6,20 @@ impl SqliteTaskStore {
     /// Declare one indivisible write-once invocation. The trusted submitter must
     /// resolve stable coordinates and declare all writes before submission.
     pub fn submit_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
+        self.submit_once_route(invocation, writes, false)
+    }
+
+    /// Pin a write-once invocation whose reservation does not authorize dispatch.
+    pub fn submit_gated_once(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
+        self.submit_once_route(invocation, writes, true)
+    }
+
+    fn submit_once_route(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+        gated: bool,
+    ) -> Result<()> {
         OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
@@ -13,7 +27,7 @@ impl SqliteTaskStore {
             &[],
             Some(writes),
             None,
-            Some(placement::CompletionPin::Once),
+            Some(placement::CompletionPin::Once { gated }),
         )
     }
 
@@ -33,6 +47,25 @@ impl SqliteTaskStore {
             None,
             protected::ClaimRoute::Once,
         )
+    }
+
+    /// Retain write-once guards with a reserved gate. Only a separately
+    /// acknowledged fresh `authorize_gated_dispatch` may permit dispatch.
+    pub fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::GatedOnce,
+        )
+        .map(|admission| admission.map(|a| a.fence))
     }
 }
 
@@ -147,7 +180,7 @@ mod tests {
             output_contract: blob_digest(b"ordinary"),
             loss_policy: LossPolicy::Hold,
         };
-        store.submit_once(&invocation, &writes).unwrap();
+        store.submit_gated_once(&invocation, &writes).unwrap();
         store
             .conn
             .execute_batch(
@@ -156,7 +189,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            store.claim_once(&invocation.id, &worker, 60_000),
+            store.reserve_gated_once(&invocation.id, &worker, 60_000),
             Err(CommandError::Sqlite(_))
         ));
         let counts: (i64, i64, i64, i64) = store
@@ -174,11 +207,39 @@ mod tests {
             .conn
             .execute_batch("DROP TRIGGER fail_second")
             .unwrap();
-        let admitted = store
-            .claim_once(&invocation.id, &worker, 60_000)
+        let fence = store
+            .reserve_gated_once(&invocation.id, &worker, 60_000)
             .unwrap()
             .unwrap();
-        assert_eq!(admitted.fence.epoch, 1);
+        assert_eq!(fence.epoch, 1);
+        assert_eq!(
+            super::super::dispatch_gate::gate(&store.conn, &fence.attempt).unwrap(),
+            Some(flow_model::native_dispatch_gate::DispatchGate::Reserved)
+        );
+        use flow_model::native_dispatch_gate::{DispatchGateSealing, SealDispatchGate};
+        store.cancel(&invocation.id).unwrap();
+        let hold = store.inspect_hold(&invocation.id).unwrap().unwrap();
+        let seal = SealDispatchGate {
+            authority: store.deployment().clone(),
+            hold,
+            actor: key("operator"),
+            reason: key("checked"),
+        };
+        assert!(
+            DispatchGateSealing::inspect_hold_for_seal(&store, &invocation.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &seal),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            store
+                .lookup_dispatch_gate_seal(&invocation.id)
+                .unwrap()
+                .is_none()
+        );
         store.deactivate().unwrap();
         SqliteTaskStore::restore_inactive(&source, &scratch.path().join("valid")).unwrap();
         store

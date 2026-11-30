@@ -41,9 +41,9 @@ CREATE TABLE invocation (
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
     protected_consumption TEXT CHECK ((protected_consumption IS NOT NULL) = (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
         AND (protected_consumption IS NULL OR (length(protected_consumption) BETWEEN 1 AND 24576 AND json_valid(protected_consumption)))),
-    gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL)),
+    gated_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (gated_dispatch IN (0, 1) AND (gated_dispatch = 0 OR protected_consumption IS NOT NULL OR once_only = 1)),
     gated_recipe TEXT CHECK (gated_recipe IS NULL OR
-        (gated_dispatch = 1 AND length(CAST(gated_recipe AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(gated_recipe))),
+        (gated_dispatch = 1 AND protected_consumption IS NOT NULL AND length(CAST(gated_recipe AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(gated_recipe))),
     once_only INTEGER NOT NULL DEFAULT 0 CHECK (once_only IN (0, 1) AND (once_only = 0 OR
         (scope_count > 0 AND retry_safe = 0 AND protected_binding IS NULL AND consumption_contract IS NULL
          AND required_outputs IS NULL))),

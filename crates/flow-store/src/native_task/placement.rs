@@ -3,7 +3,9 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
-    Once,
+    Once {
+        gated: bool,
+    },
     Capture(&'a str),
     Consumption(&'a str),
     Protected(&'a str),
@@ -82,7 +84,7 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
-        let once_only = matches!(&pin, Some(CompletionPin::Once));
+        let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
         let (
             capture_contract,
             consumption_contract,
@@ -110,7 +112,8 @@ impl SqliteTaskStore {
                 gated_dispatch,
                 gated_recipe,
             ),
-            Some(CompletionPin::Once) | None => (None, None, None, None, false, None),
+            Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
+            None => (None, None, None, None, false, None),
         };
         self.write(|tx, deployment| {
             if let Some(writes) = writes {

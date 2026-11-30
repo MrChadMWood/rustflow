@@ -44,6 +44,7 @@ pub(super) enum ClaimRoute {
     Regular,
     Gated,
     Once,
+    GatedOnce,
 }
 
 impl SqliteTaskStore {
@@ -134,9 +135,9 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
-            let gated = route == ClaimRoute::Gated;
-            if gated_route(tx, id)? != gated || once::route(tx, id)? != (route == ClaimRoute::Once)
-            {
+            let gated = matches!(route, ClaimRoute::Gated | ClaimRoute::GatedOnce);
+            let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
+            if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
                 return Ok(None);
             }
             if gated
@@ -208,7 +209,7 @@ impl SqliteTaskStore {
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
             }
-            if route == ClaimRoute::Once {
+            if write_once {
                 once::retain(tx, id, &deployment.namespace, &fence.attempt)?;
             }
             for (kind, key) in retained {
