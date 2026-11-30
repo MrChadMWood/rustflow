@@ -11,11 +11,23 @@ use serde_json::Value;
 impl PostgresTasks {
     /// Plan an explicit selection against the complete exact source DAG. This
     /// pins omitted scalar and control predecessors without changing the source
-    /// or opening a target. Linked sources and selection expansion are unsupported.
+    /// or opening a target. This wrapper does not expand the selection.
     pub fn prepare_local_preview_rerun(
         &self,
         tasks: &[PreviewSubmission<'_>],
         selected: &[String],
+    ) -> Result<PreviewRerun, Error> {
+        self.prepare_local_preview_rerun_with_selection(tasks, selected, false, false)
+    }
+
+    /// Plan a scalar/control rerun with optional downstream and upstream
+    /// expansion, using one read-only snapshot of the exact unlinked source DAG.
+    pub fn prepare_local_preview_rerun_with_selection(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
     ) -> Result<PreviewRerun, Error> {
         validate_preview_plan(tasks)?;
         let first = tasks[0].invocation;
@@ -45,8 +57,8 @@ impl PostgresTasks {
                 tasks,
                 &snapshots,
                 selected,
-                false,
-                false,
+                include_downstream,
+                include_upstream,
                 |id, bundle| pin_success(tx, id, bundle),
             )?;
             link.validate().map_err(PreviewRerunError::from)?;

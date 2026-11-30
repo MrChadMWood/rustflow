@@ -161,7 +161,9 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         TaskState::InFlight
     ));
 
-    // Advance only this fixture's persisted deadline, without waiting for a clock race.
+    // Model expiry between the runner's recovery scan and exit check without
+    // depending on the wall clock or scheduler to hit the window.
+    assert!(call(first.expired(MAX_TASKS)).is_empty());
     admin
         .execute(
             "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'lost'",
@@ -169,7 +171,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         )
         .unwrap();
     drop(second);
-    assert!(!call(read.local_preview_has_work()));
+    assert!(call(read.local_preview_has_work()));
     assert!(matches!(
         state(&call(read.local_preview_snapshot()), "lost"),
         TaskState::Held
@@ -182,7 +184,9 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         .unwrap()
         .get(0);
     assert_eq!(retained_state, "active");
+    assert_eq!(call(first.expired(MAX_TASKS)), vec![lost.id.clone()]);
     assert_eq!(call(first.recover_expired(&lost.id)), Recovery::Held);
+    assert!(!call(read.local_preview_has_work()));
     drop(first);
 
     // A source-free read uses MVCC: even a row-level writer lock neither
@@ -308,6 +312,114 @@ mod atomic_plan {
             predecessors,
             retry: None,
         }
+    }
+
+    #[test]
+    #[ignore = "requires a dedicated fresh disposable Unix PostgreSQL 16+ database"]
+    fn rerun_selection_expands_without_resetting_source() {
+        let (url, _, mut store) = fixture("RUSTFLOW_TEST_POSTGRES_PREVIEW_RERUN_SELECTION");
+        let [root, broken, child, leaf, lost] =
+            ["root", "broken", "child", "leaf", "lost"].map(task);
+        let plan = [
+            entry(&root, &[]),
+            entry(&broken, std::slice::from_ref(&root.id.task)),
+            entry(&child, std::slice::from_ref(&broken.id.task)),
+            entry(&leaf, std::slice::from_ref(&child.id.task)),
+            entry(&lost, &[]),
+        ];
+        call(store.submit_local_preview_plan(&plan));
+        let worker = call(store.register_worker("fixture-source"));
+        let root_claim = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+        let root_commit = format!("local:{}", root_claim.fence.attempt);
+        let root_bundle = succeed(&mut store, root_claim, ReturnValue::Bool(false));
+        let failed = call(store.claim(&broken.id, &worker, 60_000)).unwrap();
+        let failed_commit = format!("local:{}", failed.fence.attempt);
+        call(store.complete(&Completion {
+            commit: failed_commit.clone(),
+            fence: failed.fence,
+            status: OutcomeStatus::Failed,
+            outcome: failed_outcome(),
+        }));
+        call(store.claim(&lost.id, &worker, 60_000)).unwrap();
+        assert_eq!(
+            call(store.cancel_local_preview_task("lost")),
+            Cancellation::HeldForRecovery
+        );
+
+        let mut client = connect(&url);
+        client
+            .batch_execute("SET default_transaction_read_only = on")
+            .unwrap();
+        let reader = call(PostgresTasks::open_local_preview(client));
+        assert!(matches!(
+            reader.verify_local_preview_linked_resume(&root.id.revision),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        let broken_only = std::slice::from_ref(&broken.id.task);
+        let exact = call(reader.prepare_local_preview_rerun(&plan, broken_only));
+        assert_eq!(
+            exact,
+            call(reader.prepare_local_preview_rerun_with_selection(
+                &plan,
+                broken_only,
+                false,
+                false
+            ))
+        );
+        assert_eq!(exact.tasks.len(), 1);
+        let pin = &exact.tasks[0].retained["root"];
+        assert_eq!(pin.commit, root_commit);
+        assert_eq!(pin.outcome, root_bundle.outcome_digest());
+        assert_eq!(pin.value, serde_json::Value::Bool(false));
+
+        let downstream = call(reader.prepare_local_preview_rerun_with_selection(
+            &plan,
+            broken_only,
+            true,
+            false,
+        ));
+        let leaf_only = std::slice::from_ref(&leaf.id.task);
+        let upstream =
+            call(reader.prepare_local_preview_rerun_with_selection(&plan, leaf_only, false, true));
+        assert_eq!(downstream, upstream);
+        assert_eq!(
+            upstream
+                .tasks
+                .iter()
+                .map(|task| task.name.as_str())
+                .collect::<Vec<_>>(),
+            ["broken", "child", "leaf"]
+        );
+        assert_eq!(upstream.tasks[0].retained["root"], *pin);
+        assert_eq!(upstream.tasks[2].predecessors, ["child"]);
+        for result in [
+            reader.prepare_local_preview_rerun(&plan, leaf_only),
+            reader.prepare_local_preview_rerun_with_selection(
+                &plan,
+                std::slice::from_ref(&lost.id.task),
+                true,
+                true,
+            ),
+            reader.prepare_local_preview_rerun_with_selection(&plan[..4], broken_only, true, true),
+        ] {
+            assert!(matches!(result, Err(Error::Rejected(Rejection::Conflict))));
+        }
+        let source = call(reader.local_preview_snapshot());
+        assert!(matches!(
+            state(&source, "root"),
+            TaskState::Succeeded { .. }
+        ));
+        assert!(matches!(state(&source, "broken"), TaskState::Failed { .. }));
+        assert!(matches!(state(&source, "child"), TaskState::Queued));
+        assert!(matches!(state(&source, "leaf"), TaskState::Queued));
+        assert!(matches!(state(&source, "lost"), TaskState::Held));
+        assert!(call(reader.lookup(&failed_commit)).is_some());
+        assert_eq!(
+            call(reader.lookup_bundle(&root_commit))
+                .unwrap()
+                .canonical_bytes(),
+            root_bundle.canonical_bytes()
+        );
     }
 
     #[test]

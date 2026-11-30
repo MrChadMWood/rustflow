@@ -8,7 +8,8 @@ const MAX_LINK_BYTES: i32 = 1_048_576;
 impl PostgresTasks {
     /// Create a linked rerun in a dedicated precreated database, atomically with
     /// its deployment and complete selected graph. The caller must have verified
-    /// the link against an exact parent snapshot. No parent access or dispatch.
+    /// the link against an exact parent snapshot and verified any single-task
+    /// body repair pin. No parent access or dispatch.
     pub fn initialize_local_preview_rerun(
         mut client: Client,
         link: &PreviewRerun,
@@ -58,44 +59,25 @@ impl PostgresTasks {
     /// Read the historical link without touching the parent or changing task
     /// state. Return it only if it reconstructs the exact target graph and pins.
     pub fn local_preview_rerun_link(&self) -> Result<Option<PreviewRerun>, Error> {
+        self.inspect_preview(read_validated_link)
+    }
+
+    /// Verify the attached active deployment, retained link for the exact parent
+    /// revision, exact target graph, and current ordinary state in one read-only
+    /// snapshot. This never reads the parent or grants dispatch authority.
+    pub fn verify_local_preview_linked_resume(
+        &self,
+        parent_revision: &str,
+    ) -> Result<PreviewRerun, Error> {
         self.inspect_preview(|tx| {
-            let Some(link) = read_link(tx)? else {
-                return Ok(None);
-            };
-            let invocations = link.invocations().map_err(|_| Error::Invariant)?;
-            let tasks = submissions(&link, &invocations).map_err(|_| Error::Invariant)?;
-            let expected = tasks.len() as i64;
-            // Check the graph's closed world and bound the pins before reading
-            // them into Rust. Task progress does not change these declarations.
-            if !tx
-                .query_one(
-                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id = $1)
-                         AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)
-                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
-                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write)
-                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
-                         AND $2::bigint = (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT $2::bigint + 1) bounded)
-                         AND NOT EXISTS (
-                             SELECT 1 FROM flow_native_v1.invocation i WHERE
-                                 octet_length(i.definition) <> 71 OR octet_length(i.inputs) <> 71
-                                 OR octet_length(i.output_contract) <> 71 OR cardinality(i.predecessors) >= 64
-                                 OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
-                                 OR EXISTS (SELECT 1 FROM unnest(i.predecessors) p(name)
-                                            WHERE p.name IS NULL OR octet_length(p.name) > 64))",
-                    &[&link.parent.incarnation, &expected],
-                )?
-                .try_get::<_, bool>(0)?
-            {
+            let link = read_validated_link(tx)?.ok_or(Rejection::Conflict)?;
+            if link.parent_revision != parent_revision {
+                return Err(Rejection::Conflict.into());
+            }
+            if read_tasks(tx, &self.deployment, None)?.len() != link.tasks.len() {
                 return Err(Error::Invariant);
             }
-            for task in tasks {
-                match ordinary_retry::verify_preview_pins(tx, task.invocation, task.predecessors, task.retry) {
-                    Ok(()) => (),
-                    Err(Error::Rejected(_)) => return Err(Error::Invariant),
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(Some(link))
+            Ok(link)
         })
     }
 
@@ -107,6 +89,49 @@ impl PostgresTasks {
         }
         Ok(())
     }
+}
+
+fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+    let Some(link) = read_link(tx)? else {
+        return Ok(None);
+    };
+    let invocations = link.invocations().map_err(|_| Error::Invariant)?;
+    let tasks = submissions(&link, &invocations).map_err(|_| Error::Invariant)?;
+    let expected = tasks.len() as i64;
+    // Check the graph's closed world and bound the pins before reading
+    // them into Rust. Task progress does not change these declarations.
+    let closed: bool = tx.query_one(
+        "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id = $1)
+             AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
+             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write)
+             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
+             AND $2::bigint = (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT $2::bigint + 1) bounded)
+             AND NOT EXISTS (
+                 SELECT 1 FROM flow_native_v1.invocation i WHERE
+                     octet_length(i.definition) <> 71 OR octet_length(i.inputs) <> 71
+                     OR octet_length(i.output_contract) <> 71 OR cardinality(i.predecessors) >= 64
+                     OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
+                     OR EXISTS (SELECT 1 FROM unnest(i.predecessors) p(name)
+                                WHERE p.name IS NULL OR octet_length(p.name) > 64))",
+        &[&link.parent.incarnation, &expected],
+    )?.try_get(0)?;
+    if !closed {
+        return Err(Error::Invariant);
+    }
+    for task in tasks {
+        match ordinary_retry::verify_preview_pins(
+            tx,
+            task.invocation,
+            task.predecessors,
+            task.retry,
+        ) {
+            Ok(()) => (),
+            Err(Error::Rejected(_)) => return Err(Error::Invariant),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(link))
 }
 
 /// Shared fresh-preview DDL. An existing native schema, even an empty or
@@ -186,7 +211,8 @@ pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
-    validate(!link.artifacts && link.repair.is_none() && link.recomputed.is_empty())?;
+    validate(!link.artifacts && link.recomputed.is_empty())?;
+    // The shared manifest validates the selected repair task and its source digest.
     let revision = link.revision().map_err(|_| Rejection::Invalid)?;
     validate(revision != link.parent_revision)
 }

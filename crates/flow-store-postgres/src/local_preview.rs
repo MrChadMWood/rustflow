@@ -132,14 +132,19 @@ impl PostgresTasks {
         })
     }
 
-    /// Work is either natively ready or assigned to a currently live dispatch.
-    /// Both answers must come from the same snapshot as the retained evidence.
+    /// Work is natively ready or has a dispatch still active in native state,
+    /// even when its deadline has passed. Check against one validated snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
         self.inspect_preview(|tx| {
-            let tasks = read_tasks(tx, &self.deployment, None)?;
-            if tasks
-                .iter()
-                .any(|task| matches!(task.state, TaskState::InFlight))
+            read_tasks(tx, &self.deployment, None)?;
+            // If a dispatch expires after the runner's expiry scan, keep the
+            // runner alive for another sweep so it can durably hold the task.
+            if tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE state = 'active')",
+                    &[],
+                )?
+                .try_get::<_, bool>(0)?
             {
                 return Ok(true);
             }
