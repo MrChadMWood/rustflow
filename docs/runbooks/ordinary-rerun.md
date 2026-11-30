@@ -100,7 +100,32 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-This path does not support code fixes, forcing all upstream tasks to rerun,
+## Repair one task body
+
+Keep the exact original file and make a separate copy. In the copy, edit only
+the body of one explicitly selected task. Its declaration, signature, imports,
+helpers and all other functions must remain unchanged. The body starts on its
+own indented line. Use both repair options together:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
+  --repair-task B --repair-source fixed.py --dry-run
+```
+
+The engine statically checks the edit without importing or executing either
+file. `rerun.repair` records the task name and SHA-256 digest of the edited
+file. Execute with the same options and a fresh `--db` instead of `--dry-run`.
+Only `B` runs from `fixed.py`; any other selected task runs from the exact
+original source. A selected downstream task receives the new result of `B`,
+while an omitted prerequisite still uses its original accepted receipt. The
+SDK uses `repair_task="B", repair_source="fixed.py"` on `local.rerun`.
+
+This is a structural check, not a proof of behavioral equivalence or safe
+external effects. The same eligibility, hold and exact receipt rules apply
+before target creation. Keep edited and original source out of diagnostic
+reports; do not put secrets in either file.
+
+This path does not support general code changes, forcing all upstream tasks to rerun,
 chaining from a linked rerun, resuming a linked target, artifacts, protected
 tasks, or cross-host execution. For continuing eligible work in an original
 ordinary run, see [ordinary resume](ordinary-resume.md).

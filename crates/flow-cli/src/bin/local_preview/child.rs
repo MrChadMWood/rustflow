@@ -73,11 +73,35 @@ pub fn run(
             .max(0),
     };
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
+    parse_reply(&exchange(
+        python,
+        "flow_sdk._local_worker",
+        &frame,
+        deadline,
+    )?)
+}
+
+pub fn verify_repair(python: &Path, original: &str, repaired: &str, task: &str) -> Result<()> {
+    let frame = serde_json::to_vec(&serde_json::json!({
+        "version": 1, "original": original, "repaired": repaired, "task": task,
+    }))
+    .map_err(|_| Error::RepairMismatch)?;
+    let deadline = Deadline {
+        local: Instant::now() + Duration::from_secs(5),
+        unix_ms: i64::MAX,
+    };
+    match exchange(python, "flow_sdk._local_repair", &frame, deadline) {
+        Ok(reply) if reply == b"OK" => Ok(()),
+        _ => Err(Error::RepairMismatch),
+    }
+}
+
+fn exchange(python: &Path, module: &str, frame: &[u8], deadline: Deadline) -> Result<Vec<u8>> {
     if frame.len() > MAX_REQUEST_BYTES || !deadline.live() {
         return Err(Error::Child);
     }
     let child = Command::new(python)
-        .args(["-I", "-m", "flow_sdk._local_worker"])
+        .args(["-I", "-m", module])
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -91,7 +115,7 @@ pub fn run(
     let mut stdout = child.0.stdout.take();
     nonblock(stdin.as_ref().ok_or(Error::Child)?)?;
     nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
-    let mut todo = frame.as_slice();
+    let mut todo = frame;
     let mut reply = Vec::new();
     let mut chunk = [0; MAX_REPLY_BYTES + 1];
     while deadline.live() {
@@ -145,7 +169,7 @@ pub fn run(
             child.2 = true;
             let status = status.map_err(|_| Error::Child)?;
             return if status.success() && deadline.live() {
-                parse_reply(&reply)
+                Ok(reply)
             } else {
                 Err(Error::Child)
             };

@@ -141,6 +141,18 @@ pub struct Plan {
     pub source: String,
     #[serde(deserialize_with = "task_objects")]
     pub tasks: Vec<Task>,
+    #[serde(
+        default,
+        deserialize_with = "present_repair_source",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub repair_source: Option<String>,
+}
+
+fn present_repair_source<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 fn task_objects<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Task>, D::Error> {
@@ -176,6 +188,9 @@ impl Plan {
             || plan.source.is_empty()
             || plan.source.len() > MAX_SOURCE_BYTES
             || plan.source.contains('\0')
+            || plan.repair_source.as_ref().is_some_and(|source| {
+                source.is_empty() || source.len() > MAX_SOURCE_BYTES || source.contains('\0')
+            })
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
             || plan.tasks.iter().any(|task| {

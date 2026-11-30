@@ -289,9 +289,15 @@ Optional downstream closure of the named tasks and then missing-upstream
 completion are resolved in the same snapshot. Equivalent effective selections
 with identical retained evidence have the same revision regardless of flag use.
 The worker request itself is still the v1 task and scalar argument envelope.
+For an explicit single-task repair, the rerun command also accepts a bounded
+`repair_source` string alongside the original plan, and a named `--repair-task`
+seed. Before target creation, the isolated Python preflight verifies that only
+that function body changed. The original plan digest does not include the repair
+field; the linked target revision separately binds the repaired task and raw
+source digest. The worker receives the repaired source only for that task.
 
 This preview excludes protected operations, arbitrary exception retry, additional
-retry controls (jitter, backoff, deadlines), code repair, implicit selection
+retry controls (jitter, backoff, deadlines), general code repair, implicit selection
 expansion, and general reprocessing. It does not support tolerant joins,
 other trigger rules, or dynamic expansion. It also excludes task groups, assets
 and artifact publication, partitions, checks, scheduling and automation, cross-host

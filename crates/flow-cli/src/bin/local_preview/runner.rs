@@ -8,8 +8,8 @@ use flow_model::{
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
-    failed_outcome, output_contract,
+    MAX_TASKS, NAMESPACE, PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot,
+    TaskState, failed_outcome, output_contract,
 };
 use serde::Serialize;
 use std::{
@@ -41,6 +41,7 @@ enum Error {
     RerunUncertain(String),
     RerunMissingSuccess(String),
     RerunLinkedSource,
+    RepairMismatch,
     DatabasePath,
     Postgres,
     Native,
@@ -64,6 +65,7 @@ impl Error {
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
             Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
             Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
+            Self::RepairMismatch => "repair requires an eligible named task and a change confined to its body",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
             Self::Native => "native task coordination or inspection failed",
@@ -107,6 +109,7 @@ enum Args {
         selected: Vec<String>,
         include_downstream: bool,
         include_upstream: bool,
+        repair_task: Option<String>,
         python: PathBuf,
         workers: usize,
     },
@@ -201,6 +204,7 @@ impl Args {
         let (mut include_downstream, mut include_upstream) = (false, false);
         let mut names = BTreeSet::new();
         let mut selected = Vec::new();
+        let mut repair_task = None;
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
@@ -209,6 +213,13 @@ impl Args {
                 Some("--dry-run") if db.is_none() && !dry => dry = true,
                 Some("--include-downstream") if !include_downstream => include_downstream = true,
                 Some("--include-upstream") if !include_upstream => include_upstream = true,
+                Some("--repair-task") if repair_task.is_none() => {
+                    let task = value()?.into_string().map_err(|_| Error::Usage)?;
+                    if !wire::identifier(&task) {
+                        return Err(Error::Usage);
+                    }
+                    repair_task = Some(task);
+                }
                 Some("--python") if python.is_none() => {
                     let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
@@ -234,12 +245,19 @@ impl Args {
         if (db.is_none() && !dry) || selected.is_empty() {
             return Err(Error::Usage);
         }
+        if repair_task
+            .as_ref()
+            .is_some_and(|task| !names.contains(task))
+        {
+            return Err(Error::RepairMismatch);
+        }
         Ok(Self::Rerun {
             from_db: from_db.ok_or(Error::Usage)?,
             db,
             selected,
             include_downstream,
             include_upstream,
+            repair_task,
             python: python.ok_or(Error::Usage)?,
             workers: workers.ok_or(Error::Usage)?,
         })
@@ -320,10 +338,17 @@ fn command() -> Result<u8> {
             selected,
             include_downstream,
             include_upstream,
+            repair_task,
             python,
             workers,
         } => {
-            let plan = Plan::read(io::stdin().lock())?;
+            let mut plan = Plan::read(io::stdin().lock())?;
+            let repaired = plan.repair_source.take();
+            let repair = match (repair_task.as_deref(), repaired.as_deref()) {
+                (Some(task), Some(source)) => Some((task, source)),
+                (None, None) => None,
+                _ => return Err(Error::RepairMismatch),
+            };
             let original = Graph::new(&plan)?;
             let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
             let db = db
@@ -331,12 +356,19 @@ fn command() -> Result<u8> {
                 .map(|db| store::rerun_target(&from_db, db))
                 .transpose()?;
             let source = store::open_sqlite_read_only(&from_db)?;
-            let link = source.prepare_local_preview_rerun_with_selection(
+            let mut link = source.prepare_local_preview_rerun_with_selection(
                 &original.submissions(),
                 &selected,
                 include_downstream,
                 include_upstream,
             )?;
+            if let Some((task, repaired)) = repair {
+                child::verify_repair(&python, &plan.source, repaired, task)?;
+                link.repair = Some(PreviewRepair {
+                    task: task.into(),
+                    source_digest: blob_digest(repaired.as_bytes()),
+                });
+            }
             let Some(db) = db else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -344,7 +376,7 @@ fn command() -> Result<u8> {
                 })?;
                 return Ok(0);
             };
-            let graph = original.selected(&link)?;
+            let graph = original.selected(&link, repair)?;
             let mut target = initialize_sqlite(&db)?;
             target.submit_local_preview_rerun(&link)?;
             run_workers(
@@ -379,6 +411,9 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
+            if plan.repair_source.is_some() {
+                return Err(Error::RepairMismatch);
+            }
             let graph = Graph::new(&plan)?;
             match backend {
                 Backend::Sqlite(db) => run(
@@ -476,13 +511,13 @@ where
 
 struct Entry<'a> {
     task: &'a Task,
+    source: &'a str,
     invocation: Invocation,
     predecessors: Vec<String>,
     retained: BTreeMap<String, Scalar>,
 }
 
 struct Graph<'a> {
-    source: &'a str,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
 }
@@ -512,16 +547,13 @@ impl<'a> Graph<'a> {
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {
                 task,
+                source: &plan.source,
                 invocation,
                 predecessors: task.predecessors(),
                 retained: BTreeMap::new(),
             });
         }
-        Ok(Self {
-            source: &plan.source,
-            entries,
-            by_name,
-        })
+        Ok(Self { entries, by_name })
     }
 
     fn submissions(&self) -> Vec<PreviewSubmission<'_>> {
@@ -535,7 +567,16 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    fn selected(&self, link: &PreviewRerun) -> Result<Self> {
+    fn selected(&self, link: &PreviewRerun, repair: Option<(&str, &'a str)>) -> Result<Self> {
+        match (&link.repair, repair) {
+            (None, None) => (),
+            (Some(pin), Some((task, source)))
+                if pin.task == task && pin.source_digest == blob_digest(source.as_bytes()) =>
+            {
+                ()
+            }
+            _ => return Err(Error::RepairMismatch),
+        }
         let mut by_name = BTreeMap::new();
         let entries = link
             .tasks
@@ -571,17 +612,16 @@ impl<'a> Graph<'a> {
                 by_name.insert(task.name.as_str(), by_name.len());
                 Ok(Entry {
                     task,
+                    source: repair
+                        .filter(|(name, _)| *name == task.name)
+                        .map_or(original.source, |(_, source)| source),
                     invocation,
                     predecessors: selected.predecessors.clone(),
                     retained,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            source: self.source,
-            entries,
-            by_name,
-        })
+        Ok(Self { entries, by_name })
     }
 }
 
@@ -615,7 +655,7 @@ where
                 continue;
             };
             ran = true;
-            let result = match execute(&store, python, graph.source, entry, &claim, started) {
+            let result = match execute(&store, python, entry, &claim, started) {
                 Ok(AttemptReply::Succeeded(value)) => finish(&mut store, &claim, Some(value)),
                 Ok(AttemptReply::Failed) => finish(&mut store, &claim, None),
                 Ok(AttemptReply::Retryable) => {
@@ -650,7 +690,6 @@ where
 fn execute<S: PreviewStore>(
     store: &S,
     python: &Path,
-    source: &str,
     entry: &Entry<'_>,
     claim: &Admission,
     started: Instant,
@@ -711,7 +750,7 @@ where
     }
     let request = Request {
         version: 1,
-        source,
+        source: entry.source,
         task: &entry.task.name,
         inputs,
     };
@@ -784,6 +823,8 @@ struct RerunReport {
     revision: String,
     selected: Vec<String>,
     reused: BTreeMap<String, BTreeMap<String, ReusedReceipt>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repair: Option<PreviewRepair>,
 }
 
 #[derive(Serialize)]
@@ -795,6 +836,7 @@ struct ReusedReceipt {
 impl RerunReport {
     fn new(link: &PreviewRerun) -> Result<Self> {
         Ok(Self {
+            repair: link.repair.clone(),
             parent: link.parent.clone(),
             parent_revision: link.parent_revision.clone(),
             revision: link.revision()?,
