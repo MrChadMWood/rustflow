@@ -247,3 +247,10 @@ recording wins first, reconciliation can still proceed without a repeat.
 PostgreSQL locks the active deployment and both invocations in native order;
 SQLite serializes against the native writer. No repeat claim route or public
 mutation is enabled.
+
+Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
+read the decision by the original invocation. For PostgreSQL on Unix, use the
+same trusted `--postgres-socket` read-only connection as other recovery reads.
+The response includes the original hold and scopes, recording authority, actor,
+reason, named replacement, and `possible_overlap_and_duplicate_effects` risk.
+`found` reports whether the audit exists, not whether any work can claim.

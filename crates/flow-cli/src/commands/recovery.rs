@@ -6,6 +6,7 @@ use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
     native_hold::{HoldDetails, HoldPage, HoldReason, HoldReleaseRecord, HoldSummary},
+    native_repeat::RepeatRisk,
     native_task::{InvocationId, MAX_DISCOVERY_PAGE},
     protected_admission::WriteScope,
 };
@@ -95,6 +96,7 @@ reader_methods! {
     fn lookup_hold_release(id: &InvocationId) -> Option<HoldReleaseRecord>;
     fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
     fn lookup_non_start_eligibility(id: &InvocationId) -> Option<flow_model::native_non_start::NonStartEligibilityRequest>;
+    fn lookup_deliberate_repeat(id: &InvocationId) -> Option<flow_model::native_repeat::DeliberateRepeatRequest>;
     fn lookup_consumption_reconciliation(id: &InvocationId) -> Option<flow_model::native_consumption::ConsumptionReconciliationRecord>;
 }
 
@@ -174,7 +176,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
-        "hold" | "release" | "reconciliation" | "seal" | "eligibility" => {
+        "hold" | "release" | "reconciliation" | "seal" | "eligibility" | "deliberate-repeat" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -203,6 +205,14 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                     "reason":record.reason.as_str(),"assessment_digest":record.evidence,
                     "resolution_generation":record.receipt.release_generation.to_string(),
                 })),
+                "deliberate-repeat" => store.lookup_deliberate_repeat(&id)?.map(|record| {
+                    let risk = match record.risk {
+                        RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects => "possible_overlap_and_duplicate_effects",
+                    };
+                    json!({"authority":record.authority,"original":details(&record.original),
+                        "actor":record.actor.as_str(),"reason":record.reason.as_str(),
+                        "replacement":record.replacement,"risk":risk})
+                }),
                 _ => store.lookup_consumption_reconciliation(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.original.hold),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"resolution_generation":record.result.resolution_generation.to_string(),

@@ -101,6 +101,19 @@ enum StopCase {
     SealLostReply,
     Eligibility,
     EligibilityLostReply,
+    RepeatHistory,
+}
+
+#[test]
+fn cli_reads_deliberate_repeat_without_authorizing_a_claim() {
+    journey(false, None, Some(StopCase::RepeatHistory));
+}
+
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_PYTHON pointing to Python 3.13"]
+fn python_sdk_reads_deliberate_repeat_history() {
+    let python = std::env::var_os("RUSTFLOW_TEST_PYTHON").expect("set RUSTFLOW_TEST_PYTHON");
+    journey(false, Some(&python), Some(StopCase::RepeatHistory));
 }
 
 #[test]
@@ -250,6 +263,98 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
+    if matches!(stop, Some(StopCase::RepeatHistory)) {
+        use flow_model::native_repeat::{DeliberateRepeatRequest, RepeatRisk};
+
+        let replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
+        let declaration = store
+            .submit_gated_consumption(&load, &request, operation, &writes)
+            .unwrap();
+        let candidate = store
+            .submit_gated_consumption(&replacement, &request, operation, &writes)
+            .unwrap();
+        let fence = store
+            .reserve_gated_consumption(&load.id, &worker, LEASE, &declaration, &intent)
+            .unwrap()
+            .unwrap();
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        store.cancel(&load.id).unwrap();
+        let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+        let history = |path: &Path, task: &str| {
+            result(
+                flow()
+                    .arg("deliberate-repeat")
+                    .arg(path)
+                    .args(["run", "rev", task, "--json"])
+                    .output()
+                    .unwrap(),
+                true,
+            )["data"]
+                .clone()
+        };
+        assert_eq!(history(&db, "load")["found"], false);
+        let decision = DeliberateRepeatRequest {
+            authority: store.deployment().clone(),
+            original: hold.clone(),
+            replacement: replacement.id.clone(),
+            actor: key("repeat-operator"),
+            reason: key("repair"),
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        };
+        assert!(store.record_deliberate_repeat(&decision).unwrap());
+        let audit = history(&db, "load");
+        assert_eq!(
+            audit,
+            json!({"invocation":load.id,"found":true,"record":{
+            "authority":decision.authority,"original":{"summary":{"invocation":load.id,"attempt":hold.summary.attempt,
+            "epoch":hold.summary.epoch,"generation":hold.summary.generation.to_string(),"reason":{"kind":"cancelled_after_admission"}},
+            "namespace":NS,"scopes":[{"kind":"resource","name":"warehouse"}]},"actor":"repeat-operator",
+            "reason":"repair","replacement":replacement.id,"risk":"possible_overlap_and_duplicate_effects"}})
+        );
+        assert_eq!(history(&db, "repeat")["found"], false);
+        if let Some(python) = python {
+            let output = Command::new(python)
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import json, sys
+sdk, flow, db = sys.argv[1:]
+sys.path.insert(0, sdk)
+from flow_sdk import deliberate_repeat_history
+assert deliberate_repeat_history(db, 'run', 'rev', 'repeat', native_executable=flow) is None
+print(json.dumps(deliberate_repeat_history(db, 'run', 'rev', 'load', native_executable=flow)))
+"#,
+                ])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
+                .arg(env!("CARGO_BIN_EXE_flow"))
+                .arg(&db)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                audit["record"]
+            );
+        }
+        assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
+        assert!(
+            store
+                .reserve_gated_consumption(&replacement.id, &worker, LEASE, &candidate, &intent)
+                .unwrap()
+                .is_none()
+        );
+        store.deactivate().unwrap();
+        let restored = scratch.0.join("restored.sqlite");
+        SqliteTaskStore::restore_inactive(&db, &restored).unwrap();
+        assert_eq!(history(&restored, "load"), audit);
+        return;
+    }
     let eligibility = matches!(
         stop,
         Some(StopCase::Eligibility | StopCase::EligibilityLostReply)
@@ -606,7 +711,8 @@ else:
                 StopCase::Seal
                 | StopCase::SealLostReply
                 | StopCase::Eligibility
-                | StopCase::EligibilityLostReply => unreachable!(),
+                | StopCase::EligibilityLostReply
+                | StopCase::RepeatHistory => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
                         result(call(stop_client, generation), true)["data"]["exclusion_released"],
