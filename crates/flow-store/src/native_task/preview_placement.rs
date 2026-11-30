@@ -54,7 +54,7 @@ impl SqliteTaskStore {
                 }
                 let installed = installed(tx)?.ok_or(Rejection::Conflict)?;
                 if installed.graph_revision != *graph_revision
-                    || installed.task_count != tasks.len()
+                    || usize::try_from(installed.task_count).ok() != Some(tasks.len())
                     || Self::read_local_preview(tx)?.1.len() != tasks.len()
                 {
                     return Err(Rejection::Conflict.into());
@@ -115,7 +115,7 @@ impl SqliteTaskStore {
 
 pub(super) struct Installed {
     pub graph_revision: String,
-    pub task_count: usize,
+    pub task_count: u32,
 }
 
 pub(super) fn installed(tx: &Connection) -> Result<Option<Installed>> {

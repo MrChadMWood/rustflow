@@ -297,7 +297,9 @@ impl SqliteTaskStore {
                 });
             }
         }
-        if configured.is_some_and(|installed| tasks.len() != installed.task_count) {
+        if configured.is_some_and(|installed| {
+            usize::try_from(installed.task_count).ok() != Some(tasks.len())
+        }) {
             return Err(CommandError::Format);
         }
         Ok((revision, tasks))
