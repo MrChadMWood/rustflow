@@ -1,0 +1,96 @@
+# Build the G1 local preview package
+
+This produces a **local test artifact**, not an r3.2 release or a distribution
+approval. Build from a clean, committed cut containing both the G1 SDK and the
+dedicated Rust `flow-local` target. The legacy `flow` Rust binary and the legacy
+SDK (including protected planning, dispatch and recovery helpers) are **not** in
+the wheel. The installed `flow` command is the preview Python CLI; it uses the
+native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
+`flow_sdk.local`; the other Python modules in the wheel are implementation detail.
+
+## Supported host and interpreter
+
+- Native **x86-64 Linux with glibc**. Build and run on the same host, or on a
+  matching host with compatible native system libraries. This is a
+  `linux_x86_64` wheel, not `manylinux` or `musllinux`. The tag does not encode a
+  minimum glibc or other system library version; pip's acceptance alone does
+  not establish compatibility. No other architectures or OSes are covered.
+- Ordinary **GIL-enabled CPython 3.13 or 3.14** with venv and pip. Build with
+  the same CPython minor version you intend to use for installation:
+  `cp313-none-linux_x86_64` or `cp314-none-linux_x86_64`, respectively. There is
+  no Python extension ABI dependency. Other implementations and free-threaded
+  builds are not qualified.
+- The build requires Git, the repository's pinned Rust toolchain, a native C
+  toolchain/linker, and locked Cargo dependency sources. Installation does not
+  require Cargo, a compiler, a source tree on `PYTHONPATH`, or third-party Python
+  packages. The builder does not alter the contributor-tool `pyproject.toml` or
+  `uv.lock`.
+
+## Build and install
+
+From the committed integration checkout, choose a fresh output directory outside
+that checkout:
+
+```sh
+out=$(mktemp -d)
+python3 tools/build_local_preview.py --out-dir "$out" --offline --jobs 2
+```
+
+Omit `--offline` if Cargo needs to fetch missing locked crates. The builder seeds
+its private Cargo home with copies of the existing registry archive cache and
+index (from `$CARGO_HOME` or `~/.cargo`). It does not use the source checkout or a
+shared Cargo target, build directory, extracted crate source or Cargo config for
+the build. Each invocation takes a Git archive of the exact commit and builds
+`cargo build --locked -p flow-cli --bin flow-local --target x86_64-unknown-linux-gnu --release`
+in a disposable source directory. There is no prebuilt-binary override. A dirty
+checkout, absent preview modules or missing native target does not produce an
+artifact. Use a trusted local toolchain, linker and build environment.
+
+From an unrelated directory, with the same CPython minor version:
+
+```sh
+run_dir=$(mktemp -d)
+cd "$run_dir"
+unset PYTHONPATH PYTHONHOME
+python3 -m venv env
+env/bin/python -m pip --isolated install --no-index --no-deps "$out"/*.whl
+env/bin/flow --help
+env/bin/python -c 'import flow_sdk.local; print(flow_sdk.local.__file__)'
+```
+
+Keep this venv separate from source-tree SDK experiments and other installations
+which provide a package called `flow_sdk` or a command named `flow`. G1 is for
+static ordinary Python DAGs with local SQLite. Protected operations, automatic
+retry, remote continuation, general reprocessing/selection, automation, asset
+publication and PostgreSQL are not part of this artifact's supported interface.
+
+## Source identity and verification
+
+The wheel version includes the full commit. Keep the companion
+`rustflow-source-<commit>.tar.gz` with the wheel. This is the tracked Git source
+used for the build, not a vendored bundle of the registry. The wheel's
+`.dist-info/local-preview-source.json` records the commit, tree, Cargo.lock,
+source-archive and executable identities (SHA-256 for the three file digests),
+wheel tag, Python, libc and Rust toolchain versions, and the locked registry
+inputs Cargo compiled. The `.dist-info/licenses/` directory contains the project
+license (AGPL-3.0-or-later), repository and vendored attributions, and notices
+from checksum-verified registry archives for the actual build. This is not a
+redistribution audit or a complete system-library inventory. Do not publish or
+redistribute these local test artifacts without authorization and a release
+licensing review.
+
+The source cut and locked dependency inputs are reproducible. Wheel assembly uses
+stable entry order, ZIP timestamps and modes; a matching commit does not promise
+bit-for-bit identical native compiler output across rebuild environments.
+
+Run the focused packaging controls with:
+
+```sh
+python3 -B -m unittest -v tools.tests.test_build_local_preview
+```
+
+The installation control compiles a tiny stand-in Rust program and launches it
+through the pip-installed entry point in a fresh venv, checking that pip preserves
+execute permission. This verifies mechanics only; the real integrated G1 preview
+must separately be built, installed outside its checkout, and exercised with the
+actual `flow-local` executable, SQLite, and the supported DAG journey.
