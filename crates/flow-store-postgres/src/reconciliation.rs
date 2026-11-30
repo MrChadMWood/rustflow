@@ -1,13 +1,53 @@
-//! Accept a verified original destination result without reacquiring dispatch.
+//! Accept and inspect verified original destination results without reacquiring dispatch.
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, HeldConsumption, ProtectedConsumptionReconciliation,
-        ReconcileConsumption, ReconciledConsumption,
+        ConsumptionConfirmation, ConsumptionReconciliationHistory, ConsumptionReconciliationRecord,
+        HeldConsumption, ProtectedConsumptionReconciliation, ReconcileConsumption,
+        ReconciledConsumption,
     },
     native_hold::{HoldDetails, HoldReason, HoldSummary},
     protected_admission::{StableKey, WriteSet},
 };
+
+impl ConsumptionReconciliationHistory for PostgresTasks {
+    type Error = Error;
+
+    /// Read an exact invocation in the attached deployment's snapshot, even
+    /// while inactive. The returned authority is historical, not a permit.
+    fn lookup_consumption_reconciliation(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<ConsumptionReconciliationRecord>, Error> {
+        validate(id.is_valid())?;
+        self.inspect(|tx| {
+            // Start from acceptance so a missing audit cannot hide a committed
+            // reconciliation. An audit attached to ordinary acceptance is also
+            // an invariant violation, not an absent decision.
+            let Some(row) = tx.query_opt(
+                "SELECT a.commit_id FROM flow_native_v1.acceptance a
+                 LEFT JOIN flow_native_v1.consumption_reconciliation x USING (commit_id)
+                 WHERE (a.run, a.revision, a.task) = ($1, $2, $3)
+                   AND (a.reconciled OR x.commit_id IS NOT NULL)",
+                &params(id),
+            )?
+            else {
+                return Ok(None);
+            };
+            let commit: &str = row.try_get(0)?;
+            let namespace = &self.deployment.namespace;
+            let (retained, resolution_generation) = load_audit(tx, namespace, commit)?;
+            let accepted = tx.query_opt(LOOKUP, &[&commit])?.ok_or(Error::Invariant)?;
+            Ok(Some(ConsumptionReconciliationRecord::from_retained(
+                retained,
+                ReconciledConsumption {
+                    receipt: receipt(accepted, namespace),
+                    resolution_generation,
+                },
+            )))
+        })
+    }
+}
 
 impl ProtectedConsumptionReconciliation for PostgresTasks {
     fn reconcile_consumption(
@@ -58,16 +98,7 @@ fn match_request(
         if !row.try_get::<_, bool>("reconciled")? || invocation_id(&row) != *id {
             return Err(Rejection::Conflict.into());
         }
-        let audit = tx
-            .query_opt(
-                concat!(
-                    include_str!("reconciliation_history.sql"),
-                    "WHERE x.commit_id = $1"
-                ),
-                &[&commit],
-            )?
-            .ok_or(Error::Invariant)?;
-        let (retained, resolution_generation) = decode_audit(tx, namespace, &audit)?;
+        let (retained, resolution_generation) = load_audit(tx, namespace, commit)?;
         if *request != retained {
             return Err(Rejection::Conflict.into());
         }
@@ -150,6 +181,23 @@ fn accept(
         },
         resolution_generation,
     })
+}
+
+fn load_audit(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    commit: &str,
+) -> Result<(ReconcileConsumption, i64), Error> {
+    let row = tx
+        .query_opt(
+            concat!(
+                include_str!("reconciliation_history.sql"),
+                "WHERE x.commit_id = $1"
+            ),
+            &[&commit],
+        )?
+        .ok_or(Error::Invariant)?;
+    decode_audit(tx, namespace, &row)
 }
 
 fn decode_audit(

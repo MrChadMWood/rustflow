@@ -9,10 +9,10 @@ use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, ProtectedConsumptionCommands,
-        ProtectedConsumptionHistory, ProtectedConsumptionIntent,
-        ProtectedConsumptionReconciliation, ReconcileConsumption, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, ConsumptionReconciliationHistory, ConsumptionReconciliationRecord,
+        DestinationEvidence, ProtectedConsumptionCommands, ProtectedConsumptionHistory,
+        ProtectedConsumptionIntent, ProtectedConsumptionReconciliation, ReconcileConsumption,
+        contract_digest, protected_admission,
     },
     native_hold::{HoldReason, StoppedAndAssessed},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
@@ -464,6 +464,10 @@ fn exact_protected_consumption_accepts_only_verified_success() {
             .unwrap()
             .completion,
         cmd
+    );
+    assert_eq!(
+        store.lookup_consumption_reconciliation(&inv.id).unwrap(),
+        None
     );
     assert_eq!(
         store
@@ -1051,6 +1055,12 @@ fn reconciliation_rechecks_holds_and_rolls_back_or_accepts_once() {
         Err(Error::Rejected(Rejection::Stale))
     ));
     assert!(store.lookup(ASSESS_WINNER).unwrap().is_none());
+    assert_eq!(
+        store
+            .lookup_consumption_reconciliation(&released.held.hold.summary.invocation)
+            .unwrap(),
+        None
+    );
 
     // Force the error at commit, after all acceptance and release writes.
     admin.batch_execute("CREATE FUNCTION public.reconciliation_gate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1119,6 +1129,7 @@ fn reconciliation_rechecks_holds_and_rolls_back_or_accepts_once() {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(store.lookup(RECONCILE_WINNER).unwrap().is_none());
+        assert_eq!(store.lookup_consumption_reconciliation(id).unwrap(), None);
         gate.commit().unwrap();
         let original = accepting.join().unwrap();
         assert_eq!(replaying.join().unwrap(), original);
@@ -1130,6 +1141,44 @@ fn reconciliation_rechecks_holds_and_rolls_back_or_accepts_once() {
         store.lookup(RECONCILE_WINNER).unwrap(),
         Some(receipt.receipt.clone())
     );
+    let record = ConsumptionReconciliationRecord {
+        authority: winner.authority.clone(),
+        original: winner.held.clone(),
+        actor: winner.actor.clone(),
+        reason: winner.reason.clone(),
+        confirmation: winner.confirmation.clone(),
+        result: receipt.clone(),
+    };
+    assert_eq!(
+        store.lookup_consumption_reconciliation(id).unwrap(),
+        Some(record.clone())
+    );
+    for other in [
+        InvocationId {
+            revision: "other".into(),
+            ..id.clone()
+        },
+        InvocationId {
+            task: "other".into(),
+            ..id.clone()
+        },
+        InvocationId {
+            run: "other".into(),
+            ..id.clone()
+        },
+    ] {
+        assert_eq!(
+            store.lookup_consumption_reconciliation(&other).unwrap(),
+            None
+        );
+    }
+    assert!(matches!(
+        store.lookup_consumption_reconciliation(&InvocationId {
+            task: String::new(),
+            ..id.clone()
+        }),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
     assert!(
         store
             .pending_outcomes(10)
@@ -1208,6 +1257,10 @@ fn reconciliation_rechecks_holds_and_rolls_back_or_accepts_once() {
             .unwrap(),
         receipt
     );
+    assert_eq!(
+        store.lookup_consumption_reconciliation(id).unwrap(),
+        Some(record)
+    );
     assert!(
         !store
             .pending_outcomes(10)
@@ -1225,7 +1278,38 @@ fn reconciliation_restore_preserves_audit_and_original_attempt() {
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
     let mut staged = PostgresTasks::attach(client(), copied.clone()).unwrap();
+    let winner = invocation(RECONCILE_WINNER, "", String::new()).id;
+    let record = staged
+        .lookup_consumption_reconciliation(&winner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.authority, copied);
+    assert_eq!(record.original.hold.summary.invocation, winner);
+    assert_eq!(
+        record.original.hold.summary.reason,
+        HoldReason::PriorDispatchUnresolved
+    );
+    assert_eq!(record.result.receipt.completion.fence.deployment, copied);
+    assert_eq!(
+        record.result.receipt,
+        staged.lookup(RECONCILE_WINNER).unwrap().unwrap()
+    );
+    let committed = ReconcileConsumption {
+        authority: record.authority.clone(),
+        held: record.original.clone(),
+        actor: record.actor.clone(),
+        reason: record.reason.clone(),
+        commit: StableKey::new(RECONCILE_WINNER).unwrap(),
+        confirmation: record.confirmation.clone(),
+    };
     let request = reconciliation_request(&staged, AFTER_RESTORE);
+    let unresolved = request.held.hold.summary.invocation.clone();
+    assert_eq!(
+        staged
+            .lookup_consumption_reconciliation(&unresolved)
+            .unwrap(),
+        None
+    );
     assert!(matches!(
         staged.reconcile_consumption(&request, |_| panic!("inactive copy")),
         Err(Error::Rejected(Rejection::Inactive))
@@ -1292,11 +1376,30 @@ fn reconciliation_restore_preserves_audit_and_original_attempt() {
             ),
             "accepted {corruption}"
         );
+        assert!(
+            matches!(
+                staged.lookup_consumption_reconciliation(&winner),
+                Err(Error::Invariant)
+            ),
+            "history accepted {corruption}"
+        );
         admin.batch_execute("TRUNCATE flow_native_v1.consumption_reconciliation; INSERT INTO flow_native_v1.consumption_reconciliation SELECT * FROM saved_audit; DROP TABLE saved_audit;").unwrap();
     }
     let fresh = deployment("reconciliation-restored");
     PostgresTasks::activate_restore(&mut admin, &copied, &fresh).unwrap();
     let mut restored = PostgresTasks::attach(client(), fresh.clone()).unwrap();
+    assert!(matches!(
+        staged.lookup_consumption_reconciliation(&winner),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        restored.lookup_consumption_reconciliation(&winner).unwrap(),
+        Some(record)
+    );
+    assert!(matches!(
+        restored.reconcile_consumption(&committed, |_| panic!("historical authority")),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
     assert!(matches!(
         restored.reconcile_consumption(&request, |_| panic!("stale authority")),
         Err(Error::Rejected(Rejection::Stale))
@@ -1317,12 +1420,36 @@ fn reconciliation_restore_preserves_audit_and_original_attempt() {
             .unwrap(),
         receipt
     );
+    let record = ConsumptionReconciliationRecord {
+        authority: fresh.clone(),
+        original: request.held.clone(),
+        actor: request.actor.clone(),
+        reason: request.reason.clone(),
+        confirmation: request.confirmation.clone(),
+        result: receipt,
+    };
+    assert_eq!(
+        record.original.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(
+        restored
+            .lookup_consumption_reconciliation(&unresolved)
+            .unwrap(),
+        Some(record.clone())
+    );
     PostgresTasks::stage_restore(&mut admin, &fresh).unwrap();
     assert!(matches!(
         restored.reconcile_consumption(&request, |_| panic!("inactive exact replay")),
         Err(Error::Rejected(Rejection::Inactive))
     ));
     PostgresTasks::validate_restore(&mut admin, &fresh).unwrap();
+    assert_eq!(
+        restored
+            .lookup_consumption_reconciliation(&unresolved)
+            .unwrap(),
+        Some(record)
+    );
 }
 
 #[test]

@@ -250,7 +250,17 @@ the operator's current authority separately. The fresh resolution generation
 orders native decisions but does not fence the destination. Reconciliation
 creates no attempt and preserves repeat keys. Exact audit replay under the
 same active authority returns the original receipt and generation without
-verification or requeuing. Use ordinary receipt lookup for passive history.
+verification or requeuing.
+
+`ConsumptionReconciliationHistory::lookup_consumption_reconciliation` reads the
+validated audit and original receipt by exact invocation in one read-only
+snapshot. An attached identity can read while staged inactive; after activation,
+the fresh identity can read the same decision, but the stale handle cannot.
+Ordinary acceptance and assessed exclusion release are not reconciliation
+records. A missing or invalid audit for reconciled acceptance is an error.
+The historical authority is evidence only; the read neither replays the decision
+nor grants permission to dispatch.
+
 Inactive restore checks the audit's reservation and acceptance references,
 digest, and generation against the write sequence and assessed releases before
 activation. No destination lookup is part of restore validation.
