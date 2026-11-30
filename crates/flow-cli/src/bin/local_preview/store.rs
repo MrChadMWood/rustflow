@@ -128,6 +128,10 @@ impl SocketEndpoint {
     }
 
     fn parse(dsn: &str) -> Result<Self> {
+        let dsn = dsn.trim_start();
+        if dsn.len() > 8192 || dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
+            return Err(Error::Postgres);
+        }
         let parsed: Config = dsn.parse().map_err(|_| Error::Postgres)?;
         let [Host::Unix(host)] = parsed.get_hosts() else {
             return Err(Error::Postgres);
