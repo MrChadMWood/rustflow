@@ -52,6 +52,123 @@ fn key(value: &str) -> StableKey {
     StableKey::new(value).unwrap()
 }
 
+#[test]
+fn revised_membership_keeps_the_retained_partition_guard() {
+    use flow_core::partition::stable_write::bind_partition_write;
+    use flow_model::{
+        Limits,
+        asset::AssetPayload,
+        partition::{
+            PartitionSelection, PinnedSpace,
+            membership::{AxisValueType, MembershipRevision, PinnedMembership},
+        },
+    };
+    use serde_json::json;
+
+    const LIMITS: Limits = Limits {
+        bytes: 65_536,
+        nodes: 4096,
+        depth: 32,
+        integer_digits: 64,
+    };
+    let revision = |active: &[&str], previous_revision_id: Option<String>| {
+        let record = AssetPayload::Membership(MembershipRevision {
+            axis: "tenant".into(),
+            value_type: AxisValueType::Text,
+            previous_revision_id,
+            active_values: active
+                .iter()
+                .map(|tenant| json!({"tag":"text","value":tenant}))
+                .collect(),
+            retired_values: vec![],
+        })
+        .record(LIMITS)
+        .unwrap();
+        PinnedMembership::from_record(&record, LIMITS).unwrap()
+    };
+    let old = revision(&["bravo"], None);
+    let new = revision(&["alpha", "bravo"], Some(old.id().into()));
+    let space = |membership: &PinnedMembership| {
+        let record = AssetPayload::parse("partition_space", &json!({
+            "axes":["tenant"],
+            "axis_definitions":{"tenant":{"kind":"DYNAMIC","membership_revision_id":membership.id()}},
+            "members":membership.revision().active_values.iter().map(|v| json!({"tenant":v})).collect::<Vec<_>>(),
+        }), LIMITS).unwrap().record(LIMITS).unwrap();
+        PinnedSpace::from_record(&record, LIMITS).unwrap()
+    };
+    let plan = |run, current: &PinnedMembership, space: &PinnedSpace, member_index| {
+        let selection = PartitionSelection::parse(
+            &json!({
+                "space_revision_id":space.id(), "member_index":member_index,
+            }),
+            LIMITS,
+        )
+        .unwrap();
+        let mut budget = 100_000;
+        let scope = bind_partition_write(
+            &key("orders"),
+            &old,
+            current,
+            space,
+            &selection,
+            LIMITS,
+            &mut budget,
+        )
+        .unwrap();
+        let mut task = invocation(run);
+        // Fixture pins exact versioned selection separately from stable claim scope.
+        task.inputs = blob_digest(&serde_json::to_vec(&selection).unwrap());
+        (task, writes(&[scope]))
+    };
+    let old_space = space(&old);
+    let new_space = space(&new);
+    let (original, original_writes) = plan("original-bravo", &old, &old_space, 0);
+    let (replanned, replanned_writes) = plan("replanned-bravo", &new, &new_space, 1);
+    let (ordinary, ordinary_writes) = plan("ordinary-bravo", &new, &new_space, 1);
+    let (sibling, sibling_writes) = plan("new-alpha", &new, &new_space, 0);
+    assert_ne!(original.inputs, replanned.inputs);
+    assert_eq!(original_writes, replanned_writes);
+    assert_eq!(replanned_writes, ordinary_writes);
+    assert!(!replanned_writes.overlaps(&sibling_writes));
+
+    let scratch = Scratch::new();
+    let mut store = scratch.store();
+    let worker = store.register_worker("initial-worker").unwrap();
+    store.submit_once(&original, &original_writes).unwrap();
+    let admitted = store
+        .claim_once(&original.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let receipt = succeed(&mut store, admitted);
+    assert!(store.inspect_hold(&original.id).unwrap().is_none());
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&scratch.0.join("source.sqlite")).unwrap();
+    let worker = store.register_worker("reopened-worker").unwrap();
+    store.submit_once(&replanned, &replanned_writes).unwrap();
+    store.submit_scoped(&ordinary, &ordinary_writes).unwrap();
+    store.submit_once(&sibling, &sibling_writes).unwrap();
+    assert!(
+        store
+            .claim_once(&replanned.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim(&ordinary.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let admitted = store
+        .claim_once(&sibling.id, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.invocation.inputs, sibling.inputs);
+    succeed(&mut store, admitted);
+    assert_eq!(store.lookup("original-bravo").unwrap(), Some(receipt));
+}
+
 fn orders(partition: Option<&str>) -> WriteScope {
     WriteScope::Asset {
         asset: key("orders"),

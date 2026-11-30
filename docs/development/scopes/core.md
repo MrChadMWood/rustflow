@@ -29,3 +29,10 @@ membership head, authenticate the anchor, or prove semantic equivalence to
 physical destination writes. The deploying planner must supply those facts
 and use the same stable coordinate across writer routes; no public planner
 or native admission changes are introduced by this helper.
+
+The native write-once journey keeps the versioned selection in the invocation
+input pin and passes the stable scope separately to admission. After a
+membership update moves the same value to a different index, the retained
+guard still blocks both a new once claim and an ordinary scoped claim. A
+different value can be admitted independently. This demonstrates the trusted
+binding and native claim boundary, not automatic membership activation.
