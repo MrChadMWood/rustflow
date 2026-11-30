@@ -17,6 +17,33 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 const INVALID: Error = Error("INVALID_CONSUMPTION_EVIDENCE");
 const MISMATCH: Error = Error("CONSUMPTION_SELECTION_MISMATCH");
 
+/// Native backend boundary for a trusted protected consumption runner.
+/// A successful claim must be committed and bound to the entire supplied
+/// intent. Plain protected tasks are not dispatchable through this interface.
+pub trait ProtectedConsumptionCommands: crate::native_task::TaskCommands {
+    fn plan_protected_inputs(
+        &self,
+        request: &crate::native_selection::CaptureSelectionRequest<'_>,
+    ) -> Result<CaptureSelection, Self::Error>;
+
+    fn claim_consumption(
+        &mut self,
+        id: &crate::native_task::InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<crate::native_task::Admission>, Self::Error>;
+
+    fn confirm_consumption(
+        &mut self,
+        completion: &crate::native_task::Completion,
+        request: &crate::native_selection::CaptureSelectionRequest<'_>,
+        evidence: &DestinationEvidence<'_>,
+        verify: impl FnOnce(&ConsumptionConfirmation) -> Result<(), Error>,
+    ) -> Result<crate::native_task::Receipt, Self::Error>;
+}
+
 #[cfg(test)]
 mod protected_key_tests {
     use super::*;
