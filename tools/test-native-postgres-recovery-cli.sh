@@ -45,14 +45,21 @@ ready() {
 }
 ready
 
-RUSTFLOW_TEST_POSTGRES="host=$socket port=5432 dbname=postgres user=postgres" \
-    cargo test --locked -p flow-store-postgres --test protected_postgres \
-    hold_inspection_pages_reservations_without_resolving -- --ignored --exact
+seed() {
+    RUSTFLOW_TEST_POSTGRES="host=$socket port=5432 dbname=$1 user=postgres" \
+        cargo test --locked -p flow-store-postgres --test "$2" "$3" -- --ignored --exact
+}
+seed postgres protected_postgres hold_inspection_pages_reservations_without_resolving
+docker exec "$cid" createdb -h /fixture-socket -U postgres repeat_history
+seed repeat_history protected_consumption_postgres \
+    deliberate_repeat::postgres_audit_is_atomic_and_arbitrates_with_reconciliation
 
 admin() {
-    docker exec -i "$cid" psql -X -h /fixture-socket -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"
+    local db=$1
+    shift
+    docker exec -i "$cid" psql -X -h /fixture-socket -U postgres -d "$db" -v ON_ERROR_STOP=1 "$@"
 }
-admin <<'SQL'
+admin postgres <<'SQL'
 CREATE ROLE recovery_reader LOGIN;
 ALTER ROLE recovery_reader SET default_transaction_read_only = on;
 REVOKE ALL ON DATABASE postgres FROM PUBLIC;
@@ -62,36 +69,62 @@ GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
     flow_native_v1.declared_write TO recovery_reader;
 SQL
+admin repeat_history <<'SQL'
+REVOKE ALL ON DATABASE repeat_history FROM PUBLIC;
+GRANT CONNECT ON DATABASE repeat_history TO recovery_reader;
+GRANT USAGE ON SCHEMA flow_native_v1 TO recovery_reader;
+GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
+    flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
+    flow_native_v1.declared_write, flow_native_v1.deliberate_repeat,
+    flow_native_v1.worker, flow_native_v1.non_start_use,
+    flow_native_v1.protected_key TO recovery_reader;
+SQL
 
 # Match the identity and records left by the protected_postgres seed test.
 printf -v namespace '%128s' ''
 namespace=${namespace// /n}
 read_recovery() {
-    local action=$1 ns=$2 incarnation=$3
-    shift 3
-    env -i "$flow" recovery "$action" --postgres-socket "$socket" 5432 postgres \
+    local db=$1 action=$2 ns=$3 incarnation=$4
+    shift 4
+    env -i "$flow" recovery "$action" --postgres-socket "$socket" 5432 "$db" \
         recovery_reader "$ns" "$incarnation" "$@" --json
 }
 
-read_recovery list "$namespace" original --limit 3 >"$scratch/list.json"
-read_recovery hold "$namespace" original run rev failure >"$scratch/hold.json"
-read_recovery hold "$namespace" original run rev a-success >"$scratch/missing.json"
+read_recovery postgres list "$namespace" original --limit 3 >"$scratch/list.json"
+read_recovery postgres hold "$namespace" original run rev failure >"$scratch/hold.json"
+read_recovery postgres hold "$namespace" original run rev a-success >"$scratch/missing.json"
 
 # Only toggle the fixture's deployment state; this is not a restore test.
-admin -c 'UPDATE flow_native_v1.deployment SET active = false WHERE singleton'
-read_recovery list "$namespace" original --limit 3 >"$scratch/inactive-list.json"
-read_recovery hold "$namespace" original run rev failure >"$scratch/inactive-hold.json"
+deactivate='UPDATE flow_native_v1.deployment SET active = false WHERE singleton'
+admin postgres -c "$deactivate"
+read_recovery postgres list "$namespace" original --limit 3 >"$scratch/inactive-list.json"
+read_recovery postgres hold "$namespace" original run rev failure >"$scratch/inactive-hold.json"
 
-if read_recovery list wrong-namespace original --limit 3 >"$scratch/wrong-namespace.json"; then
+if read_recovery postgres list wrong-namespace original --limit 3 >"$scratch/wrong-namespace.json"; then
     echo 'list unexpectedly accepted the wrong namespace' >&2
     exit 1
 fi
-if read_recovery hold "$namespace" wrong-incarnation run rev failure >"$scratch/wrong-incarnation.json"; then
+if read_recovery postgres hold "$namespace" wrong-incarnation run rev failure >"$scratch/wrong-incarnation.json"; then
     echo 'hold unexpectedly accepted the wrong incarnation' >&2
     exit 1
 fi
 
-python3 -I - "$scratch" "$namespace" <<'PY'
+# The native repeat fixture recorded a real audit while leaving the original
+# held. Read both through the same SELECT-only login, never through the seeder.
+repeat_ns=workspace:r128:0123456789abcdef0123456789abcdef
+repeat_read() {
+    read_recovery repeat_history "$1" "$repeat_ns" deliberate-repeat-source "$2" rev root
+}
+repeat_read hold repeat-still-held >"$scratch/repeat-original-hold.json"
+repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-found.json"
+repeat_read hold repeat-never-authorized >"$scratch/repeat-unaudited-hold.json"
+repeat_read deliberate-repeat repeat-never-authorized >"$scratch/repeat-missing.json"
+repeat_read deliberate-repeat repeat-still-held-replacement >"$scratch/repeat-replacement.json"
+repeat_read hold repeat-still-held >"$scratch/repeat-hold-after.json"
+admin repeat_history -c "$deactivate"
+repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-inactive.json"
+
+python3 -I - "$scratch" "$namespace" "$repeat_ns" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -132,5 +165,48 @@ for case in ("wrong-namespace", "wrong-incarnation"):
     error = response(case)
     assert error["error"]["code"] == "READ_FAILED", error
     assert error.get("data") is None and str(scratch) not in json.dumps(error), error
+
+
+def repeat_id(run):
+    return {"run": run, "revision": "rev", "task": "root"}
+
+
+original = response("repeat-original-hold")["data"]
+assert original["found"] is True, original
+assert original == response("repeat-hold-after")["data"]
+original_id = repeat_id("repeat-still-held")
+hold_details = original["record"]
+assert original["invocation"] == hold_details["summary"]["invocation"] == original_id, original
+assert hold_details["namespace"] == sys.argv[3], original
+assert hold_details["summary"]["reason"] == {"kind": "cancelled_after_admission"}, original
+assert hold_details["scopes"] == [
+    {"kind": "resource", "name": "repeat-still-held"},
+    {"kind": "resource", "name": "repeat-still-held-second-scope"},
+], original
+
+repeat = response("repeat-found")["data"]
+assert repeat["found"] is True, repeat
+assert repeat == response("repeat-inactive")["data"]
+assert repeat == {
+    "invocation": original_id,
+    "found": True,
+    "record": {
+        "authority": {"namespace": sys.argv[3], "incarnation": "deliberate-repeat-source"},
+        "original": hold_details,
+        "actor": "repeat-operator",
+        "reason": "accept-duplicate-risk",
+        "replacement": repeat_id("repeat-still-held-replacement"),
+        "risk": "possible_overlap_and_duplicate_effects",
+    },
+}, repeat
+
+assert response("repeat-unaudited-hold")["data"]["found"] is True
+for case, run in (
+    ("repeat-missing", "repeat-never-authorized"),
+    ("repeat-replacement", "repeat-still-held-replacement"),
+):
+    absent = response(case)["data"]
+    assert absent["found"] is False, absent
+    assert absent == {"invocation": repeat_id(run), "found": False, "record": None}, absent
 PY
 echo 'PostgreSQL recovery CLI fixture passed'
