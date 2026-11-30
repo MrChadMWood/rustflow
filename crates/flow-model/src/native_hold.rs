@@ -1,6 +1,9 @@
-//! Read-only views of durable unresolved write exclusion.
+//! Durable unresolved write exclusion and an exclusion-only resolution request.
 
-use crate::{native_task::InvocationId, protected_admission::WriteSet};
+use crate::{
+    native_task::{Deployment, InvocationId, valid_digest, valid_key},
+    protected_admission::{StableKey, WriteSet},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
@@ -37,4 +40,47 @@ pub struct HoldPage {
     /// empty after filtering. Restart from the beginning for a fresh sweep:
     /// this is not a snapshot across calls or a change watermark.
     pub next: Option<i64>,
+}
+
+/// A trusted operator adapter must authenticate the actor and verify that
+/// the historical execution and delayed requests can no longer affect any
+/// pinned scope, and that partial effects were assessed. This request is not
+/// itself that evidence and must never be accepted directly from an operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedAndAssessed {
+    /// Current authority, which can differ from the attempt's incarnation.
+    pub deployment: Deployment,
+    pub hold: HoldDetails,
+    pub actor: StableKey,
+    /// Secret-free reason code. The evidence contains the detailed assessment.
+    pub reason: StableKey,
+    /// Digest of the retained adapter assessment, not an opaque credential.
+    /// The verifier binds it to the historical destination operation and hold.
+    pub evidence: String,
+}
+
+impl StoppedAndAssessed {
+    pub fn is_valid(&self) -> bool {
+        let hold = &self.hold.summary;
+        valid_key(&self.deployment.incarnation)
+            && self.hold.writes.namespace().as_str() == self.deployment.namespace
+            && !self.hold.writes.scopes().is_empty()
+            && hold.invocation.is_valid()
+            && valid_key(&hold.attempt)
+            && hold.epoch == 1
+            && hold.generation > 0
+            && match &hold.reason {
+                HoldReason::AcceptedFailure { commit } => valid_key(commit),
+                _ => true,
+            }
+            && valid_digest(&self.evidence)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldReleaseReceipt {
+    /// Original reservation generation; remains the identity of the hold.
+    pub hold_generation: i64,
+    /// Native ordering of this decision, not a destination fence or repeat permit.
+    pub release_generation: i64,
 }

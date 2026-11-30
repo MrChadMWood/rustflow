@@ -268,6 +268,8 @@ pub enum Recovery {
     NotExpired,
     Ready,
     Held,
+    /// The historical attempt stays fenced; its assessed exclusion was released.
+    ExclusionReleased,
 }
 
 /// Outcome of a scoped cancellation intent, not confirmation of physical stop.
@@ -277,6 +279,8 @@ pub enum Cancellation {
     AlreadyAccepted,
     CancelledBeforeDispatch,
     HeldForRecovery,
+    /// No further authority was granted and no unresolved exclusion remains.
+    ExclusionReleased,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
