@@ -13,10 +13,9 @@ use flow_model::{
 };
 use std::fmt;
 
-/// Trusted destination implementation. `apply_once` must use the stable
-/// operation in the intent and must not hide ambiguous retries. Lookup and
-/// verification are read-only. No error details or destination secrets cross
-/// this interface; `None` means no usable receipt, not proof of non-start.
+/// Trusted, read-only lookup and verification. `None` means no usable
+/// receipt, not proof of non-start. Keep raw receipts and destination secrets
+/// out of the returned evidence.
 pub trait DestinationLookup {
     fn lookup_original(
         &mut self,
@@ -25,6 +24,8 @@ pub trait DestinationLookup {
     fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error>;
 }
 
+/// `apply_once` must use the stable operation in the intent and must not
+/// hide ambiguous retries.
 pub trait ProtectedDestination: DestinationLookup {
     fn apply_once(
         &mut self,
