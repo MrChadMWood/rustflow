@@ -48,3 +48,8 @@ mismatched, or unverifiable receipt leaves the observation unresolved. This
 path does not need retained artifact bytes and does not apply, accept, or
 release anything. Even verified evidence is only an observation: a later
 reconciliation command must recheck the exact hold in its write transaction.
+In particular, a later reconciled-completion command must compare the active
+deployment, original attempt and reservation generation, and exact pinned
+intent. It must not renew the attempt or turn the observation into a worker
+completion permit. An assessed release that wins the race must make the
+reconciliation stale rather than allowing it to overwrite the decision.
