@@ -112,6 +112,7 @@ fn gated_runtime_requires_fresh_postgres_acknowledgement() {
             continue;
         }
         let mut fault = gated_fault::GateFault {
+            lose_replacement_ack: false,
             store,
             authorize: |store, fence| {
                 assert!(store.authorize_gated_dispatch(fence)?);
@@ -138,6 +139,112 @@ fn gated_runtime_requires_fresh_postgres_acknowledgement() {
             .unwrap()
             .get(0);
         assert_eq!(gate, "authorized");
+    }
+
+    use flow_model::{
+        native_dispatch_gate::SealDispatchGate, native_non_start::NonStartEligibilityRequest,
+    };
+    use flow_runtime::protected_consumption::dispatch_non_start_replacement;
+    for (consumer, operation, replacement_run, fault) in [
+        (
+            "replacement-success",
+            "original-success",
+            "success-replacement",
+            None,
+        ),
+        (
+            "replacement-claim-loss",
+            "original-claim-loss",
+            "claim-loss-replacement",
+            Some(true),
+        ),
+        (
+            "replacement-grant-loss",
+            "original-grant-loss",
+            "grant-loss-replacement",
+            Some(false),
+        ),
+    ] {
+        let ids = [exact[0].id.clone()];
+        let selection = CaptureSelectionRequest {
+            consumer,
+            ..request(&policy, &readers, Some(&ids))
+        };
+        let plan = store.plan_protected_inputs(&selection).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
+        let original = invocation(operation, plan.digest(), intent.contract_digest());
+        let replacement = invocation(replacement_run, plan.digest(), intent.contract_digest());
+        let writes = writes(operation);
+        let pins = store
+            .submit_gated_consumption(&original, &selection, operation, &writes)
+            .unwrap();
+        store
+            .submit_gated_consumption(&replacement, &selection, operation, &writes)
+            .unwrap();
+        store
+            .reserve_gated_consumption(&original.id, &worker, 60_000, &pins, &intent)
+            .unwrap()
+            .unwrap();
+        store.cancel(&original.id).unwrap();
+        let hold = store.inspect_hold(&original.id).unwrap().unwrap();
+        let authority = store.deployment().clone();
+        let actor = StableKey::new("operator").unwrap();
+        let reason = StableKey::new("verified-non-start").unwrap();
+        assert!(
+            store
+                .seal_dispatch_without_authorization(&SealDispatchGate {
+                    authority: authority.clone(),
+                    hold: hold.clone(),
+                    actor: actor.clone(),
+                    reason: reason.clone()
+                })
+                .unwrap()
+        );
+        let decision = NonStartEligibilityRequest {
+            authority,
+            original: original.id.clone(),
+            attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+            hold_generation: hold.summary.generation,
+            replacement: replacement.id.clone(),
+            actor,
+            reason,
+        };
+        assert!(store.record_non_start_eligibility(&decision).unwrap());
+        let args = || Dispatch {
+            id: &replacement.id,
+            worker: &worker,
+            lease_ms: 60_000,
+            request: &selection,
+            operation,
+            writes: &writes,
+        };
+        if let Some(lose_claim) = fault {
+            store = gated_fault::check_replacement_ack_loss(store, &decision, args, lose_claim);
+            assert!(store.inspect_hold(&original.id).unwrap().is_none());
+            store.cancel(&replacement.id).unwrap();
+            assert!(store.inspect_hold(&replacement.id).unwrap().is_some());
+            let gate: String = admin
+                .query_one(
+                    "SELECT dispatch_gate FROM flow_native_v1.attempt WHERE run = $1",
+                    &[&replacement_run],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(gate, if lose_claim { "reserved" } else { "authorized" });
+        } else {
+            let path = scratch.0.join(replacement_run);
+            let scope = intent.scope_digest();
+            let inbox = Inbox::initialize(&path, &scope, &writes).unwrap();
+            let mut writer = InboxWriter::open(&path, &scope, writes.clone()).unwrap();
+            assert!(matches!(
+                dispatch_non_start_replacement(&mut store, &mut writer, &decision, args(), |_| {
+                    true
+                })
+                .unwrap(),
+                DispatchResult::Accepted(_)
+            ));
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+        }
     }
 }
 

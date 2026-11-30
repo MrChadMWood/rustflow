@@ -8,6 +8,7 @@ use flow_model::{
         ProtectedConsumptionReconciliation, ReconcileConsumption, ReconciledConsumption,
         protected_admission,
     },
+    native_non_start::{NonStartEligibilityRequest, NonStartReplacementCommands},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::{Completion, Fence, InvocationId, LossPolicy, OutcomeStatus, Receipt, valid_key},
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -208,6 +209,47 @@ pub fn dispatch_gated<S: GatedConsumptionCommands>(
     else {
         return Ok(DispatchResult::NotAdmitted);
     };
+    authorize_and_apply(store, destination, dispatch, selection, intent, fence)
+}
+
+/// Run the one named replacement after verified non-start. A lost reservation
+/// or authorization response never permits a destination call or lookup.
+pub fn dispatch_non_start_replacement<S: NonStartReplacementCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    decision: &NonStartEligibilityRequest,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    if dispatch.id != &decision.replacement || store.deployment() != &decision.authority {
+        return Err(DispatchError::InvalidIntent(Error(
+            "NON_START_REPLACEMENT_MISMATCH",
+        )));
+    }
+    let (selection, intent, _) = prepare(store, &dispatch, inputs_available)?;
+    let Some(fence) = store
+        .reserve_non_start_replacement_exact(
+            decision,
+            dispatch.worker,
+            dispatch.lease_ms,
+            &intent,
+            dispatch.writes,
+        )
+        .map_err(DispatchError::Claim)?
+    else {
+        return Ok(DispatchResult::NotAdmitted);
+    };
+    authorize_and_apply(store, destination, dispatch, selection, intent, fence)
+}
+
+fn authorize_and_apply<S: GatedConsumptionCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    selection: CaptureSelection,
+    intent: ProtectedConsumptionIntent,
+    fence: Fence,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
     if !matches_fence(store, &dispatch, &fence) {
         return Err(DispatchError::InvalidIntent(Error(
             "PROTECTED_ADMISSION_MISMATCH",

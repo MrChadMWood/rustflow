@@ -5,10 +5,10 @@
 
 use crate::{
     Error,
-    native_consumption::ProtectedConsumptionIntent,
+    native_consumption::{GatedConsumptionCommands, ProtectedConsumptionIntent},
     native_dispatch_gate::{DispatchGateSealRecord, seal_hold_reason_label},
     native_task::{
-        Deployment, Invocation, InvocationId, LossPolicy, TRIGGER_RUN_PREFIX, valid_key,
+        Deployment, Fence, Invocation, InvocationId, LossPolicy, TRIGGER_RUN_PREFIX, valid_key,
     },
     protected_admission::{StableKey, WriteSet},
 };
@@ -26,6 +26,20 @@ pub struct NonStartEligibilityRequest {
     pub replacement: InvocationId,
     pub actor: StableKey,
     pub reason: StableKey,
+}
+
+/// Trusted replacement reservation. Compare the independently prepared pins
+/// inside the claim transaction before consuming the decision. The returned
+/// fence is only a reservation; authorization is a separate command.
+pub trait NonStartReplacementCommands: GatedConsumptionCommands {
+    fn reserve_non_start_replacement_exact(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>, Self::Error>;
 }
 
 /// Immutable pins read from the store for an explicitly gated consumption route.

@@ -2,14 +2,114 @@
 use flow_model::{
     Error,
     native_consumption::*,
+    native_non_start::{NonStartEligibilityRequest, NonStartReplacementCommands},
     native_selection::{CaptureSelection, CaptureSelectionRequest},
     native_task::*,
-    protected_admission::ProtectedAdmission,
+    protected_admission::{ProtectedAdmission, WriteSet},
 };
+use flow_runtime::protected_consumption::{
+    DestinationLookup, Dispatch, DispatchError, DispatchResult, ProtectedDestination,
+    dispatch_non_start_replacement,
+};
+
+/// Discard one real committed acknowledgement, then prove the consumed
+/// decision is not a second reservation. Any destination call fails the test.
+pub fn check_replacement_ack_loss<'a, 'selection, S: NonStartReplacementCommands>(
+    store: S,
+    decision: &NonStartEligibilityRequest,
+    args: impl Fn() -> Dispatch<'a, 'selection>,
+    lose_claim: bool,
+) -> S {
+    struct ForbiddenDestination;
+    impl DestinationLookup for ForbiddenDestination {
+        fn lookup_original(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+            _: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            panic!("unexpected lookup")
+        }
+        fn verify_confirmation(&mut self, _: &ConsumptionConfirmation) -> Result<(), Error> {
+            panic!("unexpected verification")
+        }
+    }
+    impl ProtectedDestination for ForbiddenDestination {
+        fn apply_once(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+            _: &CaptureSelection,
+            _: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            panic!("unexpected destination delivery")
+        }
+    }
+
+    let mut fault: GateFault<S> = GateFault {
+        store,
+        lose_replacement_ack: lose_claim,
+        authorize: if lose_claim {
+            |_, _| panic!("unexpected authorization after lost reservation response")
+        } else {
+            |store, fence| {
+                assert!(store.authorize_gated_dispatch(fence)?);
+                Err(Rejection::Stale.into())
+            }
+        },
+    };
+    let result = dispatch_non_start_replacement(
+        &mut fault,
+        &mut ForbiddenDestination,
+        decision,
+        args(),
+        |_| true,
+    );
+    if lose_claim {
+        assert!(matches!(result, Err(DispatchError::Claim(_))));
+    } else {
+        assert!(matches!(result, Err(DispatchError::Authorization(_))));
+    }
+    let mut store = fault.store;
+    assert_eq!(
+        dispatch_non_start_replacement(
+            &mut store,
+            &mut ForbiddenDestination,
+            decision,
+            args(),
+            |_| true
+        )
+        .unwrap(),
+        DispatchResult::NotAdmitted
+    );
+    store
+}
 
 pub struct GateFault<S: TaskCommands> {
     pub store: S,
     pub authorize: fn(&mut S, &Fence) -> Result<bool, <S as TaskCommands>::Error>,
+    pub lose_replacement_ack: bool,
+}
+
+impl<S: NonStartReplacementCommands> NonStartReplacementCommands for GateFault<S> {
+    fn reserve_non_start_replacement_exact(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        worker: &str,
+        lease: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>, Self::Error> {
+        let reservation = self
+            .store
+            .reserve_non_start_replacement_exact(request, worker, lease, intent, writes)?;
+        if self.lose_replacement_ack {
+            assert!(
+                reservation.is_some(),
+                "fixture must commit before losing the response"
+            );
+            return Err(Rejection::Stale.into());
+        }
+        Ok(reservation)
+    }
 }
 
 impl<S: TaskCommands> TaskCommands for GateFault<S> {

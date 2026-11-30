@@ -81,6 +81,7 @@ fn gated_inbox_dispatch_requires_acknowledged_authorization() {
             continue;
         }
         let mut wrapper = gated_fault::GateFault {
+            lose_replacement_ack: false,
             store,
             authorize: |store, fence| {
                 assert!(store.authorize_gated_dispatch(fence)?);
@@ -421,6 +422,124 @@ fn fresh_gated_dispatch_authorization_has_one_winner_and_cannot_be_sealed() {
     };
     assert!(store.seal_dispatch_without_authorization(&seal).is_err());
     assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(seal.hold));
+}
+
+#[test]
+fn replacement_runtime_checks_pins_and_requires_both_acknowledgements() {
+    use flow_model::{
+        native_dispatch_gate::SealDispatchGate, native_non_start::NonStartEligibilityRequest,
+    };
+    use flow_runtime::{
+        destination_inbox::InboxWriter, protected_consumption::dispatch_non_start_replacement,
+    };
+    use flow_store::destination_inbox::Inbox;
+
+    for fault in [None, Some(true), Some(false)] {
+        let (fixture, mut store) = Fixture::new();
+        let request = fixture.request();
+        let plan = store.plan_capture_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+        let original = invocation("original", plan.digest().into(), intent.contract_digest());
+        let replacement = invocation(
+            "replacement",
+            plan.digest().into(),
+            intent.contract_digest(),
+        );
+        let pins = store
+            .submit_gated_consumption(&original, &request, OPERATION, &fixture.writes)
+            .unwrap();
+        store
+            .submit_gated_consumption(&replacement, &request, OPERATION, &fixture.writes)
+            .unwrap();
+        let fence = store
+            .reserve_gated_consumption(&original.id, &fixture.worker, LEASE, &pins, &intent)
+            .unwrap()
+            .unwrap();
+        store.cancel(&original.id).unwrap();
+        let hold = store.inspect_hold(&original.id).unwrap().unwrap();
+        let authority = store.deployment().clone();
+        let actor = StableKey::new("operator").unwrap();
+        let reason = StableKey::new("verified-non-start").unwrap();
+        assert!(
+            store
+                .seal_dispatch_without_authorization(&SealDispatchGate {
+                    authority: authority.clone(),
+                    hold: hold.clone(),
+                    actor: actor.clone(),
+                    reason: reason.clone()
+                })
+                .unwrap()
+        );
+        let decision = NonStartEligibilityRequest {
+            authority,
+            original: original.id.clone(),
+            attempt: StableKey::new(&fence.attempt).unwrap(),
+            hold_generation: hold.summary.generation,
+            replacement: replacement.id.clone(),
+            actor,
+            reason,
+        };
+        assert!(store.record_non_start_eligibility(&decision).unwrap());
+
+        let args = || Dispatch {
+            id: &replacement.id,
+            worker: &fixture.worker,
+            lease_ms: LEASE,
+            request: &request,
+            operation: OPERATION,
+            writes: &fixture.writes,
+        };
+        let mut observable = Destination::new(&fixture, false);
+        for mismatch in [
+            Dispatch {
+                operation: "wrong-operation",
+                ..args()
+            },
+            Dispatch {
+                writes: &writes("wrong-target"),
+                ..args()
+            },
+        ] {
+            assert!(matches!(
+                dispatch_non_start_replacement(
+                    &mut store,
+                    &mut observable,
+                    &decision,
+                    mismatch,
+                    |_| true
+                ),
+                Err(DispatchError::Claim(_))
+            ));
+            assert_eq!(
+                store.inspect_hold(&original.id).unwrap(),
+                Some(hold.clone())
+            );
+        }
+        assert!(observable.calls.is_empty());
+        if let Some(lose_claim) = fault {
+            let mut store =
+                gated_fault::check_replacement_ack_loss(store, &decision, args, lose_claim);
+            assert!(store.inspect_hold(&original.id).unwrap().is_none());
+            store.cancel(&replacement.id).unwrap();
+            assert!(store.inspect_hold(&replacement.id).unwrap().is_some());
+            continue;
+        }
+        let path = fixture.root.join("replacement-runtime.sqlite");
+        let scope = intent.scope_digest();
+        let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+        let mut writer = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+        assert!(matches!(
+            dispatch_non_start_replacement(&mut store, &mut writer, &decision, args(), |_| true)
+                .unwrap(),
+            DispatchResult::Accepted(_)
+        ));
+        assert_eq!(inbox.effect_count().unwrap(), 1);
+        assert_eq!(
+            dispatch_non_start_replacement(&mut store, &mut writer, &decision, args(), |_| true)
+                .unwrap(),
+            DispatchResult::NotAdmitted
+        );
+    }
 }
 
 fn deadline() -> Instant {
