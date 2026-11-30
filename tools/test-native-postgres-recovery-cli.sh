@@ -53,6 +53,9 @@ seed postgres protected_postgres hold_inspection_pages_reservations_without_reso
 docker exec "$cid" createdb -h /fixture-socket -U postgres repeat_history
 seed repeat_history protected_consumption_postgres \
     deliberate_repeat::postgres_audit_is_atomic_and_arbitrates_with_reconciliation
+docker exec "$cid" createdb -h /fixture-socket -U postgres held_history
+seed held_history protected_consumption_postgres \
+    deliberate_repeat::held_resolution::postgres_held_resolution_rolls_back_and_arbitrates
 
 admin() {
     local db=$1
@@ -77,7 +80,17 @@ GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
     flow_native_v1.declared_write, flow_native_v1.deliberate_repeat,
     flow_native_v1.deliberate_repeat_use, flow_native_v1.worker, flow_native_v1.non_start_use,
-    flow_native_v1.protected_key TO recovery_reader;
+     flow_native_v1.protected_key TO recovery_reader;
+SQL
+admin held_history <<'SQL'
+REVOKE ALL ON DATABASE held_history FROM PUBLIC;
+GRANT CONNECT ON DATABASE held_history TO recovery_reader;
+GRANT USAGE ON SCHEMA flow_native_v1 TO recovery_reader;
+GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
+    flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
+    flow_native_v1.declared_write, flow_native_v1.held_resolution,
+    flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat_use,
+    flow_native_v1.write_exclusion_release, flow_native_v1.consumption_reconciliation TO recovery_reader;
 SQL
 
 # Match the identity and records left by the protected_postgres seed test.
@@ -111,9 +124,9 @@ fi
 
 # The native repeat fixture recorded a real audit while leaving the original
 # held. Read both through the same SELECT-only login, never through the seeder.
-repeat_ns=workspace:r128:0123456789abcdef0123456789abcdef
+consumption_ns=workspace:r128:0123456789abcdef0123456789abcdef
 repeat_read() {
-    read_recovery repeat_history "$1" "$repeat_ns" deliberate-repeat-source "$2" rev root
+    read_recovery repeat_history "$1" "$consumption_ns" deliberate-repeat-source "$2" rev root
 }
 repeat_read hold repeat-still-held >"$scratch/repeat-original-hold.json"
 repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-found.json"
@@ -124,7 +137,19 @@ repeat_read hold repeat-still-held >"$scratch/repeat-hold-after.json"
 admin repeat_history -c "$deactivate"
 repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-inactive.json"
 
-python3 -I - "$scratch" "$namespace" "$repeat_ns" <<'PY'
+# Read the committed audit pair by original invocation, not the replacement.
+# The original remains held, and deactivation must not hide the audit history.
+held_read() {
+    read_recovery held_history "$1" "$consumption_ns" held-resolution-source "$2" rev root
+}
+held_read hold resolution-failed >"$scratch/resolution-hold.json"
+held_read held-resolutions resolution-failed >"$scratch/resolution-found.json"
+held_read held-resolutions resolution-failed-replacement >"$scratch/resolution-missing.json"
+held_read hold resolution-failed >"$scratch/resolution-hold-after.json"
+admin held_history -c "$deactivate"
+held_read held-resolutions resolution-failed >"$scratch/resolution-inactive.json"
+
+python3 -I - "$scratch" "$namespace" "$consumption_ns" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -167,14 +192,14 @@ for case in ("wrong-namespace", "wrong-incarnation"):
     assert error.get("data") is None and str(scratch) not in json.dumps(error), error
 
 
-def repeat_id(run):
+def root_id(run):
     return {"run": run, "revision": "rev", "task": "root"}
 
 
 original = response("repeat-original-hold")["data"]
 assert original["found"] is True, original
 assert original == response("repeat-hold-after")["data"]
-original_id = repeat_id("repeat-still-held")
+original_id = root_id("repeat-still-held")
 hold_details = original["record"]
 assert original["invocation"] == hold_details["summary"]["invocation"] == original_id, original
 assert hold_details["namespace"] == sys.argv[3], original
@@ -195,7 +220,7 @@ assert repeat == {
         "original": hold_details,
         "actor": "repeat-operator",
         "reason": "accept-duplicate-risk",
-        "replacement": repeat_id("repeat-still-held-replacement"),
+        "replacement": root_id("repeat-still-held-replacement"),
         "risk": "possible_overlap_and_duplicate_effects",
     },
 }, repeat
@@ -207,6 +232,48 @@ for case, run in (
 ):
     absent = response(case)["data"]
     assert absent["found"] is False, absent
-    assert absent == {"invocation": repeat_id(run), "found": False, "record": None}, absent
+    assert absent == {"invocation": root_id(run), "found": False, "record": None}, absent
+
+
+original = response("resolution-hold")["data"]
+assert original["found"] is True, original
+assert original == response("resolution-hold-after")["data"]
+original_id = root_id("resolution-failed")
+hold_details = original["record"]
+summary = hold_details["summary"]
+assert original["invocation"] == summary["invocation"] == original_id, original
+assert summary["reason"] == {"kind": "accepted_failure", "commit": "resolution-failed"}, original
+assert hold_details["namespace"] == sys.argv[3], original
+assert hold_details["scopes"] == [
+    {"kind": "resource", "name": "resolution-failed"},
+    {"kind": "resource", "name": "resolution-failed-second-scope"},
+], original
+
+history = response("resolution-found")["data"]
+assert history == response("resolution-inactive")["data"]
+generations = [record["audit_generation"] for record in history["records"]]
+assert len(generations) == 2, history
+assert all(isinstance(g, str) and g == str(int(g)) for g in generations), history
+assert int(summary["generation"]) < int(generations[0]) < int(generations[1]), history
+assert history == {
+    "invocation": original_id,
+    "records": [
+        {
+            "authority": {"namespace": sys.argv[3], "incarnation": "held-resolution-source"},
+            "hold": hold_details,
+            "action": action,
+            "actor": "resolution-operator",
+            "reason": reason,
+            "audit_generation": generation,
+        }
+        for (action, reason), generation in zip(
+            [("keep_held", "await-evidence"), ("abandon", "no-replacement")], generations
+        )
+    ],
+}, history
+assert response("resolution-missing")["data"] == {
+    "invocation": root_id("resolution-failed-replacement"),
+    "records": [],
+}
 PY
 echo 'PostgreSQL recovery CLI fixture passed'
