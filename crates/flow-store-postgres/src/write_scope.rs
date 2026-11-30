@@ -30,7 +30,7 @@ fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
     keys
 }
 
-fn declaration(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Vec<Row>, Error> {
+pub(super) fn declaration(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Vec<Row>, Error> {
     let rows = tx.query(
         "SELECT kind,name,slice FROM flow_native_v1.declared_write
         WHERE (run,revision,task) = ($1,$2,$3) ORDER BY kind,name,slice LIMIT 257",
@@ -174,9 +174,14 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
         WHERE NOT r.released AND NOT s.released AND r.generation < s.generation
         UNION ALL SELECT 1 FROM flow_native_v1.write_exclusion_release x
         JOIN flow_native_v1.write_reservation r ON r.generation = x.release_generation
+        UNION ALL SELECT 1 FROM flow_native_v1.consumption_reconciliation x
+        LEFT JOIN flow_native_v1.write_reservation r ON r.generation = x.resolution_generation
+        LEFT JOIN flow_native_v1.write_exclusion_release a ON a.release_generation = x.resolution_generation
+        WHERE r.generation IS NOT NULL OR a.release_generation IS NOT NULL
         UNION ALL SELECT 1 FROM (
             SELECT generation FROM flow_native_v1.write_reservation
             UNION ALL SELECT release_generation FROM flow_native_v1.write_exclusion_release
+            UNION ALL SELECT resolution_generation FROM flow_native_v1.consumption_reconciliation
         ) generations
         WHERE generation > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
             FROM flow_native_v1.write_reservation_generation_seq)

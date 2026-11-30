@@ -383,7 +383,7 @@ fn scope_key(value: &str) -> Result<StableKey, Error> {
     StableKey::new(value).map_err(|_| Error::Invariant)
 }
 
-fn scope(row: &Row) -> Result<WriteScope, Error> {
+pub(super) fn scope(row: &Row) -> Result<WriteScope, Error> {
     let kind: Option<&str> = row.try_get("kind")?;
     let name: Option<&str> = row.try_get("name")?;
     let slice: Option<&str> = row.try_get("slice")?;

@@ -215,7 +215,7 @@ composed protected invocation in that progress scope, even for disjoint write
 declarations. The separate protected application keys still survive changes
 of run, grouping, or target incarnation.
 
-Only `complete_consumption` can accept success for that invocation. A trusted
+For an active attempt, only `complete_consumption` accepts success. A trusted
 verifier checks durable destination evidence outside SQL. Native acceptance
 checks the fence and matches the entire retained intent against the confirmation. Success
 records consumption even for a no-op, releases the write reservation, and
@@ -233,6 +233,27 @@ releases, accepted outcomes, and other invocation types do not. The read checks
 the intent against the invocation pins and the held attempt's repeat keys. It
 also works on an inactive staged restore, without resolving the hold, recording
 consumption, or restoring dispatch authority.
+
+`ProtectedConsumptionReconciliation::reconcile_consumption` is the trusted
+operator command for accepting an original destination result after a hold.
+The verifier authenticates the operator and verifies the exact original result
+outside the write transaction; it must not apply, repeat, or renew work. The
+command rechecks the active operator authority and, under the invocation lock,
+the exact held attempt, complete declared writes, retained intent and keys. It
+serializes with assessed release and cannot replace an accepted failure.
+
+One commit accepts the result, enqueues the ordinary outcome, confirms all
+applied inputs (including no-ops), releases the reservation, and records the
+operator, reason, prior hold state and a digest over the decision. The receipt
+identifies the **historical** attempt's deployment and worker; the audit records
+the operator's current authority separately. The fresh resolution generation
+orders native decisions but does not fence the destination. Reconciliation
+creates no attempt and preserves repeat keys. Exact audit replay under the
+same active authority returns the original receipt and generation without
+verification or requeuing. Use ordinary receipt lookup for passive history.
+Inactive restore checks the audit's reservation and acceptance references,
+digest, and generation against the write sequence and assessed releases before
+activation. No destination lookup is part of restore validation.
 
 `submit_consumption` remains a separate confirmation-only command. This API
 does not dispatch destination work or authorize the caller's choice of logical

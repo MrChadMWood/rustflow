@@ -278,7 +278,10 @@ fn replay_completion(
     };
     let captured: bool = row.try_get(10)?;
     let retained: Option<&[u8]> = row.try_get(11)?;
-    if retained != bundle || row.try_get::<_, Option<&str>>(12)? != consumption {
+    if retained != bundle
+        || row.try_get::<_, Option<&str>>(12)? != consumption
+        || row.try_get::<_, bool>("reconciled")?
+    {
         return Err(Rejection::Conflict.into());
     }
     let accepted = receipt(row, namespace);

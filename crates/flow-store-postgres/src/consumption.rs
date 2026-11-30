@@ -177,44 +177,65 @@ impl ProtectedConsumptionHistory for PostgresTasks {
     ) -> Result<Option<HeldConsumption>, Error> {
         validate(id.is_valid())?;
         let namespace = &self.deployment.namespace;
-        self.inspect(|tx| {
-            // Check eligibility before decoding intent or scopes. In particular, an
-            // expired active attempt is not held until recovery transitions it.
-            let Some(row) = tx.query_opt(
-                "SELECT i.protected_consumption, i.consumption_contract, i.protected_binding,
-                        i.inputs, i.output_contract, t.state
-                 FROM flow_native_v1.invocation i
-                 LEFT JOIN flow_native_v1.attempt t USING (run, revision, task, epoch)
-                 LEFT JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
-                 LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
-                 LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
-                 WHERE (i.run, i.revision, i.task) = ($1, $2, $3)
-                   AND i.state IN ('held', 'cancel_held')
-                   AND (i.protected_consumption IS NOT NULL OR
-                        (i.consumption_contract IS NOT NULL AND i.protected_binding IS NOT NULL))
-                   AND r.released IS NOT TRUE AND x.hold_generation IS NULL AND a.commit_id IS NULL",
-                &params(id),
-            )? else {
-                return Ok(None);
-            };
-            if row.try_get::<_, Option<&str>>(5)? != Some("held") {
-                return Err(Error::Invariant);
-            }
-            let binding: &str = row.try_get::<_, Option<&str>>(2)?.ok_or(Error::Invariant)?;
-            let intent = retained_intent(
-                row.try_get(0)?,
-                row.try_get(1)?,
-                Some(binding),
-                row.try_get(3)?,
-                row.try_get(4)?,
-                namespace,
-            )?
-            .ok_or(Error::Invariant)?;
-            let hold = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
-            protected::validate_attempt_keys(tx, id, hold.summary.epoch, binding, namespace)?;
-            Ok(Some(HeldConsumption { hold, intent }))
-        })
+        self.inspect(|tx| Ok(held_attempt(tx, namespace, id)?.map(|(held, _)| held)))
     }
+}
+
+pub(super) fn held_attempt(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    id: &InvocationId,
+) -> Result<Option<(HeldConsumption, Fence)>, Error> {
+    // Check eligibility before decoding intent or scopes. In particular, an
+    // expired active attempt is not held until recovery transitions it.
+    let Some(row) = tx.query_opt(
+        "SELECT i.protected_consumption, i.consumption_contract, i.protected_binding,
+                i.inputs, i.output_contract, t.state, t.worker, w.deployment
+         FROM flow_native_v1.invocation i
+         LEFT JOIN flow_native_v1.attempt t USING (run, revision, task, epoch)
+         LEFT JOIN flow_native_v1.worker w ON t.worker = w.incarnation
+         LEFT JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
+         LEFT JOIN flow_native_v1.write_exclusion_release x ON x.hold_generation = r.generation
+         LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
+         WHERE (i.run, i.revision, i.task) = ($1, $2, $3)
+           AND i.state IN ('held', 'cancel_held')
+           AND (i.protected_consumption IS NOT NULL OR
+                (i.consumption_contract IS NOT NULL AND i.protected_binding IS NOT NULL))
+           AND r.released IS NOT TRUE AND x.hold_generation IS NULL AND a.commit_id IS NULL",
+        &params(id),
+    )?
+    else {
+        return Ok(None);
+    };
+    if row.try_get::<_, Option<&str>>(5)? != Some("held") {
+        return Err(Error::Invariant);
+    }
+    let binding: &str = row.try_get::<_, Option<&str>>(2)?.ok_or(Error::Invariant)?;
+    let intent = retained_intent(
+        row.try_get(0)?,
+        row.try_get(1)?,
+        Some(binding),
+        row.try_get(3)?,
+        row.try_get(4)?,
+        namespace,
+    )?
+    .ok_or(Error::Invariant)?;
+    let hold = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
+    protected::validate_attempt_keys(tx, id, hold.summary.epoch, binding, namespace)?;
+    let fence = Fence {
+        deployment: Deployment {
+            namespace: namespace.to_owned(),
+            incarnation: row.try_get(7)?,
+        },
+        invocation: id.clone(),
+        worker_incarnation: row.try_get(6)?,
+        attempt: hold.summary.attempt.clone(),
+        epoch: hold.summary.epoch,
+    };
+    if !valid_fence(&fence) {
+        return Err(Error::Invariant);
+    }
+    Ok(Some((HeldConsumption { hold, intent }, fence)))
 }
 
 impl ProtectedConsumptionCommands for PostgresTasks {
@@ -271,7 +292,7 @@ pub(super) fn matches_pins(
         && row.try_get::<_, Option<&str>>(1)? == intent)
 }
 
-fn retained_intent(
+pub(super) fn retained_intent(
     raw: Option<&str>,
     contract: Option<&str>,
     binding: Option<&str>,

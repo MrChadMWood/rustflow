@@ -23,6 +23,7 @@ mod outbox;
 mod placement;
 mod predecessors;
 mod protected;
+mod reconciliation;
 mod restore;
 mod trigger;
 mod trigger_delivery;
@@ -101,6 +102,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("catalog_task.sql"))?;
         tx.batch_execute(include_str!("checkpoint.sql"))?;
         tx.batch_execute(include_str!("write_scope.sql"))?;
+        tx.batch_execute(include_str!("reconciliation.sql"))?;
         tx.batch_execute(include_str!("protected.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
@@ -191,14 +193,15 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation_unreleased') IS NOT NULL
                AND to_regclass('flow_native_v1.write_exclusion_release') IS NOT NULL
+               AND to_regclass('flow_native_v1.consumption_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname = 'captured' AND NOT attisdropped)
-               AND 3 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 4 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
-                   AND attname IN ('bundle', 'bundled', 'consumption') AND NOT attisdropped)
+                   AND attname IN ('bundle', 'bundled', 'consumption', 'reconciled') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
@@ -374,7 +377,7 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation

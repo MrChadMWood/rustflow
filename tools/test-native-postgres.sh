@@ -98,6 +98,17 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_protected_consumption_restored /tmp/native-protected-consumption.dump
 run_case native_protected_consumption_restored protected_consumption_postgres restore_binds_protected_consumption_to_confirmation
 
+docker exec "$cid" createdb -U postgres native_reconciliation
+run_case native_reconciliation protected_consumption_postgres reconciliation_rechecks_holds_and_rolls_back_or_accepts_once
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-reconciliation.dump native_reconciliation
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_reconciliation ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_reconciliation_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_reconciliation_restored /tmp/native-reconciliation.dump
+run_case native_reconciliation_restored protected_consumption_postgres reconciliation_restore_preserves_audit_and_original_attempt
+
 docker exec "$cid" createdb -U postgres native_hold_inspection
 run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
 
