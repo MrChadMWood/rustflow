@@ -105,6 +105,7 @@ impl Limits {
 }
 pub mod asset;
 pub mod asset_graph;
+pub mod combined_reconciliation;
 pub mod effects;
 pub mod external_ref;
 pub mod prepared_identity;

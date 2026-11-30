@@ -34,6 +34,14 @@ unresolved. A verified receipt describes destination consumption only, not
 native output completeness or finality against late effects. No observation
 releases scopes or grants permission to rerun the operation.
 
+The combined reconciliation model separately binds an exact hold and
+authorized gate to the original confirmation, complete local output bundle,
+operator identity, reason, and finality evidence digest. It refuses prior
+accepted failures. This is structural validation only: a future writer must
+authenticate the operator, verify finality and original output provenance and
+durability outside SQL, and recheck the exact hold under native arbitration.
+No reconciliation write, release, or repeat is enabled by this model.
+
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input
