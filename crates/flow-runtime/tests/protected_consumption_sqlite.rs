@@ -483,7 +483,7 @@ fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
 }
 
 #[test]
-fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
+fn planned_gated_task_recovers_after_sqlite_reopen_and_delivers_once() {
     use flow_runtime::destination_inbox::InboxWriter;
     use flow_store::destination_inbox::Inbox;
 
@@ -494,7 +494,7 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
         revision: "rev".into(),
         task: "planned-delivery".into(),
     };
-    let plan = GatedTaskPlan::submit(
+    GatedTaskPlan::submit(
         &mut store,
         id.clone(),
         blob_digest(b"delivery definition"),
@@ -506,26 +506,66 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
     .unwrap();
     let selection = store.plan_capture_inputs(&request).unwrap();
     let scope = selection.scope().digest();
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, OPERATION).unwrap();
+    let ordinary = invocation(
+        "ordinary-no-recipe",
+        selection.digest().into(),
+        intent.contract_digest(),
+    );
+    store.submit_scoped(&ordinary, &fixture.writes).unwrap();
+    let legacy = invocation(
+        "gated-no-recipe",
+        selection.digest().into(),
+        intent.contract_digest(),
+    );
+    store
+        .submit_gated_consumption(&legacy, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    drop(store);
+
+    // The new worker has trusted destination bindings and an invocation ID,
+    // but no in-process plan and supplies no capture request to recovery.
+    let mut store = fixture.reopen();
+    let worker = store.register_worker("reopened-worker").unwrap();
+    let wrong_scope = blob_digest(b"different destination scope");
+    let mut scopes = fixture.writes.scopes().to_vec();
+    scopes.push(WriteScope::Resource(
+        StableKey::new("extra-target").unwrap(),
+    ));
+    let wrong_writes = WriteSet::new(fixture.writes.namespace().clone(), &scopes).unwrap();
+    for (operation, scope, writes) in [
+        ("wrong-operation", scope.as_str(), &fixture.writes),
+        (OPERATION, wrong_scope.as_str(), &fixture.writes),
+        (OPERATION, scope.as_str(), &wrong_writes),
+    ] {
+        assert!(GatedTaskPlan::recover(&store, &id, operation, scope, writes).is_err());
+    }
+    for without_recipe in [&ordinary.id, &legacy.id] {
+        assert!(
+            GatedTaskPlan::recover(&store, without_recipe, OPERATION, &scope, &fixture.writes)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let recovered = GatedTaskPlan::recover(&store, &id, OPERATION, &scope, &fixture.writes)
+        .unwrap()
+        .expect("planned invocation must retain its recipe across reopen");
     let path = fixture.root.join("planned-destination.sqlite");
     let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
     let mut destination = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
-    let DispatchResult::Accepted(receipt) = plan
-        .run(
-            &mut store,
-            &mut destination,
-            &fixture.worker,
-            LEASE,
-            |pinned| {
-                assert_eq!(pinned, &selection);
-                fixture.pinned_input_available(pinned)
-            },
-        )
+    let DispatchResult::Accepted(receipt) = recovered
+        .run(&mut store, &mut destination, &worker, LEASE, |pinned| {
+            assert_eq!(pinned, &selection);
+            fixture.pinned_input_available(pinned)
+        })
         .unwrap()
     else {
         panic!("confirmed delivery must be accepted");
     };
     assert_eq!(receipt.completion.fence.invocation, id);
+    assert_eq!(receipt.completion.fence.worker_incarnation, worker);
     assert_eq!(inbox.effect_count().unwrap(), 1);
+    drop(store);
     let mut store = fixture.reopen();
     assert!(store.inspect_hold(&id).unwrap().is_none());
     let commit = &receipt.completion.commit;
@@ -542,12 +582,13 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
     );
 
     // Success releases write exclusion but retains the operation and input keys.
-    let repeat = GatedTaskPlan::submit(
+    let repeat = InvocationId {
+        run: "new-run".into(),
+        ..id
+    };
+    GatedTaskPlan::submit(
         &mut store,
-        InvocationId {
-            run: "new-run".into(),
-            ..id
-        },
+        repeat.clone(),
         blob_digest(b"delivery definition"),
         &[],
         &request,
@@ -555,16 +596,18 @@ fn planned_gated_task_accepts_confirmed_sqlite_inbox_delivery() {
         &fixture.writes,
     )
     .unwrap();
+    drop(store);
+    let mut store = fixture.reopen();
+    let repeat = GatedTaskPlan::recover(&store, &repeat, OPERATION, &scope, &fixture.writes)
+        .unwrap()
+        .expect("the fresh run has a recipe, but it must not grant repeat authority");
+    // An idempotent inbox could hide a second call; use a call oracle instead.
     let mut observable = Destination::new(&fixture, true);
     assert_eq!(
         repeat
-            .run(
-                &mut store,
-                &mut observable,
-                &fixture.worker,
-                LEASE,
-                |pinned| fixture.pinned_input_available(pinned)
-            )
+            .run(&mut store, &mut observable, &worker, LEASE, |pinned| {
+                fixture.pinned_input_available(pinned)
+            })
             .unwrap(),
         DispatchResult::NotAdmitted
     );
