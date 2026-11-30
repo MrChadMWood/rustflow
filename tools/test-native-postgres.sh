@@ -85,6 +85,17 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_once_restored /tmp/native-once.dump
 run_case native_once_restored once_admission_postgres restore_retains_once_admission
 
+docker exec "$cid" createdb -U postgres native_gated_once_source
+run_case native_gated_once_source gated_once_postgres seed_gated_once_restore_source
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-gated-once.dump native_gated_once_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_gated_once_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_gated_once_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_gated_once_restored /tmp/native-gated-once.dump
+run_case native_gated_once_restored gated_once_postgres restore_retains_gated_once_admission_and_seal
+
 docker exec "$cid" createdb -U postgres native_stable_partition_once
 run_case native_stable_partition_once stable_partition_once_postgres stable_partition_once_guard_survives_membership_successor
 

@@ -258,6 +258,16 @@ fn seed_gated_once_restore_source() {
             Cancellation::HeldForRecovery
         );
         let request = seal_request(&store, &task.id);
+        use flow_model::native_dispatch_gate::DispatchGateSealing;
+        assert!(
+            DispatchGateSealing::inspect_hold_for_seal(&store, &task.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &request),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
         assert_eq!(request.hold.summary.attempt, fence.attempt);
         assert_eq!(request.hold.summary.epoch, fence.epoch);
         assert_eq!(
