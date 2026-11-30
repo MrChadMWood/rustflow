@@ -12,3 +12,31 @@ separate. Failed renewal or cancellation does not prove an external operation
 stopped. Stable destination operations and user/adapter recovery contracts govern
 repeat safety. Task/profile/group capability metadata informs native admission;
 it is not a sandbox or permission to manufacture accepted outcomes.
+
+### Protected destination dispatch
+
+`flow_runtime::protected_consumption::dispatch` is a trusted, preplanned
+library entry point. It reads the explicit exact accepted selection, checks
+artifact availability through a required caller-provided verifier, and obtains
+an acknowledged native claim for the exact persisted consumption intent before
+calling the destination. A plain protected claim, ordinary task, different
+selection, or failed/ambiguous native claim does not grant this authority.
+
+The trusted destination adapter binds the stable operation to the exact
+selection in its own durable system. `apply_once` must not hide retry of an
+ambiguous write. If the acknowledgement is missing or does not match, the
+runner makes at most one read-only lookup of that same operation. If there is
+still no matching confirmation, it leaves the reservation unresolved. It does
+not accept failure as proof that the destination did not act. A matching
+confirmation still passes the adapter's read-only verification and the native
+fenced acceptance checks. If native acceptance returns an error, an exact
+native receipt read can resolve an already-committed acceptance without a
+second destination call.
+
+The caller owns authorization for consumer, generation, operation and the
+complete canonical scopes. An availability check is not a retention pin.
+This entry point is not a global policy gate for ordinary submissions and does
+not reconcile a held attempt after lease expiry, process loss or restore. It
+does not fence a destination that ignores the stable operation or can still
+accept a delayed write. Public planner wiring and production adapters are
+separate work.

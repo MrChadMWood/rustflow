@@ -10,6 +10,7 @@ use flow_model::{
     native_task::{Completion, InvocationId, OutcomeStatus, Receipt},
     protected_admission::WriteSet,
 };
+use std::fmt;
 
 /// Trusted destination implementation. `apply_once` must use the stable
 /// operation in the intent and must not hide ambiguous retries. Lookup and
@@ -37,7 +38,6 @@ pub struct Dispatch<'a, 'selection> {
     pub writes: &'a WriteSet,
 }
 
-#[derive(Debug)]
 pub enum DispatchError<E> {
     Preflight(E),
     InvalidIntent(Error),
@@ -45,7 +45,22 @@ pub enum DispatchError<E> {
     /// Even if committed, no acknowledged admission means no destination call.
     Claim(E),
     /// Destination may have acted. Do not retry dispatch on this error.
-    Acceptance(E),
+    Acceptance {
+        commit: String,
+        source: E,
+    },
+}
+
+impl<E> fmt::Debug for DispatchError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Preflight(_) => "DispatchError::Preflight",
+            Self::InvalidIntent(_) => "DispatchError::InvalidIntent",
+            Self::InputsUnavailable => "DispatchError::InputsUnavailable",
+            Self::Claim(_) => "DispatchError::Claim",
+            Self::Acceptance { .. } => "DispatchError::Acceptance",
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,10 +138,20 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
         status: OutcomeStatus::Succeeded,
         outcome: confirmation.outcome_digest(),
     };
-    let receipt = store
-        .confirm_consumption(&completion, dispatch.request, &evidence, |candidate| {
+    let receipt =
+        match store.confirm_consumption(&completion, dispatch.request, &evidence, |candidate| {
             destination.verify_confirmation(candidate)
-        })
-        .map_err(DispatchError::Acceptance)?;
+        }) {
+            Ok(receipt) => receipt,
+            Err(source) => match store.lookup(&completion.commit) {
+                Ok(Some(receipt)) if receipt.completion == completion => receipt,
+                _ => {
+                    return Err(DispatchError::Acceptance {
+                        commit: completion.commit,
+                        source,
+                    });
+                }
+            },
+        };
     Ok(DispatchResult::Accepted(Box::new(receipt)))
 }
