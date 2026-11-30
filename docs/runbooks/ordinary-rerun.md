@@ -156,8 +156,11 @@ receipt pins remain inspectable even when the bytes are unavailable: producer
 reports expose the reference, while linked `reused` entries expose the commit
 and outcome digest. Linked resume rechecks all inherited data inputs in the
 selection, including those of already finished consumers. Within the target,
-preflight checks accepted artifacts needed by queued or retry-waiting tasks,
-not unrelated terminal outputs. The local CAS has no automatic collection or
+preflight checks accepted artifacts needed by queued, retry-waiting, or
+in-flight tasks in the observed snapshot, not unrelated terminal outputs.
+Each new claim rechecks its exact data inputs before starting Python; if an
+input becomes unavailable after preflight, execution is refused and a claim
+already granted can be held. The local CAS has no automatic collection or
 cross-host availability guarantee.
 
 ### Restore missing bytes from an exact backup

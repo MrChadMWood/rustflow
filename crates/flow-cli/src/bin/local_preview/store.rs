@@ -299,9 +299,10 @@ impl SocketEndpoint {
         let (Some(db), Some(user)) = (parsed.get_dbname(), parsed.get_user()) else {
             return Err(Error::Postgres);
         };
-        if [db, user]
-            .iter()
-            .any(|v| v.trim().is_empty() || v.contains('\0'))
+        if db.len() > 63
+            || [db, user]
+                .iter()
+                .any(|v| v.trim().is_empty() || v.contains('\0'))
         {
             return Err(Error::Postgres);
         }
@@ -356,6 +357,19 @@ impl SocketEndpoint {
         )?)
     }
 
+    /// Avoid changing a fresh local CAS for an already occupied database.
+    /// Native initialization still checks freshness in its write transaction.
+    pub(super) fn require_fresh(&self) -> Result<()> {
+        let fresh: bool = self.connect(true)?
+            .query_one("SELECT current_setting('server_version_num')::int >= 160000 AND pg_catalog.to_regnamespace('flow_native_v1') IS NULL", &[])
+            .and_then(|row| row.try_get(0))
+            .map_err(|_| Error::Postgres)?;
+        if !fresh {
+            return Err(Error::Postgres);
+        }
+        Ok(())
+    }
+
     pub(super) fn for_target_database(&self, database: &str) -> Result<Self> {
         if self.0.get_dbname() == Some(database) {
             return Err(Error::Postgres);
@@ -387,6 +401,18 @@ impl SocketEndpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postgres_rejects_database_names_the_server_can_truncate() {
+        let parse = |name: &str| {
+            SocketEndpoint::parse(&format!(
+                "host=/tmp/rustflow-test dbname={name} user=operator"
+            ))
+        };
+        assert!(parse(&"a".repeat(63)).is_ok());
+        assert!(parse(&"a".repeat(64)).is_err());
+        assert!(parse(&"é".repeat(32)).is_err());
+    }
 
     #[test]
     fn postgres_rerun_changes_only_the_database() {

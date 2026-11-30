@@ -753,6 +753,9 @@ fn command() -> Result<u8> {
                 }
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
+                    if plan.artifacts && artifact_root.is_some() && matches!(mode, Mode::Run) {
+                        endpoint.require_fresh()?;
+                    }
                     let cas =
                         artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
                     run(
@@ -1300,7 +1303,7 @@ fn preflight_artifacts(
     for row in snapshot {
         if matches!(
             row.state,
-            TaskState::Queued | TaskState::RetryWaiting { .. }
+            TaskState::Queued | TaskState::RetryWaiting { .. } | TaskState::InFlight
         ) {
             let entry = graph.by_name.get(row.name.as_str()).ok_or(Error::Native)?;
             required.extend(graph.entries[*entry].task.inputs.values());
