@@ -2,11 +2,30 @@
 use super::*;
 use flow_model::{
     native_consumption::ProtectedConsumptionIntent,
+    native_dispatch_gate::DispatchGateSealRecord,
     native_non_start::{
-        GatedConsumptionPins, NonStartEligibilityRequest, validate_non_start_eligibility,
+        EligibilityRecording, GatedConsumptionPins, NonStartEligibilityRequest,
+        validate_non_start_eligibility,
     },
     protected_admission::{StableKey, WriteSet},
 };
+
+impl EligibilityRecording for PostgresTasks {
+    fn lookup_dispatch_gate_seal(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<DispatchGateSealRecord>, Error> {
+        PostgresTasks::lookup_dispatch_gate_seal(self, id)
+    }
+
+    fn record_bound_non_start_eligibility(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        seal: &DispatchGateSealRecord,
+    ) -> Result<bool, Error> {
+        self.record_eligibility_inner(request, Some(seal))
+    }
+}
 
 impl flow_model::native_non_start::NonStartReplacementCommands for PostgresTasks {
     fn reserve_non_start_replacement_exact(
@@ -29,6 +48,14 @@ impl PostgresTasks {
         &mut self,
         request: &NonStartEligibilityRequest,
     ) -> Result<bool, Error> {
+        self.record_eligibility_inner(request, None)
+    }
+
+    fn record_eligibility_inner(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        expected: Option<&DispatchGateSealRecord>,
+    ) -> Result<bool, Error> {
         validate(
             request.original.is_valid()
                 && request.replacement.is_valid()
@@ -38,6 +65,9 @@ impl PostgresTasks {
             let authority = &self.deployment;
             if authority != &request.authority { return Err(Rejection::Stale.into()); }
             lock_invocations(tx, request)?;
+            if let Some(seal) = expected
+                && dispatch_gate::read_seal(tx, &authority.namespace, &request.original)?.as_ref() != Some(seal)
+            { return Err(Rejection::Stale.into()); }
             if let Some(prior) = read_decision(tx, &authority.namespace, &request.original)? {
                 if &prior != request { return Err(Rejection::Conflict.into()); }
                 validate_decision(tx, &prior)?;

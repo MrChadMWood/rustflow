@@ -8,7 +8,8 @@ use crate::{
     native_consumption::{GatedConsumptionCommands, ProtectedConsumptionIntent},
     native_dispatch_gate::{DispatchGateSealRecord, seal_hold_reason_label},
     native_task::{
-        Deployment, Fence, Invocation, InvocationId, LossPolicy, TRIGGER_RUN_PREFIX, valid_key,
+        Deployment, Fence, Invocation, InvocationId, LossPolicy, TRIGGER_RUN_PREFIX, TaskCommands,
+        valid_key,
     },
     protected_admission::{StableKey, WriteSet},
 };
@@ -26,6 +27,21 @@ pub struct NonStartEligibilityRequest {
     pub replacement: InvocationId,
     pub actor: StableKey,
     pub reason: StableKey,
+}
+
+/// Trusted eligibility recording. Compare the expected retained seal again
+/// under native locks before recording or acknowledging an exact replay.
+pub trait EligibilityRecording: TaskCommands {
+    fn lookup_dispatch_gate_seal(
+        &self,
+        original: &InvocationId,
+    ) -> Result<Option<DispatchGateSealRecord>, Self::Error>;
+
+    fn record_bound_non_start_eligibility(
+        &mut self,
+        request: &NonStartEligibilityRequest,
+        seal: &DispatchGateSealRecord,
+    ) -> Result<bool, Self::Error>;
 }
 
 /// Trusted replacement reservation. Compare the independently prepared pins

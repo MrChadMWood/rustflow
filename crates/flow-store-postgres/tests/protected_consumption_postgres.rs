@@ -659,6 +659,15 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             record_selected(&server, &grant, &mut store, &selection),
             Err(EligibilityError::StaleSelection)
         );
+        // Bypass the adapter precheck to exercise the transaction's own comparison.
+        assert!(
+            flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+                &mut store,
+                &decision,
+                &grant.seal,
+            )
+            .is_err()
+        );
         assert!(
             store
                 .lookup_non_start_eligibility(&inv.id)
@@ -685,6 +694,16 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
             (EligibilityResult::Recorded, EligibilityResult::Retained)
                 | (EligibilityResult::Retained, EligibilityResult::Recorded)
         ));
+        let mut wrong_seal = retained.clone();
+        wrong_seal.reason = StableKey::new("different-seal-reason").unwrap();
+        assert!(
+            flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+                &mut store,
+                &decision,
+                &wrong_seal,
+            )
+            .is_err()
+        );
         assert_eq!(
             record_selected(&server, &grant, &mut store, &selection),
             Ok(EligibilityResult::Retained)
@@ -912,13 +931,18 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     assert!(store.lookup_hold_release(&inv.id).unwrap().is_none());
     assert_eq!(
         store.lookup_dispatch_gate_seal(&inv.id).unwrap(),
-        Some(retained)
+        Some(retained.clone())
     );
     assert_eq!(
         store.lookup_non_start_eligibility(&inv.id).unwrap(),
         Some(decision.clone())
     );
-    assert!(!store.record_non_start_eligibility(&decision).unwrap());
+    assert!(
+        !flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+            &mut store, &decision, &retained,
+        )
+        .unwrap()
+    );
     assert!(
         store
             .reserve_non_start_replacement_exact(&decision, &worker, 60_000, &intent, &writes)
@@ -984,6 +1008,14 @@ fn seal_history_survives_postgres_restore() {
     assert_eq!(decision.replacement.run, "replacement");
     assert!(staged.record_non_start_eligibility(&decision).is_err());
     assert!(
+        flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+            &mut staged,
+            &decision,
+            &seal,
+        )
+        .is_err()
+    );
+    assert!(
         staged
             .reserve_non_start_replacement(&decision, "inactive-worker", 60_000)
             .is_err()
@@ -1006,6 +1038,14 @@ fn seal_history_survives_postgres_restore() {
     PostgresTasks::activate_restore(&mut admin, &source, &fresh).unwrap();
     assert!(staged.lookup_dispatch_gate_seal(&id).is_err());
     let mut active = PostgresTasks::attach(client(), fresh).unwrap();
+    for store in [&mut staged, &mut active] {
+        assert!(
+            flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+                store, &decision, &seal,
+            )
+            .is_err()
+        );
+    }
     let worker = active.register_worker("fresh-worker").unwrap();
     assert!(
         active

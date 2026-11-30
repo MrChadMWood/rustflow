@@ -238,3 +238,15 @@ grant nor evidence. Other action frames are rejected. A lost reply or
 read, not an automatic retry. Neither sealing nor reading its audit releases
 exclusion or permits another attempt. PostgreSQL listener provisioning is not
 included. See the [Python SDK equivalent](python.md#sealing-a-dispatch-gate).
+
+### Non-start replacement decision authorization
+
+The trusted Linux `unix_eligibility::record_selected` adapter requires a
+separate deployment-owned grant for the complete retained seal (including all
+original write scopes) and one named replacement. The operator selector does
+not supply an actor, reason, scopes, or proof. The adapter binds it to the
+accepted stream's kernel UID and compares the seal; the native transaction
+rechecks the seal, current authority and retained replacement pins. Recording
+or replaying a decision never transfers exclusion or grants dispatch. On an
+ambiguous response, consult passive eligibility history. No listener or
+public mutation is exposed for this action yet.

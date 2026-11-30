@@ -304,20 +304,107 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         actor: StableKey::new("operator").unwrap(),
         reason: StableKey::new("replace-unstarted").unwrap(),
     };
+    use flow_runtime::operator_recovery::unix_eligibility::{
+        EligibilityError, EligibilityResult, EligibilitySelection, PeerEligibilityGrant,
+        record_selected,
+    };
+    let mut eligibility_grant = PeerEligibilityGrant {
+        uid: uid ^ 1,
+        decision: decision.clone(),
+        seal: retained.clone(),
+    };
+    let mut eligibility_selection = EligibilitySelection {
+        deployment: decision.authority.clone(),
+        original: decision.original.clone(),
+        attempt: decision.attempt.clone(),
+        hold_generation: decision.hold_generation,
+        replacement: decision.replacement.clone(),
+    };
+    assert_eq!(
+        record_selected(
+            &server,
+            &eligibility_grant,
+            &mut store,
+            &eligibility_selection
+        ),
+        Err(EligibilityError::Denied)
+    );
+    eligibility_grant.uid = uid;
+    eligibility_selection.replacement.task = "another-task".into();
+    assert_eq!(
+        record_selected(
+            &server,
+            &eligibility_grant,
+            &mut store,
+            &eligibility_selection
+        ),
+        Err(EligibilityError::Denied)
+    );
+    eligibility_selection.replacement = decision.replacement.clone();
+    eligibility_grant.seal.original.writes = writes("wrong-target");
+    assert_eq!(
+        record_selected(
+            &server,
+            &eligibility_grant,
+            &mut store,
+            &eligibility_selection
+        ),
+        Err(EligibilityError::StaleSelection)
+    );
+    // Bypass the adapter precheck to exercise the transaction's own comparison.
+    assert!(
+        flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+            &mut store,
+            &decision,
+            &eligibility_grant.seal,
+        )
+        .is_err()
+    );
+    assert!(
+        store
+            .lookup_non_start_eligibility(&load.id)
+            .unwrap()
+            .is_none()
+    );
+    eligibility_grant.seal = retained.clone();
     let barrier = std::sync::Barrier::new(2);
     let mut peer = fixture.reopen();
+    let (peer_server, _peer_client) = std::os::unix::net::UnixStream::pair().unwrap();
     std::thread::scope(|scope| {
-        let (barrier, decision) = (&barrier, &decision);
+        let (barrier, grant, selection) = (&barrier, &eligibility_grant, &eligibility_selection);
         let rival = scope.spawn(move || {
             barrier.wait();
-            peer.record_non_start_eligibility(decision).unwrap()
+            record_selected(&peer_server, grant, &mut peer, selection).unwrap()
         });
         barrier.wait();
-        assert_ne!(
-            store.record_non_start_eligibility(decision).unwrap(),
-            rival.join().unwrap()
-        );
+        let operator = record_selected(
+            &server,
+            &eligibility_grant,
+            &mut store,
+            &eligibility_selection,
+        )
+        .unwrap();
+        assert_ne!(operator, rival.join().unwrap());
     });
+    let mut wrong_seal = retained.clone();
+    wrong_seal.original.writes = writes("wrong-target");
+    assert!(
+        flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+            &mut store,
+            &decision,
+            &wrong_seal,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        record_selected(
+            &server,
+            &eligibility_grant,
+            &mut store,
+            &eligibility_selection
+        ),
+        Ok(EligibilityResult::Retained)
+    );
     let conflicting = flow_model::native_non_start::NonStartEligibilityRequest {
         reason: StableKey::new("different").unwrap(),
         ..decision.clone()
@@ -378,6 +465,15 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         Some(&decision)
     );
     assert!(restored.record_non_start_eligibility(&decision).is_err());
+    assert_eq!(
+        record_selected(
+            &server,
+            &eligibility_grant,
+            &mut restored,
+            &eligibility_selection
+        ),
+        Err(EligibilityError::DecisionUnconfirmed)
+    );
     assert_eq!(
         restored.lookup_dispatch_gate_seal(&load.id).unwrap(),
         Some(retained)
@@ -658,6 +754,14 @@ fn non_start_replacement_claim_transfers_exclusion_once_without_a_dispatch_grant
     assert_eq!(
         store.lookup_non_start_eligibility(&original.id).unwrap(),
         Some(eligibility.clone())
+    );
+    assert!(
+        !flow_model::native_non_start::EligibilityRecording::record_bound_non_start_eligibility(
+            &mut store,
+            &eligibility,
+            &history,
+        )
+        .unwrap()
     );
     assert!(
         store
