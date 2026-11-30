@@ -1,0 +1,109 @@
+//! Read-only selection planning from an ordinary PostgreSQL preview.
+
+use super::*;
+use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+use flow_store::native_task::{
+    CommandError,
+    local_preview::{PreviewRerun, PreviewRerunError, PreviewRetained, plan_preview_rerun},
+};
+use serde_json::Value;
+
+impl PostgresTasks {
+    /// Plan an explicit selection against the complete exact source DAG. This
+    /// pins omitted scalar and control predecessors without changing the source
+    /// or opening a target. Linked sources and selection expansion are unsupported.
+    pub fn prepare_local_preview_rerun(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        selected: &[String],
+    ) -> Result<PreviewRerun, Error> {
+        validate_preview_plan(tasks)?;
+        let first = tasks[0].invocation;
+        // Structural validation guarantees a common run, revision, and contract.
+        validate(ordinary_retry::preview_invocation(first))?;
+
+        self.inspect_preview(|tx| {
+            if rerun_target::read_link(tx)?.is_some() {
+                return Err(PreviewRerunError::LinkedSource.into());
+            }
+            let snapshots = read_tasks(tx, &self.deployment, None)?;
+            if snapshots.len() != tasks.len() {
+                return Err(PreviewRerunError::Mismatch.into());
+            }
+            for task in tasks {
+                ordinary_retry::verify_preview_pins(
+                    tx,
+                    task.invocation,
+                    task.predecessors,
+                    task.retry,
+                )?;
+            }
+
+            let link = plan_preview_rerun(
+                &self.deployment,
+                &first.id.revision,
+                tasks,
+                &snapshots,
+                selected,
+                false,
+                false,
+                |id, bundle| pin_success(tx, id, bundle),
+            )?;
+            link.validate().map_err(PreviewRerunError::from)?;
+            Ok(link)
+        })
+    }
+}
+
+impl From<PreviewRerunError> for Error {
+    fn from(error: PreviewRerunError) -> Self {
+        match error {
+            PreviewRerunError::InvalidSelection => Rejection::Invalid.into(),
+            PreviewRerunError::Mismatch
+            | PreviewRerunError::Uncertain(_)
+            | PreviewRerunError::MissingSuccess(_)
+            | PreviewRerunError::LinkedSource => Rejection::Conflict.into(),
+            PreviewRerunError::Native(CommandError::Rejected(reason)) => reason.into(),
+            PreviewRerunError::Native(_) => Self::Invariant,
+        }
+    }
+}
+
+fn pin_success(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    bundle: &ResultBundle,
+) -> Result<PreviewRetained, Error> {
+    // read_tasks verified the bundle and ordinary acceptance in this same
+    // repeatable-read snapshot. Resolve the receipt for that exact current epoch.
+    let row = tx
+        .query_opt(
+            "SELECT a.commit_id, a.outcome FROM flow_native_v1.acceptance a
+             JOIN flow_native_v1.invocation i USING (run, revision, task)
+             JOIN flow_native_v1.attempt t USING (run, revision, task, epoch)
+             WHERE (a.run, a.revision, a.task) = ($1, $2, $3) AND a.attempt = t.id
+               AND a.succeeded AND a.bundled AND NOT a.captured AND NOT a.reconciled
+               AND a.consumption IS NULL",
+            &params(id),
+        )?
+        .ok_or(Error::Invariant)?;
+    let commit: String = row.try_get(0)?;
+    let outcome: String = row.try_get(1)?;
+    if !valid_key(&commit) || outcome != bundle.outcome_digest() {
+        return Err(Error::Invariant);
+    }
+    let ProposedOutcome::Succeeded { returned, .. } = bundle.proposal() else {
+        return Err(Error::Invariant);
+    };
+    let value = match returned {
+        Some(ReturnValue::Null) => Value::Null,
+        Some(ReturnValue::Bool(value)) => Value::Bool(*value),
+        Some(ReturnValue::Integer(value)) => Value::from(*value),
+        _ => return Err(Error::Invariant),
+    };
+    Ok(PreviewRetained {
+        commit,
+        outcome,
+        value,
+    })
+}
