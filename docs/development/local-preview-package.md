@@ -59,10 +59,12 @@ env/bin/python -c 'import flow_sdk.local; print(flow_sdk.local.__file__)'
 ```
 
 Keep this venv separate from source-tree SDK experiments and other installations
-which provide a package called `flow_sdk` or a command named `flow`. G1 is for
-static ordinary Python DAGs with local SQLite. Protected operations, automatic
-retry, remote continuation, general reprocessing/selection, automation, asset
-publication and PostgreSQL are not part of this artifact's supported interface.
+which provide a package called `flow_sdk` or a command named `flow`. The wheel
+runs static ordinary Python DAGs. The SQLite path uses a fresh local file; the
+PostgreSQL path uses a dedicated database over a local Unix socket. Protected
+operations, automatic retry, remote continuation, general reprocessing or
+selection, automation, asset publication and cross-host PostgreSQL are not part
+of this artifact's supported interface.
 
 ## Source identity and verification
 
@@ -93,4 +95,5 @@ The installation control compiles a tiny stand-in Rust program and launches it
 through the pip-installed entry point in a fresh venv, checking that pip preserves
 execute permission. This verifies mechanics only; the real integrated G1 preview
 must separately be built, installed outside its checkout, and exercised with the
-actual `flow-local` executable, SQLite, and the supported DAG journey.
+actual `flow-local` executable and the supported DAG journey on each advertised
+backend.

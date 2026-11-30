@@ -187,7 +187,7 @@ def package(path: Path, source: Path, info: str, version: str, tag: str, require
                               f"Root-Is-Purelib: false\nTag: {tag}\n").encode()
     files[f"{info}/entry_points.txt"] = b"[console_scripts]\nflow = flow_sdk._local_cli:main\n"
     headers = ["Metadata-Version: 2.4", "Name: rustflow-local-preview", f"Version: {version}",
-               "Summary: RustFlow local SQLite preview (not for publication)",
+               "Summary: RustFlow local ordinary-task preview (not for publication)",
                f"Requires-Python: {requires_python}", "License-Expression: AGPL-3.0-or-later"]
     for name, contents in sorted(licenses.items()):
         headers.append(f"License-File: {name}")
