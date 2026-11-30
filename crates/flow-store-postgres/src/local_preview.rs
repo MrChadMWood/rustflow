@@ -97,6 +97,26 @@ impl PostgresTasks {
         })
     }
 
+    /// Verify the complete retained graph in one read-only snapshot before resume.
+    pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<(), Error> {
+        validate_preview_plan(tasks)?;
+        validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+        self.inspect_preview(|tx| {
+            if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
+                return Err(Rejection::Conflict.into());
+            }
+            for task in tasks {
+                ordinary_retry::verify_preview_pins(
+                    tx,
+                    task.invocation,
+                    task.predecessors,
+                    task.retry,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// Cancel one exact name in an existing ordinary local preview. An admitted
     /// attempt is fenced and held, not physically stopped or released.
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation, Error> {

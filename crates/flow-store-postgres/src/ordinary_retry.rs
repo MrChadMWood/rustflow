@@ -35,18 +35,14 @@ impl PostgresTasks {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         self.inspect_preview(|tx| {
-            let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
             let unplaced: bool = tx.query_one(
                 "SELECT EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)",
                 &[],
             )?.try_get(0)?;
-            if !unplaced || !prior.ordinary || &prior.invocation != invocation
-                || prior.predecessors != predecessors || prior.retry != retry
-                || !write_scope::matches_declaration(tx, &invocation.id, None)?
-            {
+            if !unplaced {
                 return Err(Rejection::Conflict.into());
             }
-            Ok(())
+            verify_preview_pins(tx, invocation, &predecessors, retry)
         })
     }
 
@@ -105,6 +101,24 @@ impl PostgresTasks {
             Ok(true)
         })
     }
+}
+
+pub(super) fn verify_preview_pins(
+    tx: &mut Transaction<'_>,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+) -> Result<(), Error> {
+    let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
+    if !prior.ordinary
+        || &prior.invocation != invocation
+        || prior.predecessors != predecessors
+        || prior.retry != retry
+        || !write_scope::matches_declaration(tx, &invocation.id, None)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 pub(super) fn preview_invocation(invocation: &Invocation) -> bool {
