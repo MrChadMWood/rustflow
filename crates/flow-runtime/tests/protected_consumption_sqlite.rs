@@ -365,6 +365,13 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
     );
     store.cancel(&load).unwrap();
     drop(store);
+    fs::remove_file(
+        fixture
+            .root
+            .join(WS)
+            .join(fixture.artifact.local_blob_name().unwrap()),
+    )
+    .unwrap();
     let store = fixture.reopen();
     let HeldLookup::Confirmed { held, confirmation } =
         lookup_held(&store, &mut destination, &load).unwrap()
