@@ -150,7 +150,9 @@ fn local_preview_rerun_target_is_atomic_validated_and_not_restorable() {
     ));
     assert!(matches!(
         read.prepare_local_preview_rerun(&submissions, &["consumer".into()]),
-        Err(Error::Rejected(Rejection::Conflict))
+        Err(Error::PreviewSelection(
+            flow_store::native_task::local_preview::PreviewRerunError::LinkedSource
+        ))
     ));
     assert!(matches!(
         read.verify_local_preview_linked_resume(&original_revision),

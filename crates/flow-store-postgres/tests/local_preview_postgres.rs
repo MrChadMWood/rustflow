@@ -11,7 +11,8 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, failed_outcome, output_contract,
+    MAX_TASKS, NAMESPACE, PreviewRerunError, RUN, TaskSnapshot, TaskState, failed_outcome,
+    output_contract,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -392,18 +393,23 @@ mod atomic_plan {
         );
         assert_eq!(upstream.tasks[0].retained["root"], *pin);
         assert_eq!(upstream.tasks[2].predecessors, ["child"]);
-        for result in [
+        assert!(matches!(
             reader.prepare_local_preview_rerun(&plan, leaf_only),
+            Err(Error::PreviewSelection(PreviewRerunError::MissingSuccess(task))) if task == "child"
+        ));
+        assert!(matches!(
             reader.prepare_local_preview_rerun_with_selection(
                 &plan,
                 std::slice::from_ref(&lost.id.task),
                 true,
                 true,
             ),
+            Err(Error::PreviewSelection(PreviewRerunError::Uncertain(task))) if task == "lost"
+        ));
+        assert!(matches!(
             reader.prepare_local_preview_rerun_with_selection(&plan[..4], broken_only, true, true),
-        ] {
-            assert!(matches!(result, Err(Error::Rejected(Rejection::Conflict))));
-        }
+            Err(Error::PreviewSelection(PreviewRerunError::Mismatch))
+        ));
         let source = call(reader.local_preview_snapshot());
         assert!(matches!(
             state(&source, "root"),
