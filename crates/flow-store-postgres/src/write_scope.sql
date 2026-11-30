@@ -29,6 +29,21 @@ CREATE TABLE flow_native_v1.write_reservation (
 CREATE INDEX write_reservation_unreleased ON flow_native_v1.write_reservation (generation)
     WHERE NOT released;
 
+CREATE TABLE flow_native_v1.once_recovery (
+    hold_generation bigint PRIMARY KEY REFERENCES flow_native_v1.write_reservation (generation),
+    authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    reason text COLLATE "C" NOT NULL CHECK (reason ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    action text NOT NULL CHECK (action IN ('non_start', 'accept_possible_overlap_and_duplicate_effects')),
+    hold_reason text NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    binding text COLLATE "C" NOT NULL CHECK (binding ~ '^sha256:[a-f0-9]{64}$'),
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation (run, revision, task)
+);
+
 CREATE TABLE flow_native_v1.dispatch_gate_seal (
     attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.attempt,
     hold_generation bigint NOT NULL UNIQUE REFERENCES flow_native_v1.write_reservation,

@@ -45,14 +45,15 @@ is refused, including failure. An exact operator seal can establish non-start
 for a held reserved gate without releasing any guard or write scope. The
 trusted seal command supports this route; the existing consumption seal
 endpoint does not. Ungated once attempts cannot supply native seal evidence.
-SQLite's trusted `record_once_recovery` records an exact non-start or
+Both stores' trusted `record_once_recovery` records an exact non-start or
 risk-accepted deliberate-repeat decision for one named gated once invocation.
 The transaction checks the live hold, original guard ownership, unchanged
 replacement pins, and any abandon veto. Exact replay acknowledges history;
 `lookup_once_recovery` reads it without changing admission, including after
 assessed release or on an inactive copy. Neither call transfers exclusion,
-spends the decision, or grants dispatch. PostgreSQL recording and once-specific
-replacement remain open.
+spends the decision, or grants dispatch. PostgreSQL locks the original and
+replacement invocations in stable order for recording; history uses a
+nonlocking read-only snapshot. Once-specific replacement remains open.
 
 ### Protected required materializations
 
