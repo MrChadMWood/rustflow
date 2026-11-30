@@ -4,7 +4,7 @@ use flow_model::native_dispatch_gate::{
     DispatchGate, GateCommand, GateDecision, SealDispatchGate, decide,
 };
 
-fn gate(conn: &Connection, attempt: &str) -> Result<Option<DispatchGate>> {
+pub(super) fn gate(conn: &Connection, attempt: &str) -> Result<Option<DispatchGate>> {
     let raw: Option<String> = conn.query_row(
         "SELECT dispatch_gate FROM attempt WHERE id = ?1",
         [attempt],
@@ -71,5 +71,25 @@ impl SqliteTaskStore {
                 _ => Err(Rejection::Conflict.into()),
             }
         })
+    }
+}
+
+impl flow_model::native_consumption::GatedConsumptionCommands for SqliteTaskStore {
+    fn reserve_gated_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &flow_model::protected_admission::ProtectedAdmission,
+        intent: &flow_model::native_consumption::ProtectedConsumptionIntent,
+    ) -> std::result::Result<Option<Fence>, CommandError> {
+        SqliteTaskStore::reserve_gated_consumption(self, id, worker, lease_ms, admission, intent)
+    }
+
+    fn authorize_gated_dispatch(
+        &mut self,
+        fence: &Fence,
+    ) -> std::result::Result<bool, CommandError> {
+        SqliteTaskStore::authorize_gated_dispatch(self, fence)
     }
 }

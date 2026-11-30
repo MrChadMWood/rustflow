@@ -34,9 +34,11 @@ the actor, reason, deployment, attempt and hold generation. It does not
 release exclusion or alter protected keys. Restore checks the seal against
 its retained attempt and reservation.
 
-Production dispatch does not yet use these commands. Existing completion,
-inbox reconciliation and assessed release cannot resolve these reservations.
-There is no public mutation or repeat authorization for this route yet.
+The trusted runtime's `dispatch_gated` explicitly selects this route. Only an
+authorized gated attempt can enter native completion or held-result
+reconciliation. Generic assessed release remains disabled for the route; a
+seal does not authorize another attempt. Public submission does not select
+this route automatically.
 
 ### Reconciled consumption history
 

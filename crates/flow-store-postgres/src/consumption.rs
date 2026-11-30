@@ -222,7 +222,7 @@ pub(super) fn held_attempt(
          LEFT JOIN flow_native_v1.acceptance a USING (run, revision, task)
          WHERE (i.run, i.revision, i.task) = ($1, $2, $3)
            AND i.state IN ('held', 'cancel_held')
-           AND NOT i.gated_dispatch
+           AND (NOT i.gated_dispatch OR t.dispatch_gate = 'authorized')
            AND (i.protected_consumption IS NOT NULL OR
                 (i.consumption_contract IS NOT NULL AND i.protected_binding IS NOT NULL))
            AND r.released IS NOT TRUE AND x.hold_generation IS NULL AND a.commit_id IS NULL",

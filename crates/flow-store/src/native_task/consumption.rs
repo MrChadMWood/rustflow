@@ -39,7 +39,9 @@ pub(super) fn read_held(
         return Ok(None);
     };
     if matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. })
-        || protected::gated_route(conn, id)?
+        || (protected::gated_route(conn, id)?
+            && dispatch_gate::gate(conn, &hold.summary.attempt)?
+                != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized))
     {
         return Ok(None);
     }

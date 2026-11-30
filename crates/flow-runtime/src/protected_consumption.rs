@@ -3,14 +3,14 @@ use flow_model::{
     Error,
     identity::blob_digest,
     native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, HeldConsumption,
+        ConsumptionConfirmation, DestinationEvidence, GatedConsumptionCommands, HeldConsumption,
         ProtectedConsumptionCommands, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
         ProtectedConsumptionReconciliation, ReconcileConsumption, ReconciledConsumption,
         protected_admission,
     },
     native_selection::{CaptureSelection, CaptureSelectionRequest},
-    native_task::{Completion, InvocationId, LossPolicy, OutcomeStatus, Receipt},
-    protected_admission::WriteSet,
+    native_task::{Completion, Fence, InvocationId, LossPolicy, OutcomeStatus, Receipt, valid_key},
+    protected_admission::{ProtectedAdmission, WriteSet},
 };
 use std::fmt;
 
@@ -114,6 +114,8 @@ pub enum DispatchError<E> {
     InputsUnavailable,
     /// Even if committed, no acknowledged admission means no destination call.
     Claim(E),
+    /// A grant may have committed, but no destination call was made.
+    Authorization(E),
     /// Destination may have acted. Do not retry dispatch on this error.
     Acceptance {
         commit: String,
@@ -128,6 +130,7 @@ impl<E> fmt::Debug for DispatchError<E> {
             Self::InvalidIntent(_) => "DispatchError::InvalidIntent",
             Self::InputsUnavailable => "DispatchError::InputsUnavailable",
             Self::Claim(_) => "DispatchError::Claim",
+            Self::Authorization(_) => "DispatchError::Authorization",
             Self::Acceptance { .. } => "DispatchError::Acceptance",
         })
     }
@@ -152,16 +155,7 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
     dispatch: Dispatch<'_, '_>,
     inputs_available: impl FnOnce(&CaptureSelection) -> bool,
 ) -> Result<DispatchResult, DispatchError<S::Error>> {
-    let selection = store
-        .plan_protected_inputs(dispatch.request)
-        .map_err(DispatchError::Preflight)?;
-    let intent = ProtectedConsumptionIntent::for_selection(&selection, dispatch.operation)
-        .map_err(DispatchError::InvalidIntent)?;
-    let declaration = protected_admission(&selection, dispatch.operation, dispatch.writes.clone())
-        .map_err(DispatchError::InvalidIntent)?;
-    if !inputs_available(&selection) {
-        return Err(DispatchError::InputsUnavailable);
-    }
+    let (selection, intent, declaration) = prepare(store, &dispatch, inputs_available)?;
     let Some(admitted) = store
         .claim_consumption(
             dispatch.id,
@@ -175,18 +169,104 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
         return Ok(DispatchResult::NotAdmitted);
     };
     if admitted.invocation.id != *dispatch.id
-        || admitted.fence.invocation != *dispatch.id
-        || admitted.fence.worker_incarnation != dispatch.worker
         || admitted.invocation.inputs != intent.selection_digest()
         || admitted.invocation.output_contract != intent.contract_digest()
         || admitted.invocation.loss_policy != LossPolicy::Hold
-        || &admitted.fence.deployment != store.deployment()
+        || !matches_fence(store, &dispatch, &admitted.fence)
     {
         return Err(DispatchError::InvalidIntent(Error(
             "PROTECTED_ADMISSION_MISMATCH",
         )));
     }
+    apply_admitted(
+        store,
+        destination,
+        dispatch,
+        selection,
+        intent,
+        admitted.fence,
+    )
+}
 
+/// Only a newly acknowledged gate grant permits even the first destination call.
+pub fn dispatch_gated<S: GatedConsumptionCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    let (selection, intent, declaration) = prepare(store, &dispatch, inputs_available)?;
+    let Some(fence) = store
+        .reserve_gated_consumption(
+            dispatch.id,
+            dispatch.worker,
+            dispatch.lease_ms,
+            &declaration,
+            &intent,
+        )
+        .map_err(DispatchError::Claim)?
+    else {
+        return Ok(DispatchResult::NotAdmitted);
+    };
+    if !matches_fence(store, &dispatch, &fence) {
+        return Err(DispatchError::InvalidIntent(Error(
+            "PROTECTED_ADMISSION_MISMATCH",
+        )));
+    }
+    if !store
+        .authorize_gated_dispatch(&fence)
+        .map_err(DispatchError::Authorization)?
+    {
+        return Ok(DispatchResult::Uncertain);
+    }
+    apply_admitted(store, destination, dispatch, selection, intent, fence)
+}
+
+fn prepare<S: ProtectedConsumptionCommands>(
+    store: &S,
+    dispatch: &Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<
+    (
+        CaptureSelection,
+        ProtectedConsumptionIntent,
+        ProtectedAdmission,
+    ),
+    DispatchError<S::Error>,
+> {
+    let selection = store
+        .plan_protected_inputs(dispatch.request)
+        .map_err(DispatchError::Preflight)?;
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, dispatch.operation)
+        .map_err(DispatchError::InvalidIntent)?;
+    let declaration = protected_admission(&selection, dispatch.operation, dispatch.writes.clone())
+        .map_err(DispatchError::InvalidIntent)?;
+    if !inputs_available(&selection) {
+        return Err(DispatchError::InputsUnavailable);
+    }
+    Ok((selection, intent, declaration))
+}
+
+fn matches_fence(
+    store: &impl ProtectedConsumptionCommands,
+    dispatch: &Dispatch<'_, '_>,
+    fence: &Fence,
+) -> bool {
+    fence.invocation == *dispatch.id
+        && fence.worker_incarnation == dispatch.worker
+        && &fence.deployment == store.deployment()
+        && fence.epoch > 0
+        && valid_key(&fence.attempt)
+}
+
+fn apply_admitted<S: ProtectedConsumptionCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    selection: CaptureSelection,
+    intent: ProtectedConsumptionIntent,
+    fence: Fence,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
     let confirmation = destination
         .apply_once(&intent, &selection, dispatch.writes)
         .filter(|candidate| intent.matches_confirmation(candidate))
@@ -206,7 +286,6 @@ pub fn dispatch<S: ProtectedConsumptionCommands>(
         applied: confirmation.applied(),
         changed_rows: confirmation.changed_rows(),
     };
-    let fence = admitted.fence;
     let commit = blob_digest(
         format!(
             "rustflow/protected-consumption-commit/v1\0{}\0{}\0{}",

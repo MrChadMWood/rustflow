@@ -199,6 +199,24 @@ pub trait ProtectedConsumptionCommands: crate::native_task::TaskCommands {
     ) -> Result<crate::native_task::Receipt, Self::Error>;
 }
 
+/// A reservation is not a grant. Only a fresh affirmative response from
+/// authorization permits dispatch; false or any error must not contact the destination.
+pub trait GatedConsumptionCommands: ProtectedConsumptionCommands {
+    fn reserve_gated_consumption(
+        &mut self,
+        id: &crate::native_task::InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<crate::native_task::Fence>, Self::Error>;
+
+    fn authorize_gated_dispatch(
+        &mut self,
+        fence: &crate::native_task::Fence,
+    ) -> Result<bool, Self::Error>;
+}
+
 #[cfg(test)]
 mod protected_key_tests {
     use super::*;

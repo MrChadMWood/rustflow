@@ -69,7 +69,7 @@ The shared `native_dispatch_gate` transition model is for routes that reserve
 an explicit gate atomically with admission and require a separate acknowledged
 gate authorization before any dispatch. Both native stores can pin and reserve
 an explicitly gated consumption route and record authorization or a non-start
-seal. The runtime does not yet dispatch through that route.
+seal. The bounded runtime uses a distinct gated dispatch entry point.
 The existing ungated protected paths still authorize dispatch by acknowledged
 claim, so their unresolved claims cannot be classified as non-start.
 

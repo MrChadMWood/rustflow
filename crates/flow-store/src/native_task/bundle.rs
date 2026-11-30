@@ -164,7 +164,8 @@ impl SqliteTaskStore {
             }
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
-            if super::protected::gated_route(tx, &fence.invocation)? {
+            if super::protected::gated_route(tx, &fence.invocation)?
+                && super::dispatch_gate::gate(tx, &fence.attempt)? != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized) {
                 return Err(Rejection::Conflict.into());
             }
             super::consumption::validate_completion(tx, completion, confirmation)?;

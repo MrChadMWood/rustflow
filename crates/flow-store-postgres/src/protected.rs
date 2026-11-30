@@ -263,7 +263,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
          LEFT JOIN flow_native_v1.dispatch_gate_seal s ON s.attempt = a.id
          LEFT JOIN flow_native_v1.write_reservation r ON r.generation = s.hold_generation
          WHERE i.gated_dispatch <> (a.dispatch_gate IS NOT NULL)
-            OR (a.dispatch_gate IS NOT NULL AND a.state = 'complete')
+            OR (i.gated_dispatch AND a.state = 'complete' AND a.dispatch_gate IS DISTINCT FROM 'authorized')
             OR (a.dispatch_gate IS NOT DISTINCT FROM 'sealed_without_authorization') <> (s.attempt IS NOT NULL)
             OR (s.attempt IS NOT NULL AND (a.state <> 'held' OR r.released
                 OR (a.run,a.revision,a.task,a.epoch) <> (r.run,r.revision,r.task,r.epoch))))", &[])?.try_get(0)?;

@@ -89,6 +89,8 @@ docker exec "$cid" createdb -U postgres native_protected_consumption
 run_case native_protected_consumption protected_consumption_postgres exact_protected_consumption_accepts_only_verified_success
 docker exec "$cid" createdb -U postgres native_gated_reservation
 run_case native_gated_reservation protected_consumption_postgres gated_route_reservation_is_atomic_and_does_not_grant_dispatch
+docker exec "$cid" createdb -U postgres native_gated_runtime
+run_case native_gated_runtime protected_consumption_postgres gated_runtime_requires_fresh_postgres_acknowledgement
 docker exec "$cid" createdb -U postgres native_pending_protected_claim
 run_case native_pending_protected_claim protected_consumption_postgres pending_protected_claim_arbitrates_with_confirmation_on_progress_scope
 docker exec "$cid" pg_dump -U postgres --format=custom \

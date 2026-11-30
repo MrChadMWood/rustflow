@@ -4,7 +4,7 @@ use flow_model::native_dispatch_gate::{
     DispatchGate, GateCommand, GateDecision, SealDispatchGate, decide,
 };
 
-fn gate(tx: &mut Transaction<'_>, attempt: &str) -> Result<Option<DispatchGate>, Error> {
+pub(super) fn gate(tx: &mut Transaction<'_>, attempt: &str) -> Result<Option<DispatchGate>, Error> {
     let raw: Option<String> = tx
         .query_one(
             "SELECT dispatch_gate FROM flow_native_v1.attempt WHERE id = $1 FOR UPDATE",
@@ -74,5 +74,22 @@ impl PostgresTasks {
                 _ => Err(Rejection::Conflict.into()),
             }
         })
+    }
+}
+
+impl flow_model::native_consumption::GatedConsumptionCommands for PostgresTasks {
+    fn reserve_gated_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &flow_model::protected_admission::ProtectedAdmission,
+        intent: &flow_model::native_consumption::ProtectedConsumptionIntent,
+    ) -> std::result::Result<Option<Fence>, Error> {
+        PostgresTasks::reserve_gated_consumption(self, id, worker, lease_ms, admission, intent)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> std::result::Result<bool, Error> {
+        PostgresTasks::authorize_gated_dispatch(self, fence)
     }
 }

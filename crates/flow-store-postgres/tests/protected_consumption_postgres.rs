@@ -37,6 +37,110 @@ const BUCKET: &str = "fixture-inputs";
 const VERSION: &str = "fixture-v1";
 const CONTENT: &[u8] = b"accepted input";
 
+#[cfg(target_os = "linux")]
+#[path = "../../flow-runtime/tests/support/gated_fault.rs"]
+mod gated_fault;
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a dedicated real PostgreSQL database"]
+fn gated_runtime_requires_fresh_postgres_acknowledgement() {
+    use flow_runtime::{
+        destination_inbox::InboxWriter,
+        protected_consumption::{Dispatch, DispatchError, DispatchResult, dispatch_gated},
+    };
+    use flow_store::destination_inbox::Inbox;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut admin = client();
+    let source = deployment("source-incarnation");
+    PostgresTasks::initialize(&mut admin, &source).unwrap();
+    let mut store = PostgresTasks::attach(client(), source).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let schema = blob_digest(b"schema");
+    seed_inputs(&mut store, &worker, &schema);
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let policy = blob_digest(b"policy");
+    let exact = store.materializations("capture-accepted").unwrap();
+    let parent = std::path::Path::new("/tmp/opencode");
+    let root = if parent.is_dir() {
+        parent.to_owned()
+    } else {
+        std::env::temp_dir()
+    }
+    .join(format!("rf-gated-pg-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = Scratch(root);
+    for (entry, lose_ack) in exact.iter().zip([false, true]) {
+        let ids = [entry.id.clone()];
+        let request = request(&policy, &readers, Some(&ids));
+        let plan = store.plan_protected_inputs(&request).unwrap();
+        let operation = if lose_ack { "lost-grant" } else { "live-grant" };
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
+        let inv = invocation(operation, plan.digest(), intent.contract_digest());
+        let writes = writes(operation);
+        store
+            .submit_gated_consumption(&inv, &request, operation, &writes)
+            .unwrap();
+        let path = scratch.0.join(operation);
+        let scope = intent.scope_digest();
+        let inbox = Inbox::initialize(&path, &scope, &writes).unwrap();
+        let mut writer = InboxWriter::open(&path, &scope, writes.clone()).unwrap();
+        let args = || Dispatch {
+            id: &inv.id,
+            worker: &worker,
+            lease_ms: 60_000,
+            request: &request,
+            operation,
+            writes: &writes,
+        };
+        if !lose_ack {
+            assert!(matches!(
+                dispatch_gated(&mut store, &mut writer, args(), |_| true).unwrap(),
+                DispatchResult::Accepted(_)
+            ));
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+            continue;
+        }
+        let mut fault = gated_fault::GateFault {
+            store,
+            authorize: |store, fence| {
+                assert!(store.authorize_gated_dispatch(fence)?);
+                Err(Rejection::Stale.into())
+            },
+        };
+        assert!(matches!(
+            dispatch_gated(&mut fault, &mut writer, args(), |_| true),
+            Err(DispatchError::Authorization(_))
+        ));
+        assert_eq!(inbox.effect_count().unwrap(), 0);
+        store = fault.store;
+        assert_eq!(
+            dispatch_gated(&mut store, &mut writer, args(), |_| true).unwrap(),
+            DispatchResult::NotAdmitted
+        );
+        store.cancel(&inv.id).unwrap();
+        assert!(store.inspect_held_consumption(&inv.id).unwrap().is_some());
+        let gate: String = admin
+            .query_one(
+                "SELECT dispatch_gate FROM flow_native_v1.attempt WHERE run = $1",
+                &[&inv.id.run],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(gate, "authorized");
+    }
+}
+
 // Substitute only the upstream object reader. The native capture, admission,
 // destination receipt lookup and restore all exercise a real PostgreSQL server.
 struct FixtureReader(String);
@@ -351,32 +455,37 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
         .unwrap();
     let mut rival = PostgresTasks::attach(client(), source.clone()).unwrap();
     let start = std::sync::Barrier::new(2);
-    std::thread::scope(|scope| {
+    let authorization = std::thread::scope(|scope| {
         let start = &start;
         let fence = &other_fence;
         let contest = scope.spawn(move || {
             start.wait();
-            rival.authorize_gated_dispatch(fence).unwrap()
+            rival.authorize_gated_dispatch(fence)
         });
         start.wait();
-        assert_ne!(
-            store.authorize_gated_dispatch(fence).unwrap(),
-            contest.join().unwrap()
-        );
+        store.cancel(&other.id).unwrap();
+        contest.join().unwrap()
     });
-    assert!(!store.authorize_gated_dispatch(&other_fence).unwrap());
-    store.cancel(&other.id).unwrap();
-    let false_seal = flow_model::native_dispatch_gate::SealDispatchGate {
+    assert!(store.authorize_gated_dispatch(&other_fence).is_err());
+    let other_seal = flow_model::native_dispatch_gate::SealDispatchGate {
         authority: source,
         hold: store.inspect_hold(&other.id).unwrap().unwrap(),
         actor: seal.actor.clone(),
         reason: seal.reason.clone(),
     };
-    assert!(
-        store
-            .seal_dispatch_without_authorization(&false_seal)
-            .is_err()
-    );
+    match authorization {
+        Ok(true) => assert!(
+            store
+                .seal_dispatch_without_authorization(&other_seal)
+                .is_err()
+        ),
+        Err(Error::Rejected(Rejection::Stale)) => assert!(
+            store
+                .seal_dispatch_without_authorization(&other_seal)
+                .unwrap()
+        ),
+        another => panic!("unexpected authorization result: {another:?}"),
+    }
     let release = StoppedAndAssessed {
         deployment: store.deployment().clone(),
         hold,

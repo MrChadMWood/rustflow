@@ -45,6 +45,121 @@ const BATCH: &[u8] = b"accepted orders";
 const BYTES: u64 = BATCH.len() as u64;
 const LEASE: u32 = 60_000;
 
+#[path = "support/gated_fault.rs"]
+mod gated_fault;
+
+#[test]
+fn gated_inbox_dispatch_requires_acknowledged_authorization() {
+    use flow_runtime::{destination_inbox::InboxWriter, protected_consumption::dispatch_gated};
+    use flow_store::destination_inbox::Inbox;
+    for lose_ack in [false, true] {
+        let (fixture, mut store) = Fixture::new();
+        let request = fixture.request();
+        let plan = store.plan_capture_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+        let load = invocation("gated", plan.digest().into(), intent.contract_digest());
+        store
+            .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+            .unwrap();
+        let path = fixture.root.join("gated-destination.sqlite");
+        let scope = intent.scope_digest();
+        let inbox = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+        let mut destination = InboxWriter::open(&path, &scope, fixture.writes.clone()).unwrap();
+        let arguments = || Dispatch {
+            id: &load.id,
+            worker: &fixture.worker,
+            lease_ms: LEASE,
+            request: &request,
+            operation: OPERATION,
+            writes: &fixture.writes,
+        };
+        if !lose_ack {
+            let result =
+                dispatch_gated(&mut store, &mut destination, arguments(), |_| true).unwrap();
+            assert!(matches!(result, DispatchResult::Accepted(_)));
+            assert_eq!(inbox.effect_count().unwrap(), 1);
+            continue;
+        }
+        let mut wrapper = gated_fault::GateFault {
+            store,
+            authorize: |store, fence| {
+                assert!(store.authorize_gated_dispatch(fence)?);
+                Err(flow_model::native_task::Rejection::Stale.into())
+            },
+        };
+        // The actual store commits the grant; only its response is discarded.
+        let mut observable = Destination::new(&fixture, false);
+        assert!(matches!(
+            dispatch_gated(&mut wrapper, &mut observable, arguments(), |_| true),
+            Err(DispatchError::Authorization(_))
+        ));
+        assert!(observable.calls.is_empty());
+        store = wrapper.store;
+        assert!(matches!(
+            dispatch_gated(&mut store, &mut destination, arguments(), |_| true).unwrap(),
+            DispatchResult::NotAdmitted
+        ));
+        assert_eq!(inbox.effect_count().unwrap(), 0);
+        store.cancel(&load.id).unwrap();
+        let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+        assert!(
+            store
+                .seal_dispatch_without_authorization(
+                    &flow_model::native_dispatch_gate::SealDispatchGate {
+                        authority: store.deployment().clone(),
+                        hold: hold.clone(),
+                        actor: StableKey::new("operator").unwrap(),
+                        reason: StableKey::new("unknown").unwrap(),
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(store.inspect_hold(&load.id).unwrap(), Some(hold));
+    }
+}
+
+#[test]
+fn gated_authorization_and_cancellation_serialize_on_sqlite() {
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation("gated-race", plan.digest().into(), intent.contract_digest());
+    let admission = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &admission, &intent)
+        .unwrap()
+        .unwrap();
+    let start = std::sync::Barrier::new(2);
+    let mut peer = fixture.reopen();
+    let authorization = std::thread::scope(|scope| {
+        let (start, fence) = (&start, &fence);
+        let authorizer = scope.spawn(move || {
+            start.wait();
+            peer.authorize_gated_dispatch(fence)
+        });
+        start.wait();
+        store.cancel(&load.id).unwrap();
+        authorizer.join().unwrap()
+    });
+    assert!(store.authorize_gated_dispatch(&fence).is_err());
+    let seal = flow_model::native_dispatch_gate::SealDispatchGate {
+        authority: store.deployment().clone(),
+        hold: store.inspect_hold(&load.id).unwrap().unwrap(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("gate-race").unwrap(),
+    };
+    match authorization {
+        Ok(true) => assert!(store.seal_dispatch_without_authorization(&seal).is_err()),
+        Err(CommandError::Rejected(flow_model::native_task::Rejection::Stale)) => {
+            assert!(store.seal_dispatch_without_authorization(&seal).unwrap())
+        }
+        another => panic!("unexpected authorization result: {another:?}"),
+    }
+}
+
 #[test]
 fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     use flow_model::native_consumption::ProtectedConsumptionCommands;
