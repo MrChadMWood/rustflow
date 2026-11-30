@@ -74,6 +74,17 @@ run_case native_checkpoint checkpoint_postgres checkpoint_races_rollback_and_exa
 docker exec "$cid" createdb -U postgres native_write_scope
 run_case native_write_scope write_scope_postgres declared_overlap_arbitrates_without_blocking_other_assets
 
+docker exec "$cid" createdb -U postgres native_once_source
+run_case native_once_source once_admission_postgres seed_once_restore_source
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-once.dump native_once_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_once_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_once_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_once_restored /tmp/native-once.dump
+run_case native_once_restored once_admission_postgres restore_retains_once_admission
+
 docker exec "$cid" createdb -U postgres native_protected_source
 run_case native_protected_source protected_postgres admission_race_regrouping_loss_and_rollback
 docker exec "$cid" pg_dump -U postgres --format=custom \
