@@ -153,7 +153,10 @@ fn rerun_refuses_the_parent_and_an_occupied_target() {
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(store.local_preview_rerun_link().unwrap().is_none());
-    assert_eq!(store.ready(None, 2).unwrap().ready, [root.id.clone()]);
+    assert_eq!(
+        store.ready(None, 2).unwrap().ready.as_slice(),
+        std::slice::from_ref(&root.id)
+    );
 }
 
 #[test]
