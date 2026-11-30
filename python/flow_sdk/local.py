@@ -1,0 +1,443 @@
+"""Static Python authoring and commands for the Linux local preview."""
+
+import ast
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tokenize
+import warnings
+
+__all__ = ["LocalCommandError", "LocalRunIncomplete", "inspect", "run", "task"]
+
+_SOURCE_LIMIT = 64 * 1024
+_TASK_LIMIT = 64
+_INPUT_LIMIT = 64
+_WIRE_LIMIT = 512 * 1024
+_IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
+_STATUSES = frozenset({"succeeded", "failed", "blocked", "pending", "held"})
+_NATIVE = Path(__file__).with_name("_bin") / "flow-local"
+
+
+class LocalCommandError(RuntimeError):
+    """A native command could not provide a usable report."""
+
+
+class LocalRunIncomplete(LocalCommandError):
+    """A run reported failed, blocked, pending, or held work."""
+
+    def __init__(self, report):
+        self.report = report
+        self.returncode = 1
+        super().__init__("local run did not succeed; see the report")
+
+
+def task(function=None, *, inputs=None):
+    """Mark a function for static local planning; inputs name upstream tasks."""
+    if function is None:
+        return lambda function: function
+    return function
+
+
+def _identifier(value):
+    return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+def _declaration_error(node, message):
+    return ValueError(f"line {node.lineno}: {message}")
+
+
+def _task_inputs(node):
+    if isinstance(node, ast.Name) and node.id == "task":
+        return {}
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "task"
+        and not node.args
+    ):
+        raise _declaration_error(node, "only the local @task decorator is supported")
+    if not node.keywords:
+        return {}
+    if (
+        len(node.keywords) != 1
+        or node.keywords[0].arg != "inputs"
+        or not isinstance(node.keywords[0].value, ast.Dict)
+    ):
+        raise _declaration_error(
+            node, "@task supports only a literal inputs dictionary"
+        )
+    bindings = {}
+    mapping = node.keywords[0].value
+    for key, value in zip(mapping.keys, mapping.values):
+        if not (
+            isinstance(key, ast.Constant)
+            and _identifier(key.value)
+            and isinstance(value, ast.Constant)
+            and _identifier(value.value)
+        ):
+            raise _declaration_error(
+                node, "inputs must map parameter names to task names"
+            )
+        if key.value in bindings:
+            raise _declaration_error(node, "duplicate input parameter")
+        bindings[key.value] = value.value
+        if len(bindings) > _INPUT_LIMIT:
+            raise _declaration_error(node, "at most 64 inputs per task are supported")
+    return bindings
+
+
+def _parameters(node):
+    args = node.args
+    parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
+    if (
+        args.defaults
+        or any(default is not None for default in args.kw_defaults)
+        or node.returns is not None
+        or any(arg.annotation is not None for arg in parameters)
+        or getattr(node, "type_params", ())
+    ):
+        raise _declaration_error(
+            node, "defaults, annotations and type parameters are unsupported"
+        )
+    if any(not _identifier(arg.arg) for arg in parameters):
+        raise _declaration_error(
+            node, "parameters must be ASCII identifiers up to 64 characters"
+        )
+    return {arg.arg for arg in parameters}
+
+
+def _imports(node):
+    if isinstance(node, ast.ImportFrom):
+        if (
+            node.level
+            or not node.module
+            or any(alias.name == "*" for alias in node.names)
+        ):
+            raise _declaration_error(
+                node, "relative and wildcard imports are unsupported"
+            )
+        if (
+            node.module == "flow_sdk.local"
+            and len(node.names) == 1
+            and node.names[0].name == "task"
+            and node.names[0].asname is None
+        ):
+            return ["task"]
+        modules = [node.module]
+    else:
+        modules = [alias.name for alias in node.names]
+    if any(
+        module == "__future__" or module.split(".")[0] not in sys.stdlib_module_names
+        for module in modules
+    ):
+        raise _declaration_error(
+            node,
+            "only standard library imports and the local task import are supported",
+        )
+    return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+
+
+def _function_nodes(node):
+    """Walk one function scope for yields (nested scopes do not make it a generator)."""
+    pending = list(node.body)
+    while pending:
+        child = pending.pop()
+        yield child
+        if not isinstance(
+            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
+            pending.extend(ast.iter_child_nodes(child))
+
+
+def _plan(source):
+    """Validate the entire module and DAG without running any source code."""
+    if type(source) is not str or len(source.encode("utf-8")) > _SOURCE_LIMIT:
+        raise ValueError("local source must be UTF-8 text up to 64 KiB")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Compile warnings may contain source text.
+            tree = ast.parse(source, filename="<local source>")
+            # Parsing alone misses scope errors, e.g. return outside a function.
+            code = compile(tree, "<local source>", "exec", dont_inherit=True)
+        for token in tokenize.generate_tokens(
+            io.StringIO(source, newline=None).readline
+        ):
+            if token.type == tokenize.NAME and not token.string.isascii():
+                raise ValueError(f"line {token.start[0]}: use ASCII identifiers")
+    except SyntaxError as exc:
+        location = f"line {exc.lineno}: " if exc.lineno is not None else ""
+        raise ValueError(f"{location}invalid Python syntax") from None
+    except (RecursionError, tokenize.TokenError):
+        raise ValueError("invalid or too complex Python source") from None
+
+    bindings = {"__builtins__", "__name__", "__doc__"}
+    functions = []
+    tasks = {}
+    for index, node in enumerate(tree.body):
+        if (
+            index == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+        ):
+            if isinstance(node.value.value, str):
+                continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = _imports(node)
+            if "task" in names and not (
+                isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
+            ):
+                raise _declaration_error(
+                    node, "task is reserved for the local decorator"
+                )
+        elif isinstance(node, ast.FunctionDef):
+            functions.append(node)
+            if node.name == "task":
+                raise _declaration_error(
+                    node, "task is reserved for the local decorator"
+                )
+            names = [node.name]
+            parameters = _parameters(node)
+            if node.decorator_list:
+                if len(node.decorator_list) != 1:
+                    raise _declaration_error(node, "only one decorator is supported")
+                inputs = _task_inputs(node.decorator_list[0])
+                if "task" not in bindings:
+                    raise _declaration_error(
+                        node, "import task from flow_sdk.local before using it"
+                    )
+                if node.args.posonlyargs or node.args.vararg or node.args.kwarg:
+                    raise _declaration_error(
+                        node, "task parameters must accept explicit keyword bindings"
+                    )
+                if parameters != inputs.keys():
+                    raise _declaration_error(
+                        node, "every task parameter needs exactly one input binding"
+                    )
+                if any(
+                    isinstance(child, (ast.Yield, ast.YieldFrom))
+                    for child in _function_nodes(node)
+                ):
+                    raise _declaration_error(node, "generator tasks are unsupported")
+                tasks[node.name] = inputs
+                if len(tasks) > _TASK_LIMIT:
+                    raise _declaration_error(node, "at most 64 tasks are supported")
+        else:
+            raise _declaration_error(
+                node,
+                "only imports, a docstring and synchronous function definitions are supported at module scope",
+            )
+        for name in names:
+            if not _identifier(name) or name in bindings:
+                raise _declaration_error(node, "invalid or duplicate module binding")
+            bindings.add(name)
+
+    if not tasks:
+        raise ValueError("local source needs at least one @task function")
+    for function in functions:
+        for statement in function.body:
+            for child in ast.walk(statement):
+                if getattr(child, "decorator_list", ()):
+                    raise _declaration_error(child, "nested decorators are unsupported")
+                if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+                    if child.func.id == "task" or child.func.id in tasks:
+                        raise _declaration_error(
+                            child, "refer to tasks only through input bindings"
+                        )
+
+    dependencies = {name: set(inputs.values()) for name, inputs in tasks.items()}
+    for function in functions:
+        if (
+            function.name in dependencies
+            and not dependencies[function.name] <= tasks.keys()
+        ):
+            raise _declaration_error(
+                function, "input refers to an unknown upstream task"
+            )
+    ready = {name for name, upstream in dependencies.items() if not upstream}
+    while ready:
+        dependencies = {
+            name: upstream - ready
+            for name, upstream in dependencies.items()
+            if name not in ready
+        }
+        ready = {name for name, upstream in dependencies.items() if not upstream}
+    if dependencies:
+        function = next(
+            function for function in functions if function.name in dependencies
+        )
+        raise _declaration_error(function, "task graph contains a cycle")
+    return code, tasks
+
+
+def _scalar(value):
+    return (
+        value is None
+        or type(value) is bool
+        or (type(value) is int and -(2**63) <= value < 2**63)
+    )
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object member")
+        result[key] = value
+    return result
+
+
+def _decode(frame):
+    if len(frame) > _WIRE_LIMIT:
+        raise ValueError("local message exceeds 512 KiB")
+    return json.loads(frame.decode("utf-8"), object_pairs_hook=_unique_object)
+
+
+def _encode(message):
+    frame = json.dumps(
+        message, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    if len(frame) > _WIRE_LIMIT:
+        raise ValueError("local message exceeds 512 KiB")
+    return frame
+
+
+def _version_one(message):
+    return (
+        type(message) is dict
+        and type(message.get("version")) is int
+        and message["version"] == 1
+    )
+
+
+def _read_source(path):
+    # Refuse pipes, devices, etc. without blocking on their open or read.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("local source must be a regular file")
+        data = stream.read(_SOURCE_LIMIT + 1)
+    if len(data) > _SOURCE_LIMIT:
+        raise ValueError("local source exceeds 64 KiB")
+    try:
+        return data.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("local source must be UTF-8") from None
+
+
+def _db_path(db):
+    path = os.fspath(db)
+    if type(path) is not str or not path or "\0" in path:
+        raise ValueError("--db requires a nonempty SQLite path")
+    return os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
+
+
+def _run_request(source, db, workers):
+    if type(workers) is not int or workers not in (1, 2):
+        raise ValueError("workers must be 1 or 2")
+    db = _db_path(db)
+    source = _read_source(source)
+    _, tasks = _plan(source)
+    frame = _encode(
+        {
+            "version": 1,
+            "source": source,
+            "tasks": [
+                {"name": name, "inputs": inputs} for name, inputs in tasks.items()
+            ],
+        }
+    )
+    if not sys.executable:
+        raise LocalCommandError("cannot locate the current Python interpreter")
+    # Keep the venv executable path, even when it is a symlink to the base interpreter.
+    return [
+        "run",
+        "--db",
+        db,
+        "--python",
+        os.path.abspath(sys.executable),
+        "--workers",
+        str(workers),
+    ], frame
+
+
+def _inspect_request(db):
+    return ["inspect", "--db", _db_path(db)], None
+
+
+def _native(request, *, capture):
+    args, frame = request
+    try:
+        return subprocess.run(
+            [_NATIVE, *args],
+            input=frame,
+            stdin=subprocess.DEVNULL if frame is None else None,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.DEVNULL if capture else None,
+            check=False,
+        )
+    except OSError:
+        raise LocalCommandError("cannot launch the bundled local engine") from None
+
+
+def _report(result, *, running):
+    if result.returncode not in ((0, 1) if running else (0,)):
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; no usable report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if not _version_one(report) or report.keys() != {"version", "tasks"}:
+            raise ValueError
+        tasks = report["tasks"]
+        if (
+            type(tasks) is not dict
+            or len(tasks) > _TASK_LIMIT
+            or (running and not tasks)
+        ):
+            raise ValueError
+        for name, info in tasks.items():
+            if (
+                not _identifier(name)
+                or type(info) is not dict
+                or not info.keys() <= {"status", "value", "worker"}
+            ):
+                raise ValueError
+            status = info.get("status")
+            if type(status) is not str or status not in _STATUSES:
+                raise ValueError
+            if "worker" in info and type(info["worker"]) is not str:
+                raise ValueError
+            if (status == "succeeded") != ("value" in info) or not _scalar(
+                info.get("value")
+            ):
+                raise ValueError
+        if running and (result.returncode == 0) != all(
+            info["status"] == "succeeded" for info in tasks.values()
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid report") from None
+    if running and result.returncode == 1:
+        raise LocalRunIncomplete(report)
+    return report
+
+
+def run(source, db, *, workers=1):
+    """Plan a trusted UTF-8 source file and run it in a new local SQLite database.
+
+    Return the decoded native report, or raise LocalRunIncomplete with .report
+    if the run reported any non-succeeded task. This command does not retry.
+    """
+    return _report(
+        _native(_run_request(source, db, workers), capture=True), running=True
+    )
+
+
+def inspect(db):
+    """Read the decoded native report without executing tasks or loading source."""
+    return _report(_native(_inspect_request(db), capture=True), running=False)

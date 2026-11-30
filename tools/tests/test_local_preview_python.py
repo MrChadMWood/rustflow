@@ -1,0 +1,304 @@
+"""Focused checks for the G1 Python planner, frontend, and real worker process."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+from flow_sdk import _local_cli, local
+
+_PYTHON = Path(__file__).resolve().parents[2] / "python"
+_IMPORT = "from flow_sdk.local import task\n"
+_VALID = _IMPORT + "@task\ndef source():\n    return False\n"
+
+
+class LocalPlanning(unittest.TestCase):
+    def test_forward_bindings_and_source_bytes_are_pinned(self):
+        source = textwrap.dedent('''\
+            """Données."""
+            from flow_sdk.local import task
+            from math import floor
+
+            @task(inputs={"flag": "flag", "absent": "absent"})
+            def join(flag, *, absent):
+                return 4 if flag is False and absent is None else 0
+
+            @task()
+            def flag():
+                return floor(0.5) == 1
+
+            @task
+            def absent():
+                pass
+        ''').replace("\n", "\r\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pipeline.py"
+            path.write_bytes(source.encode())
+            args, frame = local._run_request(path, Path(folder) / "db", 2)
+        self.assertEqual(args[-2:], ["--workers", "2"])
+        self.assertTrue(Path(args[args.index("--python") + 1]).is_absolute())
+        self.assertEqual(
+            json.loads(frame),
+            {
+                "version": 1,
+                "source": source,
+                "tasks": [
+                    {"name": "join", "inputs": {"flag": "flag", "absent": "absent"}},
+                    {"name": "flag", "inputs": {}},
+                    {"name": "absent", "inputs": {}},
+                ],
+            },
+        )
+
+    def test_static_refusals_do_not_launch_or_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bad.py"
+            marker = Path(folder) / "marker"
+            db = Path(folder) / "db"
+            effect = f"open({str(marker)!r}, 'w').close()"
+            invalid = {
+                "module effect": effect + "\n",
+                "unsupported option": "@task(retries=2)\ndef bad(): pass\n",
+                "unsupported decorator": f"@({effect})\ndef bad(): pass\n",
+                "default": f"def helper(arg={effect}): pass\n",
+                "annotation": f"def helper(arg: {effect}): pass\n",
+                "nested decorator": "def helper():\n    @task\n    def bad(): pass\n",
+                "non-stdlib import": "import nonexistent_nonstdlib\n",
+                "wildcard": "from math import *\n",
+                "relative import": "from . import something\n",
+                "rebind": "import math as task\n",
+                "duplicate": "def source(): pass\n",
+                "async": "@task\nasync def bad(): pass\n",
+                "generator": "@task\ndef bad(): yield 1\n",
+                "positional only": '@task(inputs={"x":"source"})\ndef bad(x, /): pass\n',
+                "var keyword": "@task\ndef bad(**kwargs): pass\n",
+                "missing binding": "@task\ndef bad(x): pass\n",
+                "duplicate input": '@task(inputs={"x":"source", "x":"source"})\ndef bad(x): pass\n',
+                "extra binding": '@task(inputs={"x":"source"})\ndef bad(): pass\n',
+                "unknown upstream": '@task(inputs={"x":"missing"})\ndef bad(x): pass\n',
+                "cycle": '@task(inputs={"x":"b"})\ndef a(x): pass\n'
+                '@task(inputs={"x":"a"})\ndef b(x): pass\n',
+                "direct task call": "@task\ndef bad(): return source()\n",
+                "contextual syntax error": "def bad():\n    continue\n",
+                "normalized Unicode": "@task\ndef K(): pass\n",
+                "long name": f"@task\ndef {'x' * 65}(): pass\n",
+            }
+            with patch("flow_sdk.local.subprocess.run") as native:
+                for reason, suffix in invalid.items():
+                    with self.subTest(reason=reason):
+                        path.write_text(_VALID + suffix, encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            local.run(path, db)
+                native.assert_not_called()
+            self.assertFalse(db.exists())
+            self.assertFalse(marker.exists())
+
+    def test_limits_and_inspect_never_reads_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "source.py"
+            db = Path(folder) / "db"
+            path.write_bytes(b" " * (64 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "64 KiB"):
+                local.run(path, db)
+            path.write_bytes(b"\xff")
+            with self.assertRaisesRegex(ValueError, "UTF-8"):
+                local.run(path, db)
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                local.run(path, db)
+            with self.assertRaisesRegex(ValueError, "workers"):
+                local.run(path, db, workers=True)
+            with patch("flow_sdk.local._read_source", side_effect=AssertionError):
+                self.assertEqual(
+                    local._inspect_request(db), (["inspect", "--db", str(db)], None)
+                )
+        tasks = _IMPORT + "".join(f"@task\ndef f{i}(): pass\n" for i in range(65))
+        self.assertEqual(len(local._plan(tasks.rsplit("@task", 1)[0])[1]), 64)
+        with self.assertRaisesRegex(ValueError, "64 tasks"):
+            local._plan(tasks)
+        with self.assertRaisesRegex(ValueError, "512 KiB"):
+            local._encode({"wide": "\0" * (128 * 1024)})
+
+
+class LocalCommands(unittest.TestCase):
+    def test_cli_help_invalid_flags_and_native_exit(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as help_exit:
+                _local_cli.main(["run", "--help"])
+        self.assertEqual(help_exit.exception.code, 0)
+        self.assertIn("--workers {1,2}", output.getvalue())
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            patch("flow_sdk.local.subprocess.run") as native,
+        ):
+            with self.assertRaises(SystemExit) as bad_flag:
+                _local_cli.main(["run", "unread.py", "--db", "db", "--workers", "3"])
+            self.assertEqual(bad_flag.exception.code, 2)
+            native.assert_not_called()
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "dag.py"
+            source.write_text(_VALID, encoding="utf-8")
+            with patch(
+                "flow_sdk.local.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 1),
+            ) as native:
+                self.assertEqual(_local_cli.main(["run", str(source), "--db", "db"]), 1)
+                args, options = native.call_args
+                self.assertEqual(args[0][0], _PYTHON / "flow_sdk/_bin/flow-local")
+                self.assertIsNone(options["stdout"])
+                self.assertIsNone(options["stderr"])
+                self.assertEqual(json.loads(options["input"])["source"], _VALID)
+
+    def test_sdk_validates_result_and_exposes_incomplete_report(self):
+        good = {
+            "version": 1,
+            "tasks": {"source": {"status": "succeeded", "value": False}},
+        }
+        bad = {
+            "version": 1,
+            "tasks": {"source": {"status": "failed"}, "other": {"status": "blocked"}},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "dag.py"
+            source.write_text(_VALID, encoding="utf-8")
+            with patch(
+                "flow_sdk.local.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(good).encode()
+                ),
+            ):
+                self.assertIs(
+                    local.run(source, "db")["tasks"]["source"]["value"], False
+                )
+            with patch(
+                "flow_sdk.local.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 1, json.dumps(bad).encode()
+                ),
+            ):
+                with self.assertRaises(local.LocalRunIncomplete) as failure:
+                    local.run(source, "db")
+                self.assertEqual(failure.exception.report, bad)
+            with patch(
+                "flow_sdk.local.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(bad).encode()
+                ),
+            ):
+                self.assertEqual(local.inspect("db"), bad)
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local.run(source, "db")
+            with patch(
+                "flow_sdk.local.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 2, b"secret"),
+            ):
+                with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
+                    local.inspect("db")
+
+
+class LocalWorker(unittest.TestCase):
+    def worker(self, source=None, *, name="source", inputs=None, raw=None):
+        if raw is None:
+            raw = json.dumps(
+                {"version": 1, "source": source, "task": name, "inputs": inputs or {}}
+            ).encode()
+        # Source-only test: explicitly add this checkout under -I. The installed
+        # command uses -I -m with the wheel, without path injection.
+        bootstrap = f"import runpy, sys; sys.path.insert(0, {str(_PYTHON)!r}); runpy.run_module('flow_sdk._local_worker', run_name='__main__')"
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", bootstrap],
+            input=raw,
+            capture_output=True,
+            timeout=10,
+        )
+
+    def test_scalars_and_declared_inputs(self):
+        for expression, expected in [
+            ("False", False),
+            ("None", None),
+            ("-2**63", -(2**63)),
+            ("2**63-1", 2**63 - 1),
+        ]:
+            with self.subTest(expression=expression):
+                result = self.worker(
+                    _IMPORT + f"@task\ndef source(): return {expression}\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                reply = json.loads(result.stdout)
+                self.assertEqual(
+                    reply, {"version": 1, "status": "succeeded", "value": expected}
+                )
+                self.assertIs(type(reply["value"]), type(expected))
+        joined = self.worker(
+            _VALID
+            + '@task(inputs={"flag":"source"})\ndef join(*, flag): return flag is False\n',
+            name="join",
+            inputs={"flag": False},
+        )
+        self.assertEqual(
+            json.loads(joined.stdout),
+            {"version": 1, "status": "succeeded", "value": True},
+        )
+
+    def test_subprocess_and_task_streams_cannot_pollute_reply(self):
+        source = _IMPORT + textwrap.dedent("""\
+            import os, subprocess, sys
+            @task
+            def source():
+                print("secret print", flush=True)
+                os.write(2, b"secret stderr")
+                subprocess.run([sys.executable, "-c", "import os; os.write(1, b'child'); os.write(2, b'child err')"], close_fds=False, check=True)
+                return False
+        """)
+        result = self.worker(source)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"version": 1, "status": "succeeded", "value": False},
+        )
+
+    def test_ordinary_failure_uses_one_sanitized_reply(self):
+        for statement in [
+            "raise RuntimeError('secret')",
+            "return 2**63",
+            "return 'secret'",
+            "return []",
+        ]:
+            with self.subTest(statement=statement):
+                result = self.worker(_IMPORT + f"@task\ndef source(): {statement}\n")
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(
+                    json.loads(result.stdout), {"version": 1, "status": "failed"}
+                )
+
+    def test_worker_revalidates_full_plan_and_distinguishes_missing_reply(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "marker"
+            source = (
+                _IMPORT + f"@task\ndef source(): open({str(marker)!r}, 'w').close()\n"
+            )
+            for invocation in [
+                {"source": source + "@task(retry=True)\ndef other(): pass\n"},
+                {"source": source, "name": "unknown"},
+                {"source": source, "inputs": {"extra": False}},
+                {"raw": b'{"version":1,"version":1}'},
+                {"raw": b" " * (512 * 1024 + 1)},
+            ]:
+                result = self.worker(**invocation)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, result.stderr), (b"", b""))
+                self.assertFalse(marker.exists())
+        result = self.worker(_IMPORT + "import os\n@task\ndef source(): os._exit(0)\n")
+        self.assertEqual((result.stdout, result.stderr), (b"", b""))
+
+
+if __name__ == "__main__":
+    unittest.main()
