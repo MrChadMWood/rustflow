@@ -35,6 +35,7 @@ pub mod keyed_expansions;
 pub mod native_consumption;
 pub mod native_dispatch_gate;
 pub mod native_hold;
+pub mod native_non_start;
 pub mod native_selection;
 pub mod native_task;
 pub mod native_trigger;

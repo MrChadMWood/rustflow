@@ -91,3 +91,28 @@ restore, no authorization is replayed as a grant. A sealed gate alone does not
 release exclusion, edit retained repeat keys or authorize replacement work. Any
 non-start resolution that does those things requires an explicit native command
 with its own transactional and audit checks. No CLI/SDK action uses this model yet.
+
+### Return to eligibility after non-start
+
+`native_non_start` checks the binding for a separate eligibility decision. It
+selects one distinct replacement invocation with the same definition, exact
+consumption intent, complete write declaration, and operation and per-input
+keys as the sealed attempt. A changed destination incarnation, regrouped batch,
+or partial write set is not eligible. The selection is not a worker grant.
+
+For the first backend slice, retain the original hold, gate, and repeat keys
+when recording the operator's eligibility decision. Admit only the named,
+unclaimed gated replacement. Under native locks, recheck the active authority,
+original seal and hold, replacement pins, pending inputs, and every other write
+exclusion. If all checks pass, consume the decision and transfer exclusion to a
+new reservation in the same transaction as the replacement's `Reserved` gate.
+Retain original key ownership and record the exact replacement's use of those
+keys; don't delete keys or make them globally available. The replacement still
+needs fresh dispatch authorization. For the initial slice, permit at most one
+replacement per original attempt and no chained replacement.
+
+Restore must preserve the decision, its consumption and the original seal.
+Activation must not turn a historical decision into admission authority for an
+unclaimed replacement; rebinding across incarnations is not part of this slice.
+The model validates pins only. No persisted eligibility decision, claim exception,
+or public eligibility command is implemented yet.
