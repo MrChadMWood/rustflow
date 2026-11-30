@@ -11,6 +11,9 @@ use flow_runtime::operator_recovery::unix_repeat::{
 #[cfg(target_os = "linux")]
 use std::os::unix::net::UnixStream;
 
+#[path = "deliberate_repeat_use.rs"]
+mod reservation;
+
 const HELD: &str = "repeat-still-held";
 const AUDIT_FIRST: &str = "repeat-audit-first";
 const RESULT_FIRST: &str = "repeat-result-first";
@@ -141,6 +144,25 @@ fn seed_pair(
     ProtectedAdmission,
     ProtectedConsumptionIntent,
 ) {
+    seed_pair_with(store, worker, selection, authorized, |store, fence| {
+        assert_eq!(
+            store.cancel(&fence.invocation).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+    })
+}
+
+fn seed_pair_with(
+    store: &mut PostgresTasks,
+    worker: &str,
+    selection: &CaptureSelectionRequest<'_>,
+    authorized: bool,
+    finish: impl FnOnce(&mut PostgresTasks, Fence),
+) -> (
+    DeliberateRepeatRequest,
+    ProtectedAdmission,
+    ProtectedConsumptionIntent,
+) {
     let run = selection.consumer;
     let plan = store.plan_protected_inputs(selection).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, run).unwrap();
@@ -163,10 +185,7 @@ fn seed_pair(
     if authorized {
         assert!(store.authorize_gated_dispatch(&fence).unwrap());
     }
-    assert_eq!(
-        store.cancel(&original.id).unwrap(),
-        Cancellation::HeldForRecovery
-    );
+    finish(store, fence);
     let hold = store.inspect_hold(&original.id).unwrap().unwrap();
     (decision(store.deployment(), hold), replacement_pins, intent)
 }

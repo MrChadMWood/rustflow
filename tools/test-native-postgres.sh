@@ -129,6 +129,17 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_repeat_restored /tmp/native-repeat.dump
 run_case native_repeat_restored protected_consumption_postgres deliberate_repeat::postgres_restore_reads_repeat_audit_without_admission
 
+docker exec "$cid" createdb -U postgres native_repeat_use_source
+run_case native_repeat_use_source protected_consumption_postgres deliberate_repeat::reservation::postgres_repeat_reservation_is_atomic_and_one_shot
+docker exec "$cid" pg_dump -U postgres --format=custom \
+    --file=/tmp/native-repeat-use.dump native_repeat_use_source
+docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+    'ALTER DATABASE native_repeat_use_source ALLOW_CONNECTIONS false'
+docker exec "$cid" createdb -U postgres native_repeat_use_restored
+docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
+    --no-owner --no-privileges --dbname=native_repeat_use_restored /tmp/native-repeat-use.dump
+run_case native_repeat_use_restored protected_consumption_postgres deliberate_repeat::reservation::postgres_restore_preserves_spent_repeat
+
 docker exec "$cid" createdb -U postgres native_hold_inspection
 run_case native_hold_inspection protected_postgres hold_inspection_pages_reservations_without_resolving
 
