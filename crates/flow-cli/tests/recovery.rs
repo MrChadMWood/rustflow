@@ -58,6 +58,23 @@ fn postgres_recovery_refuses_non_socket_and_credential_inputs() {
 }
 
 #[test]
+fn combined_history_does_not_open_a_postgres_connection() {
+    let (ok, result) = read(
+        Path::new("--postgres-socket"),
+        "combined-reconciliation",
+        &[
+            "/unused", "5432", "native", "reader", "space", "current", "run", "rev", "task",
+        ],
+    );
+    assert!(!ok);
+    assert_eq!(
+        result["error"]["code"],
+        "UNSUPPORTED_COMBINED_RECONCILIATION"
+    );
+    assert!(result["data"].is_null());
+}
+
+#[test]
 fn native_recovery_reads_do_not_resolve_holds() {
     recovery_history(false);
 }
